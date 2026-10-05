@@ -1,11 +1,11 @@
 import React from 'react';
 import classNames from 'classnames';
 import { NavLink } from 'react-router-dom';
+import type { Path } from 'react-router-dom';
 import { useIsMounted } from 'usehooks-ts';
 import { useDebounce } from '@/hooks/useDebounce';
-import { TSource } from '../data-table/table-row';
 import { clickAndKeyEventHandler } from '../shared';
-import { TPassThrough, TRow } from '../types/common.types';
+import { TPassThrough, TRow, TSource } from '../shared_ui/types/common.types';
 import { TColIndex, TDataListCell } from './data-list-cell';
 
 type TMobileRowRenderer = {
@@ -23,7 +23,8 @@ export type TRowRenderer = (params: Partial<TMobileRowRenderer>) => React.ReactN
 
 type TDataListRow = {
     action_desc?: {
-        component: React.ReactNode;
+        component?: React.ReactNode;
+        message?: string;
     };
     destination_link?: string;
     row_gap?: number;
@@ -74,12 +75,16 @@ const DataListRow = ({
                 <NavLink
                     className='data-list__item--wrapper'
                     id={`dt_reports_contract_${row_key}`}
-                    to={{
-                        pathname: destination_link,
-                        state: {
-                            from_table_row: true,
-                        },
-                    }}
+                    to={
+                        // Runtime navigation state piggybacks on the `to` object; the
+                        // react-router `Path` type does not model it (type-level cast only).
+                        {
+                            pathname: destination_link,
+                            state: {
+                                from_table_row: true,
+                            },
+                        } as Partial<Path>
+                    }
                 >
                     <div className='data-list__item'>{rowRenderer({ measure, ...other_props })}</div>
                 </NavLink>

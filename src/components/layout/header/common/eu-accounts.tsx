@@ -1,8 +1,12 @@
-import React from 'react';
 import clsx from 'clsx';
 import { localize } from '@deriv-com/translations';
 import { AccountSwitcher as UIAccountSwitcher } from '@deriv-com/ui';
 import { TEuAccounts } from './types';
+import type { TModifiedAccount } from './types';
+
+// The runtime account objects carry an `is_disabled` flag that the shared
+// TModifiedAccount type does not declare (type-level widening only).
+type TModifiedAccountWithDisabled = TModifiedAccount & { is_disabled?: boolean | 1 | 0 };
 
 const EuAccounts = ({
     isVirtual,
@@ -22,7 +26,7 @@ const EuAccounts = ({
             className='account-switcher-panel'
             key={!isVirtual ? tabs_labels.demo.toLowerCase() : tabs_labels.real.toLowerCase()}
         >
-            {modifiedMFAccountList.map(account => {
+            {modifiedMFAccountList.map((account: TModifiedAccountWithDisabled) => {
                 account.currencyLabel = localize('Multipliers');
                 return (
                     <span

@@ -206,6 +206,7 @@ const AppWrapper = observer(() => {
 
     React.useEffect(() => {
         const el_dashboard = document.getElementById('id-dbot-dashboard');
+        if (!el_dashboard) return undefined;
 
         const observer_dashboard = new window.IntersectionObserver(
             ([entry]) => {
@@ -220,8 +221,11 @@ const AppWrapper = observer(() => {
                 threshold: 0.5, // set offset 0.1 means trigger if atleast 10% of element in viewport
             }
         );
-        if (el_dashboard) observer_dashboard.observe(el_dashboard);
-    });
+        observer_dashboard.observe(el_dashboard);
+        // A missing dependency array here previously created a new observer on every
+        // render without ever disconnecting the previous one (audit PERF-001).
+        return () => observer_dashboard.disconnect();
+    }, []);
 
     // Connection status effect: ported from protrades (official source)
     React.useEffect(() => {

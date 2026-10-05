@@ -119,7 +119,7 @@ export const addComma = (num?: number | string | null, decimal_points?: number, 
 
     return number
         .toString()
-        .replace(/(^|[^\w.])(\d{4,})/g, ($0, $1, $2) => $1 + $2.replace(/\d(?=(?:\d\d\d)+(?!\d))/g, '$&,'));
+        .replace(/(^|[^\w.])(\d{4,})/g, (_$0, $1, $2) => $1 + $2.replace(/\d(?=(?:\d\d\d)+(?!\d))/g, '$&,'));
 };
 
 export const calcDecimalPlaces = (currency: string) => {

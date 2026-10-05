@@ -140,6 +140,11 @@ window.Blockly.Blocks.procedures_callnoreturn = {
             const def = window.Blockly.Procedures.getDefinition(name, this.workspace);
 
             if (def && def.id === event.blockId) {
+                // Capture the current group so it can be restored after the
+                // disable/enable change is applied (the canonical Blockly pattern —
+                // this line was lost when the vendored fork diverged, leaving
+                // `oldGroup` undefined and throwing a ReferenceError).
+                const oldGroup = window.Blockly.Events.getGroup();
                 window.Blockly.Events.setGroup(event.group);
 
                 if (event.newValue) {

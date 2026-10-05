@@ -1,11 +1,17 @@
 import React from 'react';
-import Autocomplete, { TItem } from '@/components/shared_ui/autocomplete';
+import Autocomplete from '@/components/shared_ui/autocomplete';
+import type { TItem } from '@/components/shared_ui/dropdown-list';
 import Text from '@/components/shared_ui/text';
 import './strategy-dropdown.scss';
 
 export type StrategyType = 'matches_differs' | 'even_odd' | 'over_under' | 'rise_fall';
 
-const STRATEGY_OPTIONS: TItem[] = [
+// Autocomplete forwards extra input attributes (e.g. inputMode) to its inner Input via rest props.
+const StrategyAutocomplete = Autocomplete as unknown as React.ComponentType<
+    React.ComponentProps<typeof Autocomplete> & { inputMode?: string }
+>;
+
+const STRATEGY_OPTIONS: { text: string; value: string }[] = [
     { text: 'Matches & Differs', value: 'matches_differs' },
     { text: 'Even & Odd', value: 'even_odd' },
     { text: 'Over & Under', value: 'over_under' },
@@ -32,7 +38,7 @@ const StrategyDropdown: React.FC<StrategyDropdownProps> = ({ value, onChange }) 
             <Text size='xxs' weight='bold' className='strategy-dropdown__label'>
                 Select Strategy
             </Text>
-            <Autocomplete
+            <StrategyAutocomplete
                 autoComplete='off'
                 className='strategy-dropdown__autocomplete'
                 inputMode='none'

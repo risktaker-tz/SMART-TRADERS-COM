@@ -19,7 +19,9 @@
         "allowJs": true,
         "baseUrl": "./src",
         "paths": {
-            "@/*": ["./*"]
+            "@/*": ["./*"],
+            "Types": ["./types"],
+            "Stores/*": ["./stores/*"]
         },
         "types": ["jest", "@testing-library/jest-dom"]
     },

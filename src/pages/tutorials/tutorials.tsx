@@ -9,6 +9,7 @@ import FAQContent from './faq-content';
 import GuideContent from './guide-content';
 import TutorialsTabDesktop from './tutorials-tab-desktop';
 import TutorialsTabMobile from './tutorials-tab-mobile';
+import type { TQuickStrategyContent } from './tutorials.types';
 
 type TTutorialsTab = {
     handleTabChange: (active_number: number) => void;
@@ -18,6 +19,11 @@ export type TTutorialsTabItem = {
     label: string;
     content?: JSX.Element;
 };
+
+// QuickStrategyGuides reads its content from the dashboard store; the extra prop is accepted but ignored.
+const QuickStrategyGuidesWithContent = QuickStrategyGuides as unknown as React.FC<{
+    quick_strategy_tab_content: TQuickStrategyContent[];
+}>;
 
 const TutorialsTab = observer(({ handleTabChange }: TTutorialsTab) => {
     const { isDesktop } = useDevice();
@@ -69,7 +75,7 @@ const TutorialsTab = observer(({ handleTabChange }: TTutorialsTab) => {
         },
         {
             label: localize('Quick strategy guides'),
-            content: <QuickStrategyGuides quick_strategy_tab_content={quick_strategy_tab_content()} />,
+            content: <QuickStrategyGuidesWithContent quick_strategy_tab_content={quick_strategy_tab_content()} />,
         },
         {
             label: localize('Search'),
@@ -81,7 +87,7 @@ const TutorialsTab = observer(({ handleTabChange }: TTutorialsTab) => {
                         video_tab_content={video_tab_content()}
                     />
                     <FAQContent faq_list={faq_tab_content()} />
-                    <QuickStrategyGuides quick_strategy_tab_content={quick_strategy_tab_content()} />
+                    <QuickStrategyGuidesWithContent quick_strategy_tab_content={quick_strategy_tab_content()} />
                 </>
             ) : (
                 <NoSearchResult />

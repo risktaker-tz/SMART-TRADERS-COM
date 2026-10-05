@@ -795,8 +795,8 @@ export class DigitTrendEngine {
                 strengthRank[right.strength] - strengthRank[left.strength] ||
                 right.confidence - left.confidence ||
                 familyRank[left.family] - familyRank[right.family] ||
-                (left.family === 'differs' ? left.evidence.targetDigit : -1) -
-                    (right.family === 'differs' ? right.evidence.targetDigit : -1)
+                (left.family === 'differs' ? (left.evidence as DiffersTrendEvidence).targetDigit : -1) -
+                    (right.family === 'differs' ? (right.evidence as DiffersTrendEvidence).targetDigit : -1)
         )[0];
     }
 }

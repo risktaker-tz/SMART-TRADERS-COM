@@ -18,6 +18,11 @@ import { generateDerivOAuthUrl, setStoredOauthReturnPath } from '@/utils/deriv-o
 import { DEFAULT_APP_SETTINGS, getAllAppSettings } from '@/utils/supabase/appSettings';
 import { Localize } from '@deriv-com/translations';
 
+// Autocomplete forwards extra input attributes (e.g. inputMode) to its inner Input via rest props.
+const MonthSelectorAutocomplete = Autocomplete as unknown as React.ComponentType<
+    React.ComponentProps<typeof Autocomplete> & { inputMode?: string }
+>;
+
 const getActiveDerivStatisticsSession = () => {
     const storedToken = V2GetActiveToken();
     const storedLoginId = V2GetActiveClientId();
@@ -209,7 +214,7 @@ const AppStatistics: React.FC = () => {
         const now = new Date();
         const currentYear = now.getFullYear();
         const currentMonth = now.getMonth();
-        const months: TItem[] = [];
+        const months: Exclude<TItem, string>[] = [];
 
         for (let i = 0; i <= currentMonth; i++) {
             const date = new Date(currentYear, i, 1);
@@ -691,7 +696,7 @@ const AppStatistics: React.FC = () => {
                             <Localize i18n_default_text='Select Month' />
                         </Text>
                         <div style={{ width: '100%' }}>
-                            <Autocomplete
+                            <MonthSelectorAutocomplete
                                 autoComplete='off'
                                 className='app-statistics__month-selector'
                                 inputMode='none'

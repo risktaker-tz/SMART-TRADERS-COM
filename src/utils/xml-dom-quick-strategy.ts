@@ -2,7 +2,7 @@ export const addDynamicBlockToDOM = (
     name_block: string,
     strategy_value: string,
     trade_type_cat: string,
-    strategy_dom: HTMLElement
+    strategy_dom: Element
 ) => {
     if (trade_type_cat === 'digits' || trade_type_cat === 'highlowticks') {
         const block = document.createElement('value');

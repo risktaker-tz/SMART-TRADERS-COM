@@ -11,8 +11,13 @@ const common_tour_button_properties = {
 
 interface IReactJoyrideWrapperProps {
     steps: Step[];
-    styles: Styles;
+    styles?: Partial<Styles>;
     handleCallback: (data: CallBackProps) => void;
+    // Extra members forwarded to ReactJoyride via the {...props} spread.
+    disableCloseOnEsc?: boolean;
+    disableOverlay?: boolean;
+    disableOverlayClose?: boolean;
+    spotlightClicks?: boolean;
 }
 
 const ReactJoyrideWrapper: React.FC<IReactJoyrideWrapperProps> = ({ steps, styles, handleCallback, ...props }) => {

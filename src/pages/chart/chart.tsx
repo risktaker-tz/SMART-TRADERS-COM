@@ -275,7 +275,15 @@ const Chart = observer(({ show_digits_stats }: { show_digits_stats: boolean }) =
 
     const requestSubscribe = async (req: TicksStreamRequest, callback: (data: any) => void) => {
         try {
-            requestForgetStream(chartSubscriptionIdRef.current);
+            // Prune the previous client-side subscription entry so the module-level map
+            // does not grow on every symbol switch — the same pattern used by
+            // price-display.tsx (audit RT-002). The server stream is forgotten below.
+            const previous_subscription_id = chartSubscriptionIdRef.current;
+            if (previous_subscription_id && subscriptions[previous_subscription_id]) {
+                subscriptions[previous_subscription_id]?.unsubscribe?.();
+                delete subscriptions[previous_subscription_id];
+            }
+            requestForgetStream(previous_subscription_id);
             const history = await chart_api.api.send(req);
             setChartSubscriptionId(history?.subscription.id);
             if (history) callback(history);

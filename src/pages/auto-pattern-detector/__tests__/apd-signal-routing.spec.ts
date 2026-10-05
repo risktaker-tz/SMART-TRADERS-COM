@@ -3,12 +3,13 @@ import {
     purchaseDigitContract,
     subscribeToContractSettlement,
 } from '../../digit-trading-lab/digit-trading-engine';
-import { APDRuntime, collectSignalRouting } from '../apd-runtime';
+import type { DigitContractPurchaseResult } from '../../digit-trading-lab/digit-trading-engine';
+import { APDRuntime, collectSignalRouting, type DerivApi } from '../apd-runtime';
 import { DEFAULT_APD_CONFIG } from '../configuration';
 import { APDPatternEngine } from '../engine/pattern-engine';
 import { DigitTrendEngine } from '../trend';
 import type { DigitTrendSnapshot } from '../trend/types';
-import type { APDConfig, APDDetectorConfig, APDPredictionTarget, APDTick } from '../types';
+import type { APDConfig, APDDetectorConfig, APDPredictionTarget, APDSignal, APDTick } from '../types';
 
 jest.mock('../../digit-trading-lab/digit-trading-engine', () => {
     const defaultSession = {
@@ -200,8 +201,8 @@ describe('APD signal qualification routing plan', () => {
                 const currentBatch = currentSignals[batchIndex];
                 expect(currentBatch.length).toBe(referenceBatch.length);
                 referenceBatch.forEach((referenceSignal, signalIndex) => {
-                    const referenceRest = { ...referenceSignal };
-                    const currentRest = { ...currentBatch[signalIndex] };
+                    const referenceRest: Partial<APDSignal> = { ...referenceSignal };
+                    const currentRest: Partial<APDSignal> = { ...currentBatch[signalIndex] };
                     const referenceCreatedAt = referenceRest.createdAt;
                     const currentCreatedAt = currentRest.createdAt;
                     delete referenceRest.createdAt;
@@ -374,7 +375,7 @@ describe('APD runtime — qualified analysis end to end', () => {
             connection: { addEventListener: () => undefined, removeEventListener: () => undefined },
         };
         const runtime = new APDRuntime({
-            api: () => api,
+            api: () => api as unknown as DerivApi,
             getBalance: () => 1_000,
             getCurrency: () => 'USD',
             getLoginId: () => 'VRTC1',
@@ -410,7 +411,7 @@ describe('APD runtime — qualified analysis end to end', () => {
             payout: 0.6,
             buy_time: 2_000,
             transaction_ids: { buy: 'buy-1' },
-        });
+        } as unknown as DigitContractPurchaseResult);
         mockedSettlement.mockReturnValue({ unsubscribe: () => undefined });
     });
 

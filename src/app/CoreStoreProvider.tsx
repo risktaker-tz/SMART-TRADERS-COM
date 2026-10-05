@@ -85,7 +85,7 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
             const storedSession = getStoredAccountSession();
             if (storedSession && Cookies.get('logged_state') === 'true') {
                 const { activeAccount, accountList } = storedSession;
-                client?.setLoginId(activeAccount.loginid);
+                client?.setLoginId(activeAccount.loginid!);
                 client?.setAccountList(accountList as any);
                 client?.setCurrency(activeAccount.currency || localStorage.getItem('currency') || 'USD');
                 if (typeof (activeAccount as any).balance === 'number' || typeof (activeAccount as any).balance === 'string') {
@@ -144,7 +144,7 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
         async (res: Record<string, unknown>) => {
             if (!res) return;
             const data = res.data as TSocketResponseData<'balance'>;
-            const { msg_type, error } = data;
+            const { error } = data;
 
             if (
                 error?.code === 'AuthorizationRequired' ||
@@ -198,6 +198,9 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
 
             Cookies.set('client_information', JSON.stringify(client_information), {
                 domain: currentDomain,
+                // Served exclusively over HTTPS — harden the cookie (audit SEC-004).
+                secure: true,
+                sameSite: 'lax',
             });
         }
     }, [isAuthorizing, isAuthorized, client, activeAccount?.loginid, activeLoginid, currentDomain]);

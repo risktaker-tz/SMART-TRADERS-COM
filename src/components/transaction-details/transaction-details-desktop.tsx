@@ -38,8 +38,8 @@ const TransactionDetailsDesktop = observer(() => {
         toggleTransactionDetailsModal,
         is_transaction_details_modal_open,
         transactions: transaction_list,
-    }: Partial<TTransactionStore> = transactions;
-    const { statistics }: Partial<TRunPanelStore> = transactions;
+    } = transactions as unknown as TTransactionStore;
+    const { statistics } = transactions as unknown as Partial<TRunPanelStore>;
 
     return (
         <React.Fragment>

@@ -12,7 +12,7 @@ export const getStoredItemsByUser = (storage_key: string, loginid?: string, defa
 export const getStoredItemsByKey = (storage_key: string, default_value: any) => {
     try {
         const session_storage_item = sessionStorage.getItem(storage_key);
-        const decompressed_item = LZString.decompress(session_storage_item);
+        const decompressed_item = LZString.decompress(session_storage_item as string);
         const stored_items = JSON.parse(decompressed_item);
 
         if (stored_items) {

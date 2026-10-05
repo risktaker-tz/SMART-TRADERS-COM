@@ -156,7 +156,7 @@ describe('P1/P3 — runtime reconnect transport discipline', () => {
         // strictly before the new subscribe request.
         const workerMap = (
             runtime as unknown as {
-                workers: Map<string, { subscriptionId: string | null }>;
+                workers: Map<string, { subscriptionId: string | null; generation: number }>;
             }
         ).workers;
         const workerEntry = workerMap.get('R_10')!;

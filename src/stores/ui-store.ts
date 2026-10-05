@@ -1,5 +1,6 @@
 import { action, makeObservable, observable } from 'mobx';
 import { isTouchDevice } from '@/components/shared/utils/screen/responsive';
+import type { TToastConfig } from '@/components/shared_ui/types/contract.types';
 
 export default class UiStore {
     is_mobile = true;
@@ -8,10 +9,15 @@ export default class UiStore {
     is_chart_layout_default = true;
     is_dark_mode_on = localStorage.getItem('theme') === 'dark';
     account_switcher_disabled_message = '';
-    current_focus = null;
+    current_focus: string | null = null;
     show_prompt = false;
     is_trading_assessment_for_new_user_enabled = false;
     is_accounts_switcher_on = false;
+
+    // Consumed by the shared contract-card via summary-card; not implemented
+    // on this store at runtime (definite-assignment: type-level only).
+    addToast?: (toast_config: TToastConfig) => void;
+    removeToast?: (toast_id: string) => void;
 
     // TODO: fix - need to implement this feature
     is_onscreen_keyboard_active = false;
@@ -71,7 +77,7 @@ export default class UiStore {
         this.is_onscreen_keyboard_active = this.current_focus !== null && this.is_mobile && isTouchDevice();
     }
 
-    setCurrentFocus(value) {
+    setCurrentFocus(value: string | null) {
         this.current_focus = value;
         this.toggleOnScreenKeyboard();
     }

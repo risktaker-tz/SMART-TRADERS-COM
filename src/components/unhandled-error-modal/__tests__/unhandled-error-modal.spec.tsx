@@ -16,7 +16,9 @@ describe('<UnhandledErrorModal />', () => {
     });
 
     it('renders the component with proper messages', () => {
-        jest.spyOn(React, 'useState').mockImplementationOnce(() => React.useState<boolean>(true));
+        jest.spyOn(React, 'useState').mockImplementationOnce(
+            () => React.useState<boolean>(true) as unknown as [unknown, React.Dispatch<unknown>]
+        );
         render(<UnhandledErrorModal />);
         expect(screen.getByText(/Sorry for the interruption/i)).toBeInTheDocument();
         expect(screen.getByText(/Our servers hit a bump. Let’s refresh to move on./i)).toBeInTheDocument();
@@ -24,7 +26,9 @@ describe('<UnhandledErrorModal />', () => {
     });
 
     it('should call reload function when refresh button is clicked', () => {
-        jest.spyOn(React, 'useState').mockImplementationOnce(() => React.useState<boolean>(true));
+        jest.spyOn(React, 'useState').mockImplementationOnce(
+            () => React.useState<boolean>(true) as unknown as [unknown, React.Dispatch<unknown>]
+        );
         const reloadFn = jest.fn();
         Object.defineProperty(window, 'location', {
             configurable: true,

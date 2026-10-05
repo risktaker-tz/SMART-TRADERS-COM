@@ -3,7 +3,8 @@ import {
     purchaseDigitContract,
     subscribeToContractSettlement,
 } from '../../digit-trading-lab/digit-trading-engine';
-import { APDRuntime } from '../apd-runtime';
+import type { DigitContractPurchaseResult } from '../../digit-trading-lab/digit-trading-engine';
+import { APDRuntime, type DerivApi } from '../apd-runtime';
 import { DEFAULT_APD_CONFIG } from '../configuration';
 import { DigitTrendEngine } from '../trend';
 import type { DigitTrendSnapshot } from '../trend/types';
@@ -203,7 +204,7 @@ const createHarness = () => {
     const onContract = jest.fn();
     const onContractStatus = jest.fn();
     const runtime = new APDRuntime({
-        api: () => api,
+        api: () => api as unknown as DerivApi,
         getBalance: () => balance,
         getCurrency: () => 'USD',
         getLoginId: () => 'VRTC1',
@@ -251,7 +252,7 @@ describe('APDRuntime safety boundaries', () => {
             payout: 0.6,
             buy_time: 2_000,
             transaction_ids: { buy: 'buy-1' },
-        });
+        } as unknown as DigitContractPurchaseResult);
         mockedSettlement.mockReturnValue({ unsubscribe: jest.fn() });
     });
 
@@ -428,14 +429,14 @@ describe('APDRuntime safety boundaries', () => {
 
         mockedPurchase.mockImplementationOnce(async (_request, control) => {
             patternCurrent.mockReturnValue(false);
-            expect(control.shouldContinue?.()).toBe(true);
+            expect(control!.shouldContinue?.()).toBe(true);
             return {
                 contract_id: 'proposal-flight-contract',
                 buy_price: 0.35,
                 payout: 0.6,
                 buy_time: 2_000,
                 transaction_ids: { buy: 1001 },
-            };
+            } as unknown as DigitContractPurchaseResult;
         });
 
         await access.executeSignal(signal, 1);
@@ -455,7 +456,7 @@ describe('APDRuntime safety boundaries', () => {
 
         mockedPurchase.mockImplementationOnce(async (_request, control) => {
             runtime.stop('Stopped by user.');
-            expect(control.shouldContinue?.()).toBe(false);
+            expect(control!.shouldContinue?.()).toBe(false);
             return {
                 contract_id: '',
                 buy_price: 0,
@@ -555,7 +556,7 @@ describe('APDRuntime safety boundaries', () => {
                 payout: request.stake * 1.8,
                 buy_time: 2_000 + purchaseNumber,
                 transaction_ids: { buy: `buy-${purchaseNumber}` },
-            };
+            } as unknown as DigitContractPurchaseResult;
         });
         mockedSettlement.mockImplementation((contractId, callback) => {
             settlements.set(String(contractId), callback);
@@ -582,7 +583,10 @@ describe('APDRuntime safety boundaries', () => {
 
     it('reports settlement for an accepted contract after Stop without starting another trade', async () => {
         const { runtime, onContract, onContractStatus } = createHarness();
-        let settle: ((profit: number, contract: Record<string, unknown> | null) => void) | null = null;
+        let settle: ((profit: number, contract: Record<string, unknown> | null) => void) | null = null as ((
+            profit: number,
+            contract: Record<string, unknown> | null,
+        ) => void) | null;
         mockedSettlement.mockImplementation((_contractId, callback) => {
             settle = callback;
             return { unsubscribe: jest.fn() };
@@ -622,7 +626,7 @@ describe('APDRuntime safety boundaries', () => {
                 payout: request.stake * 1.8,
                 buy_time: 2_000 + purchaseNumber,
                 transaction_ids: { buy: `buy-${purchaseNumber}` },
-            };
+            } as unknown as DigitContractPurchaseResult;
         });
         mockedSettlement.mockImplementation((contractId, callback) => {
             settlements.set(String(contractId), callback);
@@ -676,7 +680,10 @@ describe('APDRuntime safety boundaries', () => {
 
     it('keeps immediate recovery alive when a recovery purchase is not accepted', async () => {
         const { runtime, onEvent } = createHarness();
-        let settle: ((profit: number, contract: Record<string, unknown> | null) => void) | null = null;
+        let settle: ((profit: number, contract: Record<string, unknown> | null) => void) | null = null as ((
+            profit: number,
+            contract: Record<string, unknown> | null,
+        ) => void) | null;
         mockedPurchase
             .mockResolvedValueOnce({
                 contract_id: 'contract-loss',
@@ -684,7 +691,7 @@ describe('APDRuntime safety boundaries', () => {
                 payout: 0.6,
                 buy_time: 2_000,
                 transaction_ids: { buy: 'buy-loss' },
-            })
+            } as unknown as DigitContractPurchaseResult)
             .mockResolvedValueOnce(null);
         mockedSettlement.mockImplementation((_contractId, callback) => {
             settle = callback;
@@ -728,7 +735,7 @@ describe('APDRuntime safety boundaries', () => {
                 payout: request.stake * 1.8,
                 buy_time: 2_000 + purchaseNumber,
                 transaction_ids: { buy: `buy-${purchaseNumber}` },
-            };
+            } as unknown as DigitContractPurchaseResult;
         });
         mockedSettlement.mockImplementation((contractId, callback) => {
             settlements.set(String(contractId), callback);
@@ -839,7 +846,7 @@ describe('APDRuntime safety boundaries', () => {
                 payout: request.stake * 1.8,
                 buy_time: 2_000 + purchaseNumber,
                 transaction_ids: { buy: `buy-${purchaseNumber}` },
-            };
+            } as unknown as DigitContractPurchaseResult;
         });
         mockedSettlement.mockImplementation((contractId, callback) => {
             settlements.set(String(contractId), callback);
@@ -905,7 +912,7 @@ describe('APDRuntime safety boundaries', () => {
                 payout: request.stake * 1.8,
                 buy_time: 2_000 + purchaseNumber,
                 transaction_ids: { buy: `buy-${purchaseNumber}` },
-            };
+            } as unknown as DigitContractPurchaseResult;
         });
         mockedSettlement.mockImplementation((contractId, callback) => {
             settlements.set(String(contractId), callback);
@@ -982,7 +989,7 @@ describe('APDRuntime safety boundaries', () => {
                 payout: request.stake * 1.8,
                 buy_time: 2_000 + purchaseNumber,
                 transaction_ids: { buy: `buy-${purchaseNumber}` },
-            };
+            } as unknown as DigitContractPurchaseResult;
         });
         mockedSettlement.mockImplementation((contractId, callback) => {
             settlements.set(String(contractId), callback);
@@ -1033,7 +1040,7 @@ describe('APDRuntime safety boundaries', () => {
                 payout: request.stake * 1.8,
                 buy_time: 2_000 + purchaseNumber,
                 transaction_ids: { buy: `buy-${purchaseNumber}` },
-            };
+            } as unknown as DigitContractPurchaseResult;
         });
         mockedSettlement.mockImplementation((contractId, callback) => {
             settlements.set(String(contractId), callback);
@@ -1088,7 +1095,7 @@ describe('APDRuntime safety boundaries', () => {
                 payout: request.stake * 1.8,
                 buy_time: 2_000 + purchaseNumber,
                 transaction_ids: { buy: `buy-${purchaseNumber}` },
-            };
+            } as unknown as DigitContractPurchaseResult;
         });
         mockedSettlement.mockImplementation((contractId, callback) => {
             settlements.set(String(contractId), callback);

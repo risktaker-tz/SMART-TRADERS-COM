@@ -8,6 +8,7 @@ import type {
     APDDiffersRank,
     APDMarketGroup,
     APDMoneyManagementConfig,
+    APDPredictionKind,
     APDPredictionTarget,
     APDResolvedTarget,
 } from './types';
@@ -144,7 +145,7 @@ export const resolveSignalQualificationDigit = (target: APDPredictionTarget): nu
     const qualificationKind = resolveSignalQualificationKind(target);
     const digit = target.signalQualificationDigit;
     if (!qualificationKind || !Number.isInteger(digit)) return undefined;
-    if (!isSignalQualificationDigitInRange(qualificationKind, digit)) return undefined;
+    if (!isSignalQualificationDigitInRange(qualificationKind, digit!)) return undefined;
     if (qualificationKind === target.kind && digit === target.barrier) return undefined;
     return digit;
 };
@@ -164,7 +165,7 @@ const resolveStoredSignalQualification = (
         signalQualificationKind: stored?.signalQualificationKind,
     });
     const digit = stored?.signalQualificationDigit;
-    if (!kind || !Number.isInteger(digit) || !isSignalQualificationDigitInRange(kind, digit)) return {};
+    if (!kind || !Number.isInteger(digit) || !isSignalQualificationDigitInRange(kind, digit!)) return {};
     return { kind, digit };
 };
 
@@ -418,7 +419,7 @@ export const evaluatePrediction = (target: APDResolvedTarget, digit: number): bo
     }
 };
 
-export const contractTypeForPrediction = (target: APDResolvedTarget): string => {
+export const contractTypeForPrediction = (target: Pick<APDResolvedTarget, 'kind'>): string => {
     switch (target.kind) {
         case 'over':
             return 'DIGITOVER';

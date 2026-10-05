@@ -35,7 +35,7 @@ export default class SummaryCardStore {
     indicative_movement = '';
     profit_movement = '';
 
-    validation_errors = {};
+    validation_errors: Partial<Record<TValidationRuleIndex, string[]>> = {};
     validation_rules: TValidationRules = getValidationRules();
 
     // Multiplier contract update config
@@ -183,11 +183,11 @@ export default class SummaryCardStore {
         });
 
         // TODO only add props that is being used
-        this.contract_info = contract;
+        this.contract_info = contract as ProposalOpenContract;
     }
 
     onChange({ name, value }: { name: TValidationRuleIndex; value: string | boolean }) {
-        this[name] = value;
+        (this as unknown as Record<string, unknown>)[name] = value;
         this.validateProperty(name, value);
     }
 
@@ -247,7 +247,7 @@ export default class SummaryCardStore {
                         contract_id: this.contract_info?.contract_id,
                         limit_order,
                     })
-                    .then(response => {
+                    .then((response: UpdateContractResponse) => {
                         // Update contract store
                         this.populateContractUpdateConfig(response);
                     })
@@ -265,11 +265,11 @@ export default class SummaryCardStore {
      * @param [{String}] messages - An array of strings that contains validation error messages for the particular property.
      *
      */
-    setValidationErrorMessages(propertyName: TValidationRuleIndex, messages: string) {
+    setValidationErrorMessages(propertyName: TValidationRuleIndex, messages: string[]) {
         const is_different = () =>
-            !!this.validation_errors[propertyName]
+            !!this.validation_errors[propertyName]!
                 .filter(x => !messages.includes(x))
-                .concat(messages.filter(x => !this.validation_errors[propertyName].includes(x))).length;
+                .concat(messages.filter(x => !this.validation_errors[propertyName]!.includes(x))).length;
         if (!this.validation_errors[propertyName] || is_different()) {
             this.validation_errors[propertyName] = messages;
         }
@@ -282,22 +282,25 @@ export default class SummaryCardStore {
      * @param {object} value    - The value of the property, it can be undefined.
      *
      */
-    validateProperty(property: TValidationRuleIndex, value?: string) {
-        const trigger = this.validation_rules[property].trigger;
-        const inputs = { [property]: value !== undefined ? value : this[property] };
-        const validation_rules = { [property]: this.validation_rules[property].rules || [] };
+    validateProperty(property: TValidationRuleIndex, value?: string | boolean) {
+        const trigger = (this.validation_rules[property] as { trigger: string }).trigger;
+        const inputs: Record<string, unknown> = { [property]: value !== undefined ? value : this[property] };
+        const validation_rules: Record<string, unknown> = {
+            [property]: (this.validation_rules[property] as { rules?: unknown[] }).rules || [],
+        };
 
         if (!!trigger && Object.hasOwnProperty.call(this, trigger)) {
-            inputs[trigger] = this[trigger];
-            validation_rules[trigger] = this.validation_rules[trigger].rules || [];
+            inputs[trigger] = (this as Record<string, unknown>)[trigger];
+            validation_rules[trigger] =
+                (this.validation_rules[trigger as TValidationRuleIndex] as { rules?: unknown[] }).rules || [];
         }
 
-        const validator = new Validator(inputs, validation_rules, this);
+        const validator = new Validator(inputs as unknown as Pick<this, keyof this>, validation_rules, this);
 
         validator.isPassed();
 
         Object.keys(inputs).forEach(key => {
-            this.setValidationErrorMessages(key, validator.errors.get(key));
+            this.setValidationErrorMessages(key as TValidationRuleIndex, validator.errors.get(key));
         });
     }
 

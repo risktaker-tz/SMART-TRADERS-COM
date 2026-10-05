@@ -32,6 +32,16 @@ module.exports = {
         'react/prop-types': 'off',
         '@typescript-eslint/no-explicit-any': 'warn',
         '@typescript-eslint/no-var-requires': 'off',
+        // Align with tsc's noUnusedParameters/noUnusedLocals convention: bindings
+        // whose names start with an underscore are intentionally unused.
+        '@typescript-eslint/no-unused-vars': [
+            'error',
+            {
+                argsIgnorePattern: '^_',
+                varsIgnorePattern: '^_',
+                caughtErrorsIgnorePattern: '^_',
+            },
+        ],
     },
     overrides: [
         {

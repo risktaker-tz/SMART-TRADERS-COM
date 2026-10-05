@@ -11,6 +11,21 @@ import FlyoutImage from './flyout-img';
 import FlyoutText from './flyout-text';
 import FlyoutVideo from './flyout-video';
 
+// Local view of a help-content config entry (type-level only).
+type THelpContentItem = {
+    type: string;
+    width?: string;
+    url?: string;
+    example_id?: string;
+};
+
+// Local view of the deriv workspace: the vendored Blockly engine attaches
+// `addBlockNode` to WorkspaceSvg, which the shared BlocklyWorkspace type does
+// not declare (type-level only).
+type TDerivWorkspace = NonNullable<Window['Blockly']['derivWorkspace']> & {
+    addBlockNode: (block_node: Element | null) => void;
+};
+
 const HelpBase = observer(() => {
     const { flyout, flyout_help } = useStore();
     const {
@@ -26,7 +41,11 @@ const HelpBase = observer(() => {
     } = flyout_help;
     const { is_search_flyout } = flyout;
 
-    const block_help_component = help_string && help_content_config(window.__webpack_public_path__)[block_type];
+    const block_help_component =
+        help_string &&
+        (help_content_config(window.__webpack_public_path__) as unknown as Record<string, THelpContentItem[]>)[
+            block_type
+        ];
     let text_count = 0;
 
     return (
@@ -43,7 +62,7 @@ const HelpBase = observer(() => {
                         className='flyout__button-add'
                         has_effect
                         id={`db-flyout-help__add--${block_type}`}
-                        onClick={() => window.Blockly.derivWorkspace.addBlockNode(block_node)}
+                        onClick={() => (window.Blockly.derivWorkspace as TDerivWorkspace).addBlockNode(block_node)}
                         primary
                         text={localize('Add')}
                         type='button'
@@ -55,19 +74,23 @@ const HelpBase = observer(() => {
                     block_help_component.map((component, index) => {
                         const { type, width, url, example_id } = component;
                         const { text } = help_string;
-                        const example_node = examples.find(example => example.id === example_id);
+                        const example_node = (examples as unknown as { id: string; childNodes: Element[] }[]).find(
+                            example => example.id === example_id
+                        );
                         switch (type) {
                             case help_content_types.TEXT:
                                 if (text_count < text.length) {
-                                    return <FlyoutText key={`${block_type}_${index}`} text={text[text_count++]} />;
+                                    return <FlyoutText key={`${block_type}_${index}`} text={text[text_count++] as string} />;
                                 }
                                 return null;
                             case help_content_types.VIDEO:
-                                return <FlyoutVideo key={`${block_type}_${index}`} url={url} />;
+                                return <FlyoutVideo key={`${block_type}_${index}`} url={url!} />;
                             case help_content_types.IMAGE:
-                                return <FlyoutImage key={`${block_type}_${index}`} width={width} url={url} />;
+                                return <FlyoutImage key={`${block_type}_${index}`} width={width!} url={url!} />;
                             case help_content_types.BLOCK: {
-                                return <FlyoutBlock key={`${block_type}_${index}`} block_node={block_node} />;
+                                return (
+                                    <FlyoutBlock key={`${block_type}_${index}`} block_node={block_node as unknown as Element} />
+                                );
                             }
                             case help_content_types.EXAMPLE:
                                 if (example_node) {

@@ -48,7 +48,7 @@ class TradingTimesService {
     /**
      * Fetch trading times from API
      */
-    private async fetchTradingTimes(): Promise<any> {
+    async fetchTradingTimes(): Promise<any> {
         // For now, always use trading data to avoid circular import and API authentication issues
         const fallback = this.getFallbackTradingTimes();
         return fallback.trading_times;

@@ -7,42 +7,42 @@ import BotManagement from '@/pages/admin/components/bot-management';
 import { TBotData } from '@/types/bot';
 
 const BotsManagementPage: React.FC = () => {
-	const [activeTab, setActiveTab] = useState(0);
-	const [editingBot, setEditingBot] = useState<TBotData | null>(null);
+        const [activeTab, setActiveTab] = useState(0);
+        const [editingBot, setEditingBot] = useState<TBotData | null>(null);
 
-	const handleFormSuccess = () => {
-		setEditingBot(null);
-		setActiveTab(1);
-	};
+        const handleFormSuccess = () => {
+                setEditingBot(null);
+                setActiveTab(1);
+        };
 
-	const handleEditBot = (bot: TBotData) => {
-		setEditingBot(bot);
-		setActiveTab(0);
-	};
+        const handleEditBot = (bot: TBotData) => {
+                setEditingBot(bot);
+                setActiveTab(0);
+        };
 
-	const handleCancelEdit = () => {
-		setEditingBot(null);
-		setActiveTab(1);
-	};
+        const handleCancelEdit = () => {
+                setEditingBot(null);
+                setActiveTab(1);
+        };
 
-	return (
-		<div className='admin'>
-			<Tabs active_index={activeTab} onTabItemClick={setActiveTab} top>
-				<div label={editingBot ? 'Edit Bot' : 'Add Bot'}>
-					<BotForm bot={editingBot} onSuccess={handleFormSuccess} onCancel={editingBot ? handleCancelEdit : undefined} />
-				</div>
-				<div label='Manage Bots'>
-					<BotManagement onEditBot={handleEditBot} />
-				</div>
-				<div label='Categories'>
-					<BotCategoryManagement />
-				</div>
-				<div label='Admin Posts'>
-					<AdminGuidesManagement />
-				</div>
-			</Tabs>
-		</div>
-	);
+        return (
+                <div className='admin'>
+                        <Tabs active_index={activeTab} onTabItemClick={setActiveTab} top>
+                                <div label={editingBot ? 'Edit Bot' : 'Add Bot'}>
+                                        <BotForm bot={editingBot} onSuccess={handleFormSuccess} onCancel={editingBot ? handleCancelEdit : undefined} />
+                                </div>
+                                <div label='Manage Bots'>
+                                        <BotManagement onEditBot={handleEditBot} />
+                                </div>
+                                <div label='Categories'>
+                                        <BotCategoryManagement />
+                                </div>
+                                <div label='Admin Posts'>
+                                        <AdminGuidesManagement />
+                                </div>
+                        </Tabs>
+                </div>
+        );
 };
 
 export default BotsManagementPage;

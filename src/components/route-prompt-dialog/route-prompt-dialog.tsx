@@ -5,6 +5,10 @@ import { useStore } from '@/hooks/useStore';
 import { Localize, localize } from '@deriv-com/translations';
 import Dialog from '../shared_ui/dialog';
 
+// The shared Dialog requires a `login` prop that is only invoked when the cancel button
+// text is 'Log in'; this dialog never triggers it (type-level alias only).
+const LocalDialog = Dialog as unknown as React.FC<Omit<React.ComponentProps<typeof Dialog>, 'login'>>;
+
 const RoutePromptDialog = observer(() => {
     const { ui } = useStore() ?? {
         ui: {
@@ -34,7 +38,7 @@ const RoutePromptDialog = observer(() => {
     }, [show_prompt]);
 
     return (
-        <Dialog
+        <LocalDialog
             title={localize('Leaving already?')}
             confirm_button_text={localize("Yes, I'll come back later")}
             cancel_button_text={localize("No, I'll stay")}
@@ -48,7 +52,7 @@ const RoutePromptDialog = observer(() => {
             has_close_icon={false}
         >
             <Localize i18n_default_text='If you leave, your current contract will be completed, but your bot will stop running immediately.' />
-        </Dialog>
+        </LocalDialog>
     );
 });
 

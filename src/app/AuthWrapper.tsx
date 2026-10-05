@@ -9,7 +9,6 @@ import { api_base } from '@/external/bot-skeleton';
 import { observer as globalObserver } from '@/external/bot-skeleton/utils/observer';
 import { TAuthData } from '@/types/api-types';
 import { clearAuthData, setLoggedInCookie } from '@/utils/auth-utils';
-import { localize } from '@deriv-com/translations';
 import { URLUtils } from '@deriv-com/utils';
 import App from './App';
 import { upsertUserActivity } from '@/utils/supabase/userActivity';
@@ -32,7 +31,7 @@ const setLocalStorageToken = async (
     };
 
     const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> => {
-        let timeoutId: ReturnType<typeof window.setTimeout> | undefined;
+        let timeoutId: number | undefined;
         const timeoutPromise = new Promise<never>((_, reject) => {
             timeoutId = window.setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs);
         });
@@ -380,7 +379,7 @@ const setLocalStorageToken = async (
                     const accountListMap: Record<string, any> = {};
                     const accountTokenMap: Record<string, string> = {}; // Track tokens for re-authorization
                     
-                    for (const { account, token } of accountsToReauthorize) {
+                    for (const { token } of accountsToReauthorize) {
                         try {
                             const { authorize, error } = await api_base.api.authorize(token);
                             
@@ -572,15 +571,6 @@ const AuthWrapperContent = () => {
         return null; // Persistent splash screen will be shown
     }
 
-    // Check if user is not logged in early to show landing page immediately
-    // This prevents white page flash
-    const accountsList = typeof window !== 'undefined' ? localStorage.getItem('accountsList') : null;
-    const hasAccounts = accountsList && Object.keys(JSON.parse(accountsList || '{}')).length > 0;
-    const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
-    const isCallbackPage = pathname === '/callback';
-    const isEndpointPage = pathname.includes('endpoint');
-    const isAdminPage = pathname.startsWith('/admin_tz');
-    
     // If no accounts and not on special routes, render App which will show landing page
     // The Layout component will handle showing landing page
     return <App />;

@@ -1,5 +1,8 @@
-import React from 'react';
 import Dialog from '@/components/shared_ui/dialog';
+
+// The shared Dialog requires a `login` prop that is only invoked when the cancel
+// button text is 'Log in'; this dialog never triggers it (type-level alias only).
+const LocalDialog = Dialog as unknown as React.FC<Omit<React.ComponentProps<typeof Dialog>, 'login'>>;
 import Text from '@/components/shared_ui/text';
 import { LabelPairedCheckCaptionFillIcon } from '@deriv/quill-icons';
 import { IconAnnounceModal } from './announcement-components';
@@ -39,14 +42,14 @@ const AnnouncementDialog = ({
         media,
     } = announcement;
     return (
-        <Dialog
+        <LocalDialog
             portal_element_id='modal_root'
             title={main_title}
             is_visible={is_announce_dialog_open}
             confirm_button_text={confirm_button_text}
-            onConfirm={handleOnConfirm}
+            onConfirm={handleOnConfirm as () => void}
             cancel_button_text={cancel_button_text}
-            onCancel={handleOnCancel}
+            onCancel={handleOnCancel as (() => void) | undefined}
             is_mobile_full_width
             has_close_icon
             onClose={() => {
@@ -126,7 +129,7 @@ const AnnouncementDialog = ({
                     )}
                 </div>
             </div>
-        </Dialog>
+        </LocalDialog>
     );
 };
 

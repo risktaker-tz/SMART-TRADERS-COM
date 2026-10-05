@@ -1,5 +1,8 @@
 import UAParser from 'ua-parser-js';
 
+// The ambient module declaration for the untyped `ua-parser-js` package
+// lives in src/types/vendor-shims.d.ts (type-level only).
+
 declare global {
     interface Window {
         opera?: string;

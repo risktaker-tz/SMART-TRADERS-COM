@@ -21,9 +21,9 @@ type TProposalRequest = {
     amount: number;
     currency: string;
     growth_rate: number;
-    symbol: string;
+    symbol: string | number | boolean;
     limit_order: {
-        take_profit: number;
+        take_profit?: number;
     };
     boolean_tick_count: boolean;
 };
@@ -84,7 +84,7 @@ const GrowthRateSelect: React.FC<TContractTypes> = observer(({ name }) => {
             },
         };
 
-        prev_proposal_payload.current = { ...request_proposal, boolean_tick_count: values.boolean_tick_count };
+        prev_proposal_payload.current = { ...request_proposal, boolean_tick_count: values.boolean_tick_count as boolean };
         try {
             const response = await requestProposalForQS(request_proposal, api_base.api);
             const min_ticks = 1;
@@ -118,7 +118,7 @@ const GrowthRateSelect: React.FC<TContractTypes> = observer(({ name }) => {
                 setFieldError('tick_count', undefined);
             }
             prev_error.current.take_profit = null;
-        } catch (error_response) {
+        } catch (error_response: any) {
             let error_message = error_response?.message ?? error_response?.error?.message;
 
             if (values.boolean_tick_count) {
@@ -188,7 +188,7 @@ const GrowthRateSelect: React.FC<TContractTypes> = observer(({ name }) => {
         debounce(validateMinMaxForAccumulators, 1000, {
             trailing: true,
             leading: false,
-        }),
+        } as unknown as { immediate: boolean }),
         []
     );
 

@@ -19,6 +19,12 @@ import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
 import DashboardBotList from './bot-list/dashboard-bot-list';
 
+// The shared Dialog requires `login`/`onConfirm` props that this dialog never uses
+// (no confirm button is rendered); type-level alias only.
+const LocalDialog = Dialog as unknown as React.FC<
+    Omit<React.ComponentProps<typeof Dialog>, 'login' | 'onConfirm'>
+>;
+
 type TCardProps = {
     has_dashboard_strategies: boolean;
     is_mobile: boolean;
@@ -125,9 +131,11 @@ const Cards = observer(({ is_mobile, has_dashboard_strategies }: TCardProps) => 
                                     className={classNames('tab__dashboard__table__images', {
                                         'tab__dashboard__table__images--minimized': has_dashboard_strategies,
                                     })}
-                                    width='8rem'
-                                    height='8rem'
-                                    icon={icon}
+                                    {...({
+                                        width: '8rem',
+                                        height: '8rem',
+                                        icon: icon,
+                                    } as React.HTMLAttributes<HTMLDivElement>)}
                                     id={id}
                                     onClick={() => {
                                         callback();
@@ -143,7 +151,7 @@ const Cards = observer(({ is_mobile, has_dashboard_strategies }: TCardProps) => 
                     })}
 
                     {!isDesktop ? (
-                        <Dialog
+                        <LocalDialog
                             title={dialog_options.title}
                             is_visible={is_dialog_open}
                             onCancel={onCloseDialog}
@@ -152,7 +160,7 @@ const Cards = observer(({ is_mobile, has_dashboard_strategies }: TCardProps) => 
                             has_close_icon
                         >
                             <GoogleDrive />
-                        </Dialog>
+                        </LocalDialog>
                     ) : (
                         <MobileFullPageModal
                             is_modal_open={is_dialog_open}

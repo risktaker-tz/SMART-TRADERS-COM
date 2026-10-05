@@ -108,7 +108,20 @@ const purchaseContract = async (api: any, params: any): Promise<ContractResult |
         }
         
         // Use the bot builder format for purchasing contracts
-        const buyRequest = {
+        const buyRequest: {
+            buy: string;
+            price: any;
+            parameters: {
+                amount: any;
+                basis: string;
+                contract_type: any;
+                currency: string;
+                duration: any;
+                duration_unit: any;
+                symbol: any;
+                barrier?: any;
+            };
+        } = {
             buy: '1',
             price: params.amount,
             parameters: {

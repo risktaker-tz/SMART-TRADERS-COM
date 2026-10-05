@@ -23,7 +23,7 @@ type TTransactionIconWithText = {
 
 type TPopoverItem = {
     icon?: React.ReactElement;
-    title: string;
+    title: React.ReactNode;
     children: React.ReactNode;
 };
 

@@ -22,12 +22,19 @@ import {
     TUserGuideContent,
 } from '../pages/tutorials/tutorials.types';
 import { getSetting } from '@/utils/settings';
+import type { BlocklyWorkspace } from '@/types/blockly.types';
 import RootStore from './root-store';
 
 type TDialogOptions = {
     title?: string;
     url?: string;
     type?: string;
+};
+
+// Runtime-only Blockly workspace members not present in the static type shim.
+type TBlocklyWorkspaceRuntime = BlocklyWorkspace & {
+    getMetrics: () => { viewWidth: number; viewHeight: number };
+    zoom: (x: number, y: number, scale: number) => void;
 };
 
 export interface IDashboardStore {
@@ -136,7 +143,7 @@ export default class DashboardStore implements IDashboardStore {
         const getFaqContent = faq_content().map(item => {
             return `${item.search_id}# ${item.title?.toLowerCase()} ${item.description
                 .map(inner_item => {
-                    const itemWithoutHTML = DOMPurify.sanitize(inner_item.content, {
+                    const itemWithoutHTML = DOMPurify.sanitize(inner_item.content!, {
                         ALLOWED_TAGS: [], //kept empty to remove all tags
                     });
                     return itemWithoutHTML?.toLowerCase();
@@ -157,8 +164,10 @@ export default class DashboardStore implements IDashboardStore {
 
         const getQuickStrategyContent = quick_strategy_content().map(item => {
             const qs_card_content = item.content.join(' ')?.toLowerCase();
-            let qs_description_content = getQSDescriptionContent(strategy_description?.[item.qs_name]);
-            qs_description_content = qs_description_content.join(' ')?.toLowerCase();
+            let qs_description_content: string | string[] = getQSDescriptionContent(
+                (strategy_description as Record<string, () => TDescriptionItem[]>)?.[item.qs_name]
+            );
+            qs_description_content = (qs_description_content as string[]).join(' ')?.toLowerCase();
             return `${item.search_id}# ${item.type?.toLowerCase()} ${qs_description_content + qs_card_content}`;
         });
 
@@ -226,10 +235,10 @@ export default class DashboardStore implements IDashboardStore {
             return item.includes(search_param?.toLowerCase());
         });
 
-        const filtered_user_guide: [] = [];
-        const filter_video_guide: [] = [];
-        const filtered_faq_content: [] = [];
-        const filtered_quick_strategy_content: [] = [];
+        const filtered_user_guide: TUserGuideContent[] = [];
+        const filter_video_guide: TGuideContent[] = [];
+        const filtered_faq_content: TFaqContent[] = [];
+        const filtered_quick_strategy_content: TQuickStrategyContent[] = [];
 
         const filtered_tutorial_content = foundItems.map(item => {
             const identifier = item.split('#')[0];
@@ -404,7 +413,7 @@ export default class DashboardStore implements IDashboardStore {
     };
 
     onZoomInOutClick = (is_zoom_in: boolean): void => {
-        const workspace = window.Blockly.getMainWorkspace();
+        const workspace = window.Blockly.getMainWorkspace() as TBlocklyWorkspaceRuntime;
         const metrics = workspace.getMetrics();
         const addition = is_zoom_in ? 1 : -1;
 

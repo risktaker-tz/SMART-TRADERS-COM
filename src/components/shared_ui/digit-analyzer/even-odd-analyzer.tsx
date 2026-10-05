@@ -9,7 +9,6 @@ import './digit-analyzer.scss';
 const formatPercentage = (value: number) => `${value.toFixed(1)}%`;
 
 const EVEN_DIGITS = [0, 2, 4, 6, 8];
-const ODD_DIGITS = [1, 3, 5, 7, 9];
 
 const MIN_TICK_COUNT = 10;
 const MAX_TICK_COUNT = 1000;

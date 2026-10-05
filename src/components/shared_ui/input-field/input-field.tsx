@@ -191,7 +191,7 @@ const InputField = ({
     };
 
     const incrementValue = (
-        ev?: React.MouseEvent<HTMLButtonElement> | React.TouchEvent<HTMLButtonElement>,
+        _ev?: React.MouseEvent<HTMLButtonElement> | React.TouchEvent<HTMLButtonElement>,
         long_press_step?: number
     ) => {
         if (max_is_disabled) return;
@@ -245,7 +245,7 @@ const InputField = ({
     };
 
     const decrementValue = (
-        ev?: React.MouseEvent<HTMLButtonElement> | React.TouchEvent<HTMLButtonElement>,
+        _ev?: React.MouseEvent<HTMLButtonElement> | React.TouchEvent<HTMLButtonElement>,
         long_press_step?: number
     ) => {
         if (min_is_disabled) {

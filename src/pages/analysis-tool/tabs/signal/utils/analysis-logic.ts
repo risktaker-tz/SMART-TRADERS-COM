@@ -56,7 +56,7 @@ const getMarketDisplayName = (symbol: string): string => {
 
 export const analyzeRiseFall = async (
     symbol: string,
-    decimalPlaces: number
+    _decimalPlaces: number
 ): Promise<{ prediction: 'RISE' | 'FALL'; entryPoint: string }> => {
     await analysis_api.init();
     if (!analysis_api.api) {

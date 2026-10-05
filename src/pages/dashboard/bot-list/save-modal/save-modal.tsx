@@ -24,7 +24,7 @@ import './save-modal.scss';
 
 type TSaveModalForm = {
     bot_name: string;
-    button_status: number;
+    button_status: { [key: string]: string } | string | number;
     google_drive_connected?: boolean;
     is_authorised: boolean;
     is_mobile?: boolean;
@@ -36,7 +36,7 @@ type TSaveModalForm = {
     onConfirmSave: (values: { is_local: boolean; save_as_collection: boolean; bot_name: string }) => void;
     setCurrentFocus: (current_focus: string) => void;
     toggleSaveModal: () => void;
-    validateBotName: (values: string) => { [key: string]: string };
+    validateBotName: (values: { bot_name: string }) => { [key: string]: string };
 };
 
 const SaveModalForm: React.FC<TSaveModalForm> = ({
@@ -74,12 +74,12 @@ const SaveModalForm: React.FC<TSaveModalForm> = ({
                             </Text>
                             <div className='modal__content-row'>
                                 <Field name='bot_name'>
-                                    {({ field }) => (
+                                    {({ field }: { field: any }) => (
                                         <Input
                                             className='save-type__input'
                                             type='text'
                                             placeholder={localize('Untitled Strategy')}
-                                            error={touched[field.name] && errors[field.name]}
+                                            error={touched[field.name as 'bot_name'] && errors[field.name as 'bot_name']}
                                             label={localize('Bot name')}
                                             onFocus={e => setCurrentFocus(e.currentTarget.value)}
                                             onBlur={() => setCurrentFocus('')}

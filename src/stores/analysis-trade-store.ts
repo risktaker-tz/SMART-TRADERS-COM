@@ -6,6 +6,11 @@ import { localize } from '@deriv-com/translations';
 import RootStore from './root-store';
 import { TFormData } from '@/pages/bot-builder/quick-strategy/types';
 
+// Type-only ambient declaration: the strategy-load failure path below emits a
+// stop event on the global observer. Declared here (not imported) so the
+// emitted runtime code stays exactly as-is — this is a type-level fix only.
+declare const globalObserver: { emit: (event: string, data?: unknown) => void };
+
 export type TTradeSection = 'digits' | 'updown';
 
 export type TDigitContractKey = 'matches' | 'differs' | 'even' | 'odd' | 'over' | 'under';
@@ -518,7 +523,7 @@ class AnalysisTradeStore {
                 : this.getClampedDuration('updown', this.updown_settings.contract_type, this.updown_settings.duration);
 
         const form_data: TFormData = {
-            symbol: chart_store.symbol,
+            symbol: chart_store.symbol!,
             tradetype: contract.tradetype,
             type: contract.contract_type,
             stake: Number(stake),
@@ -534,7 +539,7 @@ class AnalysisTradeStore {
         }
 
         quick_strategy.setSelectedStrategy('MARTINGALE');
-        quick_strategy.setValue('symbol', chart_store.symbol);
+        quick_strategy.setValue('symbol', chart_store.symbol!);
         quick_strategy.setValue('tradetype', contract.tradetype);
         quick_strategy.setValue('type', contract.contract_type);
         quick_strategy.setValue('durationtype', 't');

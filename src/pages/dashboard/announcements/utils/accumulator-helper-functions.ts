@@ -1,24 +1,28 @@
 import { load, save_types } from '@/external/bot-skeleton';
+
+// The vendored accumulator helpers reference the global Blockly bundle via the
+// bare `Blockly` identifier (UMD global). Cast to our declared window.Blockly shape.
+const BlocklyGlobal = Blockly as unknown as typeof window.Blockly;
 import { ANNOUNCEMENTS, BUTTON_ACTION_TYPE, TAnnouncement, TAnnouncementItem } from '../config';
 
 export const handleOnConfirmAccumulator = () => {
     import(/* webpackChunkName: `[request]` */ '@/external/bot-skeleton/scratch/xml/main.xml')
         .then(strategy_xml => {
-            const strategy_dom = Blockly.utils.xml.textToDom(strategy_xml.default);
+            const strategy_dom = BlocklyGlobal.utils.xml.textToDom(strategy_xml.default);
             const modifyFieldDropdownValues = (name: string, value: string) => {
                 const name_list = `${name.toUpperCase()}_LIST`;
                 const el_blocks = strategy_dom?.querySelectorAll(`field[name="${name_list}"]`);
 
-                el_blocks?.forEach((el_block: HTMLElement) => {
+                el_blocks?.forEach((el_block: Element) => {
                     el_block.textContent = value;
                 });
             };
             modifyFieldDropdownValues('tradetypecat', 'accumulator');
 
-            const { derivWorkspace: workspace } = Blockly;
+            const { derivWorkspace: workspace } = BlocklyGlobal;
 
             load({
-                block_string: Blockly.Xml.domToText(strategy_dom),
+                block_string: BlocklyGlobal.Xml.domToText(strategy_dom),
                 file_name: 'Strategy with accumulator trade type',
                 workspace,
                 from: save_types.UNSAVED,

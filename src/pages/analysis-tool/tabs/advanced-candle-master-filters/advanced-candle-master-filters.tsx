@@ -586,7 +586,7 @@ const setField = (xmlDoc: XMLDocument, blockId: string, fieldName: string, value
 
 const autoStartLoadedBot = async () => {
     await sleep(900);
-    const runPanel = DBotStore?.instance?.run_panel;
+    const runPanel = (DBotStore?.instance as unknown as { run_panel?: { is_running: boolean; onRunButtonClick: () => Promise<void> } } | null | undefined)?.run_panel;
     if (!runPanel || runPanel.is_running) return;
     await runPanel.onRunButtonClick();
 };
@@ -826,7 +826,7 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
         journalIdRef.current += 1;
         setJournalEntries(prev => [
-            { id: journalIdRef.current, symbol: '', text: `${time} — ${msg}`, kind: 'system' },
+            { id: journalIdRef.current, symbol: '', text: `${time} — ${msg}`, kind: 'system' } as TJournalEntry,
             ...prev,
         ].slice(0, 80));
     }, []);

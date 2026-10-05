@@ -12,6 +12,7 @@ export type TItem =
           group?: string;
           text?: string;
           value?: string;
+          icon?: string[];
       });
 
 type TListItem = {

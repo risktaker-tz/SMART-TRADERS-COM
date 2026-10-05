@@ -6,6 +6,10 @@ import Text from '@/components/shared_ui/text';
 import { generateUrlWithRedirect } from '@/utils/url-redirect-utils';
 import { Localize, localize } from '@deriv-com/translations';
 
+// The shared Dialog requires a `login` prop that is only invoked when the cancel button
+// text is 'Log in'; this dialog never triggers it (type-level alias only).
+const LocalDialog = Dialog as unknown as React.FC<Omit<React.ComponentProps<typeof Dialog>, 'login'>>;
+
 export type TStopBotModalContent = {
     is_running: boolean;
     is_dialog_open: boolean;
@@ -34,7 +38,7 @@ const StopBotModalContent = ({
 
     return (
         <React.Fragment>
-            <Dialog
+            <LocalDialog
                 portal_element_id='modal_root'
                 title={title_text}
                 is_visible={is_running ? is_stop_bot_dialog_open : is_contract_dialog_open}
@@ -91,7 +95,7 @@ const StopBotModalContent = ({
                         </Text>
                     </>
                 )}
-            </Dialog>
+            </LocalDialog>
         </React.Fragment>
     );
 };

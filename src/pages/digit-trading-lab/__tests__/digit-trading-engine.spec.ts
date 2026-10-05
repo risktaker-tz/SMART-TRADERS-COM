@@ -40,9 +40,9 @@ const digitsFromCounts = (counts: number[]) => counts.flatMap((count, digit) => 
 
 describe('Trading Lab entry condition', () => {
     it('lets scanner-driven Over/Under Auto Purchase start without a stale manual prediction', () => {
-        expect(hasExecutionPrediction('over_under_tool', { prediction: null, overUnderAutoPurchase: true })).toBe(true);
-        expect(hasExecutionPrediction('over_under_tool', { prediction: null, overUnderAutoPurchase: false })).toBe(false);
-        expect(hasExecutionPrediction('over_under', { prediction: null, overUnderAutoPurchase: true })).toBe(false);
+        expect(hasExecutionPrediction('over_under_tool', { prediction: null, overUnderAutoPurchase: true } as never)).toBe(true);
+        expect(hasExecutionPrediction('over_under_tool', { prediction: null, overUnderAutoPurchase: false } as never)).toBe(false);
+        expect(hasExecutionPrediction('over_under', { prediction: null, overUnderAutoPurchase: true } as never)).toBe(false);
     });
 
     it('loads isolated Over and Under Tool defaults without changing existing Over/Under defaults', () => {
@@ -935,7 +935,7 @@ describe('Trading Lab proposal payloads', () => {
         const onSettled = jest.fn();
         const settlement = subscribeToContractSettlement('12345', onSettled, 60_000);
 
-        messageHandler?.({
+        (messageHandler as ((message: unknown) => void) | null)?.({
             data: {
                 proposal_open_contract: {
                     contract_id: 12345,
@@ -1278,11 +1278,11 @@ describe('Trading Lab Differs Tool defaults and lifecycle', () => {
     });
 
     it('hasExecutionPrediction is true for differs_tool with default prediction', () => {
-        expect(hasExecutionPrediction('differs_tool', { prediction: 'differs', overUnderAutoPurchase: false, evenOddAutoPurchase: false })).toBe(true);
+        expect(hasExecutionPrediction('differs_tool', { prediction: 'differs', overUnderAutoPurchase: false, evenOddAutoPurchase: false } as never)).toBe(true);
     });
 
     it('hasExecutionPrediction is false for differs_tool with null prediction', () => {
-        expect(hasExecutionPrediction('differs_tool', { prediction: null, overUnderAutoPurchase: false, evenOddAutoPurchase: false })).toBe(false);
+        expect(hasExecutionPrediction('differs_tool', { prediction: null, overUnderAutoPurchase: false, evenOddAutoPurchase: false } as never)).toBe(false);
     });
 
     it('isContinuousExecutionMode is true for differs_tool default executionMode (continuous)', () => {

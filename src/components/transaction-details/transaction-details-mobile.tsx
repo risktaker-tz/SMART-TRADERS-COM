@@ -5,7 +5,8 @@ import { useStore } from '@/hooks/useStore';
 import { localize } from '@deriv-com/translations';
 import MobileFullPageModal from '../shared_ui/mobile-full-page-modal';
 import MobileTransactionCards from './mobile-transaction-card';
-import { TRunPanelStore } from './transaction-details.types';
+import { TRunPanelStore, TTransaction } from './transaction-details.types';
+import type { TContractInfo } from '@/components/shared/utils/contract/contract-types';
 import './transaction-details-mobile.scss';
 
 const TransactionDetailsMobile = observer(() => {
@@ -33,7 +34,7 @@ const TransactionDetailsMobile = observer(() => {
             <div className='transaction-details-modal-mobile__wrapper' data-testid='transaction_details_cards'>
                 {transaction_list?.map(({ data, type }) => {
                     if (type === transaction_elements.CONTRACT)
-                        return <MobileTransactionCards transaction={data} key={data?.transaction_ids?.buy} />;
+                        return <MobileTransactionCards transaction={data as unknown as TTransaction} key={(data as TContractInfo)?.transaction_ids?.buy} />;
                     return (
                         <div
                             className='transaction-details-modal-mobile__divider'

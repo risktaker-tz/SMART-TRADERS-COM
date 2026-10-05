@@ -110,9 +110,9 @@ describe('Gap Pattern Market Ranking engine', () => {
         expect(result?.percentages).toHaveLength(5);
         expect(result?.gaps).toHaveLength(4);
         // P1 must be ODD, P2 and P3 must be EVEN for a Strong Even pattern.
-        expect(result?.rankedDigits[0] % 2).toBe(1); // ODD
-        expect(result?.rankedDigits[1] % 2).toBe(0); // EVEN
-        expect(result?.rankedDigits[2] % 2).toBe(0); // EVEN
+        expect(result!.rankedDigits[0] % 2).toBe(1); // ODD
+        expect(result!.rankedDigits[1] % 2).toBe(0); // EVEN
+        expect(result!.rankedDigits[2] % 2).toBe(0); // EVEN
     });
 
     it('detects a Strong Odd pattern (P1=EVEN → P2=ODD → P3=ODD) when all gaps pass', () => {
@@ -128,9 +128,9 @@ describe('Gap Pattern Market Ranking engine', () => {
         expect(result?.signal).toBe('strong_odd');
         expect(result?.isParityMatch).toBe(true);
         expect(result?.gapsPass).toBe(true);
-        expect(result?.rankedDigits[0] % 2).toBe(0); // EVEN
-        expect(result?.rankedDigits[1] % 2).toBe(1); // ODD
-        expect(result?.rankedDigits[2] % 2).toBe(1); // ODD
+        expect(result!.rankedDigits[0] % 2).toBe(0); // EVEN
+        expect(result!.rankedDigits[1] % 2).toBe(1); // ODD
+        expect(result!.rankedDigits[2] % 2).toBe(1); // ODD
     });
 
     it('demotes a parity-matching pattern to Weaker Even when at least one gap fails', () => {

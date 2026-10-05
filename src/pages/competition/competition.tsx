@@ -185,7 +185,7 @@ const Competition = observer(() => {
         }
 
         const loadParticipantStatus = () => {
-            fetchCompetitionParticipantStatus(summary.id, sessionToken, loginid).then(status => {
+            fetchCompetitionParticipantStatus(summary.id!, sessionToken, loginid).then(status => {
                 if (isMounted) setParticipantStatus(status);
             });
         };
@@ -282,7 +282,7 @@ const Competition = observer(() => {
         }
 
         setIsSubmitting(true);
-        const result = await registerCompetitionParticipant({
+        const result = (await registerCompetitionParticipant({
             competition_id: summary.id,
             display_name: form.display_name.trim(),
             email: form.email.trim(),
@@ -294,7 +294,13 @@ const Competition = observer(() => {
             account_currency: currency,
             account_type: 'real',
             terms_version: summary.terms_version || 'v1',
-        }, sessionToken);
+        }, sessionToken)) as {
+            success: boolean;
+            message?: string;
+            participant_id?: string;
+            already_joined?: boolean;
+            participant?: TCompetitionParticipantSnapshot;
+        };
 
         if (result.success) {
             if (result.participant) {

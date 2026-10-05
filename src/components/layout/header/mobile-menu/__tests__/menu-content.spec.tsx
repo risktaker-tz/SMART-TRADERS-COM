@@ -32,7 +32,9 @@ describe('MenuContent Component', () => {
     it('renders MenuItem components correctly', () => {
         render(<MenuContent />, { wrapper });
         expect(screen.getByText(/Reports/)).toBeInTheDocument();
-        expect(screen.getByText(/Dark theme/)).toBeInTheDocument();
+        // The theme entry was renamed from "Dark theme" to "Color modes & themes"
+        // when the theme selector became a user-facing control.
+        expect(screen.getByText(/Color modes & themes/)).toBeInTheDocument();
     });
 
     it('adjusts text size for mobile devices', () => {
@@ -44,7 +46,10 @@ describe('MenuContent Component', () => {
     it('adjusts text size for desktop devices', () => {
         (useDevice as jest.Mock).mockReturnValue({ isDesktop: true });
         render(<MenuContent />, { wrapper });
-        const text = screen.getByText(/Reports/);
+        // Reports is intentionally mobile-only; the desktop menu renders the shared
+        // navigation section (Home / Tutorials / Color modes & themes) — see
+        // use-mobile-menu-config.tsx.
+        const text = screen.getByText(/Tutorials/);
         expect(text).toHaveClass('derivs-text__size--sm');
     });
 });

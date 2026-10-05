@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect, useRef } from 'react';
+import { useMemo, useState, useEffect, useRef } from 'react';
 import classNames from 'classnames';
 import Text from '@/components/shared_ui/text';
 import { useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';

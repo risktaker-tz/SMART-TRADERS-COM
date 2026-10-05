@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import classNames from 'classnames';
 import { DigitAnalysisProvider } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
-import MarketSelector from '@/components/shared_ui/market-selector';
 import Text from '@/components/shared_ui/text';
 import TickPatterns from './tabs/tick-patterns/tick-patterns';
 import TickAnalyser from './tabs/tick-analyser/tick-analyser';

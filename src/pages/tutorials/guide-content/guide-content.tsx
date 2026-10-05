@@ -8,6 +8,10 @@ import { removeKeyValue } from '@/utils/settings';
 import { LegacyPlay1pxIcon } from '@deriv/quill-icons/Legacy';
 import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
+import type { ComponentProps, FC } from 'react';
+
+// Dialog only calls `login` when its cancel button is the "Log in" action, which these dialogs never use.
+const GuideDialog = Dialog as unknown as FC<Omit<ComponentProps<typeof Dialog>, 'login'>>;
 
 type TGuideList = {
     content?: string;
@@ -64,7 +68,7 @@ const GuideContent = ({ guide_tab_content, video_tab_content, is_dialog_open }: 
         }
     };
 
-    const handleKeyboardEvent = (e: KeyboardEvent) => {
+    const handleKeyboardEvent = (e: React.KeyboardEvent<HTMLDivElement>) => {
         if (e.key === 'Enter') triggerTour('OnBoard');
     };
 
@@ -93,7 +97,7 @@ const GuideContent = ({ guide_tab_content, video_tab_content, is_dialog_open }: 
                                         <div className='tutorials-wrap__group__cards' key={id}>
                                             <div
                                                 className='tutorials-wrap--tour'
-                                                onClick={() => triggerTour(subtype)}
+                                                onClick={() => triggerTour(subtype as string)}
                                                 onKeyDown={handleKeyboardEvent}
                                             >
                                                 <div
@@ -177,7 +181,7 @@ const GuideContent = ({ guide_tab_content, video_tab_content, is_dialog_open }: 
                         </div>
                     )}
 
-                    <Dialog
+                    <GuideDialog
                         title={dialog_options.title}
                         is_visible={is_dialog_open}
                         cancel_button_text={localize('Cancel')}
@@ -190,7 +194,7 @@ const GuideContent = ({ guide_tab_content, video_tab_content, is_dialog_open }: 
                         onClose={onOkButtonClick}
                     >
                         <iframe width='100%' height='100%' src={dialog_options.url} frameBorder='0' allowFullScreen />
-                    </Dialog>
+                    </GuideDialog>
                 </div>
             ),
         // eslint-disable-next-line react-hooks/exhaustive-deps

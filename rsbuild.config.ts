@@ -34,6 +34,13 @@ export default defineConfig({
                 USE_DERIV_V1_API: JSON.stringify(process.env.USE_DERIV_V1_API),
                 SUPABASE_URL: JSON.stringify(process.env.SUPABASE_URL),
                 SUPABASE_ANON_KEY: JSON.stringify(process.env.SUPABASE_ANON_KEY),
+                // i18n CDN path segments consumed by src/app/App.tsx. Without these
+                // defines the translations request is built from literal "undefined"
+                // segments and 404s on every page load (audit ERR-005). Defaults match
+                // the upstream Deriv Bot translation hosting (verified HTTP 200):
+                // https://translations.deriv.com/derivatives-bot/production/translations/en.json
+                R2_PROJECT_NAME: JSON.stringify(process.env.R2_PROJECT_NAME || 'derivatives-bot'),
+                CROWDIN_BRANCH_NAME: JSON.stringify(process.env.CROWDIN_BRANCH_NAME || 'production'),
             },
         },
     },

@@ -8,7 +8,7 @@ export const mock_ws = {
         send: jest.fn(),
     },
     contractUpdate: jest.fn(),
-    subscribeTicksHistory: jest.fn((req, callback) => {
+    subscribeTicksHistory: jest.fn((_req, callback) => {
         const subscriber = {
             history: {
                 times: [],

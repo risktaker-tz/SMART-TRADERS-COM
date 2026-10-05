@@ -77,11 +77,11 @@ export default class ToolbarStore implements IToolbarStore {
     };
 
     resetDefaultStrategy = async () => {
-        const workspace = window.Blockly.derivWorkspace;
+        const workspace = window.Blockly.derivWorkspace!;
         clearProtectedBotRuntime();
         workspace.current_strategy_id = window?.Blockly?.utils?.idGenerator?.genUid();
         await load({
-            block_string: workspace.cached_xml.main,
+            block_string: workspace.cached_xml!.main,
             file_name: config().default_file_name,
             workspace,
             drop_event: null,
@@ -89,7 +89,7 @@ export default class ToolbarStore implements IToolbarStore {
             from: null,
             showIncompatibleStrategyDialog: null,
         });
-        workspace.strategy_to_load = workspace.cached_xml.main;
+        workspace.strategy_to_load = workspace.cached_xml!.main;
         setSessionWorkspaceId(workspace.current_strategy_id);
         this.setResetButtonState(false);
     };
@@ -100,20 +100,20 @@ export default class ToolbarStore implements IToolbarStore {
                 indentWorkspace: { x, y },
             },
         } = config();
-        window.Blockly.derivWorkspace.cleanUp(x, y);
+        window.Blockly.derivWorkspace!.cleanUp(x, y);
     };
 
     onUndoClick = (is_redo: boolean): void => {
         window.Blockly.Events.setGroup('undo_clicked');
-        window.Blockly.derivWorkspace.undo(is_redo);
-        window.Blockly.svgResize(window.Blockly.derivWorkspace); // Called for CommentDelete event.
+        window.Blockly.derivWorkspace!.undo(is_redo);
+        window.Blockly.svgResize(window.Blockly.derivWorkspace!); // Called for CommentDelete event.
         this.setHasRedoStack();
         this.setHasUndoStack();
         window.Blockly.Events.setGroup(false);
     };
 
     onZoomInOutClick = (is_zoom_in: boolean): void => {
-        const workspace = window.Blockly.derivWorkspace;
+        const workspace = window.Blockly.derivWorkspace!;
         const metrics = workspace.getMetrics();
         const addition = is_zoom_in ? 1 : -1;
 
@@ -121,10 +121,10 @@ export default class ToolbarStore implements IToolbarStore {
     };
 
     setHasUndoStack = (): void => {
-        this.has_undo_stack = window.Blockly.derivWorkspace?.undoStack_?.length > 0;
+        this.has_undo_stack = (window.Blockly.derivWorkspace?.undoStack_?.length as number) > 0;
     };
 
     setHasRedoStack = (): void => {
-        this.has_redo_stack = window.Blockly.derivWorkspace?.redoStack_?.length > 0;
+        this.has_redo_stack = (window.Blockly.derivWorkspace?.redoStack_?.length as number) > 0;
     };
 }

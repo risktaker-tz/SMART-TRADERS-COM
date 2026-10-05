@@ -11,6 +11,10 @@ import { TStrategy } from '@/types';
 import { localize } from '@deriv-com/translations';
 import './delete-dialog.scss';
 
+// The shared Dialog requires a `login` prop that is only invoked when the cancel button
+// text is 'Log in'; this dialog never triggers it (type-level alias only).
+const LocalDialog = Dialog as unknown as React.FC<Omit<React.ComponentProps<typeof Dialog>, 'login'>>;
+
 const isDefaultUnsavedStrategy = (strategy?: TStrategy) =>
     strategy?.name === localize('Untitled Bot') && String(strategy?.save_type || '').toLowerCase() === 'unsaved';
 
@@ -64,7 +68,7 @@ const DeleteDialog = observer(() => {
     };
     return (
         <div>
-            <Dialog
+            <LocalDialog
                 title={localize('Delete bot')}
                 is_visible={is_delete_modal_open}
                 confirm_button_text={localize('Yes, delete')}
@@ -92,7 +96,7 @@ const DeleteDialog = observer(() => {
                         {localize('Are you sure you want to delete it?')}
                     </Text>
                 </div>
-            </Dialog>
+            </LocalDialog>
         </div>
     );
 });

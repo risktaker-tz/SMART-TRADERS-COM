@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import Text from '@/components/shared_ui/text';
@@ -193,7 +193,7 @@ const MarketSelector = observer(() => {
 
         const marketsOrder = chart_store.getMarketsOrder(activeSymbols);
         const marketOrderMap = new Map<string, number>();
-        marketsOrder?.forEach((market, index) => marketOrderMap.set(market, index));
+        marketsOrder?.forEach((market: string, index: number) => marketOrderMap.set(market, index));
 
         const groupsMap = new Map<
             string,

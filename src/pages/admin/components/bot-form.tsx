@@ -138,7 +138,7 @@ const BotForm = observer(({ bot, onSuccess, onCancel }: TBotFormProps) => {
         let uploadedBotFileUrl: string | null = null;
 
         try {
-            let botFileUrl = formData.bot_file_url;
+            let botFileUrl: string | null | undefined = formData.bot_file_url;
 
             // Upload bot file if new file selected
             if (botFile) {

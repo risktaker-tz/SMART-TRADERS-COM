@@ -19,8 +19,9 @@ import { useDevice } from '@deriv-com/ui';
 import ThemedScrollbars from '../shared_ui/themed-scrollbars';
 
 type TStatisticsTile = {
-    content: React.ElementType | string;
-    contentClassName: string;
+    alignment?: string;
+    content: React.ReactNode;
+    contentClassName?: string;
     title: string;
 };
 
@@ -46,7 +47,17 @@ type TDrawerContent = {
     active_index: number;
     is_drawer_open: boolean;
     active_tour: string;
-    setActiveTabIndex: () => void;
+    setActiveTabIndex: (active_tab_index: number) => void;
+    // Extra props forwarded to StatisticsSummary via the rest spread.
+    currency: string;
+    is_mobile: boolean;
+    lost_contracts: number;
+    number_of_runs: number;
+    toggleStatisticsInfoModal: () => void;
+    total_payout: number;
+    total_profit: number;
+    total_stake: number;
+    won_contracts: number;
 };
 
 type TDrawerFooter = {
@@ -258,7 +269,6 @@ const RunPanel = observer(() => {
         is_clear_stat_disabled,
         onClearStatClick,
         onMount,
-        onRunButtonClick, // eslint-disable-line @typescript-eslint/no-unused-vars
         onUnmount,
         setActiveTabIndex,
         toggleDrawer,
@@ -333,7 +343,7 @@ const RunPanel = observer(() => {
                     })}
                     contentClassName='run-panel__content'
                     header={header}
-                    footer={isDesktop && footer}
+                    footer={(isDesktop && footer) as unknown as JSX.Element | undefined}
                     is_open={is_drawer_open}
                     toggleDrawer={toggleDrawer}
                     width={366}

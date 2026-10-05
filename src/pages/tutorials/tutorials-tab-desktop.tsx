@@ -77,7 +77,7 @@ const TutorialsTabDesktop = observer(({ tutorial_tabs, prev_active_tutorials }: 
                                 {content}
                             </div>
                         )
-                )}
+                ) as unknown as (React.ReactElement | null)[]}
             </Tabs>
         </div>
     );

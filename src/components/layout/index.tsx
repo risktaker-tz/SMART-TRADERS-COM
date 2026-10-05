@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import Cookies from 'js-cookie';
 import { Outlet } from 'react-router-dom';
@@ -62,7 +62,7 @@ const Layout = observer(() => {
     const query_currency = (getQueryParams.get('account') ?? '')?.toUpperCase();
     const isCurrencyValid = validCurrencies.includes(query_currency);
     const api_accounts: any[][] = [];
-    let subscription: { unsubscribe: () => void };
+    const subscription_ref = useRef<{ unsubscribe: () => void } | undefined>(undefined);
 
     const validateApiAccounts = ({ data }: any) => {
         if (data.msg_type === 'authorize') {
@@ -73,14 +73,11 @@ const Layout = observer(() => {
 
             // Skip disabled accounts when checking for missing currency
             const accounts = api_accounts.flat();
-            // eslint-disable-next-line @typescript-eslint/no-unused-vars
-            let detected_currency = '';
             const hasMissingCurrency = accounts.some(data => {
                 if (!allCurrencies.has(data.currency)) {
                     sessionStorage.setItem('query_param_currency', data.currency);
                     return true;
                 }
-                detected_currency = data.currency;
                 return false;
             });
 
@@ -118,8 +115,9 @@ const Layout = observer(() => {
                 setClientHasCurrency(true);
             }
 
-            if (subscription) {
-                subscription?.unsubscribe();
+            if (subscription_ref.current) {
+                subscription_ref.current?.unsubscribe();
+                subscription_ref.current = undefined;
             }
         }
     };
@@ -129,8 +127,16 @@ const Layout = observer(() => {
             // Subscribe to the onMessage event
             const is_valid_currency = currency && validCurrencies.includes(currency.toUpperCase());
             if (!is_valid_currency) return;
-            subscription = api_base.api.onMessage().subscribe(validateApiAccounts);
+            subscription_ref.current = api_base.api.onMessage().subscribe(validateApiAccounts);
         }
+        // The previous render-scoped subscription handle could never be released on
+        // unmount — the unsubscribe only ran when an authorize message arrived. Keep
+        // the in-callback unsubscribe as the fast path and add the effect cleanup
+        // (audit RT-001).
+        return () => {
+            subscription_ref.current?.unsubscribe();
+            subscription_ref.current = undefined;
+        };
     }, []);
 
     useEffect(() => {

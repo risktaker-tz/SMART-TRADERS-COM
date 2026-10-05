@@ -10,7 +10,7 @@ const Index = ({ sidebar_item }: TIntroCard) => {
         <div className='db-sidebar__card' key={label}>
             <h1>{label}</h1>
             {content?.map(text => (
-                <p key={`sidebar-tour${text}`}>{text}</p>
+                <p key={`sidebar-tour${text}`}>{text as unknown as React.ReactNode}</p>
             ))}
         </div>
     );

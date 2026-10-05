@@ -9,10 +9,18 @@ import Text from '../shared_ui/text';
 import FlyoutBlock from './flyout-block';
 
 type TFlyoutBlockGroup = {
-    onInfoClick: () => void;
+    id?: string;
+    onInfoClick?: () => void;
     block_node: Element;
     is_active: boolean;
     should_hide_display_name: boolean;
+};
+
+// Local view of the deriv workspace: the vendored Blockly engine attaches
+// `addBlockNode` to WorkspaceSvg, which the shared BlocklyWorkspace type does
+// not declare (type-level only).
+type TDerivWorkspace = NonNullable<Window['Blockly']['derivWorkspace']> & {
+    addBlockNode: (block_node: Element | null) => void;
 };
 
 const FlyoutBlockGroup = ({ onInfoClick, block_node, is_active, should_hide_display_name }: TFlyoutBlockGroup) => {
@@ -39,16 +47,16 @@ const FlyoutBlockGroup = ({ onInfoClick, block_node, is_active, should_hide_disp
 
                     const executeBlockAdd = () => {
                         if (block_type === 'trade_definition') {
-                            const has_trade_definition = window.Blockly.derivWorkspace
+                            const has_trade_definition = (window.Blockly.derivWorkspace as TDerivWorkspace)
                                 .getAllBlocks()
                                 .some(block => block.type === 'trade_definition');
 
                             if (has_trade_definition) {
-                                window.Blockly.derivWorkspace.addBlockNode(null);
+                                (window.Blockly.derivWorkspace as TDerivWorkspace).addBlockNode(null);
                                 return;
                             }
                         }
-                        window.Blockly.derivWorkspace.addBlockNode(block_node);
+                        (window.Blockly.derivWorkspace as TDerivWorkspace).addBlockNode(block_node);
                     };
 
                     // Only queue operations for Safari/Firefox, execute directly for Chrome

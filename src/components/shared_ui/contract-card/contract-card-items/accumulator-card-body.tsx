@@ -1,6 +1,7 @@
 import React from 'react';
 import classNames from 'classnames';
 import { getLimitOrderAmount, isCryptocurrency, isValidToSell } from '@/components/shared';
+import type { TContractInfo } from '@/components/shared/utils/contract/contract-types';
 import { ContractUpdate } from '@deriv/api-types';
 import ArrowIndicator from '../../arrow-indicator';
 import MobileWrapper from '../../mobile-wrapper';

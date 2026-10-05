@@ -24,7 +24,7 @@ const Loading = ({ className, id, is_fullscreen = true, is_slow_loading, status,
             )}
         >
             <div id={id} className={classNames('initial-loader__barspinner', 'barspinner', theme_class)}>
-                {Array.from(new Array(5)).map((x, inx) => (
+                {Array.from(new Array(5)).map((_x, inx) => (
                     <div
                         key={inx}
                         className={`initial-loader__barspinner--rect barspinner__rect barspinner__rect--${

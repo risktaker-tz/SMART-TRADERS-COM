@@ -86,7 +86,7 @@ const parseGuides = (rawValue: string | null): TAdminGuide[] => {
 
         return parsedGuides
             .filter(guide => guide && typeof guide.title === 'string' && typeof guide.content === 'string')
-            .map((guide, index) => ({
+            .map((guide, index): TAdminGuide => ({
                 id: Number.isFinite(Number(guide.id)) ? Number(guide.id) : index + 1,
                 title: guide.title,
                 content: guide.content,

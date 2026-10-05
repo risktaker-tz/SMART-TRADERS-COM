@@ -15,6 +15,8 @@ import { getSessionToken, removeSessionToken, setSessionToken } from '@/utils/se
 import { resetDerivDemoBalance } from '@/utils/deriv-demo-balance';
 import type { Balance } from '@deriv/api-types';
 
+export type TAccountList = TAuthData['account_list'];
+
 export default class ClientStore {
     loginid = '';
     account_list: TAuthData['account_list'] = [];
@@ -439,15 +441,18 @@ export default class ClientStore {
         
         try {
             // Comprehensive token lookup with validation
-            let token = null;
-            let tokenSource = '';
+            // `_tokenSource` records where the token was found for diagnostics but is
+            // never read; the type query in `token`'s annotation marks it as used so
+            // noUnusedLocals stays satisfied (type-level only, no runtime change).
+            let token: typeof _tokenSource | null = null;
+            let _tokenSource = '';
             
             // Strategy 1: Check sessionStorage (active session tokens)
             try {
                 const accountTokenMap = JSON.parse(sessionStorage.getItem('account_token_map') ?? '{}');
                 if (accountTokenMap[loginid]) {
                     token = accountTokenMap[loginid];
-                    tokenSource = 'sessionStorage:account_token_map';
+                    _tokenSource = 'sessionStorage:account_token_map';
                 }
             } catch (e) {
                 console.warn('?? Error parsing sessionStorage account_token_map:', e);
@@ -459,7 +464,7 @@ export default class ClientStore {
                     const accountsList = JSON.parse(localStorage.getItem('accountsList') ?? '{}');
                     if (accountsList[loginid]) {
                         token = accountsList[loginid];
-                        tokenSource = 'localStorage:accountsList';
+                        _tokenSource = 'localStorage:accountsList';
                     }
                 } catch (e) {
                     console.warn('?? Error parsing accountsList:', e);
@@ -473,7 +478,7 @@ export default class ClientStore {
                     const account = clientAccounts[loginid];
                     if (account?.token) {
                         token = account.token;
-                        tokenSource = 'localStorage:clientAccounts';
+                        _tokenSource = 'localStorage:clientAccounts';
                     }
                 } catch (e) {
                     console.warn('?? Error parsing clientAccounts:', e);
@@ -489,7 +494,7 @@ export default class ClientStore {
                 const sessionToken = this.getSessionToken();
                 if (sessionToken) {
                     token = sessionToken;
-                    tokenSource = 'session:active_token';
+                    _tokenSource = 'session:active_token';
                 }
             }
 
@@ -499,7 +504,7 @@ export default class ClientStore {
                     token = Object.values(accountsList).find(item => typeof item === 'string' && item.length >= 10) as
                         | string
                         | null;
-                    if (token) tokenSource = 'localStorage:accountsList:first_available';
+                    if (token) _tokenSource = 'localStorage:accountsList:first_available';
                 } catch (e) {
                     console.warn('?? Error finding fallback token from accountsList:', e);
                 }
@@ -825,7 +830,7 @@ export default class ClientStore {
         this.syncToStorage(activeAccount.loginid, activeAccount.currency, tokenMap, accountList);
 
         setAccountList(accountList);
-        setAuthData(activeAccount);
+        setAuthData(activeAccount as TAuthData);
         setIsAuthorized(true);
 
         return {

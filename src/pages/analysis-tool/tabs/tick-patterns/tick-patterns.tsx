@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import classNames from 'classnames';
 import Text from '@/components/shared_ui/text';
 import Icon from '@/components/shared_ui/icon/icon';
@@ -9,7 +9,7 @@ import { buildDigitStats } from '@/utils/digit-stats';
 import './tick-patterns.scss';
 
 // --------------- Types ---------------
-type TradeType = 'rise_fall' | 'even_odd' | 'over_under' | 'digit_frequency';
+export type TradeType = 'rise_fall' | 'even_odd' | 'over_under' | 'digit_frequency';
 
 const TRADE_TYPES: { value: TradeType; label: string }[] = [
     { value: 'rise_fall', label: 'Rise/Fall' },
@@ -219,7 +219,6 @@ const RiseFallPanel = ({ quotes, decimalPlaces, tickCount }: { quotes: number[];
     const currentTypeRef = useRef<'rise' | 'fall' | null>(null);
 
     const data = useMemo(() => {
-        const dp = decimalPlaces ?? 2;
         const relevant = quotes.slice(-tickCount - 1);
         if (relevant.length < 2) return null;
 

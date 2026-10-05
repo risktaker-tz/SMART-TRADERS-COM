@@ -8,6 +8,7 @@ import { isCustomJournalMessage } from '../utils/journal-notifications';
 import { getStoredItemsByKey, getStoredItemsByUser, setStoredItemsByKey } from '../utils/session-storage';
 import { getSetting, storeSetting } from '../utils/settings';
 import { TAccountList } from './client-store';
+import type { TDbot } from '@/types';
 import RootStore from './root-store';
 
 type TExtra = {
@@ -112,7 +113,7 @@ export default class JournalStore {
     }
 
     getServerTime() {
-        return this.core?.common.server_time.get();
+        return (this.core?.common as unknown as { server_time: { get: () => Date } }).server_time.get();
     }
 
     playAudio = (sound: string) => {
@@ -143,7 +144,7 @@ export default class JournalStore {
             isCustomJournalMessage(
                 { message, block_id, variable_name },
                 run_panel.showErrorMessage,
-                () => dbot.centerAndHighlightBlock(block_id as string, true),
+                () => (dbot as TDbot).centerAndHighlightBlock(block_id as string, true),
                 (parsed_message: string) =>
                     this.pushMessage(parsed_message, message_type || MessageTypes.NOTIFY, className, {}, replace_key)
             )

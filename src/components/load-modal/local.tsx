@@ -80,7 +80,7 @@ const LocalComponent = observer(() => {
                     accept='application/xml, text/xml'
                     style={{ display: 'none' }}
                     onChange={e => {
-                        const is_supported = handleFileChange(e, false);
+                        const is_supported = handleFileChange(e as unknown as React.FormEvent<HTMLFormElement>, false);
                         !is_supported &&
                             botNotification(notification_message().xml_import_error, undefined, {
                                 className: 'error-toast',

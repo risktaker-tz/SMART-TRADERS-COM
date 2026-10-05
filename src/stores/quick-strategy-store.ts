@@ -67,7 +67,7 @@ export default class QuickStrategyStore implements IQuickStrategyStore {
     loss_threshold_warning_data: TLossThresholdWarningData = {
         show: false,
     };
-    additional_data = {};
+    additional_data: Record<string, any> = {};
 
     constructor(root_store: RootStore) {
         makeObservable(this, {
@@ -152,7 +152,13 @@ export default class QuickStrategyStore implements IQuickStrategyStore {
             silent?: boolean;
         }
     ) => {
-        const { contracts_for } = ApiHelpers?.instance ?? {};
+        const { contracts_for } = (ApiHelpers?.instance ?? {}) as {
+            contracts_for: {
+                getMarketBySymbol: (symbol: string | number | boolean) => Promise<string>;
+                getSubmarketBySymbol: (symbol: string | number | boolean) => Promise<string>;
+                getTradeTypeCategoryByTradeType: (trade_type: string | number | boolean) => Promise<string>;
+            };
+        };
         if (!contracts_for) return;
         const { autoRun = false, closeForm = false, silent = false } = options || {};
 
@@ -169,7 +175,7 @@ export default class QuickStrategyStore implements IQuickStrategyStore {
 
         const modifyValueInputs = (key: string, value: number) => {
             const el_value_inputs = strategy_dom?.querySelectorAll(`value[strategy_value="${key}"]`);
-            el_value_inputs?.forEach((el_value_input: HTMLElement) => {
+            el_value_inputs?.forEach((el_value_input: Element) => {
                 const snippet = key.includes('boolean')
                     ? `<block type="logic_boolean"><field name="BOOL">${value ? 'TRUE' : 'FALSE'}</field></block>`
                     : `<shadow type="math_number"><field name="NUM">${Number(value)}</field></shadow>`;
@@ -181,7 +187,7 @@ export default class QuickStrategyStore implements IQuickStrategyStore {
         const modifyFieldDropdownValues = (name: string, value: string) => {
             const name_list = `${name.toUpperCase()}_LIST`;
             const el_blocks = strategy_dom?.querySelectorAll(`field[name="${name_list}"]`);
-            el_blocks?.forEach((el_block: HTMLElement) => {
+            el_blocks?.forEach((el_block: Element) => {
                 el_block.textContent = value;
             });
         };
@@ -208,7 +214,7 @@ export default class QuickStrategyStore implements IQuickStrategyStore {
             }
         });
 
-        const { derivWorkspace: workspace } = Blockly;
+        const { derivWorkspace: workspace } = Blockly as unknown as typeof window.Blockly;
 
         if (autoRun) {
             workspace

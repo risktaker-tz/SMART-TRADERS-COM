@@ -1050,7 +1050,7 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         ? rule.conditions.slice(0, 20).map((condition, index) => normalizeStrategyCondition(condition, `condition-${index}`))
         : [legacyCondition(rule)];
     const normalizeGroupConditions = (raw: unknown[]): StrategyCondition[] =>
-        raw.slice(0, 20).map((condition, index) => normalizeStrategyCondition(condition, `group-condition-${index}`));
+        raw.slice(0, 20).map((condition, index) => normalizeStrategyCondition(condition as Partial<StrategyCondition>, `group-condition-${index}`));
     const storedGroups = Array.isArray(rule.conditionGroups) ? rule.conditionGroups : [];
     const storedGroupConditions = storedGroups.flatMap(group => Array.isArray(group.conditions) ? group.conditions : []);
     const hasMatchingFlatConditions = Array.isArray(rule.conditions)
@@ -1059,7 +1059,7 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
     const hasStoredGroups = storedGroups.length > 1
         || (storedGroups.length === 1 && (!Array.isArray(rule.conditions) || hasMatchingFlatConditions));
     let conditionGroups: ConditionGroup[] = hasStoredGroups
-        ? rule.conditionGroups.slice(0, 10).map((group, index) => {
+        ? (rule.conditionGroups as ConditionGroup[]).slice(0, 10).map((group, index) => {
               const raw = group as unknown as Record<string, unknown>;
               const override = raw.actionOverride as Partial<ConditionGroup['actionOverride']> | undefined;
               const normalizedOverride = override && optionIncludes(STRATEGY_ACTION_OPTIONS, override.action)
@@ -1377,7 +1377,7 @@ export function getStrategyRequiredTickHistory(strategies: StrategyRule[]): numb
 
         // Trade action ranked barrier needs its own lookback worth of digit history.
         if (strategy.actionBarrierMode === 'ranked') {
-            required = Math.max(required, strategy.actionBarrierLookback);
+            required = Math.max(required, strategy.actionBarrierLookback!);
         }
         strategy.conditionGroups.forEach(group => group.tradeActions?.forEach(action => {
             if (action.actionBarrierMode === 'ranked') {

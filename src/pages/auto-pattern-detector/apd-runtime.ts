@@ -60,6 +60,9 @@ export type DerivApi = {
     };
 };
 
+/** ES2021 String.prototype.replaceAll is outside the ES2020 lib target; model it locally for message formatting. */
+type ReplaceAllCapableString = string & { replaceAll(searchValue: string, replaceValue: string): string };
+
 type APDRuntimeDependencies = {
     api: () => DerivApi | null | undefined;
     getBalance: () => number;
@@ -761,8 +764,8 @@ export class APDRuntime {
             }
             this.signalQueue.push({
                 ...signal,
-                trendPolicyVersion: worker.trendSnapshot.policyVersion,
-                trendSequence: worker.trendSnapshot.sequence,
+                trendPolicyVersion: worker.trendSnapshot!.policyVersion,
+                trendSequence: worker.trendSnapshot!.sequence,
                 trendAlignment: trendDecision.reason === 'trend-aligned' ? 'aligned' : 'countertrend',
             });
         } else {
@@ -812,7 +815,9 @@ export class APDRuntime {
             market: signal.market,
             targetId: signal.target.targetId,
             activationId: signal.activationId,
-            message: `${signal.marketName}: the current digit trend is ${trendDecision.reason.replaceAll('-', ' ')}; scanning continues without a trade.`,
+            message: `${signal.marketName}: the current digit trend is ${(
+                trendDecision.reason as unknown as ReplaceAllCapableString
+            ).replaceAll('-', ' ')}; scanning continues without a trade.`,
             details: {
                 trendDecision: trendDecision.reason,
                 trendDirection: trendDecision.state?.direction ?? null,

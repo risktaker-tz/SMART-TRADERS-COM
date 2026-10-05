@@ -8,7 +8,7 @@ export const template = (string: string, content: string | Array<string>) => {
     if (content && !Array.isArray(content)) {
         to_replace = [content];
     }
-    return string.replace(/\[_(\d+)]/g, (s, index) => to_replace[+index - 1]);
+    return string.replace(/\[_(\d+)]/g, (_s, index) => to_replace[+index - 1]);
 };
 
 class Validator<T extends object, S extends object> {

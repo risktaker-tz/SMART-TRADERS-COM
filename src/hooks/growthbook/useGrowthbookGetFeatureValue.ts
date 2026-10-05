@@ -22,7 +22,7 @@ const useGrowthbookGetFeatureValue = <T extends string | boolean>({
 
     // Required for debugging Growthbook, this will be removed after Freshchat launch
     if (typeof window !== 'undefined') {
-        window.Analytics = Analytics;
+        (window as unknown as { Analytics: typeof Analytics }).Analytics = Analytics;
     }
 
     useEffect(() => {
@@ -31,7 +31,7 @@ const useGrowthbookGetFeatureValue = <T extends string | boolean>({
                 const setFeatureValue = () => {
                     const value = Analytics?.getFeatureValue(featureFlag, resolvedDefaultValue);
                     if (isMounted()) {
-                        setFeatureFlagValue(value);
+                        setFeatureFlagValue(value as NonNullable<typeof value>);
                     }
                 };
                 setFeatureValue();

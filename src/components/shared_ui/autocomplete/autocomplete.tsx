@@ -10,33 +10,44 @@ import DropdownList, { TItem } from '../dropdown-list';
 import Input from '../input';
 
 type TAutocompleteProps = {
-    autoComplete: string;
-    className: string;
+    autoComplete?: string;
+    className?: string;
     disabled?: boolean;
-    dropdown_offset: string;
+    dropdown_offset?: string;
     error?: string;
     has_updating_list?: boolean;
     hide_list?: boolean;
-    historyValue: string;
-    input_id: string;
-    is_alignment_top: boolean;
+    historyValue?: string;
+    input_id?: string;
+    is_alignment_top?: boolean;
     is_list_visible?: boolean;
-    list_height: string;
+    list_height?: string;
     list_items: TItem[];
-    list_portal_id: string;
-    not_found_text: string;
+    list_portal_id?: string;
+    not_found_text?: string;
     onBlur?: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => void;
-    onHideDropdownList: () => void;
+    onHideDropdownList?: () => void;
     onItemSelection: (item: TItem) => void;
     onScrollStop?: () => void;
     onShowDropdownList?: () => void;
-    should_filter_by_char: boolean;
+    should_filter_by_char?: boolean;
     show_list?: boolean;
     trailing_icon?: React.ReactElement;
     value: string;
     onSearch?: (value: string, items: TItem[]) => [];
-    data_testid: string;
+    data_testid?: string;
     readOnly?: boolean;
+    // Members commonly forwarded by Formik <Field {...field}> spreads and
+    // quick-strategy selects (all optional, all ignored unless documented above).
+    inputMode?: React.HTMLAttributes<HTMLInputElement | HTMLTextAreaElement>['inputMode'];
+    'data-testid'?: string;
+    onFocus?: React.FocusEventHandler<HTMLInputElement | HTMLTextAreaElement>;
+    leading_icon?: React.ReactElement;
+    placeholder?: string;
+    name?: string;
+    onChange?: React.ChangeEventHandler<HTMLInputElement | HTMLTextAreaElement>;
+    checked?: boolean;
+    multiple?: boolean;
 };
 
 const KEY_CODE = {
@@ -388,7 +399,7 @@ const Autocomplete = React.memo((props: TAutocompleteProps) => {
                 }}
                 is_visible={should_show_list || is_list_visible}
                 list_items={filtered_items}
-                list_height={other_props.list_height}
+                list_height={other_props.list_height!}
                 // Autocomplete must use the `text` property and not the `value`, however DropdownList provides access to both
                 onItemSelection={onSelectItem}
                 setActiveIndex={setActiveIndex}

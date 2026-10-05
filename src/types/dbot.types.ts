@@ -1,5 +1,10 @@
 export type TBotSkeleton = {
-    interpreter: unknown;
+    interpreter: {
+        bot: {
+            tradeEngine?: { options?: Record<string, unknown> };
+            getInterface: () => { sellAtMarket: () => void };
+        };
+    };
     workspace: window.Blockly.WorkspaceSvg | null;
     before_run_funcs: (() => boolean)[];
     initWorkspace: (
@@ -28,3 +33,8 @@ export type TBotSkeleton = {
     handleDragOver?: (event: unknown) => void;
     handleDropOver?: (event: unknown, handleFileChange: () => void) => void;
 };
+
+// Alias consumed by the vendored store layer via the `Types` path alias
+// (e.g. run-panel-store's `dbot: TDbot`). Points at the Bot singleton
+// exported from external/bot-skeleton/scratch/dbot.js.
+export type TDbot = TBotSkeleton;

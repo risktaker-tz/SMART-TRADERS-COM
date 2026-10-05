@@ -1,10 +1,9 @@
-import React, { useMemo } from 'react';
+import { useMemo } from 'react';
 import classNames from 'classnames';
 import Icon from '@/components/shared_ui/icon/icon';
 import {
     EvenOddToolScope,
     EvenOddStrengthTier,
-    EvenOddToolSide,
     EvenOddDistributionSnapshot,
 } from './even-odd-tool-engine';
 

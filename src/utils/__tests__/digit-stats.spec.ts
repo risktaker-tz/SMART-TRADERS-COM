@@ -17,7 +17,12 @@ describe('digit-stats utilities', () => {
 
         expect(maxStat?.isMax).toBe(true);
         expect(minStat?.isMin).toBe(true);
-        expect(stats.reduce((sum, stat) => sum + stat.percentage, 0)).toBeCloseTo(100, 1);
+        // Display contract: each bucket's share is independently rounded to 1 decimal
+        // (toFixed(1) in calculateDigitPercentages), so the ten rounded values can sum
+        // to 100.1 instead of exactly 100.0. Rankings and trading decisions consume the
+        // raw integer counts, never these rounded percentages — the assertion tolerance
+        // below covers the one-rounding-step drift (0.1) documented in the audit (ERR-004).
+        expect(Math.abs(stats.reduce((sum, stat) => sum + stat.percentage, 0) - 100)).toBeLessThanOrEqual(0.15);
     });
 
     it('applyDigitRanking assigns rank labels', () => {

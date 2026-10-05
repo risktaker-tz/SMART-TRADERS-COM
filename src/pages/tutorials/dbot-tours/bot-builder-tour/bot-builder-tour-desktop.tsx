@@ -3,6 +3,7 @@ import { observer } from 'mobx-react-lite';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { useStore } from '@/hooks/useStore';
 import { getSetting } from '@/utils/settings';
+import type { Step } from 'react-joyride';
 import ReactJoyrideWrapper from '../common/react-joyride-wrapper';
 import TourEndDialog from '../common/tour-end-dialog';
 import TourStartDialog from '../common/tour-start-dialog';
@@ -44,7 +45,7 @@ const BotBuilderTourDesktop = observer(() => {
             {active_tour && (
                 <ReactJoyrideWrapper
                     handleCallback={handleJoyrideCallback}
-                    steps={BOT_BUILDER_TOUR}
+                    steps={BOT_BUILDER_TOUR as Step[]}
                     disableCloseOnEsc
                     disableOverlay={false}
                     disableOverlayClose={true}

@@ -17,7 +17,7 @@ import {
     getMmParamLabel,
     MM_TYPE_OPTIONS,
 } from '../digit-trading-lab/digit-trading-engine';
-import type { AnyDigitTrendState } from './trend/types';
+import type { AnyDigitTrendState, DiffersTrendEvidence } from './trend/types';
 import APDModeGateway from './apd-mode-gateway';
 import { APDRuntime, type DerivApi } from './apd-runtime';
 import {
@@ -59,7 +59,7 @@ const formatTrendType = (trend: AnyDigitTrendState | null): string => {
     if (!trend) return 'No enabled trend family';
     if (trend.direction === 'insufficient') return 'Insufficient data';
     if (trend.direction === 'consolidation') return `Consolidation · ${Math.round(trend.confidence * 100)}%`;
-    const target = trend.family === 'differs' ? ` ${trend.evidence.targetDigit}` : '';
+    const target = trend.family === 'differs' ? ` ${(trend.evidence as DiffersTrendEvidence).targetDigit}` : '';
     return `${trend.direction.toUpperCase()}${target} · ${trend.strength.toUpperCase()} · ${Math.round(
         trend.confidence * 100
     )}%`;

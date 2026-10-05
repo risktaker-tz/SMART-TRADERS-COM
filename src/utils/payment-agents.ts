@@ -204,9 +204,14 @@ const normalizeAgentList = (data: TPaymentAgent[] | { agents?: TPaymentAgent[] }
 
 const normalizePaymentAgent = (agent: TPaymentAgent, currency?: string): TPaymentAgent => {
     const currencySettings = Array.isArray(agent.currencies)
-        ? agent.currencies.find(
+        ? (agent.currencies.find(
               item => typeof item === 'object' && item.currency?.toUpperCase() === currency?.toUpperCase()
-          )
+          ) as unknown as {
+              deposit_commission?: number | null;
+              withdrawal_commission?: number | null;
+              withdrawal_maximum?: string | number | null;
+              withdrawal_minimum?: string | number | null;
+          } | undefined)
         : undefined;
 
     return {

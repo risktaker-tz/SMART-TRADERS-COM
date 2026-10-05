@@ -43,9 +43,9 @@ describe('Trading Lab High/Low Tick mapping', () => {
     });
 
     it('recognizes a High/Low Tick prediction as an executable prediction', () => {
-        expect(hasExecutionPrediction('high_low_tick', { prediction: 'tick_high' })).toBe(true);
-        expect(hasExecutionPrediction('high_low_tick', { prediction: 'tick_low' })).toBe(true);
-        expect(hasExecutionPrediction('high_low_tick', { prediction: null })).toBe(false);
+        expect(hasExecutionPrediction('high_low_tick', { prediction: 'tick_high' } as never)).toBe(true);
+        expect(hasExecutionPrediction('high_low_tick', { prediction: 'tick_low' } as never)).toBe(true);
+        expect(hasExecutionPrediction('high_low_tick', { prediction: null } as never)).toBe(false);
     });
 
     it('operates in tick duration with the shared duration limits', () => {
@@ -382,7 +382,7 @@ describe('Trading Lab High/Low Tick risk integration', () => {
         subscribeToContractSettlement('777', onSettled, 60_000);
 
         // Live (not sold) contract update — must NOT settle the trade.
-        messageHandler?.({
+        (messageHandler as ((message: unknown) => void) | null)?.({
             data: {
                 proposal_open_contract: {
                     contract_id: 777,
@@ -396,7 +396,7 @@ describe('Trading Lab High/Low Tick risk integration', () => {
         expect(onSettled).not.toHaveBeenCalled();
 
         // Broker-settled result is authoritative for WIN/LOSS.
-        messageHandler?.({
+        (messageHandler as ((message: unknown) => void) | null)?.({
             data: {
                 proposal_open_contract: {
                     contract_id: 777,
@@ -457,12 +457,12 @@ describe('Trading Lab High/Low Tick hedging configuration', () => {
     });
 
     it('treats hedging mode as executable without a High/Low prediction (the hedge takes both sides)', () => {
-        expect(hasExecutionPrediction('high_low_tick', { prediction: null, highLowTickHedging: true })).toBe(true);
+        expect(hasExecutionPrediction('high_low_tick', { prediction: null, highLowTickHedging: true } as never)).toBe(true);
         // Hedging OFF (the default) still requires an explicit side.
-        expect(hasExecutionPrediction('high_low_tick', { prediction: null, highLowTickHedging: false })).toBe(false);
-        expect(hasExecutionPrediction('high_low_tick', { prediction: null })).toBe(false);
+        expect(hasExecutionPrediction('high_low_tick', { prediction: null, highLowTickHedging: false } as never)).toBe(false);
+        expect(hasExecutionPrediction('high_low_tick', { prediction: null } as never)).toBe(false);
         // A selected side remains executable whether hedging is on or off.
-        expect(hasExecutionPrediction('high_low_tick', { prediction: 'tick_high', highLowTickHedging: true })).toBe(true);
+        expect(hasExecutionPrediction('high_low_tick', { prediction: 'tick_high', highLowTickHedging: true } as never)).toBe(true);
     });
 });
 

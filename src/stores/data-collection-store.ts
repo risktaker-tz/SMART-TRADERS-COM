@@ -38,7 +38,12 @@ export default class DataCollectionStore {
             reaction(
                 () => this.root_store.transactions.transactions,
                 transactions => {
-                    if (this.run_id) this.trackTransaction(transactions);
+                    if (this.run_id)
+                        this.trackTransaction(
+                            transactions as unknown as {
+                                data: { transaction_ids: { buy: number } };
+                            }[]
+                        );
                 }
             );
         }
@@ -59,7 +64,7 @@ export default class DataCollectionStore {
         const converted_workspace_to_dom = this.cleanXmlDom(
             window.Blockly.Xml.workspaceToDom(DBot.workspace, /* opt_noId */ true)
         );
-        const xml_dom = convertStrategyToIsDbot(converted_workspace_to_dom);
+        const xml_dom = convertStrategyToIsDbot(converted_workspace_to_dom as unknown as XMLDocument);
         const xml_string = window.Blockly.Xml.domToText(xml_dom);
         const xml_hash = this.getHash(xml_string);
 
@@ -138,7 +143,7 @@ export default class DataCollectionStore {
         this.strategy_content = strategy_content;
     }
 
-    cleanXmlDom = (xml_dom: XMLDocument) => {
+    cleanXmlDom = (xml_dom: Element) => {
         const useless_attributes = ['x', 'y', 'id'];
         const updated_dom = cloneObject(xml_dom);
         const removeAttributesRecursively = (element: Element) => {

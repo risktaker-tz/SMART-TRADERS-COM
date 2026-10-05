@@ -15,7 +15,7 @@ import {
 import { MeasuredCellParent } from 'react-virtualized/dist/es/CellMeasurer';
 import { isDesktop, isForwardStartingBuyTransaction, isMobile } from '../shared';
 import ThemedScrollbars from '../shared_ui/themed-scrollbars';
-import { TPassThrough, TRow, TTableRowItem } from '../types/common.types';
+import { TPassThrough, TRow, TTableRowItem } from '../shared_ui/types/common.types';
 import DataListCell from './data-list-cell';
 import DataListRow, { TRowRenderer } from './data-list-row';
 
@@ -63,7 +63,15 @@ const DataList = React.memo(
         const list_ref = React.useRef<MeasuredCellParent | null>(null);
         const items_transition_map_ref = React.useRef<{ [key: string]: boolean }>({});
         const data_source_ref = React.useRef<TRow[] | null>(null);
+        const scroll_timeout_ref = React.useRef<ReturnType<typeof setTimeout>>();
         data_source_ref.current = data_source;
+
+        // The scroll debounce previously cleared a fresh undefined local on every
+        // scroll event, spawning a new 200 ms timer per scroll tick. The timeout now
+        // lives in a ref and is cleared on unmount too (audit PERF-004).
+        React.useEffect(() => {
+            return () => clearTimeout(scroll_timeout_ref.current);
+        }, []);
 
         const is_dynamic_height = !getRowSize;
 
@@ -143,14 +151,11 @@ const DataList = React.memo(
         };
 
         const handleScroll = (ev: Partial<React.UIEvent<HTMLDivElement>>) => {
-            // eslint-disable-next-line prefer-const
-            let timeout;
-
-            clearTimeout(timeout);
+            clearTimeout(scroll_timeout_ref.current);
             if (!is_scrolling) {
                 setIsScrolling(true);
             }
-            timeout = setTimeout(() => {
+            scroll_timeout_ref.current = setTimeout(() => {
                 if (!is_loading) {
                     setIsScrolling(false);
                 }

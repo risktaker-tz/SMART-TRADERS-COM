@@ -21,7 +21,7 @@ export interface BlocklyWorkspace {
     render: () => void;
     // Additional methods used in load-modal-store
     asyncClear: () => void;
-    cleanUp: () => void;
+    cleanUp: (x?: number, y?: number, blocks_to_clean?: BlocklyBlock[]) => void;
     clearUndo: () => void;
     dispose: () => void;
     zoomCenter: (amount: number) => void;
@@ -50,6 +50,18 @@ export interface BlocklyWorkspace {
         languageTree?: HTMLElement | null;
     };
     svgBlockCanvas_?: SVGElement;
+    // Additional members present on the runtime WorkspaceSvg instance
+    clear?: () => void;
+    getTopBlocks: (ordered?: boolean) => BlocklyBlock[];
+    resizeContents?: () => void;
+    scrollbar?: { resize?: () => void; set: (x: number, y: number) => void };
+    // Undo/redo + view controls used by toolbar-store
+    undo: (is_redo?: boolean) => void;
+    getMetrics: () => { viewWidth: number; viewHeight: number; [key: string]: number };
+    zoom: (x: number, y: number, amount: number) => void;
+    undoStack_?: { length: number };
+    redoStack_?: { length: number };
+    waitForBlockEvent: (options: { block_type: string; event_type: string; timeout: number }) => Promise<void>;
 }
 
 export interface BlocklyEvent {
@@ -69,14 +81,30 @@ export interface BlocklyEvents {
         newValue: string
     ) => BlocklyEvent;
     fire: (event: BlocklyEvent) => void;
-    setGroup: (group: string) => void;
+    setGroup: (group: string | boolean) => void;
     getGroup: () => string;
+    BLOCK_CREATE: string;
 }
 
 export interface BlocklyXml {
     domToWorkspace: (xml: Element, workspace: BlocklyWorkspace) => void;
     clearWorkspaceAndLoadFromXml: (xml: Element, workspace: BlocklyWorkspace) => void;
     textToDom: (text: string) => Element;
+    domToBlock: (block_node: Node, workspace: BlocklyWorkspace) => BlocklyFlyoutBlock;
+    NODE_BLOCK: string;
+    workspaceToDom: (workspace: BlocklyWorkspace | null | undefined, opt_noId?: boolean) => Element;
+    domToText: (xml: Element | Node) => string;
+    domToPrettyText: (xml: Element | Node) => string;
+}
+
+// Block instance created by Blockly Xml.domToBlock inside the flyout preview workspaces.
+export interface BlocklyFlyoutBlock {
+    getHeightWidth: () => { width: number; height: number };
+    isInFlyout: boolean;
+    moveBy: (x: number, y: number) => void;
+    getSvgRoot: () => Element | null;
+    addSelect: () => void;
+    removeSelect: () => void;
 }
 
 export interface BlocklyUtils {
@@ -86,6 +114,7 @@ export interface BlocklyUtils {
     idGenerator: {
         genUid: () => string;
     };
+    genUid: () => string;
 }
 
 export interface BlocklyThemes {
@@ -98,6 +127,12 @@ export interface BlocklyXmlValues {
     block_string?: string;
     from?: string;
     file_name?: string;
+    smart_traders_protected_runtime?: {
+        bot_id?: string;
+        bot_name?: string;
+        created_at: string;
+        source: 'smart-traders-protected';
+    };
 }
 
 export interface BlocklyProcedures {

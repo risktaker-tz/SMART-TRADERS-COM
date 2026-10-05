@@ -1,7 +1,6 @@
 import React from 'react';
 import classNames from 'classnames';
 import { Text } from '@deriv-com/ui';
-import { localize } from '@deriv-com/translations';
 import Icon from '@/components/shared_ui/icon/icon';
 
 type TAccountWrapperProps = {

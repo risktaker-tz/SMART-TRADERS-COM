@@ -19,6 +19,22 @@ type TSearchResult = {
     total_result: number;
 };
 
+// The vendored Blockly `Xml` namespace also exposes tag-name constants that the
+// shared BlocklyXml type does not declare (type-level only).
+type TBlocklyXmlWithConstants = typeof window.Blockly.Xml & {
+    NODE_BLOCK: string;
+    NODE_LABEL: string;
+    NODE_INPUT: string;
+    NODE_BUTTON: string;
+};
+
+// The flyout button click handler augments the synthetic mouse event with workspace
+// references consumed by the Blockly button callbacks (type-level only).
+type TFlyoutButtonEvent = React.MouseEvent<HTMLButtonElement> & {
+    targetWorkspace_?: Window['Blockly']['derivWorkspace'];
+    getTargetWorkspace?: () => unknown;
+};
+
 const SearchResult = ({ search_term, total_result }: TSearchResult) => (
     <div className='flyout__search-header'>
         <Text weight='bold' className='flyout__search-header-text'>
@@ -40,12 +56,12 @@ type TFlyoutContent = {
     initFlyoutHelp: (node: Element, block_type: string) => void;
     is_empty: boolean;
     is_search_flyout: boolean;
-    selected_category: Element;
+    selected_category: Element | null;
     first_get_variable_block_index: number;
 };
 
 const FlyoutContent = (props: TFlyoutContent) => {
-    const flyout_ref = React.useRef();
+    const flyout_ref = React.useRef() as unknown as React.RefObject<HTMLDivElement>;
     const {
         flyout_content,
         active_helper,
@@ -91,7 +107,7 @@ const FlyoutContent = (props: TFlyoutContent) => {
                     flyout_content.map((node, index) => {
                         const tag_name = node.tagName.toUpperCase();
                         switch (tag_name) {
-                            case window.Blockly.Xml.NODE_BLOCK: {
+                            case (window.Blockly.Xml as TBlocklyXmlWithConstants).NODE_BLOCK: {
                                 const block_type = (node.getAttribute('type') || '') as string;
 
                                 return (
@@ -107,7 +123,10 @@ const FlyoutContent = (props: TFlyoutContent) => {
                                                 : false
                                         }
                                         onInfoClick={
-                                            help_content_config(window.__webpack_public_path__)[block_type] &&
+                                            (help_content_config(window.__webpack_public_path__) as unknown as Record<
+                                                string,
+                                                object | undefined
+                                            >)[block_type] &&
                                             (is_search_flyout
                                                 ? () => setHelpContent(node)
                                                 : () => initFlyoutHelp(node, block_type))
@@ -116,7 +135,7 @@ const FlyoutContent = (props: TFlyoutContent) => {
                                     />
                                 );
                             }
-                            case window.Blockly.Xml.NODE_LABEL: {
+                            case (window.Blockly.Xml as TBlocklyXmlWithConstants).NODE_LABEL: {
                                 return (
                                     <div
                                         key={`${node.getAttribute('text')}${index}`}
@@ -126,7 +145,7 @@ const FlyoutContent = (props: TFlyoutContent) => {
                                     </div>
                                 );
                             }
-                            case window.Blockly.Xml.NODE_INPUT: {
+                            case (window.Blockly.Xml as TBlocklyXmlWithConstants).NODE_INPUT: {
                                 return (
                                     <Input
                                         key={`${node.getAttribute('name')}${index}`}
@@ -138,7 +157,7 @@ const FlyoutContent = (props: TFlyoutContent) => {
                                     />
                                 );
                             }
-                            case window.Blockly.Xml.NODE_BUTTON: {
+                            case (window.Blockly.Xml as TBlocklyXmlWithConstants).NODE_BUTTON: {
                                 const callback_key = node.getAttribute('callbackKey');
                                 const callback_id = node.getAttribute('id') as string;
 
@@ -152,7 +171,7 @@ const FlyoutContent = (props: TFlyoutContent) => {
                                             'dc-btn--primary',
                                             `${node.getAttribute('className')}`
                                         )}
-                                        onClick={button => {
+                                        onClick={(button: TFlyoutButtonEvent) => {
                                             // Safari-specific rate limiting and operation queuing with reduced lag
                                             if (browserOptimizer.isSafariBrowser() && !clickRateLimiter.canClick()) {
                                                 console.warn('Flyout button click rate limit exceeded');
@@ -160,7 +179,7 @@ const FlyoutContent = (props: TFlyoutContent) => {
                                             }
 
                                             const executeButtonCallback = () => {
-                                                const workspace = window.Blockly.derivWorkspace;
+                                                const workspace = window.Blockly.derivWorkspace!;
                                                 const button_cb = workspace.getButtonCallback(callback_key);
                                                 const callback = button_cb;
 

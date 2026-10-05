@@ -7,7 +7,7 @@ const mockJournalError = jest.fn();
 const mockRuntimeDependencies = jest.fn();
 const mockRuntimeStop = jest.fn();
 const mockRuntimeStart = jest.fn();
-const mockRuntimeSetTrend = jest.fn(() => true);
+const mockRuntimeSetTrend = jest.fn((_enabled: boolean) => true);
 const mockToggleDrawer = jest.fn();
 const mockApi = { send: jest.fn() };
 const mockClient = {

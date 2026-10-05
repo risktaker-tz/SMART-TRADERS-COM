@@ -18,6 +18,10 @@ import DeleteDialog from './delete-dialog';
 import RecentWorkspace from './recent-workspace';
 import './index.scss';
 
+// The shared Dialog requires a `login` prop that is only invoked when the cancel button
+// text is 'Log in'; this dialog never triggers it (type-level alias only).
+const LocalDialog = Dialog as unknown as React.FC<Omit<React.ComponentProps<typeof Dialog>, 'login'>>;
+
 type THeader = {
     label: string;
     className: string;
@@ -224,7 +228,7 @@ const DashboardBotList = observer(() => {
                 </div>
             </div>
             <DeleteDialog />
-            <Dialog
+            <LocalDialog
                 title={localize('Delete selected bots')}
                 is_visible={is_bulk_delete_dialog_open}
                 confirm_button_text={localize('Yes, delete')}
@@ -247,7 +251,7 @@ const DashboardBotList = observer(() => {
                         {localize('Are you sure you want to delete them?')}
                     </Text>
                 </div>
-            </Dialog>
+            </LocalDialog>
         </div>
     );
 });

@@ -27,7 +27,7 @@ export const cloneObject = (obj: any) => {
         return obj;
     }
 
-    const result = Array.isArray(obj) ? [] : {};
+    const result: { [key: string]: any } = Array.isArray(obj) ? [] : {};
 
     // Loop through enumerable own properties
     for (const key in obj) {

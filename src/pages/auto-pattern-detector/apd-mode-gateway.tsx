@@ -1,4 +1,3 @@
-import React from 'react';
 import { ArrowRight, Radar, SlidersHorizontal } from 'lucide-react';
 import type { APDOperatingMode } from './types';
 

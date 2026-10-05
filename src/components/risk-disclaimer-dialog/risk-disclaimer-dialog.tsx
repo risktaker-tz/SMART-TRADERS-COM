@@ -9,6 +9,10 @@ import { localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
 import './risk-disclaimer-dialog.scss';
 
+// The shared Dialog requires a `login` prop that is only invoked when the cancel button
+// text is 'Log in'; this dialog never triggers it (type-level alias only).
+const LocalDialog = Dialog as unknown as React.FC<Omit<React.ComponentProps<typeof Dialog>, 'login'>>;
+
 const RiskDisclaimerDialog = observer(() => {
     const { isDesktop } = useDevice();
     const [is_visible, setIsVisible] = React.useState(false);
@@ -72,7 +76,7 @@ const RiskDisclaimerDialog = observer(() => {
     const content_text_size = isDesktop ? 'xs' : 'xxs';
 
     return (
-        <Dialog
+        <LocalDialog
             is_visible={is_visible}
             confirm_button_text={localize('Okay')}
             onConfirm={handleConfirm}
@@ -91,7 +95,7 @@ const RiskDisclaimerDialog = observer(() => {
                     {disclaimerText}
                 </Text>
             </div>
-        </Dialog>
+        </LocalDialog>
     );
 });
 

@@ -96,19 +96,6 @@ const formatValueWithDecimalPlaces = (
     return null;
 };
 
-const extractDigit = (value: number | string | undefined, decimalPlaces: number | null): number | null => {
-    const formatted = formatValueWithDecimalPlaces(value, decimalPlaces);
-    if (!formatted) return null;
-
-    for (let index = formatted.length - 1; index >= 0; index--) {
-        const character = formatted[index];
-        if (/[0-9]/.test(character)) {
-            return Number(character);
-        }
-    }
-    return null;
-};
-
 const extractDigitFromFormatted = (formatted: string): number | null => {
     for (let index = formatted.length - 1; index >= 0; index--) {
         const character = formatted[index];
@@ -136,7 +123,7 @@ export const useDigitStream = (enabled = true) => {
     const latestEpochRef = useRef<number | null>(null);
     const decimalPlacesRef = useRef<number | null>(null);
     const isSubscribingRef = useRef<boolean>(false);
-    const currentSymbolRef = useRef<string | null>(null);
+    const currentSymbolRef = useRef<string | null | undefined>(null);
     const lastLiveTickAtRef = useRef(0);
     const recoveryPendingRef = useRef(false);
 

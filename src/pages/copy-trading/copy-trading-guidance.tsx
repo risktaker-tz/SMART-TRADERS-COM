@@ -1,4 +1,3 @@
-import React from 'react';
 import Text from '@/components/shared_ui/text';
 import { Localize } from '@deriv-com/translations';
 

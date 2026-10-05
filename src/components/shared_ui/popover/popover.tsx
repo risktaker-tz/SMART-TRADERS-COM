@@ -101,7 +101,15 @@ const Popover = ({
                     {...(relative_render
                         ? {
                               parentElement: popover_ref,
-                              contentLocation: ({ childRect, popoverRect, nudgedLeft }) => {
+              contentLocation: ({
+                  childRect,
+                  popoverRect,
+                  nudgedLeft,
+              }: {
+                  childRect: DOMRect;
+                  popoverRect: DOMRect;
+                  nudgedLeft: number;
+              }) => {
                                   const screen_width = document.body.clientWidth;
                                   const total_width = childRect.right + (popoverRect.width - childRect.width / 2);
                                   let top_offset = 0;

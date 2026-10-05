@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import { botNotification } from '@/components/bot-notification/bot-notification';
@@ -298,7 +298,7 @@ const getTime = () =>
     });
 
 const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> => {
-    let timeoutId: ReturnType<typeof window.setTimeout> | undefined;
+    let timeoutId: number | undefined;
 
     try {
         return await Promise.race([
@@ -403,8 +403,8 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const overUnderRepeatCount = clampInteger(overUnderSettings.repeatCount, 1, 20, 2);
     const evenOddStreakCount = clampInteger(evenOddSettings.streakCount, 2, 20, 4);
     const evenOddTargetBreakouts = 1 + (evenOddSettings.watchExtraBreakouts ? clampInteger(evenOddSettings.moreBreakouts, 1, 20, 1) : 0);
-    const topThreeDigits = useMemo(() => getRankedDigits(digitStats.counts, 'highest').slice(0, 3), [digitStats.counts]);
-    const leastThreeDigits = useMemo(() => getRankedDigits(digitStats.counts, 'lowest').slice(0, 3), [digitStats.counts]);
+    useMemo(() => getRankedDigits(digitStats.counts, 'highest').slice(0, 3), [digitStats.counts]);
+    useMemo(() => getRankedDigits(digitStats.counts, 'lowest').slice(0, 3), [digitStats.counts]);
     const topFourParity = useMemo(() => getTopFourParity(digitStats.counts), [digitStats.counts]);
     const lastSixDigits = digits.slice(-6);
     const latestDigit = digits[digits.length - 1];
@@ -528,7 +528,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     );
 
     const calculateHedgeStakes = useCallback(() => {
-        const balance = Number(api_base?.account_info?.balance || 0);
+        const balance = Number((api_base?.account_info as { balance?: number | string } | undefined)?.balance || 0);
         const baseStake = Number(stake);
         const recoveryStake = Number(overUnderSettings.martingale);
         const basePercent = Number(overUnderSettings.balanceBasePercent);
@@ -1113,7 +1113,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
         const baseStake = Number(stake);
         let nextStake = Number.isFinite(baseStake) && baseStake > 0 ? baseStake : 0;
         const lossPercent = Number(evenOddSettings.lossBalancePercent);
-        const balance = Number(api_base?.account_info?.balance || 0);
+        const balance = Number((api_base?.account_info as { balance?: number | string } | undefined)?.balance || 0);
 
         if (Number.isFinite(lossPercent) && lossPercent > 0 && balance > 0) {
             nextStake = balance * (lossPercent / 100);

@@ -4,6 +4,10 @@ import Text from '@/components/shared_ui/text';
 import { useStore } from '@/hooks/useStore';
 import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
+import type { ComponentProps, FC } from 'react';
+
+// Dialog only calls `login` when its cancel button is the "Log in" action, which this dialog never uses.
+const TourEndGuideDialog = Dialog as unknown as FC<Omit<ComponentProps<typeof Dialog>, 'login'>>;
 
 const TourEndDialog = observer(() => {
     const { dashboard } = useStore();
@@ -45,7 +49,7 @@ const TourEndDialog = observer(() => {
 
     return (
         <div>
-            <Dialog
+            <TourEndGuideDialog
                 is_visible={is_tour_dialog_visible}
                 confirm_button_text={localize('OK')}
                 onConfirm={onHandleConfirm}
@@ -63,7 +67,7 @@ const TourEndDialog = observer(() => {
                         {getTourContent()}
                     </Text>
                 </div>
-            </Dialog>
+            </TourEndGuideDialog>
         </div>
     );
 });

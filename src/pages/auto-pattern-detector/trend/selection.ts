@@ -1,6 +1,6 @@
 import type { APDPattern, APDPredictionTarget, APDResolvedTarget } from '../types';
 import { DIGIT_TREND_POLICY_V1, type DigitTrendPolicy } from './policy';
-import type { AnyDigitTrendState, DigitTrendSnapshot, DigitTrendStrength } from './types';
+import type { AnyDigitTrendState, DiffersTrendEvidence, DigitTrendSnapshot, DigitTrendStrength } from './types';
 
 export const NO_TREND_COMPATIBLE_ENTRY = 'NO TREND-COMPATIBLE ENTRY';
 
@@ -41,8 +41,8 @@ const compareStates = (left: AnyDigitTrendState, right: AnyDigitTrendState): num
     strengthRank[right.strength] - strengthRank[left.strength] ||
     right.confidence - left.confidence ||
     familyRank[left.family] - familyRank[right.family] ||
-    (left.family === 'differs' ? left.evidence.targetDigit : -1) -
-        (right.family === 'differs' ? right.evidence.targetDigit : -1);
+    (left.family === 'differs' ? (left.evidence as DiffersTrendEvidence).targetDigit : -1) -
+        (right.family === 'differs' ? (right.evidence as DiffersTrendEvidence).targetDigit : -1);
 
 export const selectUserEligibleTrend = (
     snapshot: DigitTrendSnapshot,

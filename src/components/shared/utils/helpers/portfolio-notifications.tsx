@@ -16,7 +16,7 @@ export const contractSold = (currency: string, sold_for: number | string, Money:
     is_auto_close: true,
 });
 
-export const contractCancelled = () => ({
+export const contractCancelled = (currency: string, sold_for: number | string) => ({
     key: 'contract_sold',
     header: localize('Contract cancelled'),
     message: (

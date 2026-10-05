@@ -240,12 +240,12 @@ export default class ToolboxStore {
         });
     }
 
-    getCategoryContents = (category: HTMLElement): ChildNode[] => {
+    getCategoryContents = (category: Element): Element[] => {
         const workspace = window.Blockly.derivWorkspace;
         if (!workspace) return [];
-        
+
         const dynamic = category.getAttribute('dynamic');
-        let xml_list = Array.from(category.childNodes);
+        let xml_list = Array.from(category.childNodes) as Element[];
 
         // Dynamic categories
         if (typeof dynamic === 'string') {
@@ -393,7 +393,7 @@ export default class ToolboxStore {
                 const block_visible_text = [
                     block_content.textContent || '',
                     block_content.getAttribute('data-search-category') || '',
-                    ...Array.from(block_content.querySelectorAll('field')).map(field => field.textContent || ''),
+                    ...Array.from(block_content.querySelectorAll('field') as Element[]).map(field => field.textContent || ''),
                 ]
                     .join(' ')
                     .toUpperCase()

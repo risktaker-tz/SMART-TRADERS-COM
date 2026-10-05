@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import Loading from '@/components/shared_ui/loading';
 import TickAnalysisConfiguration from './components/tick-analysis-configuration';

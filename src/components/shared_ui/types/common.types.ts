@@ -1,6 +1,7 @@
 import React from 'react';
 import { getCardLabels } from '@/components/shared/utils/constants';
 import { getContractTypeDisplay } from '@/constants/contract';
+import type { TContractOptions } from '@/components/shared/utils/contract/contract-types';
 
 export type TGenericObjectType = {
     [key: string]: React.ReactNode;
@@ -25,6 +26,11 @@ export type TTableRowItem =
     | string;
 
 export type TRow = { [key: string]: any };
+
+// Row payload rendered by the data-list rows. Lives in common.types so both
+// data-list variants (components/data-list and components/shared_ui/data-list)
+// can import it from one place.
+export type TSource = TRow;
 
 export type TPassThrough = { isTopUp: (item: TRow) => boolean };
 

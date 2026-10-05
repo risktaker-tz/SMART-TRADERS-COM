@@ -1,4 +1,3 @@
-import React from 'react';
 import { CurrencyIcon } from '@/components/currency/currency-icon';
 
 type TAccountInfoIcon = {

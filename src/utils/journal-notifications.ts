@@ -1,10 +1,15 @@
 import { arrayAsMessage, messageWithButton } from '@/components/notify-item';
 import { localize } from '@deriv-com/translations';
 
-const showErrorMessageWithButton = (message, block_id, showErrorMessage, centerAndHighlightBlock) => {
+const showErrorMessageWithButton = (
+    message: string,
+    block_id: string | undefined,
+    showErrorMessage: (message: any) => void,
+    centerAndHighlightBlock: () => void
+) => {
     showErrorMessage(
         messageWithButton({
-            unique_id: block_id,
+            unique_id: block_id as string,
             type: 'error',
             message,
             btn_text: localize('Go to block'),
@@ -16,10 +21,10 @@ const showErrorMessageWithButton = (message, block_id, showErrorMessage, centerA
 };
 
 export const isCustomJournalMessage = (
-    { message, block_id, variable_name },
-    showErrorMessage,
-    centerAndHighlightBlock,
-    pushMessage
+    { message, block_id, variable_name }: { message: unknown; block_id?: string; variable_name?: string },
+    showErrorMessage: (message: any) => void,
+    centerAndHighlightBlock: () => void,
+    pushMessage: (message: any) => void
 ) => {
     // notify undefined variable block
     if (message === undefined && variable_name != null) {
@@ -71,7 +76,7 @@ export const isCustomJournalMessage = (
     return false;
 };
 
-const parseArray = message => {
+const parseArray = (message: any[]): { id: string; value: unknown }[] => {
     return message.map((item, idx: number) => {
         return {
             id: `${Date.now()}-${idx}`,

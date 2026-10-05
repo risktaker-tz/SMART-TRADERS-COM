@@ -1,4 +1,3 @@
-import React from 'react';
 import Div100vhContainer from '@/components/shared_ui/div100vh-container';
 import CustomLoader from '@/components/shared_ui/custom-loader';
 import Text from '@/components/shared_ui/text';

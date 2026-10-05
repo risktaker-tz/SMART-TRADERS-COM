@@ -149,7 +149,7 @@ describe('Trading Lab Strategy Builder normalization', () => {
             const plain = { ...condition } as Partial<typeof condition>;
             delete plain.breakout;
             delete plain.confirmation;
-            return plain;
+            return plain as typeof condition;
         };
         const normalized = normalizeStrategyRule({
             ...createDefaultStrategyDraft(),

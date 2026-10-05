@@ -1,4 +1,3 @@
-import React from 'react';
 import { localize } from '@deriv-com/translations';
 
 export const LocalizeHTMLForSellConditions = () => {

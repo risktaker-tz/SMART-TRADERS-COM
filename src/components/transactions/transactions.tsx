@@ -133,18 +133,18 @@ type TTransactions = {
 };
 
 type TTransactionItem = {
-    row: {
+    row?: {
         type: string;
         data: TContractInfo;
-    };
+    } | false;
     onClickTransaction?: (transaction_id: null | number) => void;
     active_transaction_id?: number | null;
 };
 
 const TransactionItem = ({ row = false, onClickTransaction, active_transaction_id }: TTransactionItem) => {
-    switch (row.type) {
+    switch ((row as { type: string }).type) {
         case transaction_elements.CONTRACT: {
-            const { data: contract } = row;
+            const { data: contract } = row as { type: string; data: TContractInfo };
             return (
                 <Transaction
                     contract={contract}
@@ -285,7 +285,7 @@ const Transactions = observer(({ is_drawer_open }: TTransactions) => {
                                 <TransactionItem
                                     onClickTransaction={onClickTransaction}
                                     active_transaction_id={active_transaction_id}
-                                    {...props}
+                                    {...(props as unknown as TTransactionItem)}
                                 />
                             )}
                             keyMapper={row => {

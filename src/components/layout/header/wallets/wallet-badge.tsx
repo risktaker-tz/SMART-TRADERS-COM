@@ -1,4 +1,3 @@
-import React from 'react';
 import Badge from '@/components/shared_ui/badge';
 import { localize } from '@deriv-com/translations';
 

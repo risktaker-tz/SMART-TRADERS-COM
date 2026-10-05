@@ -1,4 +1,3 @@
-import React from 'react';
 import classNames from 'classnames';
 import { WalletIconList } from './wallet-icons-list';
 import './wallet-icon.scss';

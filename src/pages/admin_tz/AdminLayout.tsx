@@ -1,13 +1,12 @@
-import React, { useMemo, useState, useEffect } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import ThemeSelector, { getActiveThemePresetId } from '@/components/layout/footer/ThemeSelector';
-import Tabs from '@/components/shared_ui/tabs/tabs';
 import Button from '@/components/shared_ui/button';
 import useThemeSwitcher from '@/hooks/useThemeSwitcher';
-import { Localize, useTranslations } from '@deriv-com/translations';
+import { useTranslations } from '@deriv-com/translations';
 import { LabelPairedBriefcaseCaptionRegularIcon, LabelPairedChartMixedCaptionRegularIcon, LabelPairedGearCaptionRegularIcon } from '@deriv/quill-icons';
 import { Lightbulb, Trophy } from 'lucide-react';
-import { ADMIN_TABS, ADMIN_TAB_IDS, ADMIN_TAB_NAMES } from '@/constants/admin-contents';
+import { ADMIN_TABS, ADMIN_TAB_NAMES } from '@/constants/admin-contents';
 import { clearAdminSession, hasAdminSession, validateAdminSession } from '@/utils/supabase/adminSession';
 import AdminLogin from '@/pages/admin/components/admin-login';
 import BotsManagementPage from './pages/BotsManagementPage';
@@ -21,8 +20,8 @@ import './admin-layout.scss';
 const ADMIN_ROUTE = '/admin_tz';
 
 const AdminLayout: React.FC = () => {
-	const navigate = useNavigate();
-	const location = useLocation();
+        const navigate = useNavigate();
+        const location = useLocation();
     const { localize } = useTranslations();
     const [activeTab, setActiveTab] = useState(0);
     const [isThemeSelectorOpen, setIsThemeSelectorOpen] = useState(false);
@@ -30,53 +29,53 @@ const AdminLayout: React.FC = () => {
     const [isLoggedIn, setIsLoggedIn] = useState(hasAdminSession);
     const { setThemePreset } = useThemeSwitcher();
 
-	const onLogout = () => {
-		clearAdminSession();
+        const onLogout = () => {
+                clearAdminSession();
         setIsLoggedIn(false);
-		navigate(ADMIN_ROUTE);
-		navigate(`${ADMIN_ROUTE}#bots_management`);
-	};
+                navigate(ADMIN_ROUTE);
+                navigate(`${ADMIN_ROUTE}#bots_management`);
+        };
 
-	const onInstallAdminApp = () => {
-		window.open('/admin-install.html', '_blank', 'noopener,noreferrer');
-	};
+        const onInstallAdminApp = () => {
+                window.open('/admin-install.html', '_blank', 'noopener,noreferrer');
+        };
 
     const onSelectThemePreset = (preset_id: string) => {
         setThemePreset(preset_id);
         setActivePresetId(preset_id);
     };
 
-	// Handle tab changes with hash-based navigation
-	const handleTabChange = (tab_index: number) => {
-		setActiveTab(tab_index);
-		const tab_name = ADMIN_TAB_NAMES[tab_index];
-		navigateToTab(tab_name, tab_index);
-	};
+        // Handle tab changes with hash-based navigation
+        const handleTabChange = (tab_index: number) => {
+                setActiveTab(tab_index);
+                const tab_name = ADMIN_TAB_NAMES[tab_index];
+                navigateToTab(tab_name, tab_index);
+        };
 
-	// Navigate to specific admin tab with hash-based routing
-	const navigateToTab = (tab_name: string, tab_index: number) => {
-		navigate(`${ADMIN_ROUTE}#${tab_name}`, { replace: true });
-	};
+        // Navigate to specific admin tab with hash-based routing
+        const navigateToTab = (tab_name: string, _tab_index: number) => {
+                navigate(`${ADMIN_ROUTE}#${tab_name}`, { replace: true });
+        };
 
-	// Update active tab based on current hash
-	useEffect(() => {
-		const current_hash = location.hash.replace('#', '');
-		if (current_hash === 'bots_management') {
-			setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
-		} else if (current_hash === 'statics') {
-			setActiveTab(ADMIN_TABS.STATICS);
-		} else if (current_hash === 'settings') {
-			setActiveTab(ADMIN_TABS.SETTINGS);
-		} else if (current_hash === 'competitions') {
-			setActiveTab(ADMIN_TABS.COMPETITIONS);
-		} else if (current_hash === 'strategies') {
-			setActiveTab(ADMIN_TABS.STRATEGIES);
-		} else {
-			// Default to bots management if no hash
-			setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
-			navigate(`${ADMIN_ROUTE}#bots_management`, { replace: true });
-		}
-	}, [location.hash, navigate]);
+        // Update active tab based on current hash
+        useEffect(() => {
+                const current_hash = location.hash.replace('#', '');
+                if (current_hash === 'bots_management') {
+                        setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
+                } else if (current_hash === 'statics') {
+                        setActiveTab(ADMIN_TABS.STATICS);
+                } else if (current_hash === 'settings') {
+                        setActiveTab(ADMIN_TABS.SETTINGS);
+                } else if (current_hash === 'competitions') {
+                        setActiveTab(ADMIN_TABS.COMPETITIONS);
+                } else if (current_hash === 'strategies') {
+                        setActiveTab(ADMIN_TABS.STRATEGIES);
+                } else {
+                        // Default to bots management if no hash
+                        setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
+                        navigate(`${ADMIN_ROUTE}#bots_management`, { replace: true });
+                }
+        }, [location.hash, navigate]);
 
     useEffect(() => {
         validateAdminSession().then(setIsLoggedIn);
@@ -86,8 +85,8 @@ const AdminLayout: React.FC = () => {
         return <AdminLogin onLoginSuccess={() => setIsLoggedIn(true)} />;
     }
 
-	return (
-		<div className='admin admin-layout'>
+        return (
+                <div className='admin admin-layout'>
             {/* Fixed Header */}
             <div className='admin-layout__header'>
                 <div className='admin-layout__header-left'>
@@ -168,8 +167,8 @@ const AdminLayout: React.FC = () => {
                 {activeTab === ADMIN_TABS.COMPETITIONS && <CompetitionManagement />}
                 {activeTab === ADMIN_TABS.STRATEGIES && <RecommendedStrategiesManagement />}
             </div>
-		</div>
-	);
+                </div>
+        );
 };
 
 export default AdminLayout;

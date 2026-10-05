@@ -1,11 +1,18 @@
 import { action, computed, makeObservable, observable, reaction } from 'mobx';
 import { LocalStore } from '@/components/shared';
-import { api_base, observer } from '@/external/bot-skeleton';
+import { observer } from '@/external/bot-skeleton';
+import type TransactionsStore from './transactions-store';
 import RootStore from './root-store';
 
 type TSubscription = {
     id: string | null;
     subscriber: null | { unsubscribe: () => void };
+};
+
+// The transactions store carries a `contracts` snapshot member at runtime
+// that is not part of its static interface (legacy Blockly-era API).
+type TTransactionsWithContracts = TransactionsStore & {
+    contracts: { is_ended?: boolean }[];
 };
 
 export default class ChartStore {
@@ -65,7 +72,10 @@ export default class ChartStore {
     get is_contract_ended() {
         const { transactions } = this.root_store;
 
-        return transactions.contracts.length > 0 && transactions.contracts[0].is_ended;
+        return (
+            (transactions as TTransactionsWithContracts).contracts.length > 0 &&
+            (transactions as TTransactionsWithContracts).contracts[0].is_ended
+        );
     }
 
     onStartBot = () => {

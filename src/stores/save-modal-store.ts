@@ -25,10 +25,10 @@ type IOnConfirmProps = {
 
 interface ISaveModalStore {
     is_save_modal_open: boolean;
-    button_status: { [key: string]: string } | number;
+    button_status: { [key: string]: string } | string | number;
     bot_name: { [key: string]: string } | string;
     toggleSaveModal: () => void;
-    validateBotName: (values: string) => { [key: string]: string };
+    validateBotName: (values: { bot_name: string }) => { [key: string]: string };
     onConfirmSave: ({ is_local, save_as_collection, bot_name }: IOnConfirmProps) => void;
     updateBotName: (bot_name: string) => void;
     setButtonStatus: (status: { [key: string]: string } | string | number) => void;
@@ -55,7 +55,7 @@ export default class SaveModalStore implements ISaveModalStore {
         this.root_store = root_store;
     }
     is_save_modal_open = false;
-    button_status = button_status.NORMAL;
+    button_status: { [key: string]: string } | string | number = button_status.NORMAL;
     bot_name = '';
 
     toggleSaveModal = (): void => {
@@ -66,8 +66,8 @@ export default class SaveModalStore implements ISaveModalStore {
         this.is_save_modal_open = !this.is_save_modal_open;
     };
 
-    validateBotName = (values: string): { [key: string]: string } => {
-        const errors = {};
+    validateBotName = (values: { bot_name: string }): { [key: string]: string } => {
+        const errors: { [key: string]: string } = {};
 
         if (values.bot_name.trim() === '') {
             errors.bot_name = localize('Strategy name cannot be empty');
@@ -81,7 +81,7 @@ export default class SaveModalStore implements ISaveModalStore {
         is_local: boolean,
         save_as_collection: boolean,
         bot_name: string,
-        xml: string
+        xml: Element
     ) => {
         try {
             const workspace = await getSavedWorkspaces();
@@ -112,7 +112,9 @@ export default class SaveModalStore implements ISaveModalStore {
 
             workspace
                 .sort((a: TStrategy, b: TStrategy) => {
-                    return new Date(a.timestamp) - new Date(b.timestamp);
+                    return (
+                        (new Date(a.timestamp) as unknown as number) - (new Date(b.timestamp) as unknown as number)
+                    );
                 })
                 .reverse();
 
@@ -169,12 +171,12 @@ export default class SaveModalStore implements ISaveModalStore {
         if (is_local) {
             // For file saves, remove <next> tag
             const xmlForFile = xml.cloneNode(true);
-            removeNextTag(xmlForFile);
+            removeNextTag(xmlForFile as Element);
             save(bot_name, save_as_collection, xmlForFile);
         } else {
             // For Google Drive saves, also remove <next> tag
             const xmlForDrive = xml.cloneNode(true);
-            removeNextTag(xmlForDrive);
+            removeNextTag(xmlForDrive as Element);
             await saveFile({
                 name: bot_name,
                 content: Blockly?.Xml?.domToPrettyText(xmlForDrive),
@@ -186,7 +188,7 @@ export default class SaveModalStore implements ISaveModalStore {
         this.updateBotName(bot_name);
 
         if (active_tab === DBOT_TABS.DASHBOARD) {
-            const workspace_id = selected_strategy.id ?? Blockly?.utils?.genUid();
+            const workspace_id = selected_strategy.id ?? (Blockly as unknown as typeof window.Blockly)?.utils?.genUid();
             await this.addStrategyToWorkspace(workspace_id, is_local, save_as_collection, bot_name, xml);
             if (main_strategy) await loadStrategyToBuilder(main_strategy);
         } else {

@@ -1,3 +1,4 @@
+import type React from 'react';
 import { observer } from 'mobx-react-lite';
 import Checkbox from '@/components/shared_ui/checkbox';
 import Dialog from '@/components/shared_ui/dialog';
@@ -5,6 +6,10 @@ import { useStore } from '@/hooks/useStore';
 import { Localize, localize } from '@deriv-com/translations';
 import useQsSubmitHandler from '../form-wrappers/useQsSubmitHandler';
 import './loss-threshold-warning-dialog.scss';
+
+// The shared Dialog requires a `login` prop that is only invoked when the cancel button
+// text is 'Log in'; this dialog never triggers it (type-level alias only).
+const LocalDialog = Dialog as unknown as React.FC<Omit<React.ComponentProps<typeof Dialog>, 'login'>>;
 
 const base_classname = 'loss-threshold-warning-dialog';
 
@@ -33,7 +38,7 @@ const LossThresholdWarningDialog = observer(() => {
     };
 
     return (
-        <Dialog
+        <LocalDialog
             portal_element_id='modal_root'
             title={localize('Are you sure you want to continue?')}
             is_visible={loss_threshold_warning_data.show}
@@ -59,7 +64,7 @@ const LossThresholdWarningDialog = observer(() => {
                 label={localize('Do not show this message again.')}
                 onChange={handleDontShowAgain}
             />
-        </Dialog>
+        </LocalDialog>
     );
 });
 

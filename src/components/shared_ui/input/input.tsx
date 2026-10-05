@@ -11,6 +11,7 @@ export type TInputProps = {
     classNameHint?: string;
     classNameWarn?: string;
     data_testId?: string;
+    'data-testid'?: string;
     disabled?: boolean;
     error?: string;
     field_className?: string;

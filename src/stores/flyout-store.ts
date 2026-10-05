@@ -2,11 +2,12 @@
 import { action, computed, makeObservable, observable } from 'mobx';
 import { config } from '@/external/bot-skeleton';
 import { browserOptimizer } from '@/utils/browser-performance-optimizer';
+import type { BlocklyWorkspace } from '@/types/blockly.types';
 import RootStore from './root-store';
 
 export interface IFlyoutStore {
     block_listeners: unknown[];
-    block_workspaces: Element[];
+    block_workspaces: BlocklyWorkspace[];
     flyout_min_width: number;
     options: {
         media: string;
@@ -33,7 +34,7 @@ export interface IFlyoutStore {
     setIsSearchFlyout: (is_search: boolean) => void;
     setSelectedCategory: (selected_category: Element | null) => void;
     getSelectedCategory: () => Element | null;
-    onClickOutsideFlyout: (event: unknown) => void;
+    onClickOutsideFlyout: (event: MouseEvent) => void;
     refreshCategory: () => void;
     variables_blocks_count: number;
     first_get_variable_block_index: number;
@@ -41,9 +42,10 @@ export interface IFlyoutStore {
 
 export default class FlyoutStore implements IFlyoutStore {
     root_store: RootStore;
-    flyout = null;
-    block_listeners = [];
-    block_workspaces = [];
+    // Blockly Flyout instance (HorizontalFlyout/VerticalFlyout) — untyped upstream API.
+    flyout: any = null;
+    block_listeners: unknown[] = [];
+    block_workspaces: BlocklyWorkspace[] = [];
     flyout_min_width = 440;
     flyout_width_timer: ReturnType<typeof setTimeout> | undefined = undefined;
     options = {
@@ -114,7 +116,7 @@ export default class FlyoutStore implements IFlyoutStore {
     }
 
     initFlyout() {
-        const workspace = window.Blockly.derivWorkspace;
+        const workspace = window.Blockly.derivWorkspace!;
 
         const flyoutWorkspaceOptions = new window.Blockly.Options({
             parentWorkspace: workspace,
@@ -168,8 +170,8 @@ export default class FlyoutStore implements IFlyoutStore {
         const block_svg_root = block.getSvgRoot();
 
         this.block_listeners.push(
-            window?.Blockly?.browserEvents?.conditionalBind(block_svg_root, 'mousedown', null, event => {
-                this.flyout.blockMouseDown(block)(event as window.Blockly.Events.UiBase);
+            window?.Blockly?.browserEvents?.conditionalBind(block_svg_root, 'mousedown', null, (event: unknown) => {
+                this.flyout.blockMouseDown(block)(event);
             }),
             window?.Blockly?.browserEvents?.bind(block_svg_root, 'mouseout', block, block.removeSelect),
             window?.Blockly?.browserEvents?.bind(block_svg_root, 'mouseover', block, block.addSelect)
@@ -299,7 +301,7 @@ export default class FlyoutStore implements IFlyoutStore {
             this.flyout_content = [];
         }
 
-        window.Blockly.derivWorkspace.isFlyoutVisible = is_visible;
+        window.Blockly.derivWorkspace!.isFlyoutVisible = is_visible;
     }
 
     /**
@@ -345,7 +347,7 @@ export default class FlyoutStore implements IFlyoutStore {
     refreshCategory() {
         const category = this.getSelectedCategory();
         const { toolbox } = this.root_store;
-        const flyout_content = toolbox.getCategoryContents(category);
+        const flyout_content = toolbox.getCategoryContents(category!);
         this.setContents(flyout_content);
     }
 

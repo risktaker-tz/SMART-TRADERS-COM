@@ -1,7 +1,7 @@
 import React from 'react';
 import classNames from 'classnames';
 import { isTurbosContract, isVanillaContract } from '../shared';
-import { TPassThrough, TRow } from '../types/common.types';
+import { TPassThrough, TRow } from '../shared_ui/types/common.types';
 
 export type TColIndex =
     | 'type'

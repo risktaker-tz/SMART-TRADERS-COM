@@ -1,9 +1,7 @@
 import classNames from 'classnames';
-import React from 'react';
 import { Localize, localize } from '@deriv-com/translations';
 import { Text } from '@deriv-com/ui';
 import { getCurrencyDisplayCode } from '@/components/shared';
-import Icon from '@/components/shared_ui/icon/icon';
 import Money from '@/components/shared_ui/money';
 import { CurrencyIcon } from '@/components/currency/currency-icon';
 import Button from '@/components/shared_ui/button';
@@ -27,7 +25,6 @@ type TAccountListProps = {
 const AccountList = ({
     balance,
     currency,
-    currency_icon,
     display_type,
     has_balance,
     has_reset_balance,
@@ -39,8 +36,6 @@ const AccountList = ({
     onClickResetVirtualBalance,
     selected_loginid,
 }: TAccountListProps) => {
-    const currency_badge = currency ? currency_icon : 'IcCurrencyUnknown';
-
     return (
         <div
             id={`dt_${loginid}`}

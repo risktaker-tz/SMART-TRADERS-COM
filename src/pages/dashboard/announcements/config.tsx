@@ -200,7 +200,7 @@ export const ANNOUNCEMENTS: Record<string, TAnnouncement> = {
 
 export type TAnnouncementItem = {
     id: string;
-    icon: React.ReactElement;
+    icon: (props: { announce: boolean }) => JSX.Element;
     title: string;
     message: string;
     date: string;
@@ -209,7 +209,7 @@ export type TAnnouncementItem = {
 };
 
 export type TNotifications = {
-    key: string;
+    id: string;
     icon: React.ReactNode;
     title: React.ReactNode;
     message: React.ReactNode;

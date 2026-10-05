@@ -11,7 +11,7 @@ const AdminLayout = lazy(() => import('@/pages/admin_tz/AdminLayout'));
 const BotsManagementPage = lazy(() => import('@/pages/admin_tz/pages/BotsManagementPage'));
 const StatisticsPage = lazy(() => import('@/pages/admin_tz/pages/StatisticsPage'));
 import { TAuthData } from '@/types/api-types';
-import { initializeI18n, localize, TranslationProvider } from '@deriv-com/translations';
+import { initializeI18n, TranslationProvider } from '@deriv-com/translations';
 import CoreStoreProvider from './CoreStoreProvider';
 import './app-root.scss';
 
@@ -63,7 +63,7 @@ const router = createBrowserRouter(
         future: {
             v7_startTransition: true,
         },
-    }
+    } as unknown as Parameters<typeof createBrowserRouter>[1]
 );
 
 function App() {
@@ -107,10 +107,10 @@ function App() {
             }
 
             try {
-                const parsed_accounts = JSON.parse(accounts_list);
+                JSON.parse(accounts_list);
                 const parsed_client_accounts = JSON.parse(client_accounts) as TAuthData['account_list'];
 
-                const switchToAccount = async (loginid: string, reason: string) => {
+                const switchToAccount = async (loginid: string, _reason: string) => {
                     // Use ClientStore to switch account (single source of truth)
                     try {
                         const { default: ClientStore } = await import('@/stores/client-store');

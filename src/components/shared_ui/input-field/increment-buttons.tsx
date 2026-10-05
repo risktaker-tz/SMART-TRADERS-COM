@@ -36,6 +36,16 @@ const IncrementButtons = ({
     const timeout_ref = React.useRef<ReturnType<typeof setTimeout>>();
     const is_long_press_ref = React.useRef(false);
 
+    // If the component unmounts mid-press (dialog closed, view switched), the
+    // pointer-release handler never fires — clear both timers here so no 20 Hz
+    // stepping interval survives the unmount (audit PERF-002).
+    React.useEffect(() => {
+        return () => {
+            clearInterval(interval_ref.current);
+            clearTimeout(timeout_ref.current);
+        };
+    }, []);
+
     const handleButtonPress =
         (
             onChange: (

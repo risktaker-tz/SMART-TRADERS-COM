@@ -44,11 +44,17 @@ export const useOauth2 = ({
     const loggedState = Cookies.get('logged_state');
 
     useEffect(() => {
-        window.addEventListener('unhandledrejection', event => {
+        // A named handler that the effect removes on unmount. The previous anonymous
+        // listener could never be removed and accumulated once per mount across the
+        // hook's consumers (audit PERF-003). setIsSingleLoggingIn is a stable state
+        // setter, so the zero-dependency effect preserves the exact same semantics.
+        const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
             if (event?.reason?.error?.code === 'InvalidToken') {
                 setIsSingleLoggingIn(false);
             }
-        });
+        };
+        window.addEventListener('unhandledrejection', handleUnhandledRejection);
+        return () => window.removeEventListener('unhandledrejection', handleUnhandledRejection);
     }, []);
 
     useEffect(() => {

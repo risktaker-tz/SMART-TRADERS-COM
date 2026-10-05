@@ -59,7 +59,6 @@ const RecentWorkspace = observer(
         const { setActiveTab } = dashboard;
         const { toggleSaveModal, updateBotName } = save_modal;
         const {
-            dashboard_strategies = [],
             getSaveType,
             getSelectedStrategyID,
             loadFileFromRecent,

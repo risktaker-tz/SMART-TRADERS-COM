@@ -18,8 +18,9 @@ const default_tour_data = {
     tour_step_key: 1,
 };
 
-type TTourData = TMobileTourConfig & {
-    img: string;
+type TTourData = Omit<TMobileTourConfig, 'header' | 'img'> & {
+    header: string | React.ReactElement;
+    img?: string;
     tour_step_key: number;
 };
 
@@ -118,7 +119,7 @@ const OnboardingTourMobile = observer(() => {
                     lineHeight='s'
                     size='xs'
                 >
-                    {localize(header)}
+                    {localize(header as string)}
                 </Text>
             )}
             {media && (
@@ -146,7 +147,7 @@ const OnboardingTourMobile = observer(() => {
                     {content.map(data => {
                         return (
                             <Text
-                                key={data}
+                                key={data as unknown as React.Key}
                                 align='center'
                                 color='prominent'
                                 className='dbot-slider__content'

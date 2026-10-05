@@ -3,6 +3,7 @@ import { observer } from 'mobx-react-lite';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { useStore } from '@/hooks/useStore';
 import { getSetting } from '@/utils/settings';
+import type { Step } from 'react-joyride';
 import ReactJoyrideWrapper from '../common/react-joyride-wrapper';
 import TourStartDialog from '../common/tour-start-dialog';
 import { DBOT_ONBOARDING } from '../tour-content';
@@ -60,7 +61,7 @@ const OnboardingTourDesktop = observer(() => {
             {active_tour && (
                 <ReactJoyrideWrapper
                     handleCallback={handleJoyrideCallback}
-                    steps={DBOT_ONBOARDING}
+                    steps={DBOT_ONBOARDING as Step[]}
                     spotlightClicks
                     disableCloseOnEsc
                     disableOverlay={false}

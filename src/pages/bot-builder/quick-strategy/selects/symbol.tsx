@@ -88,7 +88,7 @@ const SymbolSelect: React.FC = () => {
     };
 
     const handleItemSelection = (item: TItem) => {
-        if (item?.value) {
+        if ((item as TSymbol).value) {
             const { value } = item as TSymbol;
             setFieldValue('symbol', value);
             setValue('symbol', value);

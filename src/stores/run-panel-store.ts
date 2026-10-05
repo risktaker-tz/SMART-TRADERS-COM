@@ -113,7 +113,7 @@ export default class RunPanelStore {
         });
 
         this.root_store = root_store;
-        this.dbot = this.root_store.dbot;
+        this.dbot = this.root_store.dbot as TDbot;
         this.core = core;
         this.disposeReactionsFn = this.registerReactions();
         this.timer = null;
@@ -255,7 +255,7 @@ export default class RunPanelStore {
             dashboard.bot_builder_symbol &&
             chart_store.symbol !== dashboard.bot_builder_symbol
         ) {
-            setTimeout(() => chart_store.onSymbolChange(dashboard.bot_builder_symbol), 0);
+            setTimeout(() => chart_store.onSymbolChange(dashboard.bot_builder_symbol!), 0);
         }
         this.setShowBotStopMessage(false);
     };

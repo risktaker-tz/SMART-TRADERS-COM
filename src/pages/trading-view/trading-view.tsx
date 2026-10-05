@@ -1,5 +1,3 @@
-import React from 'react';
-import classNames from 'classnames';
 import TradingViewComponent from '@/components/trading-view-chart/trading-view';
 
 const TradingView = () => {

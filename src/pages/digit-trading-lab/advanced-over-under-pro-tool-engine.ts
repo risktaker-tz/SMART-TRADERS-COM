@@ -273,7 +273,7 @@ export const evaluateOupQualificationAdvanced = (
     const top = ranked.slice(0, Math.min(10, topCount));
     if (top.length < 4) return null;
 
-    const ranks = top.map((digit, i) => ({
+    const ranks = top.map((digit, _i) => ({
         digit,
         percentage: snapshot.percentages[digit],
     }));

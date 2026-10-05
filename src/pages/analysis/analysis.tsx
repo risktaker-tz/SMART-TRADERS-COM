@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import classNames from 'classnames';
 import MarketSelector from '@/components/shared_ui/market-selector';
 import DigitAnalyzer from '@/components/shared_ui/digit-analyzer';

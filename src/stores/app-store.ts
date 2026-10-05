@@ -2,12 +2,59 @@ import { action, makeObservable, reaction } from 'mobx';
 import { api_base, ApiHelpers, DBot, runIrreversibleEvents } from '@/external/bot-skeleton';
 import { setCurrency } from '@/external/bot-skeleton/scratch/utils';
 import { TApiHelpersStore } from '@/types/stores.types';
+import type { TStores } from '@deriv/stores/types';
+import type { BlocklyBlock, BlocklyEvent, BlocklyEvents, BlocklyWorkspace } from '@/types/blockly.types';
 import RootStore from './root-store';
+
+// Runtime-only Blockly members that are not part of the static Blockly type
+// shims but are present on the injected workspace/block/event objects.
+type TBlocklyWorkspaceRuntime = BlocklyWorkspace & {
+    save_workspace_interval?: ReturnType<typeof setInterval>;
+};
+
+type TBlocklyBlockRuntime = BlocklyBlock & {
+    isDescendantOf: (type: string) => boolean;
+    category_?: string;
+};
+
+type TBlocklyEventsRuntime = BlocklyEvents & {
+    BlockCreate: new (block: BlocklyBlock) => BlocklyEvent;
+};
+
+type TBlocklyRuntime = typeof window.Blockly & {
+    hideChaff: (allow_toolbox: boolean) => void;
+};
+
+// The ApiHelpers JS singleton's `instance` getter is inferred as `null` by
+// TypeScript; describe the helpers it actually exposes at runtime.
+type TApiHelpersRuntime = {
+    instance?: {
+        active_symbols?: { retrieveActiveSymbols: (should_refresh: boolean) => Promise<unknown> };
+        contracts_for?: { disposeCache: () => void };
+    };
+};
+
+// Structural subset of the root store handed to DBot.initWorkspace — not a
+// full RootStore (see setDBotEngineStores).
+type TDbotEngineStore = {
+    client: TStores['client'];
+    common: TStores['common'];
+    flyout: RootStore['flyout'];
+    toolbar: RootStore['toolbar'];
+    save_modal: RootStore['save_modal'];
+    dashboard: RootStore['dashboard'];
+    load_modal: RootStore['load_modal'];
+    run_panel: RootStore['run_panel'];
+    setLoading: RootStore['blockly_store']['setLoading'];
+    setContractUpdateConfig: RootStore['summary_card']['setContractUpdateConfig'];
+    handleFileChange: RootStore['load_modal']['handleFileChange'];
+    is_mobile: TStores['ui']['is_mobile'];
+};
 
 export default class AppStore {
     root_store: RootStore;
-    core: RootStore['core'];
-    dbot_store: RootStore | null;
+    core: TStores;
+    dbot_store: TDbotEngineStore | null;
     api_helpers_store: TApiHelpersStore | null;
     timer: ReturnType<typeof setInterval> | null;
     disposeReloadOnLanguageChangeReaction: unknown;
@@ -16,7 +63,7 @@ export default class AppStore {
 
     disposeResidenceChangeReaction: unknown;
 
-    constructor(root_store: RootStore, core: RootStore['core']) {
+    constructor(root_store: RootStore, core: TStores) {
         makeObservable(this, {
             onMount: action,
             onUnmount: action,
@@ -75,7 +122,7 @@ export default class AppStore {
         DBot.terminateBot();
         DBot.terminateConnection();
         if (window.Blockly?.derivWorkspace) {
-            clearInterval(window.Blockly?.derivWorkspace.save_workspace_interval);
+            clearInterval((window.Blockly?.derivWorkspace as TBlocklyWorkspaceRuntime).save_workspace_interval);
             window.Blockly.derivWorkspace?.dispose();
         }
         if (typeof this.disposeReloadOnLanguageChangeReaction === 'function') {
@@ -119,7 +166,8 @@ export default class AppStore {
                             b.type === 'trade_definition_tradeoptions' ||
                             b.type === 'trade_definition_multiplier' ||
                             b.type === 'trade_definition_accumulator' ||
-                            (b.isDescendantOf('trade_definition_multiplier') && b.category_ === 'trade_parameters')
+                            ((b as TBlocklyBlockRuntime).isDescendantOf('trade_definition_multiplier') &&
+                                (b as TBlocklyBlockRuntime).category_ === 'trade_parameters')
                     );
 
                 trade_options_blocks.forEach(trade_options_block => setCurrency(trade_options_block));
@@ -143,19 +191,20 @@ export default class AppStore {
 
                 this.showDigitalOptionsMaltainvestError();
 
-                const active_symbols = ApiHelpers?.instance?.active_symbols;
-                const contracts_for = ApiHelpers?.instance?.contracts_for;
+                const active_symbols = (ApiHelpers as unknown as TApiHelpersRuntime)?.instance?.active_symbols;
+                const contracts_for = (ApiHelpers as unknown as TApiHelpersRuntime)?.instance?.contracts_for;
 
                 if (ApiHelpers?.instance && active_symbols && contracts_for) {
                     if (window.Blockly?.derivWorkspace) {
                         active_symbols?.retrieveActiveSymbols(true).then(() => {
                             contracts_for.disposeCache();
-                            window.Blockly?.derivWorkspace
+                            window.Blockly?.derivWorkspace!
                                 .getAllBlocks()
                                 .filter(block => block.type === 'trade_definition_market')
                                 .forEach(block => {
                                     runIrreversibleEvents(() => {
-                                        const fake_create_event = new window.Blockly.Events.BlockCreate(block);
+                                        const fake_create_event = new (window.Blockly.Events as TBlocklyEventsRuntime)
+                                            .BlockCreate(block);
                                         window.Blockly.Events.fire(fake_create_event);
                                     });
                                 });
@@ -211,13 +260,15 @@ export default class AppStore {
 
     onClickOutsideBlockly = (event: Event) => {
         if (document.querySelector('.injectionDiv')) {
-            const path = event.path || (event.composedPath && event.composedPath());
+            const path =
+                (event as Event & { path: Element[] }).path ||
+                ((event.composedPath && event.composedPath()) as Element[]);
             const is_click_outside_blockly = !path.some(
                 (el: Element) => el.classList && el.classList.contains('injectionDiv')
             );
 
             if (is_click_outside_blockly) {
-                window.Blockly?.hideChaff(/* allowToolbox */ false);
+                (window.Blockly as TBlocklyRuntime)?.hideChaff(/* allowToolbox */ false);
             }
         }
     };

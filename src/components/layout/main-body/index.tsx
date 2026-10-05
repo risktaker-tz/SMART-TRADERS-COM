@@ -4,6 +4,7 @@ import useThemeSwitcher from '@/hooks/useThemeSwitcher';
 import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import ThemeSelector, { getActiveThemePresetId } from '@/components/layout/footer/ThemeSelector';
 import { applyThemePreset, THEME_PRESET_STORAGE_KEY } from '@/utils/theme-presets';
+import type { TThemePreset } from '@/utils/theme-presets';
 import { useDevice } from '@deriv-com/ui';
 import './main-body.scss';
 
@@ -26,7 +27,7 @@ const MainBody: React.FC<TMainBodyProps> = ({ children }) => {
     const [activePresetId, setActivePresetId] = useState(getActiveThemePresetId);
 
     const handleSelectThemePreset = (preset_id: string) => {
-        const preset = setThemePreset(preset_id);
+        const preset = setThemePreset(preset_id) as unknown as TThemePreset;
         setDarkMode?.(preset.mode === 'dark');
         setActivePresetId(preset_id);
     };

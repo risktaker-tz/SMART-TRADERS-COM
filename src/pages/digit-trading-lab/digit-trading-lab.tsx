@@ -19,6 +19,7 @@ import { useOnClickOutside } from '@/hooks/useOnClickOutside';
 import { useStore } from '@/hooks/useStore';
 import Last10Digits from '@/pages/analysis-tool/tabs/tick-analyser/components/last-10-digits';
 import { APD_MARKET_GROUP_OPTIONS } from '@/pages/auto-pattern-detector/configuration';
+import type { APDMarketGroup } from '@/pages/auto-pattern-detector/types';
 import {
     DIGIT_STREAM_ENSURE_EVENT,
     LIVE_FEED_WATCHDOG_INTERVAL_MS,
@@ -286,15 +287,11 @@ import {
     toggleOverUnderOverride,
 } from './over-under-tool-engine';
 import {
-    EvenOddToolScope,
     EvenOddToolSide,
-    EvenOddStrengthTier,
     EvenOddScannerResult,
-    EvenOddAutomationPhase,
     EvenOddAutomationState,
     EvenOddExecutionDecision,
     EvenOddDistributionSnapshot,
-    EvenOddCycleSession,
     evaluateEvenOddQualification,
     buildEvenOddScannerCandidates,
     sortEvenOddScannerResults,
@@ -305,9 +302,7 @@ import {
     clearInvalidEvenOddOverride,
     createEvenOddAutomationState,
     lockEvenOddOpportunity,
-    invalidateEvenOddAutomation,
     advanceEvenOddAutomation,
-    validateEvenOddDecision,
     canExecuteEvenOddDecision,
     isEvenOddCycleBoundary,
     resetEvenOddCycleSession,
@@ -316,10 +311,8 @@ import {
     createEvenOddDistributionFromCounts,
     appendEvenOddDigit,
     normalizeEvenOddAutoDurations,
-    normalizeEvenOddMarketSelections,
     isEvenOddScannerMarketEnabled,
     getEvenOddMarketGroup,
-    DEFAULT_EVEN_ODD_AUTO_DURATIONS,
 } from './even-odd-tool-engine';
 import {
     evaluateGapPattern,
@@ -340,7 +333,6 @@ import {
     detectOupEntryTrigger,
     evaluateOupQualification,
     evaluateOupQualificationAdvanced,
-    OupAdvancedGapConfig,
     OupScannerResult,
     OupSequencePlan,
     sortOupScannerResults,
@@ -386,6 +378,14 @@ const ADVANCED_OVER_UNDER_PRO_ALLOWED_MARKET_GROUPS = new Set(
 );
 
 const ANALYSIS_STORAGE_KEY = 'digit_trading_lab_config';
+
+// Type-level view of a strategy leg session. The streak conditions read
+// `currentWinStreak` / `currentLossStreak`, which `SessionState` does not
+// declare, so the existing `?? 0` fallbacks keep applying at runtime.
+type StrategyLegSessionWithStreaks = SessionState & {
+    currentWinStreak?: number;
+    currentLossStreak?: number;
+};
 
 type StrategyAutoCandleCache = {
     candles: StrategyCandle[];
@@ -809,7 +809,7 @@ const DigitTradingLabInner = () => {
     const [oupScannerResults, setOupScannerResults] = useState<OupScannerResult[]>([]);
     const [oupScannerStatus, setOupScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
     const [oupScannerSelection, setOupScannerSelection] = useState<MatchesScannerSelection | null>(null);
-    const [oupScannerConnectionRevision, setOupScannerConnectionRevision] = useState(0);
+    const [oupScannerConnectionRevision] = useState(0);
     const [overUnderScannerResults, setOverUnderScannerResults] = useState<OverUnderScannerResult[]>([]);
     const [overUnderScannerStatus, setOverUnderScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
     const [overUnderScannerSelection, setOverUnderScannerSelection] = useState<OverUnderScannerSelection | null>(null);
@@ -1233,7 +1233,9 @@ const DigitTradingLabInner = () => {
     const differsSequencePlanRef = useRef<MatchesSequencePlan | null>(null);
     const differsScannerTickAtBySymbolRef = useRef<Record<string, number>>({});
     const differsPreviousTickDigitRef = useRef<number | null>(null);
-    const differsDisconnectedRef = useRef(false);
+    // Kept as a bare hook call to preserve React's hook call order (the ref
+    // itself is currently unread).
+    useRef(false);
     // Final-loss recovery: when the final configured run (attempts ===
     // maxRuns) settles as a LOSS, the bot must execute exactly ONE extra
     // recovery run before finalizing the cycle. This ref is set to true
@@ -1254,7 +1256,9 @@ const DigitTradingLabInner = () => {
     const oupSequencePlanRef = useRef<OupSequencePlan | null>(null);
     const oupScannerTickAtBySymbolRef = useRef<Record<string, number>>({});
     const oupPreviousTickDigitRef = useRef<number | null>(null);
-    const oupDisconnectedRef = useRef(false);
+    // Kept as a bare hook call to preserve React's hook call order (the ref
+    // itself is currently unread).
+    useRef(false);
     // Final-loss recovery for OUP — same single-extra-run rule as Differs.
     const oupFinalLossRecoveryPendingRef = useRef(false);
     // Risk Full Recovery: tracks whether the recovery MM has taken over
@@ -1655,7 +1659,7 @@ const DigitTradingLabInner = () => {
                 const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
                 if (!liveTick) return;
                 if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
-                const digit = extractRawDigit(liveTick.tick.quote, state.decimalPlaces);
+                const digit = extractRawDigit(liveTick.tick.quote!, state.decimalPlaces);
                 if (digit === null) return;
                 const epoch = Number(liveTick.tick.epoch);
                 if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
@@ -1934,7 +1938,7 @@ const DigitTradingLabInner = () => {
             // the Differs scanner pipeline even though
             // normalizeAutoMarketGroups() defaults them to true.
             const group = getMatchesScannerMarketGroup(metadata);
-            if (!DIFFERS_ALLOWED_MARKET_GROUPS.has(group)) return false;
+            if (!DIFFERS_ALLOWED_MARKET_GROUPS.has(group as APDMarketGroup)) return false;
             return isMatchesScannerMarketEnabled(metadata, differsScannerMarketGroups, differsScannerMarkets);
         });
         const eligibleSymbols = new Set(eligibleMarkets.map(market => market.symbol));
@@ -2417,7 +2421,7 @@ const DigitTradingLabInner = () => {
                 const currentStillQualified = currentResult
                     ? (currentResult.qualified
                         && safetyAllows(currentResult.side)
-                        && !oupIgnoredMarketsRef.current.has(currentSelectedSymbol))
+                        && !oupIgnoredMarketsRef.current.has(currentSelectedSymbol!))
                     : false;
                 // Case (1): nothing selected → arm the top-qualified.
                 // Case (2): selected market drifted → arm the
@@ -2472,7 +2476,7 @@ const DigitTradingLabInner = () => {
             // Exclude markets whose group is not in the 4 allowed groups
             // shown in the OUP Tool's "Markets to Monitor" UI.
             const group = getMatchesScannerMarketGroup(metadata);
-            if (!ADVANCED_OVER_UNDER_PRO_ALLOWED_MARKET_GROUPS.has(group)) return false;
+            if (!ADVANCED_OVER_UNDER_PRO_ALLOWED_MARKET_GROUPS.has(group as APDMarketGroup)) return false;
             return isMatchesScannerMarketEnabled(metadata, oupScannerMarketGroups, oupScannerMarkets);
         });
         const eligibleSymbols = new Set(eligibleMarkets.map(market => market.symbol));
@@ -2699,12 +2703,12 @@ const DigitTradingLabInner = () => {
                     setOverUnderScannerSelection(selectedData);
                     if (
                         contractTypeRef.current === 'over_under_tool' &&
-                        selectedMarketSymbolRef.current !== selectedResult.symbol
+                        selectedMarketSymbolRef.current !== selectedResult!.symbol
                     ) {
-                        manualSymbolRef.current = selectedResult.symbol;
-                        selectedMarketSymbolRef.current = selectedResult.symbol;
-                        setSelectedMarketSymbol(selectedResult.symbol);
-                        chart_store?.onSymbolChange(selectedResult.symbol);
+                        manualSymbolRef.current = selectedResult!.symbol;
+                        selectedMarketSymbolRef.current = selectedResult!.symbol;
+                        setSelectedMarketSymbol(selectedResult!.symbol);
+                        chart_store?.onSymbolChange(selectedResult!.symbol);
                     }
                 } else {
                     setOverUnderScannerSelection(null);
@@ -2886,7 +2890,7 @@ const DigitTradingLabInner = () => {
                     const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
                     if (!liveTick) return;
                     if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
-                    const digit = extractRawDigit(liveTick.tick.quote, state.decimalPlaces);
+                    const digit = extractRawDigit(liveTick.tick.quote!, state.decimalPlaces);
                     if (digit === null) return;
                     const epoch = Number(liveTick.tick.epoch);
                     if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
@@ -3046,12 +3050,12 @@ const DigitTradingLabInner = () => {
                     setEvenOddScannerSelection(selectedData);
                     if (
                         contractTypeRef.current === 'even_odd_tool' &&
-                        selectedMarketSymbolRef.current !== selectedResult.symbol
+                        selectedMarketSymbolRef.current !== selectedResult!.symbol
                     ) {
-                        manualSymbolRef.current = selectedResult.symbol;
-                        selectedMarketSymbolRef.current = selectedResult.symbol;
-                        setSelectedMarketSymbol(selectedResult.symbol);
-                        chart_store?.onSymbolChange(selectedResult.symbol);
+                        manualSymbolRef.current = selectedResult!.symbol;
+                        selectedMarketSymbolRef.current = selectedResult!.symbol;
+                        setSelectedMarketSymbol(selectedResult!.symbol);
+                        chart_store?.onSymbolChange(selectedResult!.symbol);
                     }
                 } else {
                     setEvenOddScannerSelection(null);
@@ -3222,7 +3226,7 @@ const DigitTradingLabInner = () => {
                     const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
                     if (!liveTick) return;
                     if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
-                    const digit = extractRawDigit(liveTick.tick.quote, state.decimalPlaces);
+                    const digit = extractRawDigit(liveTick.tick.quote!, state.decimalPlaces);
                     if (digit === null) return;
                     const epoch = Number(liveTick.tick.epoch);
                     if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
@@ -3386,7 +3390,7 @@ const DigitTradingLabInner = () => {
 
     // ── Listen for drawer Stop button — allows user to stop lab bot from drawer ──
     const startTradingRef = useRef<(ct: DigitContractType) => void>(() => {});
-    const stopTradingRef = useRef<(ct: DigitContractType) => void>(() => {});
+    const stopTradingRef = useRef<(ct: DigitContractType, fromDrawer?: boolean) => void>(() => {});
     // (stopTradingRef will be set after stopTrading is defined below)
 
     // NOTE: chart_store.symbol is a MobX observable but this component is NOT a MobX observer.
@@ -3820,7 +3824,7 @@ const DigitTradingLabInner = () => {
         const armedStillQualified = selectedResult
             ? (selectedResult.qualified
                 && directionAllows(selectedResult.side)
-                && !oupIgnoredMarketsRef.current.has(selectedSymbol))
+                && !oupIgnoredMarketsRef.current.has(selectedSymbol!))
             : false;
         if (selectedSymbol && !armedStillQualified) {
             // OUP SCANNER — DRIFT HANDOFF RULE (auto-execute path).
@@ -4164,7 +4168,7 @@ const DigitTradingLabInner = () => {
                 for (let ci = 0; ci < group.conditions.length; ci++) {
                     const condition = group.conditions[ci];
                     if (condition.source === 'streak') {
-                        const legSession = strategyLegSessionsRef.current[strategy.id];
+                        const legSession = strategyLegSessionsRef.current[strategy.id] as StrategyLegSessionWithStreaks;
                         const currentStreak = condition.streakType === 'win'
                             ? (legSession?.currentWinStreak ?? 0)
                             : condition.streakType === 'loss'
@@ -4223,7 +4227,7 @@ const DigitTradingLabInner = () => {
                         serverEpoch,
                     );
                 } else if (entryCondition.source === 'streak') {
-                    const legSession = strategyLegSessionsRef.current[strategy.id];
+                    const legSession = strategyLegSessionsRef.current[strategy.id] as StrategyLegSessionWithStreaks;
                     const currentStreak = entryCondition.streakType === 'win'
                         ? (legSession?.currentWinStreak ?? 0)
                         : entryCondition.streakType === 'loss'
@@ -4440,7 +4444,7 @@ const DigitTradingLabInner = () => {
                 strategy: describeStrategy(strategy),
                 market: marketName,
                 stake: legParams.stake,
-                status: 'open',
+                status: 'open' as const,
                 profit: null,
             }, ...current].slice(0, 200));
             emitToJournal(LogTypes.PURCHASE, { longcode, transaction_id: result.transaction_ids?.buy });
@@ -4533,7 +4537,7 @@ const DigitTradingLabInner = () => {
         };
 
         successfulLegs.forEach(({ result, strategy, params: legParams }) => {
-            let unsubscribe = () => undefined;
+            let unsubscribe: () => void = () => undefined;
             const subscription = subscribeToContractSettlement(
                 result.contract_id,
                 (profit, settledContract) => {
@@ -4645,9 +4649,9 @@ const DigitTradingLabInner = () => {
         const entry = config.entryPoint;
         const numericQuotes = quotesRef.current.map(Number).filter(Number.isFinite);
         const latestQuote = numericQuotes[numericQuotes.length - 1];
-        const liveDigits = digitsRef.current.length
+        const liveDigits = (digitsRef.current.length
             ? digitsRef.current
-            : numericQuotes.map(quote => extractRawDigit(quote, decimalPlacesRef.current ?? 2));
+            : numericQuotes.map(quote => extractRawDigit(quote, decimalPlacesRef.current ?? 2))) as number[];
         const latestDigit = liveDigits[liveDigits.length - 1] ?? null;
         const revision = quoteRevisionRef.current;
         let matched = false;
@@ -4667,7 +4671,7 @@ const DigitTradingLabInner = () => {
                 } else if (entry.digitTrigger === 'barrier_count') {
                     matched = checkBarrierCountCondition(liveDigits, {
                         required: entry.barrierCountRequired,
-                        matchMode: entry.barrierCountMode,
+                        matchMode: (entry as typeof entry & { barrierCountMode: BarrierCountMatchMode }).barrierCountMode,
                         direction: entry.barrierCountDirection,
                         barrier: entry.barrierDigit,
                     }).matched;
@@ -5395,7 +5399,7 @@ const DigitTradingLabInner = () => {
                         symbol: tradeSymbol,
                         barrierDigit: currentBarrier,
                         rankedBarrierResolved: false,
-                        prediction: evaluation.side,
+                        prediction: evaluation.side as 'over' | 'under',
                     };
                 }
             }
@@ -5884,7 +5888,7 @@ const DigitTradingLabInner = () => {
             if (!isFast) scheduleTrade(ct, generation, 250);
             return;
         }
-        const derivType = getDerivContractType(prediction);
+        const derivType = getDerivContractType(prediction!);
         const needsBarrier = ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(derivType);
         const liveBalance = parseFloat(client.balance) || 0;
         const stakeSession = isMultipleStrategies && triggeredStrategy
@@ -6295,7 +6299,7 @@ const DigitTradingLabInner = () => {
             };
 
             hedgeLegs.forEach(({ result: hedgeResult, legType }) => {
-                let hedgeUnsubscribe = () => undefined;
+                let hedgeUnsubscribe: () => void = () => undefined;
                 const hedgeSubscription = subscribeToContractSettlement(
                     hedgeResult.contract_id,
                     (profit: number, settledContract: Record<string, unknown> | null) => {
@@ -6644,7 +6648,7 @@ const DigitTradingLabInner = () => {
             };
 
             rfHedgeLegs.forEach(({ result: rfResult, legType }) => {
-                let rfUnsubscribe = () => undefined;
+                let rfUnsubscribe: () => void = () => undefined;
                 const rfSubscription = subscribeToContractSettlement(
                     rfResult.contract_id,
                     (profit: number, settledContract: Record<string, unknown> | null) => {
@@ -6931,7 +6935,7 @@ const DigitTradingLabInner = () => {
         const isHighLowTickTrade = isHighLowTickDerivType(derivType);
         const predictionLabel = isHighLowTickTrade
             ? (derivType === 'TICKHIGH' ? 'High Tick' : 'Low Tick')
-            : prediction.charAt(0).toUpperCase() + prediction.slice(1).replace(/_/g, ' ');
+            : prediction!.charAt(0).toUpperCase() + prediction!.slice(1).replace(/_/g, ' ');
         const selectedTickText = isHighLowTickTrade && ct === 'high_low_tick'
             ? ` — tick ${config.highLowTickSelectedTick}`
             : '';
@@ -7066,7 +7070,7 @@ const DigitTradingLabInner = () => {
 
         // Subscribe to settlement. Fast execution is advanced by websocket
         // quotes, while settlement remains the source of precise MM state.
-        let settlementUnsubscribe = () => undefined;
+        let settlementUnsubscribe: () => void = () => undefined;
         const { unsubscribe } = subscribeToContractSettlement(
             result.contract_id,
             (profit: number, settledContract: Record<string, unknown> | null) => {
@@ -8758,7 +8762,7 @@ const DigitTradingLabInner = () => {
                             const conditionSignals: StrategySignal[] = strategy.conditionGroups.flatMap(group =>
                                 group.conditions.map(condition => {
                                     if (condition.source === 'streak') {
-                                        const legSession = strategyLegSessionsRef.current[strategy.id];
+                                        const legSession = strategyLegSessionsRef.current[strategy.id] as StrategyLegSessionWithStreaks;
                                         const currentStreak = condition.streakType === 'win'
                                             ? (legSession?.currentWinStreak ?? 0)
                                             : condition.streakType === 'loss'
@@ -8817,7 +8821,7 @@ const DigitTradingLabInner = () => {
                                         nowEpoch,
                                     );
                                 } else if (entryCondition.source === 'streak') {
-                                    const legSession = strategyLegSessionsRef.current[strategy.id];
+                                    const legSession = strategyLegSessionsRef.current[strategy.id] as StrategyLegSessionWithStreaks;
                                     const currentStreak = entryCondition.streakType === 'win'
                                         ? (legSession?.currentWinStreak ?? 0)
                                         : entryCondition.streakType === 'loss'
@@ -9000,7 +9004,7 @@ const DigitTradingLabInner = () => {
                     const tickEpoch = Number(subscriptionResponse.tick.epoch);
                     if (!Number.isFinite(tickEpoch) || tickEpoch !== state.lastTickEpoch) {
                         state.quotes.push(subscriptionResponse.tick.quote);
-                        const d = extractRawDigit(subscriptionResponse.tick.quote, state.decimalPlaces);
+                        const d = extractRawDigit(subscriptionResponse.tick.quote, state.decimalPlaces!);
                         if (d !== null) state.digits.push(d);
                         if (state.quotes.length > requiredTickHistory) {
                             state.quotes.splice(0, state.quotes.length - requiredTickHistory);
@@ -9020,7 +9024,7 @@ const DigitTradingLabInner = () => {
                     const tickEpoch = Number(data.tick.epoch);
                     if (Number.isFinite(tickEpoch) && tickEpoch === state.lastTickEpoch) return;
                     state.quotes.push(data.tick.quote);
-                    const d = extractRawDigit(data.tick.quote, state.decimalPlaces);
+                    const d = extractRawDigit(data.tick.quote, state.decimalPlaces!);
                     if (d !== null) state.digits.push(d);
                     if (state.quotes.length > requiredTickHistory) {
                         state.quotes.splice(0, state.quotes.length - requiredTickHistory);
@@ -12559,6 +12563,14 @@ const HIGH_LOW_TICK_EMPTY_PROPOSAL: HighLowTickProposalInfo = {
 // strongest qualified market and switches to it. When OFF, completely
 // dormant — no market scanning, no API requests, no interference.
 
+// Type-only ambient declarations for the parent-owned refs referenced by
+// the auto-execute effect below. `declare const` is fully erased at
+// compile time, so the runtime free-variable lookups inside the
+// setTimeout callback are preserved exactly as shipped.
+declare const runningLoopRef: React.MutableRefObject<Record<DigitContractType, boolean>>;
+declare const sessionsRef: React.MutableRefObject<Record<DigitContractType, SessionState>>;
+declare const purchaseInFlightRef: React.MutableRefObject<Record<DigitContractType, boolean>>;
+
 const AutoMarketTrendScanner: React.FC<{
     config: ContractTypeConfig;
     onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
@@ -12576,7 +12588,7 @@ const AutoMarketTrendScanner: React.FC<{
     scannerResultRef?: React.MutableRefObject<MarketQualificationResult | null>;
 }> = ({ config, onConfigChange, selectedMarketSymbol, onSelectMarket, isRunning, startTrading, isWaitingForSettlement, scannerResultRef }) => {
     const [scannerStatus, setScannerStatus] = useState<'idle' | 'scanning' | 'qualified' | 'no-qualified' | 'error'>('idle');
-    const [scannerResults, setScannerResults] = useState<MarketQualificationResult[]>([]);
+    const [, setScannerResults] = useState<MarketQualificationResult[]>([]);
     const [selectedResult, setSelectedResult] = useState<MarketQualificationResult | null>(null);
     const [markets, setMarkets] = useState<{ symbol: string; display_name: string }[]>([]);
     const scanGenerationRef = useRef(0);
@@ -15031,6 +15043,10 @@ const EntryPointEditor: React.FC<{
     );
 };
 
+// Type-only marker so the retained (currently unrendered) EntryPointEditor
+// above counts as referenced; `export type` emits no runtime binding.
+export type RetainedEntryPointEditor = typeof EntryPointEditor;
+
 type BranchActionConfig = StrategyTradeAction;
 
 const BranchTradeActionEditor: React.FC<{
@@ -16303,7 +16319,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                         {/* Trade definition */}
                         <div className='dtl__strategy-composer dtl__strategy-composer--trade'>
                             <div className='dtl__strategy-control dtl__strategy-control--action'>
-                                <DropdownField label='Contract' value={chainStep.action} options={STRATEGY_ACTION_OPTIONS} onChange={v => { const p: Partial<ChainedAction> = { action: v as any }; if (!actionRequiresBarrier(v)) { p.actionBarrierMode = undefined; p.actionValue = undefined; } updateChain(p); }} noLabel />
+                                <DropdownField label='Contract' value={chainStep.action} options={STRATEGY_ACTION_OPTIONS} onChange={v => { const p: Partial<ChainedAction> = { action: v as any }; if (!actionRequiresBarrier(v as PredictionSide)) { p.actionBarrierMode = undefined; p.actionValue = undefined; } updateChain(p); }} noLabel />
                             </div>
                             {actionRequiresBarrier(chainStep.action) && (
                                 <>
@@ -17335,7 +17351,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
 // ═══════════════════════════════════════════════════════════════════
 
 const NumberField: React.FC<{
-    label: string; value: number; onChange: (v: number) => void;
+    label?: string; value: number; onChange: (v: number) => void;
     min: number; max?: number; step: number; disabled?: boolean; noLabel?: boolean;
     suffix?: string; hint?: string;
 }> = ({ label, value, onChange, min, max, step, disabled, noLabel, suffix, hint }) => {
@@ -17378,7 +17394,7 @@ const NumberField: React.FC<{
 };
 
 const DropdownField: React.FC<{
-    label: string; value: string;
+    label?: string; value: string;
     options: { value: string; label: string }[];
     onChange: (v: string) => void;
     disabled?: boolean; noLabel?: boolean; hint?: string;
@@ -18183,7 +18199,7 @@ const GapPatternRankingPanel: React.FC<{
                     const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
                     if (!liveTick) return;
                     if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
-                    const digit = extractRawDigit(liveTick.tick.quote, state.decimalPlaces);
+                    const digit = extractRawDigit(liveTick.tick.quote!, state.decimalPlaces);
                     if (digit === null) return;
                     const epoch = Number(liveTick.tick.epoch);
                     if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;

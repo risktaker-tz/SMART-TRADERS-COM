@@ -7,6 +7,9 @@ import { DerivLightEmptyCardboardBoxIcon } from '@deriv/quill-icons/Illustration
 import { Localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
 import DataList from '../data-list';
+import type { TRowRenderer } from '../data-list/data-list-row';
+import type { TRow } from '../shared_ui/types/common.types';
+import type { TJournalToolsProps } from './journal.types';
 import { TCheckedFilters, TFilterMessageValues, TJournalDataListArgs } from './journal.types';
 import { JournalItem, JournalLoader, JournalTools } from './journal-components';
 
@@ -35,9 +38,9 @@ const Journal = observer(() => {
             data-testid='dt_mock_journal'
         >
             <JournalTools
-                checked_filters={checked_filters}
-                filters={filters}
-                filterMessage={filterMessage}
+                checked_filters={checked_filters as unknown as TCheckedFilters}
+                filters={filters as unknown as TJournalToolsProps['filters']}
+                filterMessage={filterMessage as unknown as TJournalToolsProps['filterMessage']}
                 is_filter_dialog_visible={is_filter_dialog_visible}
                 toggleFilterDialog={toggleFilterDialog}
             />
@@ -46,13 +49,13 @@ const Journal = observer(() => {
                     <DataList
                         className='journal'
                         data_source={filtered_messages}
-                        rowRenderer={(args: TJournalDataListArgs) => <JournalItem {...args} />}
-                        keyMapper={(row: TFilterMessageValues) => row.unique_id}
+                        rowRenderer={((args: TJournalDataListArgs) => <JournalItem {...args} />) as unknown as TRowRenderer}
+                        keyMapper={((row: TFilterMessageValues) => row.unique_id) as unknown as (row: TRow) => string}
                     />
                 ) : (
                     <>
                         {contract_stage >= contract_stages.STARTING &&
-                        !!Object.keys(checked_filters as TCheckedFilters).length &&
+                        !!Object.keys(checked_filters as unknown as TCheckedFilters).length &&
                         !unfiltered_messages_length &&
                         is_stop_button_visible ? (
                             <JournalLoader is_mobile={!isDesktop} />

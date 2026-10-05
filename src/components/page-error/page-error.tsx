@@ -116,7 +116,7 @@ const PageError = ({
                 <div className='dc-page-error__btn-wrapper' data-testid='dc-page-error__btn-wrapper'>
                     {should_redirect &&
                         redirect_labels.length !== 0 &&
-                        redirect_urls?.map?.((url, index) => (
+                        redirect_urls?.map?.((_url, index) => (
                             <ButtonLink
                                 className='dc-page-error__btn'
                                 // to={url} // TODO: NEED TO FIX THIS TO REDIRECT TO THE CORRECT URL

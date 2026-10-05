@@ -6,14 +6,15 @@ import { useStore } from '@/hooks/useStore';
 import { Localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
 import { TDescription } from '../tutorials.types';
+import type { TAccordionItem } from '@/components/shared_ui/types';
 
 type TFAQContent = {
     faq_list: TFAQList[];
-    handleTabChange: (active_number: number) => void;
+    handleTabChange?: (active_number: number) => void;
 };
 
 type TFAQList = {
-    title: string;
+    title?: string;
     description: TDescription[];
     search_id?: string;
 };
@@ -44,7 +45,7 @@ const scrollToElement = (wrapper_element: HTMLElement, offset: number) => {
     }
 };
 
-const FAQContent = ({ faq_list, handleTabChange }: TFAQContent) => {
+const FAQContent = ({ faq_list }: TFAQContent) => {
     const { isDesktop } = useDevice();
     const { dashboard } = useStore();
     const { faq_title, setFaqTitle } = dashboard;
@@ -54,7 +55,7 @@ const FAQContent = ({ faq_list, handleTabChange }: TFAQContent) => {
             if (data.search_id === faq_title) {
                 document.querySelectorAll('.faq__title').forEach((data, index) => {
                     if (Number(faq_title.split('-')[1]) === index) {
-                        data.click();
+                        (data as HTMLElement).click();
                         setFaqTitle('');
                         // Already on tutorials page, no need to navigate
                     }
@@ -139,7 +140,7 @@ const FAQContent = ({ faq_list, handleTabChange }: TFAQContent) => {
                                 onClick={handleAccordionClick}
                                 onKeyDown={handleKeyboardEvent}
                             >
-                                <Accordion className='faq__wrapper__content' list={getList()} />
+                                <Accordion className='faq__wrapper__content' list={getList() as unknown as TAccordionItem} />
                             </div>
                         </>
                     )}

@@ -7,6 +7,10 @@ import { useDevice } from '@deriv-com/ui';
 import ToolbarButton from './toolbar-button';
 import WorkspaceGroup from './workspace-group';
 
+// The shared Dialog requires a `login` prop that is only invoked when the cancel button
+// text is 'Log in'; this dialog never triggers it (type-level alias only).
+const LocalDialog = Dialog as unknown as React.FC<Omit<React.ComponentProps<typeof Dialog>, 'login'>>;
+
 const Toolbar = observer(() => {
     const { run_panel, toolbar, quick_strategy } = useStore();
     const { isDesktop } = useDevice();
@@ -36,7 +40,7 @@ const Toolbar = observer(() => {
                 </div>
             </div>
             {!isDesktop && <WorkspaceGroup />}
-            <Dialog
+            <LocalDialog
                 portal_element_id='modal_root'
                 title={localize('Are you sure?')}
                 is_visible={is_dialog_open}
@@ -62,7 +66,7 @@ const Toolbar = observer(() => {
                 ) : (
                     <Localize i18n_default_text='Any unsaved changes will be lost.' />
                 )}
-            </Dialog>
+            </LocalDialog>
         </React.Fragment>
     );
 });

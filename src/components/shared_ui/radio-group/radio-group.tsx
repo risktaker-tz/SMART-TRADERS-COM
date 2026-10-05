@@ -5,7 +5,7 @@ import Text from '../text';
 type TItem = React.HTMLAttributes<HTMLDivElement> & {
     id?: string;
     value: string;
-    label: string;
+    label: React.ReactNode;
     disabled?: boolean;
     hidden?: boolean;
     has_error?: boolean;
@@ -18,7 +18,7 @@ type TRadioGroup = {
     name: string;
     onToggle: (e: ChangeEvent<HTMLInputElement>) => void;
     required?: boolean;
-    selected: string;
+    selected: string | (() => string);
 } & TItemWrapper;
 
 const ItemWrapper = ({ children, should_wrap_items }: React.PropsWithChildren<TItemWrapper>) => {

@@ -1,9 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { observer } from 'mobx-react-lite';
-import { Modal, Button, Input, Text, MarketSelector } from '@/components/shared_ui';
-import { analysis_api } from '@/external/bot-skeleton';
+import { Modal, Text, MarketSelector } from '@/components/shared_ui';
+import '@/external/bot-skeleton';
 import { useDigitStream } from '@/hooks/useDigitStream';
-import { useStore } from '@/hooks/useStore';
 import { TAIBot } from '@/types/ai-bot';
 import { useAIBotTrading } from '../hooks/useAIBotTrading';
 
@@ -35,8 +34,6 @@ const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ analysisDa
     const {
         decimalPlaces,
         digits,
-        error,
-        isLoading,
         quotes,
     } = analysisData || fallbackStream;
     
@@ -93,10 +90,6 @@ const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ analysisDa
 
     const handleReset = () => {
         resetStats();
-    };
-
-    const getCurrentPrice = () => {
-        return quotes.length > 0 ? quotes[quotes.length - 1]?.price || 0 : 0;
     };
 
     const getDigitPercentages = () => {

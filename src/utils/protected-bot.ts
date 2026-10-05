@@ -1,3 +1,5 @@
+import type { BlocklyXmlValues } from '@/types/blockly.types';
+
 const PROTECTED_BOT_SOURCE = 'smart-traders-protected';
 
 type TProtectedBotRuntime = {
@@ -24,7 +26,7 @@ export const createProtectedBotRuntime = (bot_id?: string, bot_name?: string): T
 export const markWorkspaceAsProtectedBot = (runtime: TProtectedBotRuntime) => {
     setWorkspaceProtection(getWorkspace(), runtime);
     window.Blockly.xmlValues = {
-        ...(window.Blockly.xmlValues || {}),
+        ...((window.Blockly.xmlValues || {}) as BlocklyXmlValues),
         smart_traders_protected_runtime: runtime,
     };
 };

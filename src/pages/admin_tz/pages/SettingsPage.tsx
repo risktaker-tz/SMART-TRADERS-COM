@@ -29,6 +29,11 @@ import {
 import { useTranslations } from '@deriv-com/translations';
 import './settings-page.scss';
 
+// Autocomplete forwards extra input attributes (e.g. inputMode) to its inner Input via rest props.
+const PlatformAutocomplete = Autocomplete as unknown as React.ComponentType<
+    React.ComponentProps<typeof Autocomplete> & { inputMode?: string }
+>;
+
 // Settings Card Component
 const SettingsCard: React.FC<{
     title: string;
@@ -762,7 +767,7 @@ const CommunityLinksSection: React.FC = () => {
     }, [loadLinks]);
 
     const handlePlatformSelect = (item: TItem) => {
-        const platform = item.value as TPlatform;
+        const platform = (item as Exclude<TItem, string>).value as TPlatform;
         setSelectedPlatform(platform);
         setNewLinkType(getDefaultCommunityLinkType(platform));
         setAddError('');
@@ -857,7 +862,7 @@ const CommunityLinksSection: React.FC = () => {
                     </Text>
                     <div className='community-links__add-form'>
                         <div className='community-links__platform-select'>
-                            <Autocomplete
+                            <PlatformAutocomplete
                                 autoComplete='off'
                                 className='community-links__dropdown'
                                 inputMode='none'

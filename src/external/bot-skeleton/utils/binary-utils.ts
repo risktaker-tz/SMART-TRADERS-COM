@@ -10,7 +10,7 @@ export const historyToTicks = (history: any): TickSpotData[] => {
         return [];
     }
 
-    return times.map((t, idx) => ({
+    return times.map((t: string | number, idx: number) => ({
         epoch: +t,
         quote: +prices[idx],
     }));

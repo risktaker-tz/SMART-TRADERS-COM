@@ -1,6 +1,9 @@
-import { StatesList } from '@deriv/api-types';
+type TStatesListItem = {
+    text?: string;
+    value?: string;
+};
 
-export const getLocation = (location_list: StatesList, value: string, type: keyof StatesList[number]) => {
+export const getLocation = (location_list: TStatesListItem[], value: string, type: keyof TStatesListItem) => {
     if (!value || !location_list.length) return '';
     const location_obj = location_list.find(
         location => location[type === 'text' ? 'value' : 'text']?.toLowerCase() === value.toLowerCase()

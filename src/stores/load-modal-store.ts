@@ -16,10 +16,24 @@ import { isDbotRTL } from '@/external/bot-skeleton/utils/workspace';
 import { clearProtectedBotRuntime, markWorkspaceAsProtectedBot } from '@/utils/protected-bot';
 import { localize } from '@deriv-com/translations';
 import { TStrategy } from 'Types';
-import { BlocklyWorkspace } from '@/types/blockly.types';
+import type { BlocklyBlock, BlocklyWorkspace, BlocklyXml } from '@/types/blockly.types';
 import { tabs_title } from '../constants/load-modal';
 import { waitForDomElement } from '../utils/dom-observer';
 import RootStore from './root-store';
+
+// Runtime-only Blockly members that are not part of the static type shims.
+type TBlocklyBlockRuntime = BlocklyBlock & {
+    getRelativeToSurfaceXY: () => { x: number; y: number };
+};
+
+type TBlocklyWorkspaceRuntime = BlocklyWorkspace & {
+    getMetrics: () => { contentLeft: number; contentTop: number };
+    scale?: number;
+};
+
+type TBlocklyXmlRuntime = BlocklyXml & {
+    domToText: (dom: Element) => string;
+};
 
 const revealLoadedWorkspace = (workspace: BlocklyWorkspace) => {
     const reveal = () => {
@@ -33,9 +47,9 @@ const revealLoadedWorkspace = (workspace: BlocklyWorkspace) => {
             const first_block = top_blocks?.[0];
             if (!first_block || !workspace.scrollbar) return;
 
-            const xy = first_block.getRelativeToSurfaceXY();
-            const metrics = workspace.getMetrics();
-            const scale = workspace.scale || 1;
+            const xy = (first_block as TBlocklyBlockRuntime).getRelativeToSurfaceXY();
+            const metrics = (workspace as TBlocklyWorkspaceRuntime).getMetrics();
+            const scale = (workspace as TBlocklyWorkspaceRuntime).scale || 1;
             const margin = 24;
             const scroll_x = Math.max(0, xy.x * scale - metrics.contentLeft - margin);
             const scroll_y = Math.max(0, xy.y * scale - metrics.contentTop - margin);
@@ -137,7 +151,6 @@ export default class LoadModalStore {
 
     recent_workspace: BlocklyWorkspace | null = null;
     local_workspace: BlocklyWorkspace | null = null;
-    drop_zone: unknown;
 
     active_index = 0;
     is_load_modal_open = false;
@@ -148,6 +161,9 @@ export default class LoadModalStore {
     recent_strategies: Array<TStrategy> = [];
     dashboard_strategies: Array<TStrategy> | [] = [];
     selected_strategy_id = '';
+    // Read by dashboard/bot-list/recent-workspace for row highlighting; not
+    // persisted by this store at runtime (type-level only).
+    previewed_strategy_id?: string;
     is_strategy_loaded = false;
     is_delete_modal_open = false;
     is_strategy_removed = false;
@@ -421,18 +437,15 @@ export default class LoadModalStore {
             });
         }
 
-        if (this.tab_name === tabs_title.TAB_LOCAL) {
-            if (!this.drop_zone) {
-                this.drop_zone = document.querySelector('load-strategy__local-dropzone-area');
-
-                if (this.drop_zone) {
-                    (this.drop_zone as any).addEventListener('drop', (event: any) => this.handleFileChange(event, false));
-                }
-            }
-        }
+        // The Local-tab dropzone is handled by the React onDrop handler in
+        // components/load-modal/local.tsx. The imperative listener that used to live
+        // here was dead code — its tag selector never matched the dropzone's class,
+        // and its removeEventListener received a fresh anonymous function (a no-op).
+        // Removed wholesale rather than "fixed" so drops are not processed twice
+        // (audit PERF-004).
 
         // Dispose of local workspace when switching away from Local tab.
-        else if (this.local_workspace) {
+        if (this.local_workspace) {
             setTimeout(() => {
                 this.local_workspace?.dispose();
                 this.local_workspace = null;
@@ -440,10 +453,6 @@ export default class LoadModalStore {
             }, 0);
         }
 
-        // Forget about drop zone when not on Local tab.
-        if (this.tab_name !== tabs_title.TAB_LOCAL && this.drop_zone) {
-            (this.drop_zone as any).removeEventListener('drop', (event: any) => this.handleFileChange(event, false));
-        }
         this.setOpenButtonDisabled(false);
     };
 
@@ -531,7 +540,7 @@ export default class LoadModalStore {
         revealLoadedWorkspace(derivWorkspace);
         derivWorkspace.clearUndo();
         derivWorkspace.current_strategy_id = resolved_strategy_id;
-        derivWorkspace.strategy_to_load = window.Blockly.Xml.domToText(convertedDom);
+        derivWorkspace.strategy_to_load = (window.Blockly.Xml as TBlocklyXmlRuntime).domToText(convertedDom);
         setSessionWorkspaceId(resolved_strategy_id);
     };
 
@@ -594,7 +603,10 @@ export default class LoadModalStore {
 
         await waitForDomElement('#load-strategy__blockly-container');
         const ref_preview = document.getElementById('load-strategy__blockly-container');
-        if (!this.local_workspace) this.local_workspace = window.Blockly.inject(ref_preview, injectWorkspace);
+        // waitForDomElement resolves null if the container never renders (bounded
+        // wait — audit PERF-004); degrade gracefully instead of injecting null.
+        if (ref_preview && !this.local_workspace)
+            this.local_workspace = window.Blockly.inject(ref_preview, injectWorkspace);
 
         load_options.workspace = this.local_workspace;
 

@@ -22,7 +22,7 @@ const switchToBotBuilder = (handleTabChange?: (tab_index: number) => void) => {
         return;
     }
 
-    const rootStore = DBotStore?.instance;
+    const rootStore = DBotStore?.instance as { dashboard?: { setActiveTab: (tab_index: number) => void } } | null;
     if (rootStore?.dashboard) {
         rootStore.dashboard.setActiveTab(DBOT_TABS.BOT_BUILDER);
     }
@@ -199,7 +199,9 @@ const loadBotBlockString = async (
     window.Blockly.Events.setGroup(false);
 
     if (loadedXml) {
-        const { save_modal } = DBotStore.instance || {};
+        const { save_modal } = (DBotStore.instance || {}) as {
+            save_modal?: { updateBotName?: (bot_name: string) => void };
+        };
         save_modal?.updateBotName?.(bot_name);
         visibleWorkspace.clearUndo?.();
         visibleWorkspace.current_strategy_id = strategyId;

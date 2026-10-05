@@ -9,6 +9,16 @@ import { LegacyCloseCircle1pxBlackIcon } from '@deriv/quill-icons/Legacy';
 import SearchInput from './common/search-input';
 import { TTutorialsTabItem } from './tutorials';
 
+// Mirrors the (unexported) SelectNative list item type.
+type TListItem = {
+    text: string;
+    value: string;
+    disabled?: boolean;
+    nativepicker_text?: React.ReactNode;
+    group?: string;
+    id?: string;
+};
+
 type TTutorialsTabMobile = {
     tutorial_tabs: TTutorialsTabItem[];
     prev_active_tutorials: number;
@@ -118,7 +128,7 @@ const TutorialsTabMobile = observer(({ tutorial_tabs, prev_active_tutorials }: T
                             id: idx,
                             value: label,
                             text: label,
-                        })) as TListItem[]
+                        })) as unknown as TListItem[]
                     }
                     value={selectedTab.label}
                     label=''

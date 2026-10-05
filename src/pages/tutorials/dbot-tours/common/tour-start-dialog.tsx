@@ -6,6 +6,7 @@ import { DBOT_TABS } from '@/constants/bot-contents';
 import { useStore } from '@/hooks/useStore';
 import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
+import type { ComponentProps, FC } from 'react';
 import {
     getBotBuilderTourHeader,
     getTourDialogAction,
@@ -14,6 +15,9 @@ import {
 } from '../tour-content';
 import { setTourSettings, tour_list } from '../utils';
 import './tour-start-dialog.scss';
+
+// Dialog only calls `login` when its cancel button is the "Log in" action, which this dialog never uses.
+const TourStartGuideDialog = Dialog as unknown as FC<Omit<ComponentProps<typeof Dialog>, 'login'>>;
 
 const TourStartDialog = observer(() => {
     const { dashboard } = useStore();
@@ -83,7 +87,7 @@ const TourStartDialog = observer(() => {
     const tour_headers = active_tab === DBOT_TABS.DASHBOARD ? onboarding_tour_header : getBotBuilderTourHeader(!isDesktop);
     return (
         <div>
-            <Dialog
+            <TourStartGuideDialog
                 is_visible={is_tour_open}
                 cancel_button_text={localize('Skip')}
                 onCancel={() => toggleTour()}
@@ -104,7 +108,7 @@ const TourStartDialog = observer(() => {
                         {getTourContent()}
                     </Text>
                 </div>
-            </Dialog>
+            </TourStartGuideDialog>
         </div>
     );
 });

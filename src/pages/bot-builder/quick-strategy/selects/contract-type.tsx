@@ -113,7 +113,7 @@ const ContractTypes: React.FC<TContractTypes> = observer(({ name }) => {
             {
                 trailing: true,
                 leading: false,
-            }
+            } as unknown as { immediate: boolean }
         );
     }, []);
 

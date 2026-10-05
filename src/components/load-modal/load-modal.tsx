@@ -13,6 +13,12 @@ import LocalFooter from './local-footer';
 import Recent from './recent';
 import RecentFooter from './recent-footer';
 
+// `page_overlay` is passed through but not modelled by the shared MobileFullPageModal
+// props (type-level alias only).
+const LoadModalMobileFullPageModal = MobileFullPageModal as unknown as React.FC<
+    React.ComponentProps<typeof MobileFullPageModal> & { page_overlay?: boolean }
+>;
+
 const LoadModal: React.FC = observer(() => {
     const { load_modal, dashboard } = useStore();
     const {
@@ -35,7 +41,7 @@ const LoadModal: React.FC = observer(() => {
 
     if (!isDesktop) {
         return (
-            <MobileFullPageModal
+            <LoadModalMobileFullPageModal
                 is_modal_open={is_load_modal_open}
                 className='load-strategy__wrapper'
                 header={header_text}
@@ -54,7 +60,7 @@ const LoadModal: React.FC = observer(() => {
                         <GoogleDrive />
                     </div>
                 </Tabs>
-            </MobileFullPageModal>
+            </LoadModalMobileFullPageModal>
         );
     }
 
@@ -72,7 +78,7 @@ const LoadModal: React.FC = observer(() => {
                 toggleLoadModal();
             }}
             onEntered={onEntered}
-            elements_to_ignore={[document.querySelector('.injectionDiv')]}
+            elements_to_ignore={[document.querySelector('.injectionDiv')!]}
         >
             <Modal.Body>
                 <Tabs active_index={active_index} onTabItemClick={handleTabItemClick} top header_fit_content>

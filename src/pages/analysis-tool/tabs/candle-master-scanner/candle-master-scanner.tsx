@@ -468,7 +468,7 @@ const getCandleTimeframeMode = (duration: string, durationUnit: TDurationUnit) =
 
 const autoStartLoadedBot = async () => {
     await sleep(900);
-    const runPanel = DBotStore?.instance?.run_panel;
+    const runPanel = (DBotStore?.instance as unknown as { run_panel?: { is_running: boolean; onRunButtonClick: () => Promise<void> } } | null | undefined)?.run_panel;
     if (!runPanel || runPanel.is_running) return;
     await runPanel.onRunButtonClick();
 };

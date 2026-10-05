@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import classNames from 'classnames';
 import { FlaskConical, Radar } from 'lucide-react';
 import { DBOT_TABS } from '@/constants/bot-contents';

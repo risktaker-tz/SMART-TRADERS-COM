@@ -7,12 +7,20 @@ import { DBOT_TABS } from '@/constants/bot-contents';
 import { useStore } from '@/hooks/useStore';
 import { localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
-import { TBlocklyEvents } from 'Types';
+import { TBlocklyEvents, type BlocklyEvent, type BlocklyWorkspace } from 'Types';
 import LoadModal from '../../components/load-modal';
 import SaveModal from '../dashboard/bot-list/save-modal';
 import BotBuilderTourHandler from '../tutorials/dbot-tours/bot-builder-tour';
 import QuickStrategy1 from './quick-strategy';
 import WorkspaceWrapper from './workspace-wrapper';
+
+type TBotBuilderBlocklyEvent = TBlocklyEvents & {
+    oldElementId?: string;
+    name?: string;
+    newValue?: string;
+};
+
+type TUndoableBlocklyWorkspace = BlocklyWorkspace & { undo: () => void };
 
 const BotBuilder = observer(() => {
     const { dashboard, app, run_panel, toolbar, quick_strategy, blockly_store } = useStore();
@@ -53,7 +61,7 @@ const BotBuilder = observer(() => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [is_running]);
 
-    const handleBlockChangeOnBotRun = (e: Event) => {
+    const handleBlockChangeOnBotRun = (e: BlocklyEvent) => {
         const { is_reset_button_clicked } = toolbar;
         if (e.type !== 'selected' && !is_reset_button_clicked) {
             botNotification(notification_message().workspace_change);
@@ -71,13 +79,13 @@ const BotBuilder = observer(() => {
         const workspace = window.Blockly?.derivWorkspace;
         if (workspace && !is_blockly_delete_listener_registered.current) {
             is_blockly_delete_listener_registered.current = true;
-            workspace.addChangeListener(handleBlockDelete);
+            workspace.addChangeListener(handleBlockDelete as (event: BlocklyEvent) => void);
         }
 
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [is_loading]);
 
-    const handleBlockDelete = (e: TBlocklyEvents) => {
+    const handleBlockDelete = (e: TBotBuilderBlocklyEvent) => {
         const { is_reset_button_clicked, setResetButtonState } = toolbar;
         if (e.type === 'undo') {
             deleted_block_id = null;
@@ -104,7 +112,7 @@ const BotBuilder = observer(() => {
         botNotification(notification_message().block_delete, {
             label: localize('Undo'),
             onClick: closeToast => {
-                window.Blockly.derivWorkspace.undo();
+                (window.Blockly.derivWorkspace as TUndoableBlocklyWorkspace).undo();
                 closeToast?.();
             },
         });

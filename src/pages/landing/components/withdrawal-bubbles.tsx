@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import './withdrawal-bubbles.scss';
 
 type TBubble = {
@@ -31,6 +31,22 @@ const generateRandomTime = (): number => {
 const WithdrawalBubbles = () => {
     const [bubbles, setBubbles] = useState<TBubble[]>([]);
     const [nextId, setNextId] = useState(0);
+    // One-shot fade timers are tracked here so they can be cleared when the
+    // component unmounts. They must survive the [nextId] effect re-runs (that is
+    // how bubbles keep fading while new ones are scheduled), so they live in a
+    // ref that only the unmount-only effect below clears (audit PERF-004).
+    const bubble_timers_ref = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+    const trackBubbleTimer = (id: ReturnType<typeof setTimeout>) => {
+        bubble_timers_ref.current.add(id);
+    };
+
+    // Unmount-only cleanup: no setState after unmount from the fade timers.
+    useEffect(() => {
+        return () => {
+            bubble_timers_ref.current.forEach(id => clearTimeout(id));
+            bubble_timers_ref.current.clear();
+        };
+    }, []);
 
     useEffect(() => {
         const createBubble = (): TBubble => {
@@ -51,25 +67,31 @@ const WithdrawalBubbles = () => {
             setNextId((prev) => prev + 1);
 
             // Fade in
-            setTimeout(() => {
-                setBubbles((prev) =>
-                    prev.map((b) =>
-                        b.id === bubble.id ? { ...b, opacity: 1 } : b
-                    )
-                );
-            }, 10);
+            trackBubbleTimer(
+                setTimeout(() => {
+                    setBubbles((prev) =>
+                        prev.map((b) =>
+                            b.id === bubble.id ? { ...b, opacity: 1 } : b
+                        )
+                    );
+                }, 10)
+            );
 
             // Fade out and remove after 4 seconds
-            setTimeout(() => {
-                setBubbles((prev) =>
-                    prev.map((b) =>
-                        b.id === bubble.id ? { ...b, opacity: 0 } : b
-                    )
-                );
+            trackBubbleTimer(
                 setTimeout(() => {
-                    setBubbles((prev) => prev.filter((b) => b.id !== bubble.id));
-                }, 500);
-            }, 4000);
+                    setBubbles((prev) =>
+                        prev.map((b) =>
+                            b.id === bubble.id ? { ...b, opacity: 0 } : b
+                        )
+                    );
+                    trackBubbleTimer(
+                        setTimeout(() => {
+                            setBubbles((prev) => prev.filter((b) => b.id !== bubble.id));
+                        }, 500)
+                    );
+                }, 4000)
+            );
         };
 
         // Show bubbles only on time intervals (every 5-8 seconds)

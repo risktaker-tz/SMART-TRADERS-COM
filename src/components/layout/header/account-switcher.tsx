@@ -6,7 +6,6 @@ import { useStore } from '@/hooks/useStore';
 // import { TAccountSwitcher } from './common/types';
 import AccountList from './account-list';
 import AccountWrapper from './account-wrapper';
-import Money from '@/components/shared_ui/money';
 import Tabs from '@/components/shared_ui/tabs';
 import Icon from '@/components/shared_ui/icon/icon';
 import './account-switcher.scss';
@@ -39,7 +38,6 @@ const AccountSwitcher = observer(({
         accounts,
         account_list,
         loginid: account_loginid,
-        currency,
         is_logged_in,
         switchAccount,
         is_virtual,

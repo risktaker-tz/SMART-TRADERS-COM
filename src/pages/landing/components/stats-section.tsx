@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import './stats-section.scss';
 
 const stats = [
@@ -45,7 +45,6 @@ const StatsSection = () => {
             const startTime = Date.now();
             const endValue = stat.value;
             const duration = stat.duration;
-            const isMoney = stat.isMoney;
 
             const animate = () => {
                 const now = Date.now();

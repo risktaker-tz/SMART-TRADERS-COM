@@ -9,7 +9,7 @@ export const useDebounce = (callback: () => void, timeout: number) => {
     );
 
     React.useEffect(() => {
-        return debouncedCallback.cancel;
+        return (debouncedCallback as unknown as { cancel?: () => void }).cancel;
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 

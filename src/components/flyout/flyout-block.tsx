@@ -12,10 +12,12 @@ const FlyoutBlock = observer(({ block_node, should_hide_display_name }: FlyoutBl
     const { flyout } = useStore();
     const { initBlockWorkspace } = flyout;
 
-    let el_block_workspace = React.useRef();
+    // The runtime stores the mounted block element here (the initial `useRef` value
+    // is unused); typed as an element-or-null slot (type-level only).
+    let el_block_workspace = React.useRef() as unknown as HTMLElement | null;
 
     React.useEffect(() => {
-        initBlockWorkspace(el_block_workspace, block_node);
+        initBlockWorkspace(el_block_workspace!, block_node);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 

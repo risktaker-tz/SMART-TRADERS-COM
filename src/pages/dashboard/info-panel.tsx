@@ -91,7 +91,7 @@ const InfoPanel = observer(() => {
                                 color='prominent'
                                 lineHeight='xl'
                                 as='p'
-                                onClick={() => switchTab(link, label, text.faq_id)}
+                                onClick={() => switchTab(link, label, text.faq_id!)}
                                 size={isDesktop ? 's' : 'xxs'}
                             >
                                 {text.data}

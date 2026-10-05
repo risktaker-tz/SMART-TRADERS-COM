@@ -1,10 +1,9 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { TAIBot, BotLogicType } from '@/types/ai-bot';
-import { shouldTrade } from '../utils/bot-logic';
 import { executeTradeLogic } from '../utils/trade-executor';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { observer } from '@/external/bot-skeleton/utils/observer';
-import { LogTypes } from '@/external/bot-skeleton';
+import '@/external/bot-skeleton';
 
 type BotState = 'running' | 'stopped';
 
@@ -98,16 +97,10 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
         const contractIndex = activeContractsRef.current.findIndex(c => c.id === contractId);
         if (contractIndex === -1) return; // Contract not found
 
-        const contract = activeContractsRef.current[contractIndex];
-        
-        // Use Deriv's contract result - let Deriv determine win/loss, don't calculate ourselves
-        const buyPrice = parseFloat(contractData.buy_price || '0');
         
         // Use Deriv's calculated profit field directly (this is the correct approach)
         const profit = parseFloat(contractData.profit || '0');
         const isWin = profit > 0;
-        
-        const exitDigitDisplay = contractData.exit_tick ? String(contractData.exit_tick).slice(-1) : 'N/A';
         
         // Contract completed - using Deriv's profit calculation
         
@@ -238,7 +231,7 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
             addLog('AI Bot started...');
             
         } catch (error) {
-            addLog(`Initialization failed: ${error.message}`);
+            addLog(`Initialization failed: ${(error as Error).message}`);
             setBotState('stopped');
         }
     }, [bot.name, tradingParams, addLog]);
@@ -444,25 +437,6 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
                             
                             activeContractsRef.current.push(activeContract);
                             
-                            // Use the bot skeleton's broadcast system for proper integration
-                            const fullContractData = {
-                                // Core contract fields that run panel expects
-                                contract_id: contract.contract_id,
-                                contract_type: contract.contract_type,
-                                stake: contract.stake,
-                                buy_price: contract.buy_price || contract.stake,
-                                barrier: contract.barrier,
-                                longcode: contract.longcode || '',
-                                payout: contract.payout || 0,
-                                
-                                // Additional fields for TContractInfo compatibility
-                                accountID: api_base?.account_info?.loginid || '',
-                                symbol: 'R_100', // Volatility 100 Index
-                                currency: 'USD', // Default currency
-                                date_start: Math.floor(Date.now() / 1000),
-                                purchase_time: Math.floor(Date.now() / 1000)
-                            };
-                            
                             // Notify run panel to track this specific contract
                             // This tells run panel which contracts belong to our AI bot
                             const contractForTracking = {
@@ -470,7 +444,7 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
                                 contract_type: contract.contract_type, 
                                 buy_price: contract.buy_price || contract.stake,
                                 longcode: contract.longcode || '',
-                                accountID: api_base?.account_info?.loginid || ''
+                                accountID: (api_base?.account_info as { loginid?: string } | undefined)?.loginid || ''
                             };
                             
                             // Use the same broadcast method as bot skeleton
@@ -510,6 +484,13 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
         return () => {
             isRunningRef.current = false;
             contractSubscriptionsRef.current.clear();
+            // Also stop the contract poller: navigating away while an AI-bot trade is
+            // open previously left the 1 s interval firing proposal_open_contract
+            // requests against the unmounted page (audit RT-003).
+            if (pollingIntervalRef.current) {
+                clearInterval(pollingIntervalRef.current);
+                pollingIntervalRef.current = null;
+            }
         };
     }, []);
 

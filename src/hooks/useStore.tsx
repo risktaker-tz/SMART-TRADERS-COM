@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import RootStore from '@/stores/root-store';
-import { TWebSocket } from '@/Types';
+import { TWebSocket } from '@/types';
 import Bot from '../external/bot-skeleton/scratch/dbot';
 
 const StoreContext = createContext<null | RootStore>(null);
@@ -44,4 +44,5 @@ const useStore = () => {
 
 export { StoreProvider, useStore };
 
-export const mockStore = (ws: TWebSocket) => new RootStore(Bot, ws);
+export const mockStore = (ws: TWebSocket) =>
+    new (RootStore as unknown as new (dbot: unknown, ws: TWebSocket) => RootStore)(Bot, ws);

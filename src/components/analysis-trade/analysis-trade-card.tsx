@@ -20,6 +20,33 @@ type TAnalysisTradeCardProps = {
     section: TTradeSection;
 };
 
+// Local view of the store settings union: `barrier` only exists on digit settings at
+// runtime, so it is modelled as optional here (type-level only).
+type TSectionSettings = {
+    contract_type: string;
+    stake: number;
+    target_profit: number;
+    stop_loss: number;
+    martingale: number;
+    barrier?: number;
+    duration: number;
+    enabled: boolean;
+    is_collapsed: boolean;
+};
+
+// The shared Autocomplete declares more required props than this call site provides;
+// alias it with the props actually used (type-level only).
+const AnalysisTradeAutocomplete = Autocomplete as unknown as React.FC<{
+    autoComplete?: string;
+    className?: string;
+    inputMode?: string;
+    readOnly?: boolean;
+    value?: string;
+    list_items?: { text: string; value: string }[];
+    onItemSelection?: (item: TItem) => void;
+    data_testid?: string;
+}>;
+
 const formatNumber = (value?: number | null) => {
     if (value === null || value === undefined) return '';
     if (!Number.isFinite(value)) return '';
@@ -29,7 +56,9 @@ const formatNumber = (value?: number | null) => {
 const AnalysisTradeCard: React.FC<TAnalysisTradeCardProps> = observer(({ section }) => {
     const { analysis_trade } = useStore();
 
-    const settings = section === 'digits' ? analysis_trade.digits_settings : analysis_trade.updown_settings;
+    const settings = (section === 'digits'
+        ? analysis_trade.digits_settings
+        : analysis_trade.updown_settings) as TSectionSettings;
     const options = section === 'digits' ? analysis_trade.digit_contract_options : analysis_trade.updown_contract_options;
     const contract = useMemo<TContractConfig | undefined>(
         () => options.find(option => option.key === settings.contract_type),
@@ -128,7 +157,7 @@ const AnalysisTradeCard: React.FC<TAnalysisTradeCardProps> = observer(({ section
         };
 
     const persistNumericValue = (
-        field: keyof typeof formValues,
+        _field: keyof typeof formValues,
         setter: (value: number) => void,
         transform?: (value: number) => number
     ): React.FocusEventHandler<HTMLInputElement> => {
@@ -234,7 +263,7 @@ const AnalysisTradeCard: React.FC<TAnalysisTradeCardProps> = observer(({ section
                         <Text size='xxs' weight='bold' color='less-prominent' className='analysis-trade__label'>
                             Contract type
                         </Text>
-                        <Autocomplete
+                        <AnalysisTradeAutocomplete
                             autoComplete='off'
                             className='analysis-trade__autocomplete'
                             inputMode='none'

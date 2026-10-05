@@ -13,9 +13,12 @@ export const setLoggedInCookie = () => {
     Cookies.remove('logged_state');
     Cookies.remove('logged_state', { domain: window.location.hostname });
     Cookies.remove('logged_state', { domain: rootDomain });
-    Cookies.set('logged_state', 'true', { domain: window.location.hostname });
-    Cookies.set('logged_state', 'true', { domain: rootDomain });
-    Cookies.set('logged_state', 'true');
+    // The site is served exclusively over HTTPS, so the cookies are hardened with
+    // Secure and SameSite=Lax (top-level navigations, e.g. the OAuth callback
+    // round-trip, still send Lax cookies — audit finding SEC-004).
+    Cookies.set('logged_state', 'true', { domain: window.location.hostname, secure: true, sameSite: 'lax' });
+    Cookies.set('logged_state', 'true', { domain: rootDomain, secure: true, sameSite: 'lax' });
+    Cookies.set('logged_state', 'true', { secure: true, sameSite: 'lax' });
 };
 
 /**
@@ -36,6 +39,14 @@ export const clearAuthData = () => {
     localStorage.removeItem('session_token');
     localStorage.removeItem('currency');
     localStorage.removeItem('auth.api_mode');
+    // Google Drive credential must not survive application logout (audit SEC-002).
+    // Drive re-authorization is a single click on the next use.
+    localStorage.removeItem('google_access_token');
+    localStorage.removeItem('google_access_token_expiry');
+    // Residual account/redirect keys that previously survived logout (audit SEC-003).
+    localStorage.removeItem('active_wallet_loginid');
+    localStorage.removeItem('deriv_oauth_return_path');
+    sessionStorage.removeItem('deriv_oauth_return_path');
     sessionStorage.removeItem('account_token_map');
     sessionStorage.removeItem('active_loginid');
     sessionStorage.removeItem('first_account_selected');
@@ -44,7 +55,18 @@ export const clearAuthData = () => {
     Cookies.remove('logged_state');
     Cookies.remove('logged_state', { domain: window.location.hostname });
     Cookies.remove('logged_state', { domain: `.${window.location.hostname.split('.').slice(-2).join('.')}` });
-    Cookies.set('logged_state', 'false');
+    Cookies.set('logged_state', 'false', { secure: true, sameSite: 'lax' });
+    // The client_information cookie is set by CoreStoreProvider on the root-domain
+    // variant; remove it across the same domain variants (audit SEC-003).
+    Cookies.remove('client_information');
+    Cookies.remove('client_information', { domain: window.location.hostname });
+    Cookies.remove('client_information', { domain: `.${window.location.hostname.split('.').slice(-2).join('.')}` });
+    // Remove the legacy skeleton token map unless a bot is mid-run. The app shell
+    // uses the stop-button DOM marker as the running signal (same convention as
+    // main.tsx) to avoid a circular import with the api_base service.
+    if (!document.getElementById('db-animation__stop-button')) {
+        localStorage.removeItem('tokenList');
+    }
     // Clear copy trading data on logout (includes connection cleanup)
     // Don't await - cleanup happens in background
     clearAllCopyTradingData().catch(() => {

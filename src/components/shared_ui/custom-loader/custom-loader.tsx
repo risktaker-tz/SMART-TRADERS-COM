@@ -1,4 +1,3 @@
-import React from 'react';
 import './custom-loader.scss';
 
 type TCustomLoaderProps = {

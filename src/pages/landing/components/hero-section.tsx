@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuthActions } from '@/hooks/useAuthActions';
 import './hero-section.scss';
 

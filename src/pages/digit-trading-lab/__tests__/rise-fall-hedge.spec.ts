@@ -17,6 +17,8 @@ import {
     RiseFallHedgeLegSessions,
 } from '../digit-trading-engine';
 
+import type { ContractTypeConfig } from '../digit-trading-engine';
+
 // Martingale test config — the money-management system the spec uses for
 // its examples. baseStake 0.35, multiplier 2, activate after 1 loss.
 const martingaleConfig = {
@@ -31,7 +33,7 @@ const martingaleConfig = {
     tradeLimit: 0,
 };
 
-const freshLegs = (config = martingaleConfig): RiseFallHedgeLegSessions =>
+const freshLegs = (config: ContractTypeConfig = martingaleConfig): RiseFallHedgeLegSessions =>
     createRiseFallHedgeLegSessions(config, 0);
 
 // Run one settled hedge cycle and return the next cycle's leg sessions.
@@ -39,7 +41,7 @@ const cycle = (
     riseProfit: number,
     fallProfit: number,
     legs: RiseFallHedgeLegSessions,
-    config = martingaleConfig,
+    config: ContractTypeConfig = martingaleConfig,
     balance = 0,
 ): RiseFallHedgeLegSessions => {
     const decision = processRiseFallHedgeResult(riseProfit, fallProfit, config, legs, balance);
@@ -61,14 +63,14 @@ describe('Trading Lab Rise + Fall Hedging — scope and opt-in defaults (Tests A
     it('keeps the non-hedged prediction requirement when hedging is OFF (existing behavior unchanged)', () => {
         // With hedging OFF, Rise/Fall still requires a prediction exactly
         // as before — the feature is dormant.
-        expect(hasExecutionPrediction('rise_fall', { prediction: 'rise' })).toBe(true);
-        expect(hasExecutionPrediction('rise_fall', { prediction: 'fall' })).toBe(true);
-        expect(hasExecutionPrediction('rise_fall', { prediction: null })).toBe(false);
-        expect(hasExecutionPrediction('rise_fall', { prediction: null, riseFallHedging: false })).toBe(false);
+        expect(hasExecutionPrediction('rise_fall', { prediction: 'rise' } as never)).toBe(true);
+        expect(hasExecutionPrediction('rise_fall', { prediction: 'fall' } as never)).toBe(true);
+        expect(hasExecutionPrediction('rise_fall', { prediction: null } as never)).toBe(false);
+        expect(hasExecutionPrediction('rise_fall', { prediction: null, riseFallHedging: false } as never)).toBe(false);
     });
 
     it('allows starting without a prediction only when Rise + Fall Hedging is explicitly ON', () => {
-        expect(hasExecutionPrediction('rise_fall', { prediction: null, riseFallHedging: true })).toBe(true);
+        expect(hasExecutionPrediction('rise_fall', { prediction: null, riseFallHedging: true } as never)).toBe(true);
     });
 
     it('does not leak the Rise/Fall hedge flag into any other contract type', () => {

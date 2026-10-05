@@ -107,7 +107,10 @@ export type TTradeType = {
 
 export type TApiHelpersInstance = {
     contracts_for: {
-        getTradeTypesForQuickStrategy: (tradetype: string | number | boolean) => Promise<TTradeType[]>;
+        getTradeTypesForQuickStrategy: (
+            symbol: string | number | boolean,
+            accumulator_flag?: string
+        ) => Promise<TTradeType[]>;
         getContractTypes: (tradetype: string | number | boolean) => Promise<TDropdownItems[]>;
         getDurations: (
             symbol: string | number | boolean,

@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
 import { CurrencyIcon } from '@/components/currency/currency-icon';
-import { addComma, getDecimalPlaces } from '@/components/shared';
 import { useApiBase } from '@/hooks/useApiBase';
 import { Balance } from '@deriv/api-types';
 import { localize } from '@deriv-com/translations';

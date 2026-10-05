@@ -114,8 +114,6 @@ const CUSTOM_THEME_VARIABLES = [
     '--theme-premium-glow',
 ];
 
-const mixWithWhite = (hex: string) => hex;
-
 export const getThemePresetById = (id?: string | null) =>
     THEME_PRESETS.find(preset => preset.id === id) || DEFAULT_THEME_PRESETS[0];
 

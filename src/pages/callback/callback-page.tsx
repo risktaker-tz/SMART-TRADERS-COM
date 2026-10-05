@@ -226,9 +226,9 @@ const CallbackPage = () => {
                   ? accountsPayload.accounts
                   : [];
             const user_accounts = rawAccounts
-                .map(account => normalizeAccount(account, tokenPayload.access_token))
+                .map((account: Record<string, any>) => normalizeAccount(account, tokenPayload.access_token))
                 .filter(Boolean)
-                .filter(account => account.account && !isWalletAccount(account.account));
+                .filter((account: { account?: string }) => account.account && !isWalletAccount(account.account));
 
             if (user_accounts.length === 0) {
                 throw new Error(

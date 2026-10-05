@@ -8,6 +8,10 @@ import { Localize, localize } from '@deriv-com/translations';
 import Dialog from './shared_ui/dialog';
 import { standalone_routes } from './shared';
 
+// The shared Dialog requires a `login` prop that is only invoked when the cancel button
+// text is 'Log in'; this dialog never triggers it (type-level alias only).
+const LocalDialog = Dialog as unknown as React.FC<Omit<React.ComponentProps<typeof Dialog>, 'login'>>;
+
 const BotStopped = observer(() => {
     const { dashboard } = useStore();
     const { is_web_socket_intialised } = dashboard;
@@ -15,7 +19,7 @@ const BotStopped = observer(() => {
         location.reload();
     };
     return (
-        <Dialog
+        <LocalDialog
             is_visible={!is_web_socket_intialised}
             is_mobile_full_width
             className={'dc-dialog bot-stopped-dialog'}
@@ -44,7 +48,7 @@ const BotStopped = observer(() => {
             <Text as='p' align='left' size='xs' color='prominent'>
                 <Localize i18n_default_text='The bot has stopped, but your trade may still be running. You can check it on the Reports page.' />
             </Text>
-        </Dialog>
+        </LocalDialog>
     );
 });
 

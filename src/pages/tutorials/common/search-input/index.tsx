@@ -30,7 +30,8 @@ const SearchInput = observer(({ faq_value, setFaqSearchContent, prev_active_tuto
             {
                 trailing: true,
                 leading: false,
-            }
+                // `debounce` only reads `immediate` from its options object; the extra keys are ignored at runtime.
+            } as unknown as { immediate: boolean }
         ),
         []
     );

@@ -7,8 +7,8 @@ type TArrowIndicatorProps = {
 };
 
 type TData = {
-    previous_icon: string;
-    icon: string;
+    previous_icon: string | React.ReactElement;
+    icon: string | React.ReactElement;
     previous_value?: string | number;
     value?: string | number;
 };

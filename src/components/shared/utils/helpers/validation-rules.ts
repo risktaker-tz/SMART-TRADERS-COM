@@ -25,7 +25,7 @@ export const getContractValidationRules = () => ({
             [
                 'custom',
                 {
-                    func: (value: number, options: TOptions, contract_store: TContractStore) => {
+                    func: (value: number, _options: TOptions, contract_store: TContractStore) => {
                         const profit = getTotalProfit(contract_store.contract_info);
                         return !(profit < 0 && -value > profit);
                     },
@@ -35,7 +35,7 @@ export const getContractValidationRules = () => ({
             [
                 'custom',
                 {
-                    func: (value: number, options: TOptions, contract_store: TContractStore) => {
+                    func: (value: number, _options: TOptions, contract_store: TContractStore) => {
                         const stake = getBuyPrice(contract_store);
                         return value < Number(stake) + 1;
                     },
@@ -59,7 +59,7 @@ export const getContractValidationRules = () => ({
             [
                 'custom',
                 {
-                    func: (value: string | number, options: TOptions, contract_store: TContractStore) => {
+                    func: (value: string | number, _options: TOptions, contract_store: TContractStore) => {
                         const profit = getTotalProfit(contract_store.contract_info);
                         return !(profit > 0 && +value < profit);
                     },

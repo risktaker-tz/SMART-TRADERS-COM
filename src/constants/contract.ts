@@ -177,7 +177,7 @@ export const getSupportedContracts = (is_high_low: TContractOptions): TSupported
 });
 
 export const getContractConfig = (is_high_low: boolean) => ({
-    ...getSupportedContracts(is_high_low),
+    ...getSupportedContracts(is_high_low as unknown as TContractOptions),
 });
 
 export const getContractTypeDisplay = (type: TContractType, is_high_low = false) =>
@@ -245,7 +245,7 @@ export const getValidationRules = (): TValidationRules => ({
             [
                 'custom',
                 {
-                    func: (value: number, options, contract_store) => {
+                    func: (value: number, _options, contract_store) => {
                         const profit = getTotalProfit(contract_store.contract_info);
                         return !(profit < 0 && -value > profit);
                     },
@@ -255,7 +255,7 @@ export const getValidationRules = (): TValidationRules => ({
             [
                 'custom',
                 {
-                    func: (value, options, contract_store) => {
+                    func: (value, _options, contract_store) => {
                         const stake = contract_store?.contract_info?.buy_price || 0;
                         return value < stake + 1;
                     },
@@ -276,7 +276,7 @@ export const getValidationRules = (): TValidationRules => ({
             [
                 'custom',
                 {
-                    func: (value, options, contract_store) => {
+                    func: (value, _options, contract_store) => {
                         const profit = getTotalProfit(contract_store.contract_info);
                         return !(profit > 0 && +value < profit);
                     },

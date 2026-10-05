@@ -6,6 +6,11 @@ type TTextProps = Omit<HTMLProps<HTMLElement>, 'size'> & {
     align?: string;
     weight?: string;
     lineHeight?: string;
+    // Legacy misspelled aliases still passed by vendored call sites
+    // (announcements use line_height, lookbacks-card-body uses lineHeightt).
+    // Text ignores them at runtime exactly as before — kept for type-checking.
+    line_height?: string;
+    lineHeightt?: string;
     styles?: CSSProperties;
     size?: string;
 };

@@ -6,7 +6,13 @@ import Text from '@/components/shared_ui/text';
 import { useStore } from '@/hooks/useStore';
 import { StandaloneBullhornRegularIcon } from '@deriv/quill-icons';
 import { localize } from '@deriv-com/translations';
-import { Notifications as Announcement } from '@deriv-com/ui';
+import { Notifications } from '@deriv-com/ui';
+
+// This usage does not pass `isLoading` (required by the library's props but
+// unused on this page's path) — type-level alias only, runtime unchanged.
+const Announcement = Notifications as unknown as React.FC<
+    Omit<React.ComponentProps<typeof Notifications>, 'isLoading'>
+>;
 import { guide_content } from '../../tutorials/constants';
 import { performButtonAction } from './utils/accumulator-helper-functions';
 import { MessageAnnounce, TitleAnnounce } from './announcement-components';
@@ -71,7 +77,9 @@ const Announcements = observer(({ is_mobile, is_tablet, handleTabChange }: TAnno
         let accountDate = null;
         if (allUserAccounts) {
             allUserAccounts = JSON.parse(allUserAccounts);
-            const currentAccount = allUserAccounts?.find(account => account.loginid == loggedInAccountId);
+            const currentAccount = (allUserAccounts as unknown as { loginid: string }[]).find(
+                (account: { loginid: string }) => account.loginid == loggedInAccountId
+            ) as unknown as { created_at: number };
             accountDate = new Date(currentAccount.created_at * 1000);
         }
 

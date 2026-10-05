@@ -1,4 +1,3 @@
-import { isMobile } from '../utils/screen';
 
 declare global {
     interface Window {

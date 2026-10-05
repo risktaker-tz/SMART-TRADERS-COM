@@ -253,7 +253,7 @@ describe('Rise/Fall Trend Identifier — selected-market-only analysis', () => {
         // Exactly two candle requests — both for the SAME selected symbol.
         expect(log.length).toBe(2);
         expect(log.every(req => req.ticks_history === 'R_100')).toBe(true);
-        const granularities = log.map(req => req.granularity).sort((a, b) => a - b);
+        const granularities = log.map(req => req.granularity as number).sort((a, b) => a - b);
         expect(granularities).toEqual([60, 3600]);
         expect(log.every(req => req.style === 'candles')).toBe(true);
         expect(log.find(req => req.granularity === 3600)?.count).toBe(100);
@@ -314,7 +314,7 @@ describe('Rise/Fall Trend Identifier — selected-market-only analysis', () => {
             riseFallTrendIdentifierBbDeviation: 2,
         });
         const analysis = await analyzeSelectedMarketTrend(api, 'R_100', 'Volatility 100 Index', trendConfig);
-        const granularities = log.map(req => req.granularity).sort((a, b) => a - b);
+        const granularities = log.map(req => req.granularity as number).sort((a, b) => a - b);
         expect(granularities).toEqual([300, 900]);
         expect(analysis.dataAvailable).toBe(true);
         expect(classifyTrend(analysis.result)).toBe('UPTREND');
@@ -515,7 +515,7 @@ describe('Rise/Fall Trend Identifier — isolation from the High/Low Tick scanne
                 trendScannerCandleConfirmation: false,
                 trendScannerConfirmationCount: 9,
                 trendScannerConfirmationTimeframe: '30m',
-            } as never),
+            } as Record<string, unknown>),
             riseFallTrendIdentifierEnabled: false,
             riseFallTrendIdentifierTimeframe: '1h',
             riseFallTrendIdentifierDirection: 'both',

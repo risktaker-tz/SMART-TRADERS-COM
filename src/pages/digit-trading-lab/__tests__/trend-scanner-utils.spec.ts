@@ -268,7 +268,7 @@ describe('Trading Lab Auto Market Trend Scanner — trend → prediction mapping
     });
 
     it('maps bearish trend to tick_low (Low Tick)', () => {
-        const direction: 'bullish' | 'bearish' = 'bearish';
+        const direction: 'bullish' | 'bearish' = 'bearish' as 'bullish' | 'bearish';
         const desiredPrediction = direction === 'bullish' ? 'tick_high' : 'tick_low';
         expect(desiredPrediction).toBe('tick_low');
     });

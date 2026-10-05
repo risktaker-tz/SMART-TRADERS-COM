@@ -25,6 +25,7 @@ type TMobileFullPageModal = {
     should_header_stick_body?: boolean;
     body_className?: string;
     is_popup?: boolean;
+    page_overlay?: boolean;
     page_footer_parent?: React.ReactNode;
     renderPageHeader?: () => React.ReactNode;
     page_footer_parent_className?: string;

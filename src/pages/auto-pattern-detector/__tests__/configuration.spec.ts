@@ -13,6 +13,7 @@ import {
     resolveRankedDigit,
     validateAPDConfig,
 } from '../configuration';
+import type { APDPredictionTarget } from '../types';
 
 describe('APD configuration', () => {
     it('starts with the required targets and leaves even and odd disabled', () => {
@@ -177,7 +178,9 @@ describe('APD configuration', () => {
             expect(target.signalQualificationDigit).toBeUndefined();
             expect(getSignalQualificationTargetId(target)).toBe(target.id);
         });
-        const migrated = mergeAPDConfig({ predictions: [{ id: 'over:4', kind: 'over', barrier: 4, enabled: true }] });
+        const migrated = mergeAPDConfig({
+            predictions: [{ id: 'over:4', kind: 'over', barrier: 4, enabled: true } as unknown as APDPredictionTarget],
+        });
         expect(getSignalQualificationTargetId(migrated.predictions[0])).toBe('over:4');
     });
 

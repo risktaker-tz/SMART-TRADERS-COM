@@ -4,10 +4,12 @@ type TIconComponent = {
     icon: string;
     className?: string;
     onClick?: () => void;
-    size?: number;
+    size?: number | string;
     height?: number | string;
     width?: number | string;
     id?: string;
+    color?: string;
+    custom_color?: string;
     style?: { height?: number | string; width?: number | string };
 };
 
@@ -26,7 +28,7 @@ const IconComponent: React.FC<TIconComponent> = ({ icon, ...rest }) => {
 
 export const Icon = memo(IconComponent);
 
-export const IconTradeTypes = ({ children }) => {
+export const IconTradeTypes = ({ children }: { children?: React.ReactNode }) => {
     // Simulate scrollbars
     return <div className='dummy-IconTradeTypes'>{children}</div>;
 };

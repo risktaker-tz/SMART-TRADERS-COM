@@ -49,7 +49,13 @@ export default class TransactionsStore {
     }
     TRANSACTION_CACHE = 'transaction_cache';
 
-    elements: TElement = getStoredItemsByUser(this.TRANSACTION_CACHE, this.core?.client?.loginid, []);
+    // `core` is assigned in the constructor body, i.e. after this field
+    // initializer runs; the optional-chain already handles the undefined case.
+    elements: TElement = getStoredItemsByUser(
+        this.TRANSACTION_CACHE,
+        (this as { core?: TStores }).core?.client?.loginid,
+        []
+    );
     active_transaction_id: null | number = null;
     recovered_completed_transactions: number[] = [];
     recovered_transactions: number[] = [];
@@ -129,7 +135,7 @@ export default class TransactionsStore {
             (data as any).exit_spot ??
             (data as any).exit_tick;
 
-        const contract: TContractInfo = {
+        const contract: TContractInfo & { exit_spot?: string | number } = {
             ...data,
             is_completed,
             run_id,
@@ -279,7 +285,7 @@ export default class TransactionsStore {
     async recoverPendingContractsById(contract_id: number, contract: ProposalOpenContract | null = null) {
         // TODO: need to fix as the portfolio is not available now
         // const positions = this.core.portfolio.positions;
-        const positions: unknown[] = [];
+        const positions: TPortfolioPosition[] = [];
 
         if (contract) {
             this.is_called_proposal_open_contract = true;

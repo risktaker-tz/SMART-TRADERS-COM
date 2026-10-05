@@ -24,16 +24,6 @@ export type TAccountSwitcher = {
     activeAccount: ReturnType<typeof useActiveAccount>['data'];
 };
 
-export type TDemoAccounts = {
-    tabs_labels: {
-        demo: string;
-    };
-    modifiedVRTCRAccountList?: TModifiedAccount[];
-    switchAccount: (loginId: number) => void;
-    isVirtual: boolean;
-    activeLoginId?: string;
-};
-
 export type TNoNonEuAccounts = {
     isVirtual: boolean;
     tabs_labels: {

@@ -654,7 +654,7 @@ describe('Trading Lab Over and Under Tool', () => {
         const original = [nearA, nearB, nearC].map(r => ({ ...r }));
         const labeled = labelOverUnderScannerResults([nearA, nearB, nearC]);
         expect(labeled).not.toBe(original);
-        original.forEach((r, i) => {
+        original.forEach((r, _i) => {
             expect(r.label).toBe(nearA.label);
         });
     });

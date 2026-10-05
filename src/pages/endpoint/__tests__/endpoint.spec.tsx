@@ -8,6 +8,14 @@ Object.defineProperty(window, 'location', {
     writable: true,
 });
 
+// The suite shares one jsdom window, and the submit test persists endpoint
+// overrides into localStorage. Clear the two keys this page owns so the reset
+// test asserts the pure defaults rather than values leaked by an earlier test.
+beforeEach(() => {
+    localStorage.removeItem('config.server_url');
+    localStorage.removeItem('config.app_id');
+});
+
 describe('<Endpoint />', () => {
     it('should render the endpoint component', () => {
         render(<Endpoint />);
@@ -47,7 +55,10 @@ describe('<Endpoint />', () => {
         await userEvent.type(appIdInput, '123');
         await userEvent.click(resetButton);
 
-        expect(localStorage.getItem('config.server_url') ?? '').toBe('demov2.derivws.com');
-        expect(localStorage.getItem('config.app_id') ?? '').toBe('65555');
+        // Config defaults were intentionally changed from the upstream legacy values
+        // (demov2.derivws.com / 65555) to ws.derivws.com / 33Iv4avyjrjcCHpv0zWZi —
+        // see getDefaultServerURL and getAppId in src/components/shared/utils/config/config.ts.
+        expect(localStorage.getItem('config.server_url') ?? '').toBe('ws.derivws.com');
+        expect(localStorage.getItem('config.app_id') ?? '').toBe('33Iv4avyjrjcCHpv0zWZi');
     });
 });
