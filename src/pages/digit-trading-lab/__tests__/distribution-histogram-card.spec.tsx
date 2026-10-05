@@ -229,8 +229,8 @@ describe('Trading Lab histogram cards — Match/Differs rank comparison', () => 
         return rendered;
     };
 
-    it('renders ONE card with TWO comparison sections — never a primary/confirmation split', () => {
-        renderCard();
+    it('renders ONE card with TWO comparison sections in the Over/Under dual-split format — never a primary/confirmation split', () => {
+        const { container } = renderCard();
 
         expect(screen.getByText('MOST-APPEARING DIGIT COMPARISON')).toBeInTheDocument();
         expect(screen.getByText('LEAST-APPEARING DIGIT COMPARISON')).toBeInTheDocument();
@@ -238,6 +238,29 @@ describe('Trading Lab histogram cards — Match/Differs rank comparison', () => 
         expect(screen.queryByText('CONFIRMATION DISTRIBUTION')).toBeNull();
         expect(screen.queryByLabelText('Confirmation History (0 – 20,000)')).toBeNull();
         expect(screen.getByText('7 of 1000 ticks')).toBeInTheDocument();
+
+        // The Over/Under one-card dual-split format: the shared
+        // dtl__histogram-dual grid holds exactly TWO equal side-by-side
+        // boxed halves — MOST-APPEARING left, LEAST-APPEARING right.
+        const dualWrapper = container.querySelector('.dtl__histogram-dual');
+        expect(dualWrapper).not.toBeNull();
+        const halves = Array.from(dualWrapper?.querySelectorAll('.dtl__histogram-dual-section') ?? []);
+        expect(halves).toHaveLength(2);
+        expect(halves[0]).toHaveClass('dtl__histogram-dual-section--most');
+        expect(halves[1]).toHaveClass('dtl__histogram-dual-section--least');
+        // Equal-weight halves — deliberately NO major/minor (or
+        // primary/confirmation) hierarchy modifiers.
+        halves.forEach(half => {
+            expect(half).not.toHaveClass('dtl__histogram-dual-section--major');
+            expect(half).not.toHaveClass('dtl__histogram-dual-section--mirror');
+            expect(half).not.toHaveClass('dtl__histogram-dual-section--primary');
+            expect(half).not.toHaveClass('dtl__histogram-dual-section--confirmation');
+        });
+        expect(screen.getByText('MOST')).toBeInTheDocument();
+        expect(screen.getByText('LEAST')).toBeInTheDocument();
+        // The legacy stacked-section layout is gone.
+        expect(container.querySelector('.dtl__histogram-comparison')).toBeNull();
+        expect(container.querySelector('.dtl__histogram-comparison-section')).toBeNull();
     });
 
     it('defaults to 1st vs 2nd Most and 1st vs 2nd Least with the actual digits resolved', () => {
@@ -287,7 +310,7 @@ describe('Trading Lab histogram cards — Match/Differs rank comparison', () => 
         // 5th Most = digit 0 (first of the zero-count tie) → 7 vs 0.
         fireEvent.change(mostSecond, { target: { value: 'most_5' } });
         expect(screen.getByText('Actual: Digit 7 vs Digit 0')).toBeInTheDocument();
-        const mostSection = container.querySelectorAll('.dtl__histogram-comparison-section')[0] as HTMLElement;
+        const mostSection = container.querySelectorAll('.dtl__histogram-dual-section--most')[0] as HTMLElement;
         expect(within(mostSection).getByText('DIGIT 0')).toBeInTheDocument();
         expect(within(mostSection).getByText('0.0%')).toBeInTheDocument();
         // The least section is untouched by the most section's change.

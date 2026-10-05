@@ -3304,24 +3304,20 @@
         text-transform: uppercase;
     }
 
-    // ---- Match/Differs rank-comparison histogram ----
-    // ONE card, TWO stacked comparison sections over the same tick
-    // history: each section holds two independent rank dropdowns with a
-    // VS between them, the resolved actual digits, and a two-bar
-    // comparison histogram.
-    &__histogram-comparison {
-        display: flex;
-        flex-direction: column;
-        gap: 1.6rem;
-    }
-
-    &__histogram-comparison-section {
-        min-width: 0;
-    }
-
-    &__histogram-comparison-section + &__histogram-comparison-section {
-        padding-top: 1.6rem;
-        border-top: 1px solid var(--border-disabled);
+    // ---- Match/Differs most/least comparison halves (Over/Under dual format) ----
+    // ONE card split into TWO equal side-by-side halves by the shared
+    // dtl__histogram-dual grid (stacking below 600px): MOST-APPEARING
+    // left, LEAST-APPEARING right. Both halves carry EQUAL weight —
+    // there is deliberately NO major/minor hierarchy (unlike
+    // Over/Under's MAJOR vs MIRROR) — identical solid boxes, told apart
+    // by their titles + MOST/LEAST badges. Each half holds two
+    // independent rank dropdowns with a VS between them, the resolved
+    // actual digits, and a two-bar comparison histogram.
+    &__histogram-dual-section--most,
+    &__histogram-dual-section--least {
+        padding: 0.9rem 0.9rem 0.5rem;
+        border: 1px solid var(--border-normal);
+        border-radius: 8px;
     }
 
     &__histogram-comparison-controls {
@@ -3489,14 +3485,8 @@
             padding: 0.15rem 0.6rem;
         }
 
-        &__histogram-comparison {
-            gap: 1.2rem;
-        }
-
-        &__histogram-comparison-section + &__histogram-comparison-section {
-            padding-top: 1.2rem;
-        }
-
+        // Match/Differs most/least halves ride the shared dual-grid
+        // stacking rule above — no extra mobile rules needed.
         &__histogram-comparison-controls {
             gap: 0.4rem;
         }

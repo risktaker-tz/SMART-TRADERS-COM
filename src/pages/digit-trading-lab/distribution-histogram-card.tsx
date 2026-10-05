@@ -1440,13 +1440,19 @@ export const SnapshotHistogramCard = ({
 };
 
 // ───────────── Match/Differs rank-comparison card ─────────────
-// ONE card with TWO comparison sections over the SAME configured tick
-// history (the existing "Ticks to Analyse" window — there is NO
+// ONE card in the Over/Under dual format: the shared
+// dtl__histogram-dual grid splits the card into TWO equal
+// side-by-side halves (stacking below 600px) over the SAME configured
+// tick history (the existing "Ticks to Analyse" window — there is NO
 // primary/confirmation split inside Match/Differs):
-//   • SECTION 1 — MOST-APPEARING DIGIT COMPARISON: two independent rank
+//   • LEFT HALF — MOST-APPEARING DIGIT COMPARISON: two independent rank
 //     dropdowns (1st … 10th Most Appearing; defaults 1st vs 2nd).
-//   • SECTION 2 — LEAST-APPEARING DIGIT COMPARISON: two independent rank
+//   • RIGHT HALF — LEAST-APPEARING DIGIT COMPARISON: two independent rank
 //     dropdowns (1st … 10th Least Appearing; defaults 1st vs 2nd).
+// Both halves carry EQUAL visual weight — there is deliberately NO
+// major/minor hierarchy (unlike Over/Under's MAJOR vs MIRROR); they are
+// told apart by their titles + MOST/LEAST badges, in the same boxed
+// dual-section format, each with its own precise data.
 // Ranks are POSITIONS in the live frequency ranking, never permanent
 // digits: every render resolves each selected rank to the digit that
 // currently holds it, reusing the existing resolveMatchesRank convention
@@ -1496,11 +1502,15 @@ const RankSelect = ({
     </span>
 );
 
-// One comparison section: title, the two independent rank dropdowns with
-// a VS between them, the resolved actual digits, and the two-bar
-// comparison histogram of those digits' live frequencies.
+// One half of the dual-split card: a boxed dtl__histogram-dual-section
+// (the Over/Under dual format) holding the section title + badge, the
+// two independent rank dropdowns with a VS between them, the resolved
+// actual digits, and the two-bar comparison histogram of those digits'
+// live frequencies.
 const RankComparisonSection = ({
     title,
+    badge,
+    emphasis,
     options,
     leftRank,
     rightRank,
@@ -1511,6 +1521,8 @@ const RankComparisonSection = ({
     chartLabel,
 }: {
     title: string;
+    badge: string;
+    emphasis: 'most' | 'least';
     options: Array<{ value: MatchesRank; label: string }>;
     leftRank: MatchesRank;
     rightRank: MatchesRank;
@@ -1520,8 +1532,8 @@ const RankComparisonSection = ({
     right: { digit: number; percentage: number } | null;
     chartLabel: string;
 }) => (
-    <div className='dtl__histogram-comparison-section'>
-        <div className='dtl__histogram-section-title'>{title}</div>
+    <div className={classNames('dtl__histogram-dual-section', `dtl__histogram-dual-section--${emphasis}`)}>
+        <HistogramSectionTitle title={title} badge={badge} />
         <div className='dtl__histogram-comparison-controls'>
             <RankSelect
                 value={leftRank}
@@ -1603,9 +1615,15 @@ export const MatchDiffersHistogramCard = ({ tickCount, persistenceKey }: { tickC
                 <HistogramEmptyState message={error} />
             ) : analysis ? (
                 <>
-                    <div className='dtl__histogram-comparison'>
+                    {/* The Over/Under one-card dual-split format: TWO equal
+                        side-by-side halves (dtl__histogram-dual grid) —
+                        MOST-APPEARING left, LEAST-APPEARING right, stacking
+                        below 600px. No major/minor hierarchy. */}
+                    <div className='dtl__histogram-dual'>
                         <RankComparisonSection
                             title='MOST-APPEARING DIGIT COMPARISON'
+                            badge='MOST'
+                            emphasis='most'
                             options={MOST_RANK_OPTIONS}
                             leftRank={mostLeftRank}
                             rightRank={mostRightRank}
@@ -1617,6 +1635,8 @@ export const MatchDiffersHistogramCard = ({ tickCount, persistenceKey }: { tickC
                         />
                         <RankComparisonSection
                             title='LEAST-APPEARING DIGIT COMPARISON'
+                            badge='LEAST'
+                            emphasis='least'
                             options={LEAST_RANK_OPTIONS}
                             leftRank={leastLeftRank}
                             rightRank={leastRightRank}
@@ -1628,7 +1648,7 @@ export const MatchDiffersHistogramCard = ({ tickCount, persistenceKey }: { tickC
                         />
                     </div>
                     <div className='dtl__histogram-mirror-footer'>
-                        Both comparison sections analyse the same configured tick history — each selected rank resolves live to the digit currently holding it.
+                        Both comparison halves analyse the same configured tick history — each selected rank resolves live to the digit currently holding it.
                     </div>
                 </>
             ) : (
