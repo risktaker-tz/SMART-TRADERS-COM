@@ -3,6 +3,12 @@ import classNames from 'classnames';
 import { useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import Icon from '@/components/shared_ui/icon/icon';
 import Text from '@/components/shared_ui/text';
+import {
+    HISTOGRAM_WINDOW_MAX,
+    HISTOGRAM_WINDOW_MIN,
+    type TTradingLabHistogramDefaultsStatus,
+    useTradingLabHistogramDefaults,
+} from '@/utils/trading-lab-histogram-defaults';
 import CollapsibleCard from './collapsible-card';
 import type { MatchesRank } from './matches-tool-engine';
 import { createMatchesDistribution, MATCHES_RANK_OPTIONS, resolveMatchesRank } from './matches-tool-engine';
@@ -82,107 +88,237 @@ const HistogramEmptyState = ({ message }: { message: string }) => (
     </div>
 );
 
-// ───────────── Confirmation history (Rise/Fall & Even/Odd) ─────────────
-// Short-term confirmation windows for the Rise/Fall and Even/Odd
-// histogram cards. Each card owns an INDEPENDENT confirmation history:
-//   • Default: 100 ticks.
-//   • Editable range: 0 – 20,000 ticks.
-//   • Persisted per card view under its own localStorage key
-//     ('digit_trading_lab_histogram_confirmation.<view>', derived from
-//     the card's open/close persistenceKey) so changing the confirmation
-//     window NEVER touches the primary "Ticks to Analyse" setting — and
-//     vice versa: the primary history lives in the engine config and is
-//     never read or written from a histogram card.
+// ───────────── Histogram tick windows (DEFAULT / CUSTOM) ─────────────
+// Every configurable histogram section owns an INDEPENDENT tick window:
+//   • DEFAULT — resolves from the section's designated default source:
+//     – Even/Odd + Rise/Fall PRIMARY → the existing general Trading Lab
+//       "Ticks to Analyse" configuration (user-editable, not confidential).
+//     – Even/Odd + Rise/Fall CONFIRMATION and the Over/Under MAJOR and
+//       MIRROR sections → the confidential admin-configured Trading Lab
+//       histogram defaults (users only ever see the literal "DEFAULT";
+//       the numerical value is never displayed anywhere).
+//   • CUSTOM — the user's own tick quantity, validated against the same
+//     limits as the existing inputs, persisted per section under the
+//     card's own localStorage key so changing one window NEVER touches
+//     any other section or the general tick configuration — and vice
+//     versa: the general history lives in the engine config and is never
+//     read or written from a histogram card.
+//
+// DATA INTEGRITY: every window is computed from the shared legitimate
+// tick stream (the 20,000-tick history buffer maintained by
+// useDigitStream) — real market ticks of the current market only, never
+// padded, duplicated or substituted. There is NO fallback: while a
+// confidential default cannot be resolved, the affected section renders
+// an explicit configuration-unavailable state instead of calculating
+// from anything other than the correct configured source.
 
-const CONFIRMATION_HISTORY_DEFAULT = 100;
 const CONFIRMATION_HISTORY_MIN = 0;
-const CONFIRMATION_HISTORY_MAX = 20000;
+// Display form of the window ceiling for labels (matches the existing
+// "Confirmation History (0 – 20,000)" convention).
+const HISTOGRAM_WINDOW_MAX_LABEL = '20,000';
 const HISTOGRAM_OPEN_STORAGE_PREFIX = 'digit_trading_lab_histogram_open.';
 const CONFIRMATION_STORAGE_PREFIX = 'digit_trading_lab_histogram_confirmation.';
+const PRIMARY_STORAGE_PREFIX = 'digit_trading_lab_histogram_primary.';
+const OU_MAJOR_STORAGE_PREFIX = 'digit_trading_lab_histogram_ou_major.';
+const OU_MIRROR_STORAGE_PREFIX = 'digit_trading_lab_histogram_ou_mirror.';
+
+const deriveHistogramStorageKey = (persistenceKey: string, prefix: string, fallbackSuffix: string): string =>
+    persistenceKey.startsWith(HISTOGRAM_OPEN_STORAGE_PREFIX)
+        ? prefix + persistenceKey.slice(HISTOGRAM_OPEN_STORAGE_PREFIX.length)
+        : `${persistenceKey}.${fallbackSuffix}`;
 
 const toConfirmationStorageKey = (persistenceKey: string): string =>
-    persistenceKey.startsWith(HISTOGRAM_OPEN_STORAGE_PREFIX)
-        ? CONFIRMATION_STORAGE_PREFIX + persistenceKey.slice(HISTOGRAM_OPEN_STORAGE_PREFIX.length)
-        : `${persistenceKey}.confirmation_history`;
+    deriveHistogramStorageKey(persistenceKey, CONFIRMATION_STORAGE_PREFIX, 'confirmation_history');
 
-const normalizeConfirmationHistory = (value: number): number => {
-    if (!Number.isFinite(value)) return CONFIRMATION_HISTORY_DEFAULT;
-    return Math.min(CONFIRMATION_HISTORY_MAX, Math.max(CONFIRMATION_HISTORY_MIN, Math.round(value)));
+const toPrimaryStorageKey = (persistenceKey: string): string =>
+    deriveHistogramStorageKey(persistenceKey, PRIMARY_STORAGE_PREFIX, 'primary_window');
+
+const toOuMajorStorageKey = (persistenceKey: string): string =>
+    deriveHistogramStorageKey(persistenceKey, OU_MAJOR_STORAGE_PREFIX, 'ou_major_window');
+
+const toOuMirrorStorageKey = (persistenceKey: string): string =>
+    deriveHistogramStorageKey(persistenceKey, OU_MIRROR_STORAGE_PREFIX, 'ou_mirror_window');
+
+export type THistogramWindowMode = 'default' | 'custom';
+
+export type THistogramWindowPreference = {
+    mode: THistogramWindowMode;
+    /** Custom tick quantity — present once the user has entered one. */
+    ticks?: number;
 };
 
-// Confirmation-window state. Lives in the CARD component (above
-// CollapsibleCard's children) so it survives fold/unfold, and persists to
-// the card's own localStorage key so it survives reloads and market
-// switches. The primary history is never read or written here.
-const useConfirmationHistory = (persistenceKey: string): {
-    confirmationHistory: number;
-    setConfirmationHistory: (value: number) => void;
-} => {
-    const storageKey = toConfirmationStorageKey(persistenceKey);
-    const [confirmationHistory, setConfirmationHistoryState] = useState<number>(() => {
+const normalizeHistogramWindow = (value: number, min: number): number => {
+    if (!Number.isFinite(value)) return min;
+    return Math.min(HISTOGRAM_WINDOW_MAX, Math.max(min, Math.round(value)));
+};
+
+// Reads a persisted window preference. The legacy format (a bare number,
+// e.g. "150" under digit_trading_lab_histogram_confirmation.<view>) was
+// the user's explicit choice under the old fixed-default model and is
+// preserved as CUSTOM so no user configuration is ever lost or reset.
+const readStoredWindowPreference = (storageKey: string, min: number): THistogramWindowPreference => {
+    let stored: string | null = null;
+    try {
+        stored = window.localStorage.getItem(storageKey);
+    } catch {
+        return { mode: 'default' };
+    }
+    if (stored === null) return { mode: 'default' };
+    if (stored.startsWith('{')) {
         try {
-            const stored = window.localStorage.getItem(storageKey);
-            if (stored === null) return CONFIRMATION_HISTORY_DEFAULT;
-            const parsed = Number(stored);
-            return Number.isFinite(parsed) ? normalizeConfirmationHistory(parsed) : CONFIRMATION_HISTORY_DEFAULT;
+            const parsed = JSON.parse(stored) as THistogramWindowPreference;
+            if (parsed?.mode === 'custom') {
+                const ticks = Number(parsed.ticks);
+                if (Number.isFinite(ticks)) return { mode: 'custom', ticks: normalizeHistogramWindow(ticks, min) };
+            }
+            return { mode: 'default' };
         } catch {
-            return CONFIRMATION_HISTORY_DEFAULT;
+            return { mode: 'default' };
         }
-    });
-    const setConfirmationHistory = (value: number) => {
-        const next = normalizeConfirmationHistory(value);
-        setConfirmationHistoryState(next);
+    }
+    const asNumber = Number(stored);
+    if (Number.isFinite(asNumber)) return { mode: 'custom', ticks: normalizeHistogramWindow(asNumber, min) };
+    return { mode: 'default' };
+};
+
+// Window-preference state. Lives in the CARD component (above
+// CollapsibleCard's children) so it survives fold/unfold, and persists to
+// the section's own localStorage key so it survives reloads and market
+// switches. DEFAULT mode persists only the mode — never a resolved
+// default value (the confidential admin default is never written to any
+// client storage). The general history is never read or written here.
+const useHistogramWindowPreference = (
+    storageKey: string,
+    min: number
+): {
+    preference: THistogramWindowPreference;
+    setMode: (mode: THistogramWindowMode) => void;
+    setCustomTicks: (ticks: number) => void;
+} => {
+    const [preference, setPreference] = useState<THistogramWindowPreference>(() =>
+        readStoredWindowPreference(storageKey, min)
+    );
+    const persist = (next: THistogramWindowPreference) => {
+        setPreference(next);
         try {
-            window.localStorage.setItem(storageKey, String(next));
+            window.localStorage.setItem(storageKey, JSON.stringify(next));
         } catch {
             /* best-effort — the window still applies */
         }
     };
-    return { confirmationHistory, setConfirmationHistory };
+    const setMode = (mode: THistogramWindowMode) => {
+        persist(
+            mode === 'custom'
+                ? { mode: 'custom', ...(preference.ticks !== undefined ? { ticks: preference.ticks } : {}) }
+                : { mode: 'default' }
+        );
+    };
+    const setCustomTicks = (ticks: number) => {
+        persist({ mode: 'custom', ticks: normalizeHistogramWindow(ticks, min) });
+    };
+    return { preference, setMode, setCustomTicks };
 };
 
-// Compact number input for the confirmation window — the same editing
-// conventions as the "Ticks to Analyse" input (local string state, clamped
-// commit on every keystroke, display restored on blur).
-const ConfirmationHistoryControl = ({
-    value,
-    onChange,
+// DEFAULT / CUSTOM window selector — the same native select + chevron
+// treatment as the mirror/barrier selects. In CUSTOM mode the compact
+// tick input appears beside it (the same editing conventions as the
+// "Ticks to Analyse" input: local string state, clamped commit on every
+// keystroke, display restored on blur). In DEFAULT mode nothing numeric
+// is ever rendered — the confidential default is never disclosed.
+const HistogramWindowControl = ({
+    mode,
+    customTicks,
+    min,
+    onModeChange,
+    onCustomTicksChange,
+    selectAriaLabel,
+    inputAriaLabel,
 }: {
-    value: number;
-    onChange: (value: number) => void;
+    mode: THistogramWindowMode;
+    customTicks?: number;
+    min: number;
+    onModeChange: (mode: THistogramWindowMode) => void;
+    onCustomTicksChange: (ticks: number) => void;
+    selectAriaLabel: string;
+    inputAriaLabel: string;
 }) => {
-    const inputId = useId();
-    const [local, setLocal] = useState(value.toString());
+    const [local, setLocal] = useState(customTicks === undefined ? '' : customTicks.toString());
     useEffect(() => {
-        setLocal(value.toString());
-    }, [value]);
+        setLocal(customTicks === undefined ? '' : customTicks.toString());
+    }, [customTicks]);
 
     return (
-        <div className='dtl__histogram-confirmation-control'>
-            <label className='dtl__histogram-confirmation-label' htmlFor={inputId}>
-                {'Confirmation History (0 – 20,000)'}
-            </label>
-            <input
-                id={inputId}
-                type='number'
-                className='dtl__histogram-confirmation-input'
-                value={local}
-                min={CONFIRMATION_HISTORY_MIN}
-                max={CONFIRMATION_HISTORY_MAX}
-                step={1}
-                onChange={event => {
-                    const raw = event.target.value;
-                    setLocal(raw);
-                    if (raw !== '') {
-                        const parsed = parseInt(raw, 10);
-                        if (!Number.isNaN(parsed)) onChange(parsed);
-                    }
-                }}
-                onBlur={() => setLocal(value.toString())}
-            />
-            <span className='dtl__histogram-confirmation-suffix'>ticks</span>
+        <div className='dtl__histogram-window-control'>
+            <span className='dtl__histogram-window-select-wrap'>
+                <select
+                    className='dtl__histogram-window-select'
+                    value={mode}
+                    aria-label={selectAriaLabel}
+                    onChange={event => onModeChange(event.target.value === 'custom' ? 'custom' : 'default')}
+                >
+                    <option value='default'>DEFAULT</option>
+                    <option value='custom'>CUSTOM</option>
+                </select>
+                <Icon icon='IcChevronDown' className='dtl__histogram-window-select-chevron' />
+            </span>
+            {mode === 'custom' ? (
+                <>
+                    <input
+                        type='number'
+                        className='dtl__histogram-window-input'
+                        value={local}
+                        min={min}
+                        max={HISTOGRAM_WINDOW_MAX}
+                        step={1}
+                        aria-label={inputAriaLabel}
+                        onChange={event => {
+                            const raw = event.target.value;
+                            setLocal(raw);
+                            if (raw !== '') {
+                                const parsed = parseInt(raw, 10);
+                                if (!Number.isNaN(parsed)) onCustomTicksChange(parsed);
+                            }
+                        }}
+                        onBlur={() => setLocal(customTicks === undefined ? '' : customTicks.toString())}
+                    />
+                    <span className='dtl__histogram-confirmation-suffix'>ticks</span>
+                </>
+            ) : null}
         </div>
     );
+};
+
+// Resolution of a section's effective window while the user is in
+// DEFAULT mode and the default source is a confidential admin-configured
+// value. No fallback: while the value is missing the section reports it
+// instead of substituting any other quantity.
+type THistogramDefaultWindowResolution =
+    | { kind: 'window'; window: number }
+    | { kind: 'loading' }
+    | { kind: 'unavailable' };
+
+const resolveHistogramDefaultWindow = (
+    adminValue: number | null,
+    status: TTradingLabHistogramDefaultsStatus
+): THistogramDefaultWindowResolution => {
+    if (adminValue !== null) return { kind: 'window', window: adminValue };
+    return status === 'idle' || status === 'loading' ? { kind: 'loading' } : { kind: 'unavailable' };
+};
+
+const WINDOW_CUSTOM_EMPTY_MESSAGE = 'Enter a custom tick value.';
+const WINDOW_CONFIG_LOADING_MESSAGE = 'Loading configuration...';
+const WINDOW_CONFIG_UNAVAILABLE_MESSAGE = 'Default configuration unavailable.';
+
+// Per-section empty-state message while a window cannot be resolved
+// (DEFAULT source missing, or CUSTOM without a quantity yet).
+const histogramWindowEmptyMessage = (
+    preference: THistogramWindowPreference,
+    resolution: THistogramDefaultWindowResolution
+): string | null => {
+    if (preference.mode === 'custom') return preference.ticks === undefined ? WINDOW_CUSTOM_EMPTY_MESSAGE : null;
+    if (resolution.kind === 'loading') return WINDOW_CONFIG_LOADING_MESSAGE;
+    if (resolution.kind === 'unavailable') return WINDOW_CONFIG_UNAVAILABLE_MESSAGE;
+    return null;
 };
 
 // Shared section shell for the PRIMARY / CONFIRMATION dual layout — a
@@ -197,7 +333,7 @@ const HistogramSectionTitle = ({ title, badge }: { title: string; badge: string 
 
 // Footer note shared by the PRIMARY + CONFIRMATION cards.
 const CONFIRMATION_FOOTNOTE =
-    'Primary analyses the Trading Lab tick history (Ticks to Analyse); Confirmation analyses its own independent short-term window — changing either never changes the other.';
+    'Primary and Confirmation analyse independent tick windows — DEFAULT follows each section\'s configured source (Ticks to Analyse / the admin-configured default) and CUSTOM analyses your own tick quantity. Changing either never changes the other, and neither ever changes Ticks to Analyse.';
 
 const DistributionHistogram = ({ bars, chartLabel }: { bars: HistogramBar[]; chartLabel: string }) => {
     const ariaSummary = `${chartLabel}. ${bars
@@ -363,6 +499,32 @@ const buildOverUnderBars = (counts: number[], barrier: number) => {
 
 const ouAccentFor = (direction: 'over' | 'under') =>
     direction === 'over' ? OU_OVER_BAR_COLOR : OU_UNDER_BAR_COLOR;
+
+// Digit-count distribution over the last `windowSize` real ticks of the
+// shared stream — the same digit derivation as OverUnderPanel
+// (q.toFixed(dp).slice(-1)). Returns null when no valid tick is
+// available; the caller renders its empty state (never padded data).
+const computeDigitCounts = (
+    quotes: number[],
+    decimalPlaces: number | null,
+    windowSize: number
+): DistributionSnapshotLike | null => {
+    if (windowSize <= 0 || !quotes.length || decimalPlaces === null) return null;
+    const dp = decimalPlaces ?? 2;
+    const relevant = quotes.slice(-windowSize);
+    if (!relevant.length) return null;
+    const counts = new Array(10).fill(0) as number[];
+    let total = 0;
+    relevant.forEach(quote => {
+        const digit = Number(quote.toFixed(dp).slice(-1));
+        if (Number.isInteger(digit) && digit >= 0 && digit <= 9) {
+            counts[digit] += 1;
+            total += 1;
+        }
+    });
+    if (!total) return null;
+    return { counts, percentages: [] as number[], sampleSize: total };
+};
 
 export const OU_MIRROR_FOOTNOTE =
     'Mirror = opposite side at barrier 9 - N (Over 0 mirrors Under 9 ... Over 8 mirrors Under 1).';
@@ -734,84 +896,178 @@ export const OverUnderHistogramCard = ({
     persistenceKey: string;
 }) => {
     const { quotes, decimalPlaces, isLoading, error } = useDigitAnalysisContext();
+    const { status: defaultsStatus, getValue } = useTradingLabHistogramDefaults();
 
-    // Digit derivation + effective barrier — identical to the trade
-    // logic (manual barrier, or the ranked digit resolved over the same
-    // tick window). Kept separate from the section builder so the mirror
-    // dropdown state can key off the EFFECTIVE barrier (ranked mode
-    // resolves it live from the stream).
-    const derived = useMemo(() => {
-        if (!quotes.length || decimalPlaces === null) return null;
+    // Independent window preferences — the MAJOR and MIRROR sections
+    // never share state, and neither ever touches the general tick
+    // configuration (which keeps driving the barrier resolution below
+    // exactly like the trade logic).
+    const { preference: majorPreference, setMode: setMajorMode, setCustomTicks: setMajorCustomTicks } =
+        useHistogramWindowPreference(toOuMajorStorageKey(persistenceKey), HISTOGRAM_WINDOW_MIN);
+    const { preference: mirrorPreference, setMode: setMirrorMode, setCustomTicks: setMirrorCustomTicks } =
+        useHistogramWindowPreference(toOuMirrorStorageKey(persistenceKey), HISTOGRAM_WINDOW_MIN);
+
+    // MAJOR / MIRROR windows — DEFAULT resolves each side independently
+    // from its confidential admin-configured Trading Lab default (never
+    // displayed); CUSTOM analyses the user's own quantity.
+    const ouMajorDefault = getValue('ouMajor');
+    const ouMinorDefault = getValue('ouMinor');
+    const majorResolution = useMemo<THistogramDefaultWindowResolution>(
+        () =>
+            majorPreference.mode === 'custom'
+                ? majorPreference.ticks !== undefined
+                    ? { kind: 'window', window: majorPreference.ticks }
+                    : { kind: 'unavailable' }
+                : resolveHistogramDefaultWindow(ouMajorDefault, defaultsStatus),
+        [majorPreference, ouMajorDefault, defaultsStatus]
+    );
+    const mirrorResolution = useMemo<THistogramDefaultWindowResolution>(
+        () =>
+            mirrorPreference.mode === 'custom'
+                ? mirrorPreference.ticks !== undefined
+                    ? { kind: 'window', window: mirrorPreference.ticks }
+                    : { kind: 'unavailable' }
+                : resolveHistogramDefaultWindow(ouMinorDefault, defaultsStatus),
+        [mirrorPreference, ouMinorDefault, defaultsStatus]
+    );
+    const majorWindow = majorResolution.kind === 'window' ? majorResolution.window : null;
+    const mirrorWindow = mirrorResolution.kind === 'window' ? mirrorResolution.window : null;
+
+    // Effective barrier — identical to the trade logic (manual barrier,
+    // or the ranked digit resolved over the same general tick window).
+    // Kept separate from the section builder so the mirror dropdown
+    // state can key off the EFFECTIVE barrier (ranked mode resolves it
+    // live from the stream). The histogram windows above never influence
+    // the barrier resolution, and vice versa.
+    const effectiveBarrier = useMemo(() => {
+        if (!quotes.length || decimalPlaces === null) return barrier;
         const dp = decimalPlaces ?? 2;
         const relevant = quotes.slice(-tickCount);
-        if (!relevant.length) return null;
+        if (!relevant.length) return barrier;
         // Same digit derivation as OverUnderPanel (q.toFixed(dp).slice(-1)).
         const digits = relevant.map(quote => Number(quote.toFixed(dp).slice(-1)));
-        const counts = new Array(10).fill(0) as number[];
-        let total = 0;
-        digits.forEach(digit => {
-            if (Number.isInteger(digit) && digit >= 0 && digit <= 9) {
-                counts[digit] += 1;
-                total += 1;
-            }
-        });
-        if (!total) return null;
-        // Effective barrier — manual value, or the ranked resolution used
-        // by the trade logic (getRankedDigitsFromDigits over the same window).
-        let effectiveBarrier = barrier;
+        let resolved = barrier;
         if (barrierMode === 'ranked') {
             try {
                 const ranked = getRankedDigitsFromDigits(digits, tickCount, barrierRank);
-                if (ranked && ranked.length > 0 && typeof ranked[0] === 'number') effectiveBarrier = ranked[0];
+                if (ranked && ranked.length > 0 && typeof ranked[0] === 'number') resolved = ranked[0];
             } catch { /* fall through to the manual barrier value */ }
         }
-        return { counts, total, effectiveBarrier };
+        return resolved;
     }, [quotes, decimalPlaces, tickCount, barrier, barrierMode, barrierRank]);
 
-    const effectiveBarrier = derived?.effectiveBarrier ?? barrier;
     const { mirrorSelection, setMirrorSelection } = useMirrorBarrierSelection(prediction, effectiveBarrier);
     const { majorDataSelection, setMajorDataSelection } = useMajorDataSelection(prediction, effectiveBarrier);
 
+    // Independent per-section distributions, each computed from the
+    // shared real-time tick stream over its OWN window — never padded,
+    // never substituted, and reset by the stream itself on market switch.
+    const majorDistribution = useMemo(
+        () => (majorWindow === null ? null : computeDigitCounts(quotes, decimalPlaces, majorWindow)),
+        [quotes, decimalPlaces, majorWindow]
+    );
+    const mirrorDistribution = useMemo(
+        () => (mirrorWindow === null ? null : computeDigitCounts(quotes, decimalPlaces, mirrorWindow)),
+        [quotes, decimalPlaces, mirrorWindow]
+    );
+
     const prepared = useMemo(() => {
-        if (!derived) return null;
         const sections = buildOverUnderMirrorSections(prediction, effectiveBarrier, mirrorSelection, majorDataSelection);
         const majorTitle = sections[0].title ?? `Barrier ${effectiveBarrier}`;
         const mirrorTitle = sections[1]?.title ?? '';
+        const majorPart =
+            majorPreference.mode === 'custom' && majorPreference.ticks !== undefined
+                ? `Major ${majorDistribution?.sampleSize ?? 0} of ${majorPreference.ticks} ticks`
+                : 'Major DEFAULT';
+        const mirrorPart =
+            mirrorPreference.mode === 'custom' && mirrorPreference.ticks !== undefined
+                ? `Mirror ${mirrorDistribution?.sampleSize ?? 0} of ${mirrorPreference.ticks} ticks`
+                : 'Mirror DEFAULT';
+        const distributionByKey: Record<string, DistributionSnapshotLike> = {};
+        if (majorDistribution) distributionByKey[sections[0].key] = majorDistribution;
+        if (mirrorDistribution && sections[1]) distributionByKey[sections[1].key] = mirrorDistribution;
+        const emptyMessageByKey: Record<string, string> = {};
+        const majorEmpty = histogramWindowEmptyMessage(majorPreference, majorResolution);
+        if (majorEmpty) emptyMessageByKey[sections[0].key] = majorEmpty;
+        const mirrorEmpty = histogramWindowEmptyMessage(mirrorPreference, mirrorResolution);
+        if (mirrorEmpty && sections[1]) emptyMessageByKey[sections[1].key] = mirrorEmpty;
         return {
-            distribution: { counts: derived.counts, percentages: [] as number[], sampleSize: derived.total },
             sections,
-            subtitle: `${majorTitle}${majorDataSuffix(prediction, effectiveBarrier, majorDataSelection)} vs ${mirrorTitle} · ${derived.total} of ${tickCount} ticks`,
+            distributionByKey,
+            emptyMessageByKey,
+            subtitle: `${majorTitle}${majorDataSuffix(prediction, effectiveBarrier, majorDataSelection)} vs ${mirrorTitle} · ${majorPart} · ${mirrorPart}`,
         };
-    }, [derived, prediction, effectiveBarrier, mirrorSelection, majorDataSelection, tickCount]);
+    }, [
+        prediction,
+        effectiveBarrier,
+        mirrorSelection,
+        majorDataSelection,
+        majorPreference,
+        mirrorPreference,
+        majorResolution,
+        mirrorResolution,
+        majorDistribution,
+        mirrorDistribution,
+    ]);
 
     const footer =
         ouPairFooterFor(prediction, effectiveBarrier, majorDataSelection, mirrorSelection) ??
         'Select Over or Under in the Over/Under Trading panel to highlight your major side.';
 
-    const emptyMessage = isLoading ? 'Loading...' : (error ?? 'Waiting for data...');
-
-    if (!prepared) {
-        return (
-            <CollapsibleCard
-                title='Over/Under Histogram'
-                subtitle={`0 of ${tickCount} ticks`}
-                defaultOpen={false}
-                persistenceKey={persistenceKey}
-            >
-                <HistogramEmptyState message={emptyMessage} />
-            </CollapsibleCard>
-        );
-    }
+    // Whole-card empty message — when neither window can resolve, the
+    // configuration state (never a fabricated dataset) is what the user
+    // must see.
+    const anyWindow = majorWindow !== null || mirrorWindow !== null;
+    const emptyMessage = !anyWindow
+        ? defaultsStatus === 'idle' || defaultsStatus === 'loading'
+            ? WINDOW_CONFIG_LOADING_MESSAGE
+            : WINDOW_CONFIG_UNAVAILABLE_MESSAGE
+        : isLoading
+          ? 'Loading...'
+          : (error ?? 'Waiting for data...');
 
     return (
         <OverUnderBarrierHistogramCard
             sections={prepared.sections}
-            distribution={prepared.distribution}
+            sectionDistributions={prepared.distributionByKey}
             tickCount={tickCount}
             persistenceKey={persistenceKey}
             subtitle={prepared.subtitle}
             footer={footer}
             emptyMessage={emptyMessage}
+            sectionEmptyMessages={prepared.emptyMessageByKey}
+            windowControls={{
+                ...(prepared.sections[0]
+                    ? {
+                          [prepared.sections[0].key]: (
+                              <HistogramWindowControl
+                                  mode={majorPreference.mode}
+                                  customTicks={majorPreference.ticks}
+                                  min={HISTOGRAM_WINDOW_MIN}
+                                  onModeChange={setMajorMode}
+                                  onCustomTicksChange={setMajorCustomTicks}
+                                  selectAriaLabel='Major histogram tick source'
+                                  inputAriaLabel={`Custom major histogram ticks (${HISTOGRAM_WINDOW_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                              />
+                          ),
+                      }
+                    : {}),
+                ...(prepared.sections[1]
+                    ? {
+                          [prepared.sections[1].key]: (
+                              <HistogramWindowControl
+                                  mode={mirrorPreference.mode}
+                                  customTicks={mirrorPreference.ticks}
+                                  min={HISTOGRAM_WINDOW_MIN}
+                                  onModeChange={setMirrorMode}
+                                  onCustomTicksChange={setMirrorCustomTicks}
+                                  selectAriaLabel='Mirror histogram tick source'
+                                  inputAriaLabel={`Custom mirror histogram ticks (${HISTOGRAM_WINDOW_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                              />
+                          ),
+                      }
+                    : {}),
+            }}
             mirrorControl={
                 prediction && mirrorSelection ? (
                     <BarrierSelect
@@ -869,21 +1125,36 @@ const sectionWinPercentage = (
 export const OverUnderBarrierHistogramCard = ({
     sections,
     distribution,
+    sectionDistributions,
     tickCount,
     persistenceKey,
     subtitle,
     footer,
     emptyMessage = 'Waiting for data...',
+    sectionEmptyMessages,
+    windowControls,
     mirrorControl,
     majorControl,
 }: {
     sections: OverUnderHistogramSection[];
-    distribution: DistributionSnapshotLike;
+    /** Shared distribution analysed by every section (single-window consumers). */
+    distribution?: DistributionSnapshotLike;
+    /**
+     * Per-section distributions — a section whose key is present here
+     * analyses its OWN independent tick window; sections without an
+     * entry fall back to the shared `distribution`. When a section has
+     * neither, it renders its empty state (never another section's data).
+     */
+    sectionDistributions?: Record<string, DistributionSnapshotLike>;
     tickCount: number;
     persistenceKey: string;
     subtitle?: string;
     footer?: React.ReactNode;
     emptyMessage?: string;
+    /** Per-section empty-state overrides (e.g. configuration states). */
+    sectionEmptyMessages?: Record<string, string>;
+    /** Per-section DEFAULT/CUSTOM window controls rendered under the section title. */
+    windowControls?: Record<string, React.ReactNode>;
     /** Live barrier dropdown rendered as the MIRROR section's title (configurable mirror). */
     mirrorControl?: React.ReactNode;
     /** Prediction line + Data dropdown rendered as the MAJOR section's title (analysis-only data view). */
@@ -891,13 +1162,18 @@ export const OverUnderBarrierHistogramCard = ({
 }) => {
     const results = useMemo(
         () =>
-            sections.map(section => ({
-                section,
-                result: distribution?.counts?.length ? buildOverUnderBars(distribution.counts, section.barrier) : null,
-            })),
-        [sections, distribution]
+            sections.map(section => {
+                const sectionDistribution = sectionDistributions?.[section.key] ?? distribution;
+                return {
+                    section,
+                    result: sectionDistribution?.counts?.length
+                        ? buildOverUnderBars(sectionDistribution.counts, section.barrier)
+                        : null,
+                };
+            }),
+        [sections, distribution, sectionDistributions]
     );
-    const sampleSize = results.length && results[0].result ? results[0].result.sampleSize : 0;
+    const sampleSize = results.find(item => item.result)?.result?.sampleSize ?? 0;
     const isDual = sections.length === 2;
 
     // Win-side strength line for MAJOR vs MIRROR cards: each side's
@@ -986,13 +1262,18 @@ export const OverUnderBarrierHistogramCard = ({
                                             </>
                                         )}
                                     </div>
+                                    {windowControls?.[section.key] ? (
+                                        <div className='dtl__histogram-window-slot'>{windowControls[section.key]}</div>
+                                    ) : null}
                                     {result ? (
                                         <DistributionHistogram
                                             bars={result.bars}
                                             chartLabel={`${section.chartTitle ?? section.title ?? section.label} barrier ${section.barrier} over versus under versus equal distribution histogram`}
                                         />
                                     ) : (
-                                        <HistogramEmptyState message='Waiting for data...' />
+                                        <HistogramEmptyState
+                                            message={sectionEmptyMessages?.[section.key] ?? 'Waiting for data...'}
+                                        />
                                     )}
                                 </div>
                             );
@@ -1155,15 +1436,40 @@ export const OverUnderToolHistogramCard = ({
 
 export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount: number; persistenceKey: string }) => {
     const { quotes, decimalPlaces, isLoading, error } = useDigitAnalysisContext();
-    const { confirmationHistory, setConfirmationHistory } = useConfirmationHistory(persistenceKey);
+    const { status: defaultsStatus, getValue } = useTradingLabHistogramDefaults();
+
+    // Independent window preferences — PRIMARY and CONFIRMATION never
+    // share state, and neither ever touches the general tick config.
+    const { preference: primaryPreference, setMode: setPrimaryMode, setCustomTicks: setPrimaryCustomTicks } =
+        useHistogramWindowPreference(toPrimaryStorageKey(persistenceKey), HISTOGRAM_WINDOW_MIN);
+    const {
+        preference: confirmationPreference,
+        setMode: setConfirmationMode,
+        setCustomTicks: setConfirmationCustomTicks,
+    } = useHistogramWindowPreference(toConfirmationStorageKey(persistenceKey), CONFIRMATION_HISTORY_MIN);
+
+    // PRIMARY window — DEFAULT follows the existing general "Ticks to
+    // Analyse" configuration; CUSTOM pins its own quantity.
+    const primaryWindow = primaryPreference.mode === 'custom' ? (primaryPreference.ticks ?? null) : tickCount;
+
+    // CONFIRMATION window — DEFAULT resolves from the confidential
+    // admin-configured Trading Lab default (never displayed); CUSTOM
+    // analyses the user's own quantity.
+    const confirmationResolution: THistogramDefaultWindowResolution =
+        confirmationPreference.mode === 'custom'
+            ? confirmationPreference.ticks !== undefined
+                ? { kind: 'window', window: confirmationPreference.ticks }
+                : { kind: 'unavailable' }
+            : resolveHistogramDefaultWindow(getValue('evenOddConfirmation'), defaultsStatus);
+    const confirmationWindow = confirmationResolution.kind === 'window' ? confirmationResolution.window : null;
 
     // PRIMARY — the existing Trading Lab tick-history window. The
     // calculation is byte-identical to the card's original single
     // histogram (same parity derivation as EvenOddPanel).
     const primary = useMemo(() => {
-        if (!quotes.length || decimalPlaces === null) return null;
+        if (primaryWindow === null || !quotes.length || decimalPlaces === null) return null;
         const dp = decimalPlaces ?? 2;
-        const relevant = quotes.slice(-tickCount);
+        const relevant = quotes.slice(-primaryWindow);
         if (!relevant.length) return null;
         let evenCount = 0;
         relevant.forEach(quote => {
@@ -1180,15 +1486,15 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
                 { label: 'ODD', percentage: (oddCount / total) * 100, color: ODD_BAR_COLOR },
             ],
         };
-    }, [quotes, decimalPlaces, tickCount]);
+    }, [quotes, decimalPlaces, primaryWindow]);
 
-    // CONFIRMATION — the short-term window over the latest
-    // `confirmationHistory` ticks. Completely independent of tickCount
-    // (the primary history): changing either never changes the other.
+    // CONFIRMATION — the short-term window over the latest confirmation
+    // ticks. Completely independent of the primary window: changing
+    // either never changes the other.
     const confirmation = useMemo(() => {
-        if (!quotes.length || decimalPlaces === null) return null;
+        if (confirmationWindow === null || !quotes.length || decimalPlaces === null) return null;
         const dp = decimalPlaces ?? 2;
-        const relevant = quotes.slice(-confirmationHistory);
+        const relevant = quotes.slice(-confirmationWindow);
         if (!relevant.length) return null;
         let evenCount = 0;
         relevant.forEach(quote => {
@@ -1205,13 +1511,42 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
                 { label: 'ODD', percentage: (oddCount / total) * 100, color: ODD_BAR_COLOR },
             ],
         };
-    }, [quotes, decimalPlaces, confirmationHistory]);
+    }, [quotes, decimalPlaces, confirmationWindow]);
+
+    // Subtitle — the primary part keeps the existing convention (its
+    // window is the user's own configuration); the confirmation part
+    // shows only the literal DEFAULT in DEFAULT mode so the confidential
+    // admin value is never disclosed numerically.
+    const primarySubtitlePart =
+        primaryPreference.mode === 'custom'
+            ? primaryPreference.ticks !== undefined
+                ? `Primary ${primary?.sampleSize ?? 0} of ${primaryPreference.ticks}`
+                : 'Primary —'
+            : `Primary ${primary?.sampleSize ?? 0} of ${tickCount}`;
+    const confirmationSubtitlePart =
+        confirmationPreference.mode === 'custom' && confirmationPreference.ticks !== undefined
+            ? `Confirmation ${confirmation?.sampleSize ?? 0} of ${confirmationPreference.ticks} ticks`
+            : 'Confirmation DEFAULT';
+    const subtitle = `${primarySubtitlePart} · ${confirmationSubtitlePart}`;
+
+    const confirmationEmptyMessage =
+        confirmationPreference.mode === 'custom' && confirmationPreference.ticks === undefined
+            ? WINDOW_CUSTOM_EMPTY_MESSAGE
+            : confirmationWindow === null
+              ? defaultsStatus === 'idle' || defaultsStatus === 'loading'
+                  ? WINDOW_CONFIG_LOADING_MESSAGE
+                  : WINDOW_CONFIG_UNAVAILABLE_MESSAGE
+              : confirmationWindow === 0
+                ? 'Confirmation window is 0 ticks.'
+                : isLoading
+                  ? 'Loading...'
+                  : 'Waiting for data...';
 
     if (error) {
         return (
             <CollapsibleCard
                 title='Even/Odd Histogram'
-                subtitle={`Primary ${primary?.sampleSize ?? 0} of ${tickCount} · Confirmation ${confirmation?.sampleSize ?? 0} of ${confirmationHistory} ticks`}
+                subtitle={subtitle}
                 defaultOpen={false}
                 persistenceKey={persistenceKey}
             >
@@ -1223,34 +1558,45 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
     return (
         <CollapsibleCard
             title='Even/Odd Histogram'
-            subtitle={`Primary ${primary?.sampleSize ?? 0} of ${tickCount} · Confirmation ${confirmation?.sampleSize ?? 0} of ${confirmationHistory} ticks`}
+            subtitle={subtitle}
             defaultOpen={false}
             persistenceKey={persistenceKey}
         >
             <div className='dtl__histogram-dual'>
                 <div className='dtl__histogram-dual-section dtl__histogram-dual-section--primary'>
                     <HistogramSectionTitle title='PRIMARY / MAJOR DISTRIBUTION' badge='PRIMARY' />
+                    <HistogramWindowControl
+                        mode={primaryPreference.mode}
+                        customTicks={primaryPreference.ticks}
+                        min={HISTOGRAM_WINDOW_MIN}
+                        onModeChange={setPrimaryMode}
+                        onCustomTicksChange={setPrimaryCustomTicks}
+                        selectAriaLabel='Primary tick source'
+                        inputAriaLabel={`Custom primary ticks (${HISTOGRAM_WINDOW_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                    />
                     {primary ? (
                         <DistributionHistogram bars={primary.bars} chartLabel='Even versus odd primary distribution histogram' />
                     ) : (
-                        <HistogramEmptyState message={isLoading ? 'Loading...' : 'Waiting for data...'} />
+                        <HistogramEmptyState
+                            message={primaryWindow === null ? WINDOW_CUSTOM_EMPTY_MESSAGE : isLoading ? 'Loading...' : 'Waiting for data...'}
+                        />
                     )}
                 </div>
                 <div className='dtl__histogram-dual-section dtl__histogram-dual-section--confirmation'>
                     <HistogramSectionTitle title='CONFIRMATION DISTRIBUTION' badge='CONFIRMATION' />
-                    <ConfirmationHistoryControl value={confirmationHistory} onChange={setConfirmationHistory} />
+                    <HistogramWindowControl
+                        mode={confirmationPreference.mode}
+                        customTicks={confirmationPreference.ticks}
+                        min={CONFIRMATION_HISTORY_MIN}
+                        onModeChange={setConfirmationMode}
+                        onCustomTicksChange={setConfirmationCustomTicks}
+                        selectAriaLabel='Confirmation tick source'
+                        inputAriaLabel={`Custom confirmation ticks (${CONFIRMATION_HISTORY_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                    />
                     {confirmation ? (
                         <DistributionHistogram bars={confirmation.bars} chartLabel='Even versus odd confirmation distribution histogram' />
                     ) : (
-                        <HistogramEmptyState
-                            message={
-                                confirmationHistory === 0
-                                    ? 'Confirmation window is 0 ticks.'
-                                    : isLoading
-                                      ? 'Loading...'
-                                      : 'Waiting for data...'
-                            }
-                        />
+                        <HistogramEmptyState message={confirmationEmptyMessage} />
                     )}
                 </div>
             </div>
@@ -1263,15 +1609,16 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
 // Consumes the same quotes prop as RiseFallPanel and splits into TWO
 // sections over the same real-time quote stream (no second pipeline):
 //   • PRIMARY / MAJOR — the existing Trading Lab tick-history window
-//     (tickCount ticks ⇒ tickCount tick-to-tick movements, so exactly
-//     `tickCount` transitions are classified — never tickCount − 1, and
-//     never fewer due to equal ticks being dropped). Every movement is
-//     accounted for as RISE, FALL or EQUAL — the three percentages always
-//     sum to exactly 100% and sampleSize always equals the number of
-//     analysed ticks. Zero guessing.
-//   • CONFIRMATION — a short-term window over the latest
-//     `confirmationHistory` ticks (default 100, editable 0 – 20,000,
-//     fully independent of the primary history).
+//     (DEFAULT follows "Ticks to Analyse"; CUSTOM pins its own quantity;
+//     tickCount ticks ⇒ tickCount tick-to-tick movements, so exactly
+//     that many transitions are classified — never fewer due to equal
+//     ticks being dropped). Every movement is accounted for as RISE,
+//     FALL or EQUAL — the three percentages always sum to exactly 100%
+//     and sampleSize always equals the number of analysed ticks.
+//   • CONFIRMATION — a short-term window over the latest confirmation
+//     ticks (DEFAULT resolves from the confidential admin-configured
+//     Trading Lab default — never displayed; CUSTOM analyses the user's
+//     own quantity; fully independent of the primary window).
 
 export const RiseFallHistogramCard = ({
     quotes,
@@ -1282,13 +1629,39 @@ export const RiseFallHistogramCard = ({
     tickCount: number;
     persistenceKey: string;
 }) => {
-    const { confirmationHistory, setConfirmationHistory } = useConfirmationHistory(persistenceKey);
+    const { status: defaultsStatus, getValue } = useTradingLabHistogramDefaults();
+
+    // Independent window preferences — PRIMARY and CONFIRMATION never
+    // share state, and neither ever touches the general tick config.
+    const { preference: primaryPreference, setMode: setPrimaryMode, setCustomTicks: setPrimaryCustomTicks } =
+        useHistogramWindowPreference(toPrimaryStorageKey(persistenceKey), HISTOGRAM_WINDOW_MIN);
+    const {
+        preference: confirmationPreference,
+        setMode: setConfirmationMode,
+        setCustomTicks: setConfirmationCustomTicks,
+    } = useHistogramWindowPreference(toConfirmationStorageKey(persistenceKey), CONFIRMATION_HISTORY_MIN);
+
+    // PRIMARY window — DEFAULT follows the existing general "Ticks to
+    // Analyse" configuration; CUSTOM pins its own quantity.
+    const primaryWindow = primaryPreference.mode === 'custom' ? (primaryPreference.ticks ?? null) : tickCount;
+
+    // CONFIRMATION window — DEFAULT resolves from the confidential
+    // admin-configured Trading Lab default (never displayed); CUSTOM
+    // analyses the user's own quantity.
+    const confirmationResolution: THistogramDefaultWindowResolution =
+        confirmationPreference.mode === 'custom'
+            ? confirmationPreference.ticks !== undefined
+                ? { kind: 'window', window: confirmationPreference.ticks }
+                : { kind: 'unavailable' }
+            : resolveHistogramDefaultWindow(getValue('riseFallConfirmation'), defaultsStatus);
+    const confirmationWindow = confirmationResolution.kind === 'window' ? confirmationResolution.window : null;
 
     // PRIMARY — the existing calculation, byte-identical to the card's
     // original single histogram.
     const primary = useMemo(() => {
-        // tickCount movements require tickCount + 1 consecutive quotes.
-        const relevant = quotes.slice(-(tickCount + 1));
+        if (primaryWindow === null) return null;
+        // primaryWindow movements require primaryWindow + 1 consecutive quotes.
+        const relevant = quotes.slice(-(primaryWindow + 1));
         if (relevant.length < 2) return null;
         let riseCount = 0;
         let fallCount = 0;
@@ -1308,15 +1681,16 @@ export const RiseFallHistogramCard = ({
                 { label: 'EQUAL', percentage: (equalCount / total) * 100, color: EQUAL_BAR_COLOR },
             ],
         };
-    }, [quotes, tickCount]);
+    }, [quotes, primaryWindow]);
 
     // CONFIRMATION — the same classification over the latest
-    // `confirmationHistory` ticks. Completely independent of tickCount
-    // (the primary history): changing either never changes the other.
+    // confirmation ticks. Completely independent of the primary
+    // window: changing either never changes the other.
     const confirmation = useMemo(() => {
-        // confirmationHistory movements require confirmationHistory + 1
+        if (confirmationWindow === null) return null;
+        // confirmationWindow movements require confirmationWindow + 1
         // consecutive quotes.
-        const relevant = quotes.slice(-(confirmationHistory + 1));
+        const relevant = quotes.slice(-(confirmationWindow + 1));
         if (relevant.length < 2) return null;
         let riseCount = 0;
         let fallCount = 0;
@@ -1336,33 +1710,75 @@ export const RiseFallHistogramCard = ({
                 { label: 'EQUAL', percentage: (equalCount / total) * 100, color: EQUAL_BAR_COLOR },
             ],
         };
-    }, [quotes, confirmationHistory]);
+    }, [quotes, confirmationWindow]);
+
+    // Subtitle — the primary part keeps the existing convention (its
+    // window is the user's own configuration); the confirmation part
+    // shows only the literal DEFAULT in DEFAULT mode so the confidential
+    // admin value is never disclosed numerically.
+    const primarySubtitlePart =
+        primaryPreference.mode === 'custom'
+            ? primaryPreference.ticks !== undefined
+                ? `Primary ${primary?.sampleSize ?? 0} of ${primaryPreference.ticks}`
+                : 'Primary —'
+            : `Primary ${primary?.sampleSize ?? 0} of ${tickCount}`;
+    const confirmationSubtitlePart =
+        confirmationPreference.mode === 'custom' && confirmationPreference.ticks !== undefined
+            ? `Confirmation ${confirmation?.sampleSize ?? 0} of ${confirmationPreference.ticks} ticks`
+            : 'Confirmation DEFAULT';
+    const subtitle = `${primarySubtitlePart} · ${confirmationSubtitlePart}`;
+
+    const confirmationEmptyMessage =
+        confirmationPreference.mode === 'custom' && confirmationPreference.ticks === undefined
+            ? WINDOW_CUSTOM_EMPTY_MESSAGE
+            : confirmationWindow === null
+              ? defaultsStatus === 'idle' || defaultsStatus === 'loading'
+                  ? WINDOW_CONFIG_LOADING_MESSAGE
+                  : WINDOW_CONFIG_UNAVAILABLE_MESSAGE
+              : confirmationWindow === 0
+                ? 'Confirmation window is 0 ticks.'
+                : 'Waiting for data...';
 
     return (
         <CollapsibleCard
             title='Rise/Fall Histogram'
-            subtitle={`Primary ${primary?.sampleSize ?? 0} of ${tickCount} · Confirmation ${confirmation?.sampleSize ?? 0} of ${confirmationHistory} ticks`}
+            subtitle={subtitle}
             defaultOpen={false}
             persistenceKey={persistenceKey}
         >
             <div className='dtl__histogram-dual'>
                 <div className='dtl__histogram-dual-section dtl__histogram-dual-section--primary'>
                     <HistogramSectionTitle title='PRIMARY / MAJOR DISTRIBUTION' badge='PRIMARY' />
+                    <HistogramWindowControl
+                        mode={primaryPreference.mode}
+                        customTicks={primaryPreference.ticks}
+                        min={HISTOGRAM_WINDOW_MIN}
+                        onModeChange={setPrimaryMode}
+                        onCustomTicksChange={setPrimaryCustomTicks}
+                        selectAriaLabel='Primary tick source'
+                        inputAriaLabel={`Custom primary ticks (${HISTOGRAM_WINDOW_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                    />
                     {primary ? (
                         <DistributionHistogram bars={primary.bars} chartLabel='Rise versus fall primary distribution histogram' />
                     ) : (
-                        <HistogramEmptyState message='Waiting for data...' />
+                        <HistogramEmptyState message={primaryWindow === null ? WINDOW_CUSTOM_EMPTY_MESSAGE : 'Waiting for data...'} />
                     )}
                 </div>
                 <div className='dtl__histogram-dual-section dtl__histogram-dual-section--confirmation'>
                     <HistogramSectionTitle title='CONFIRMATION DISTRIBUTION' badge='CONFIRMATION' />
-                    <ConfirmationHistoryControl value={confirmationHistory} onChange={setConfirmationHistory} />
+                    <HistogramWindowControl
+                        mode={confirmationPreference.mode}
+                        customTicks={confirmationPreference.ticks}
+                        min={CONFIRMATION_HISTORY_MIN}
+                        onModeChange={setConfirmationMode}
+                        onCustomTicksChange={setConfirmationCustomTicks}
+                        selectAriaLabel='Confirmation tick source'
+                        inputAriaLabel={`Custom confirmation ticks (${CONFIRMATION_HISTORY_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                    />
                     {confirmation ? (
                         <DistributionHistogram bars={confirmation.bars} chartLabel='Rise versus fall confirmation distribution histogram' />
                     ) : (
-                        <HistogramEmptyState
-                            message={confirmationHistory === 0 ? 'Confirmation window is 0 ticks.' : 'Waiting for data...'}
-                        />
+                        <HistogramEmptyState message={confirmationEmptyMessage} />
                     )}
                 </div>
             </div>

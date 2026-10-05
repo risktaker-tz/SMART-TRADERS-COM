@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import {
     EvenOddHistogramCard,
     MatchDiffersHistogramCard,
+    OverUnderHistogramCard,
     RiseFallHistogramCard,
 } from '../distribution-histogram-card';
 
@@ -16,29 +17,70 @@ jest.mock('@/components/shared_ui/digit-analyzer/digit-analysis-context', () => 
     useDigitAnalysisContext: () => mockUseDigitAnalysisContext(),
 }));
 
+// Confidential admin histogram defaults — resolved in-memory only.
+// Tests control the resolved values per scenario (admin-configured
+// default, changed value, unresolvable configuration).
+const mockHistogramDefaults = {
+    status: 'ready' as 'idle' | 'loading' | 'ready' | 'error',
+    values: {
+        ouMajor: 30,
+        ouMinor: 30,
+        evenOddConfirmation: 30,
+        riseFallConfirmation: 30,
+    } as Record<string, number | null | undefined>,
+};
+
+jest.mock('@/utils/trading-lab-histogram-defaults', () => ({
+    HISTOGRAM_WINDOW_MIN: 1,
+    HISTOGRAM_WINDOW_MAX: 20000,
+    useTradingLabHistogramDefaults: () => ({
+        status: mockHistogramDefaults.status,
+        getValue: (key: string) => mockHistogramDefaults.values[key] ?? null,
+    }),
+}));
+
 const RISE_FALL_KEY = 'digit_trading_lab_histogram_open.rise_fall';
 const RISE_FALL_TOOL_KEY = 'digit_trading_lab_histogram_open.rise_fall_tool';
 const EVEN_ODD_KEY = 'digit_trading_lab_histogram_open.even_odd';
 const MATCHES_DIFFERS_KEY = 'digit_trading_lab_histogram_open.matches_differs';
+const OVER_UNDER_KEY = 'digit_trading_lab_histogram_open.over_under';
 const RISE_FALL_CONFIRMATION_KEY = 'digit_trading_lab_histogram_confirmation.rise_fall';
 const RISE_FALL_TOOL_CONFIRMATION_KEY = 'digit_trading_lab_histogram_confirmation.rise_fall_tool';
 const EVEN_ODD_CONFIRMATION_KEY = 'digit_trading_lab_histogram_confirmation.even_odd';
+const RISE_FALL_PRIMARY_KEY = 'digit_trading_lab_histogram_primary.rise_fall';
+const OVER_UNDER_MAJOR_KEY = 'digit_trading_lab_histogram_ou_major.over_under';
+const OVER_UNDER_MIRROR_KEY = 'digit_trading_lab_histogram_ou_mirror.over_under';
 
 const expandCard = (title: string) => {
-    fireEvent.click(screen.getByRole('button', { name: `Expand ${title}` }));
+    // The CollapsibleCard remembers its open state per persistenceKey, so a
+    // remounted card may already be open — expand only when collapsed.
+    const button = screen.queryByRole('button', { name: `Expand ${title}` });
+    if (button) fireEvent.click(button);
 };
 
 const getSections = (container: HTMLElement) => container.querySelectorAll('.dtl__histogram-dual-section');
 
+const setMockDefaults = (overrides: Partial<Record<string, number | null>>) => {
+    mockHistogramDefaults.status = 'ready';
+    mockHistogramDefaults.values = { ...mockHistogramDefaults.values, ...overrides } as Record<string, number | null | undefined>;
+};
+
 describe('Trading Lab histogram cards — Rise/Fall primary + confirmation', () => {
     beforeEach(() => {
         window.localStorage.clear();
+        mockHistogramDefaults.status = 'ready';
+        mockHistogramDefaults.values = {
+            ouMajor: 30,
+            ouMinor: 30,
+            evenOddConfirmation: 30,
+            riseFallConfirmation: 30,
+        };
     });
 
     // 6 quotes → 5 movements: R, R, R, F, F (60% rise / 40% fall / 0% equal)
     const quotes = [100, 101, 102, 103, 102, 101];
 
-    it('renders the existing primary distribution from the configured tick window', () => {
+    it('renders the primary distribution from the general window and keeps the confirmation DEFAULT numeric-free', () => {
         const { container } = render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
         expandCard('Rise/Fall Histogram');
 
@@ -53,23 +95,70 @@ describe('Trading Lab histogram cards — Rise/Fall primary + confirmation', () 
         expect(primary.getByText('60.0%')).toBeInTheDocument();
         expect(primary.getByText('40.0%')).toBeInTheDocument();
         expect(primary.getByText('0.0%')).toBeInTheDocument();
-        expect(screen.getByText('Primary 5 of 1000 · Confirmation 5 of 100 ticks')).toBeInTheDocument();
-    });
 
-    it('defaults the confirmation history to 100 ticks, independent of the primary history', () => {
-        render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
-        expandCard('Rise/Fall Histogram');
+        // DEFAULT mode: the subtitle shows only the literal DEFAULT — the
+        // confidential admin value is never disclosed numerically.
+        expect(screen.getByText('Primary 5 of 1000 · Confirmation DEFAULT')).toBeInTheDocument();
+        expect(screen.queryByText(/of 30 ticks/)).toBeNull();
+        expect(screen.queryByText('30 ticks')).toBeNull();
 
-        const input = screen.getByLabelText('Confirmation History (0 – 20,000)') as HTMLInputElement;
-        expect(input.value).toBe('100');
+        // Both window selectors start in DEFAULT and render no inputs.
+        expect((screen.getByLabelText('Primary tick source') as HTMLSelectElement).value).toBe('default');
+        expect((screen.getByLabelText('Confirmation tick source') as HTMLSelectElement).value).toBe('default');
+        expect(screen.queryByLabelText('Custom primary ticks (1 – 20,000)')).toBeNull();
+        expect(screen.queryByLabelText('Custom confirmation ticks (0 – 20,000)')).toBeNull();
+
+        // Nothing is persisted for a DEFAULT-mode window.
         expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBeNull();
+        expect(window.localStorage.getItem(RISE_FALL_PRIMARY_KEY)).toBeNull();
     });
 
-    it('changes the confirmation window without ever touching the primary window', () => {
+    it('resolves the confirmation DEFAULT window from the admin-configured value', () => {
+        // Admin default 2 → confirmation analyses the latest 2 movements
+        // (F, F → 100% fall) while the primary keeps the full window.
+        setMockDefaults({ riseFallConfirmation: 2 });
         const { container } = render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
         expandCard('Rise/Fall Histogram');
 
-        fireEvent.change(screen.getByLabelText('Confirmation History (0 – 20,000)'), { target: { value: '2' } });
+        const sections = getSections(container);
+        const confirmation = within(sections[1] as HTMLElement);
+        expect(confirmation.getByText('100.0%')).toBeInTheDocument();
+        const primary = within(sections[0] as HTMLElement);
+        expect(primary.getByText('60.0%')).toBeInTheDocument();
+
+        // The resolved admin value is still never displayed.
+        expect(screen.getByText('Primary 5 of 1000 · Confirmation DEFAULT')).toBeInTheDocument();
+        expect(screen.queryByText(/of 2 ticks/)).toBeNull();
+    });
+
+    it('applies a changed admin default the next time the card mounts', () => {
+        const first = render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
+        expandCard('Rise/Fall Histogram');
+        expect(screen.getByText('Primary 5 of 1000 · Confirmation DEFAULT')).toBeInTheDocument();
+        first.unmount();
+
+        // The administrator changes the confidential default (30 → 2).
+        setMockDefaults({ riseFallConfirmation: 2 });
+        const { container } = render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
+        expandCard('Rise/Fall Histogram');
+
+        const sections = getSections(container);
+        const confirmation = within(sections[1] as HTMLElement);
+        expect(confirmation.getByText('100.0%')).toBeInTheDocument();
+        expect(screen.getByText('Primary 5 of 1000 · Confirmation DEFAULT')).toBeInTheDocument();
+    });
+
+    it('CUSTOM confirmation analyses the user value, displays it and persists it', () => {
+        const { container } = render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
+        expandCard('Rise/Fall Histogram');
+
+        fireEvent.change(screen.getByLabelText('Confirmation tick source'), { target: { value: 'custom' } });
+
+        // No quantity yet — an explicit prompt, never a substituted value.
+        expect(screen.getByText('Enter a custom tick value.')).toBeInTheDocument();
+        expect(screen.getByText('Primary 5 of 1000 · Confirmation DEFAULT')).toBeInTheDocument();
+
+        fireEvent.change(screen.getByLabelText('Custom confirmation ticks (0 – 20,000)'), { target: { value: '2' } });
 
         // Confirmation over the latest 2 movements: F, F → 100% fall.
         const sections = getSections(container);
@@ -78,73 +167,125 @@ describe('Trading Lab histogram cards — Rise/Fall primary + confirmation', () 
         expect(confirmation.getAllByText('0.0%')).toHaveLength(2);
         expect(screen.getByText('Primary 5 of 1000 · Confirmation 2 of 2 ticks')).toBeInTheDocument();
 
-        // Primary stays exactly as it was (60% rise over the full window).
-        const primary = within(sections[0] as HTMLElement);
-        expect(primary.getByText('60.0%')).toBeInTheDocument();
-        expect(primary.queryByText('100.0%')).toBeNull();
-
-        // The confirmation value persists under its own key.
-        expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBe('2');
+        // The custom value persists under its own key — mode + quantity only.
+        expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBe('{"mode":"custom","ticks":2}');
     });
 
-    it('changing the primary history never resets the confirmation history', () => {
+    it('keeps the primary and confirmation windows fully independent in CUSTOM mode', () => {
+        const { container } = render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
+        expandCard('Rise/Fall Histogram');
+
+        fireEvent.change(screen.getByLabelText('Confirmation tick source'), { target: { value: 'custom' } });
+        fireEvent.change(screen.getByLabelText('Custom confirmation ticks (0 – 20,000)'), { target: { value: '2' } });
+        fireEvent.change(screen.getByLabelText('Primary tick source'), { target: { value: 'custom' } });
+        fireEvent.change(screen.getByLabelText('Custom primary ticks (1 – 20,000)'), { target: { value: '3' } });
+
+        // Primary analyses the latest 3 movements (R, F, F → 33.3/66.7/0);
+        // confirmation keeps its own 2-movement window (100% fall).
+        const sections = getSections(container);
+        const primary = within(sections[0] as HTMLElement);
+        expect(primary.getByText('33.3%')).toBeInTheDocument();
+        expect(primary.getByText('66.7%')).toBeInTheDocument();
+        const confirmation = within(sections[1] as HTMLElement);
+        expect(confirmation.getByText('100.0%')).toBeInTheDocument();
+
+        expect(screen.getByText('Primary 3 of 3 · Confirmation 2 of 2 ticks')).toBeInTheDocument();
+        expect(window.localStorage.getItem(RISE_FALL_PRIMARY_KEY)).toBe('{"mode":"custom","ticks":3}');
+    });
+
+    it('changing the general tick configuration never resets a custom confirmation window', () => {
         const { rerender } = render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
         expandCard('Rise/Fall Histogram');
-        fireEvent.change(screen.getByLabelText('Confirmation History (0 – 20,000)'), { target: { value: '3' } });
+        fireEvent.change(screen.getByLabelText('Confirmation tick source'), { target: { value: 'custom' } });
+        fireEvent.change(screen.getByLabelText('Custom confirmation ticks (0 – 20,000)'), { target: { value: '3' } });
 
         rerender(<RiseFallHistogramCard quotes={quotes} tickCount={2} persistenceKey={RISE_FALL_KEY} />);
 
-        const input = screen.getByLabelText('Confirmation History (0 – 20,000)') as HTMLInputElement;
-        expect(input.value).toBe('3');
-        expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBe('3');
-        // Primary now analyses the latest 2 movements (100% fall).
+        expect((screen.getByLabelText('Custom confirmation ticks (0 – 20,000)') as HTMLInputElement).value).toBe('3');
+        expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBe('{"mode":"custom","ticks":3}');
+        // Primary (DEFAULT) now follows the changed general window (2
+        // movements, 100% fall) — the confirmation custom stays untouched.
         expect(screen.getByText('Primary 2 of 2 · Confirmation 3 of 3 ticks')).toBeInTheDocument();
     });
 
-    it('clamps the confirmation history to the 0 – 20,000 range', () => {
+    it('clamps the custom confirmation window to the 0 – 20,000 range', () => {
         render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
         expandCard('Rise/Fall Histogram');
 
-        const input = screen.getByLabelText('Confirmation History (0 – 20,000)') as HTMLInputElement;
+        fireEvent.change(screen.getByLabelText('Confirmation tick source'), { target: { value: 'custom' } });
+        const input = screen.getByLabelText('Custom confirmation ticks (0 – 20,000)') as HTMLInputElement;
         fireEvent.change(input, { target: { value: '99999' } });
-        expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBe('20000');
+        expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBe('{"mode":"custom","ticks":20000}');
 
         fireEvent.change(input, { target: { value: '-5' } });
-        expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBe('0');
+        expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBe('{"mode":"custom","ticks":0}');
         expect(screen.getByText('Confirmation window is 0 ticks.')).toBeInTheDocument();
     });
 
-    it('keeps each card view confirmation history fully independent and restores it after remount', () => {
-        window.localStorage.setItem(RISE_FALL_TOOL_CONFIRMATION_KEY, '2');
+    it('keeps each card view confirmation window fully independent and restores it after remount', () => {
+        window.localStorage.setItem(RISE_FALL_TOOL_CONFIRMATION_KEY, '{"mode":"custom","ticks":4}');
         const { unmount } = render(
             <RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_TOOL_KEY} />
         );
         expandCard('Rise/Fall Histogram');
-        fireEvent.change(screen.getByLabelText('Confirmation History (0 – 20,000)'), { target: { value: '4' } });
         unmount();
 
         // A different view (rise_fall vs rise_fall_tool) never shares the value…
         const basic = render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
         expandCard('Rise/Fall Histogram');
-        expect((screen.getByLabelText('Confirmation History (0 – 20,000)') as HTMLInputElement).value).toBe('100');
+        expect((screen.getByLabelText('Confirmation tick source') as HTMLSelectElement).value).toBe('default');
         expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBeNull();
         basic.unmount();
 
-        // …and the same view restores its stored value after a remount (the
-        // card also remembers it was left open).
+        // …and the same view restores its stored custom value after a remount.
         render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_TOOL_KEY} />);
-        expect((screen.getByLabelText('Confirmation History (0 – 20,000)') as HTMLInputElement).value).toBe('4');
+        expandCard('Rise/Fall Histogram');
+        expect((screen.getByLabelText('Confirmation tick source') as HTMLSelectElement).value).toBe('custom');
+        expect((screen.getByLabelText('Custom confirmation ticks (0 – 20,000)') as HTMLInputElement).value).toBe('4');
     });
 
-    it('survives card folds without losing the confirmation window', () => {
+    it('migrates the legacy stored confirmation number as the user\u2019s explicit CUSTOM choice', () => {
+        window.localStorage.setItem(RISE_FALL_CONFIRMATION_KEY, '2');
+        const { container } = render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
+        expandCard('Rise/Fall Histogram');
+
+        expect((screen.getByLabelText('Confirmation tick source') as HTMLSelectElement).value).toBe('custom');
+        expect((screen.getByLabelText('Custom confirmation ticks (0 – 20,000)') as HTMLInputElement).value).toBe('2');
+
+        const sections = getSections(container);
+        const confirmation = within(sections[1] as HTMLElement);
+        expect(confirmation.getByText('100.0%')).toBeInTheDocument();
+        expect(screen.getByText('Primary 5 of 1000 · Confirmation 2 of 2 ticks')).toBeInTheDocument();
+    });
+
+    it('shows the configuration-unavailable state when the admin default cannot be resolved', () => {
+        setMockDefaults({ riseFallConfirmation: null });
         render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
         expandCard('Rise/Fall Histogram');
-        fireEvent.change(screen.getByLabelText('Confirmation History (0 – 20,000)'), { target: { value: '2' } });
+
+        expect(screen.getByText('Default configuration unavailable.')).toBeInTheDocument();
+        expect(screen.queryByText(/Confirmation \d+ of/)).toBeNull();
+    });
+
+    it('shows the loading state while the confidential defaults resolve', () => {
+        mockHistogramDefaults.status = 'loading';
+        mockHistogramDefaults.values = { ouMajor: null, ouMinor: null, evenOddConfirmation: null, riseFallConfirmation: null };
+        render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
+        expandCard('Rise/Fall Histogram');
+
+        expect(screen.getByText('Loading configuration...')).toBeInTheDocument();
+    });
+
+    it('survives card folds without losing a custom confirmation window', () => {
+        render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
+        expandCard('Rise/Fall Histogram');
+        fireEvent.change(screen.getByLabelText('Confirmation tick source'), { target: { value: 'custom' } });
+        fireEvent.change(screen.getByLabelText('Custom confirmation ticks (0 – 20,000)'), { target: { value: '2' } });
 
         fireEvent.click(screen.getByRole('button', { name: 'Collapse Rise/Fall Histogram' }));
         expandCard('Rise/Fall Histogram');
 
-        expect((screen.getByLabelText('Confirmation History (0 – 20,000)') as HTMLInputElement).value).toBe('2');
+        expect((screen.getByLabelText('Custom confirmation ticks (0 – 20,000)') as HTMLInputElement).value).toBe('2');
         expect(screen.getByText('Primary 5 of 1000 · Confirmation 2 of 2 ticks')).toBeInTheDocument();
     });
 });
@@ -152,13 +293,20 @@ describe('Trading Lab histogram cards — Rise/Fall primary + confirmation', () 
 describe('Trading Lab histogram cards — Even/Odd primary + confirmation', () => {
     beforeEach(() => {
         window.localStorage.clear();
+        mockHistogramDefaults.status = 'ready';
+        mockHistogramDefaults.values = {
+            ouMajor: 30,
+            ouMinor: 30,
+            evenOddConfirmation: 30,
+            riseFallConfirmation: 30,
+        };
         mockUseDigitAnalysisContext.mockReturnValue({ quotes: [], decimalPlaces: null, isLoading: false, error: null });
     });
 
     // digits at dp=2: 2,3,4,5,6 → 3 even / 2 odd
     const quotes = [1.02, 1.03, 1.04, 1.05, 1.06];
 
-    it('renders the existing primary even/odd distribution over the configured window', () => {
+    it('renders the primary even/odd distribution over the general window with a numeric-free DEFAULT confirmation', () => {
         mockUseDigitAnalysisContext.mockReturnValue({ quotes, decimalPlaces: 2, isLoading: false, error: null });
         const { container } = render(<EvenOddHistogramCard tickCount={1000} persistenceKey={EVEN_ODD_KEY} />);
         expandCard('Even/Odd Histogram');
@@ -170,17 +318,38 @@ describe('Trading Lab histogram cards — Even/Odd primary + confirmation', () =
         expect(primary.getByText('ODD')).toBeInTheDocument();
         expect(primary.getByText('60.0%')).toBeInTheDocument();
         expect(primary.getByText('40.0%')).toBeInTheDocument();
+
+        expect(screen.getByText('Primary 5 of 1000 · Confirmation DEFAULT')).toBeInTheDocument();
+        expect(screen.queryByText(/of 30 ticks/)).toBeNull();
+        expect((screen.getByLabelText('Confirmation tick source') as HTMLSelectElement).value).toBe('default');
     });
 
-    it('analyses an independent confirmation window (even/odd distribution over the latest N ticks)', () => {
+    it('resolves the confirmation DEFAULT from the admin-configured value without displaying it', () => {
+        // Admin default 2 → latest 2 digits 5, 6 → 1 even / 1 odd → 50/50.
+        setMockDefaults({ evenOddConfirmation: 2 });
         mockUseDigitAnalysisContext.mockReturnValue({ quotes, decimalPlaces: 2, isLoading: false, error: null });
         const { container } = render(<EvenOddHistogramCard tickCount={1000} persistenceKey={EVEN_ODD_KEY} />);
         expandCard('Even/Odd Histogram');
 
-        const input = screen.getByLabelText('Confirmation History (0 – 20,000)') as HTMLInputElement;
-        expect(input.value).toBe('100');
+        const sections = getSections(container);
+        const confirmation = within(sections[1] as HTMLElement);
+        expect(confirmation.getAllByText('50.0%')).toHaveLength(2);
 
-        fireEvent.change(input, { target: { value: '2' } });
+        // Primary unchanged (60/40 over the full window).
+        const primary = within(sections[0] as HTMLElement);
+        expect(primary.getByText('60.0%')).toBeInTheDocument();
+        expect(primary.queryByText('50.0%')).toBeNull();
+
+        expect(screen.getByText('Primary 5 of 1000 · Confirmation DEFAULT')).toBeInTheDocument();
+    });
+
+    it('CUSTOM confirmation analyses the user value and stays independent of the primary window', () => {
+        mockUseDigitAnalysisContext.mockReturnValue({ quotes, decimalPlaces: 2, isLoading: false, error: null });
+        const { container } = render(<EvenOddHistogramCard tickCount={1000} persistenceKey={EVEN_ODD_KEY} />);
+        expandCard('Even/Odd Histogram');
+
+        fireEvent.change(screen.getByLabelText('Confirmation tick source'), { target: { value: 'custom' } });
+        fireEvent.change(screen.getByLabelText('Custom confirmation ticks (0 – 20,000)'), { target: { value: '2' } });
 
         // Latest 2 digits: 5, 6 → 1 even / 1 odd → 50% / 50%.
         const sections = getSections(container);
@@ -192,8 +361,46 @@ describe('Trading Lab histogram cards — Even/Odd primary + confirmation', () =
         expect(primary.getByText('60.0%')).toBeInTheDocument();
         expect(primary.queryByText('50.0%')).toBeNull();
 
-        expect(window.localStorage.getItem(EVEN_ODD_CONFIRMATION_KEY)).toBe('2');
+        expect(window.localStorage.getItem(EVEN_ODD_CONFIRMATION_KEY)).toBe('{"mode":"custom","ticks":2}');
         expect(screen.getByText('Primary 5 of 1000 · Confirmation 2 of 2 ticks')).toBeInTheDocument();
+    });
+
+    it('CUSTOM primary analyses its own quantity without touching the confirmation window', () => {
+        mockUseDigitAnalysisContext.mockReturnValue({ quotes, decimalPlaces: 2, isLoading: false, error: null });
+        const { container } = render(<EvenOddHistogramCard tickCount={1000} persistenceKey={EVEN_ODD_KEY} />);
+        expandCard('Even/Odd Histogram');
+
+        fireEvent.change(screen.getByLabelText('Primary tick source'), { target: { value: 'custom' } });
+        fireEvent.change(screen.getByLabelText('Custom primary ticks (1 – 20,000)'), { target: { value: '3' } });
+
+        // Latest 3 digits: 4, 5, 6 → 2 even / 1 odd → 66.7 / 33.3.
+        const sections = getSections(container);
+        const primary = within(sections[0] as HTMLElement);
+        expect(primary.getByText('66.7%')).toBeInTheDocument();
+        expect(primary.getByText('33.3%')).toBeInTheDocument();
+
+        // Confirmation stays on its DEFAULT source.
+        expect((screen.getByLabelText('Confirmation tick source') as HTMLSelectElement).value).toBe('default');
+        expect(screen.getByText('Primary 3 of 3 · Confirmation DEFAULT')).toBeInTheDocument();
+    });
+
+    it('migrates the legacy stored confirmation number as the user\u2019s explicit CUSTOM choice', () => {
+        window.localStorage.setItem(EVEN_ODD_CONFIRMATION_KEY, '2');
+        mockUseDigitAnalysisContext.mockReturnValue({ quotes, decimalPlaces: 2, isLoading: false, error: null });
+        render(<EvenOddHistogramCard tickCount={1000} persistenceKey={EVEN_ODD_KEY} />);
+        expandCard('Even/Odd Histogram');
+
+        expect((screen.getByLabelText('Confirmation tick source') as HTMLSelectElement).value).toBe('custom');
+        expect((screen.getByLabelText('Custom confirmation ticks (0 – 20,000)') as HTMLInputElement).value).toBe('2');
+    });
+
+    it('shows the configuration-unavailable state when the admin default cannot be resolved', () => {
+        setMockDefaults({ evenOddConfirmation: null });
+        mockUseDigitAnalysisContext.mockReturnValue({ quotes, decimalPlaces: 2, isLoading: false, error: null });
+        render(<EvenOddHistogramCard tickCount={1000} persistenceKey={EVEN_ODD_KEY} />);
+        expandCard('Even/Odd Histogram');
+
+        expect(screen.getByText('Default configuration unavailable.')).toBeInTheDocument();
     });
 
     it('shows the loading state while the shared tick stream loads', () => {
@@ -205,9 +412,169 @@ describe('Trading Lab histogram cards — Even/Odd primary + confirmation', () =
     });
 });
 
+describe('Trading Lab histogram cards — Over/Under major + mirror windows', () => {
+    beforeEach(() => {
+        window.localStorage.clear();
+        mockHistogramDefaults.status = 'ready';
+        mockHistogramDefaults.values = {
+            ouMajor: 30,
+            ouMinor: 30,
+            evenOddConfirmation: 30,
+            riseFallConfirmation: 30,
+        };
+        mockUseDigitAnalysisContext.mockReturnValue({ quotes: [], decimalPlaces: null, isLoading: false, error: null });
+    });
+
+    // digits at dp=2: 1,2,3,4,5,6 — barrier 3 (prediction OVER 3, mirror UNDER 6):
+    //   MAJOR (barrier 3): over {4,5,6}=3, under {1,2}=2, equal {3}=1 → 50/33.3/16.7
+    //   MIRROR (barrier 6): over {}=0, under {1..5}=5, equal {6}=1 → 0/83.3/16.7
+    const quotes = [1.01, 1.02, 1.03, 1.04, 1.05, 1.06];
+
+    const renderCard = () => {
+        mockUseDigitAnalysisContext.mockReturnValue({ quotes, decimalPlaces: 2, isLoading: false, error: null });
+        const rendered = render(
+            <OverUnderHistogramCard
+                tickCount={1000}
+                barrier={3}
+                barrierMode='manual'
+                barrierRank='most_1'
+                prediction='over'
+                persistenceKey={OVER_UNDER_KEY}
+            />
+        );
+        expandCard('Over/Under Histogram');
+        return rendered;
+    };
+
+    it('renders MAJOR and MIRROR sections with independent DEFAULT windows and no numeric disclosure', () => {
+        const { container } = renderCard();
+
+        const sections = getSections(container);
+        expect(sections).toHaveLength(2);
+        expect(sections[0]).toHaveClass('dtl__histogram-dual-section--major');
+        expect(sections[1]).toHaveClass('dtl__histogram-dual-section--mirror');
+
+        // Both sides analyse their own DEFAULT windows over the real stream.
+        const major = within(sections[0] as HTMLElement);
+        expect(major.getByText('OVER')).toBeInTheDocument();
+        expect(major.getByText('50.0%')).toBeInTheDocument();
+        expect(major.getByText('33.3%')).toBeInTheDocument();
+        const mirror = within(sections[1] as HTMLElement);
+        expect(mirror.getByText('83.3%')).toBeInTheDocument();
+
+        // DEFAULT mode — the confidential admin values are never shown.
+        expect(screen.getByText(/Major DEFAULT/)).toBeInTheDocument();
+        expect(screen.getByText(/Mirror DEFAULT/)).toBeInTheDocument();
+        expect(screen.queryByText(/of 30 ticks/)).toBeNull();
+        expect(screen.queryByText('30 ticks')).toBeNull();
+        expect((screen.getByLabelText('Major histogram tick source') as HTMLSelectElement).value).toBe('default');
+        expect((screen.getByLabelText('Mirror histogram tick source') as HTMLSelectElement).value).toBe('default');
+        expect(window.localStorage.getItem(OVER_UNDER_MAJOR_KEY)).toBeNull();
+        expect(window.localStorage.getItem(OVER_UNDER_MIRROR_KEY)).toBeNull();
+    });
+
+    it('CUSTOM major analyses its own quantity while the mirror stays on its DEFAULT', () => {
+        const { container } = renderCard();
+
+        fireEvent.change(screen.getByLabelText('Major histogram tick source'), { target: { value: 'custom' } });
+        expect(screen.getByText('Enter a custom tick value.')).toBeInTheDocument();
+        fireEvent.change(screen.getByLabelText('Custom major histogram ticks (1 – 20,000)'), { target: { value: '3' } });
+
+        // Latest 3 digits: 4, 5, 6 — all over barrier 3 → OVER 100%.
+        const sections = getSections(container);
+        const major = within(sections[0] as HTMLElement);
+        expect(major.getByText('100.0%')).toBeInTheDocument();
+        expect(major.getAllByText('0.0%')).toHaveLength(2);
+
+        // The mirror keeps analysing its DEFAULT window (unchanged 83.3%).
+        const mirror = within(sections[1] as HTMLElement);
+        expect(mirror.getByText('83.3%')).toBeInTheDocument();
+
+        expect(screen.getByText(/Major 3 of 3 ticks/)).toBeInTheDocument();
+        expect(screen.getByText(/Mirror DEFAULT/)).toBeInTheDocument();
+        expect(window.localStorage.getItem(OVER_UNDER_MAJOR_KEY)).toBe('{"mode":"custom","ticks":3}');
+        expect(window.localStorage.getItem(OVER_UNDER_MIRROR_KEY)).toBeNull();
+    });
+
+    it('CUSTOM mirror is fully independent from a CUSTOM major', () => {
+        const { container } = renderCard();
+
+        fireEvent.change(screen.getByLabelText('Major histogram tick source'), { target: { value: 'custom' } });
+        fireEvent.change(screen.getByLabelText('Custom major histogram ticks (1 – 20,000)'), { target: { value: '6' } });
+        fireEvent.change(screen.getByLabelText('Mirror histogram tick source'), { target: { value: 'custom' } });
+        fireEvent.change(screen.getByLabelText('Custom mirror histogram ticks (1 – 20,000)'), { target: { value: '2' } });
+
+        // Major over all 6 digits (50% over barrier 3); mirror over the
+        // latest 2 digits (5, 6 — barrier 6: under {5}=1, equal {6}=1 →
+        // 50% under / 50% equal).
+        const sections = getSections(container);
+        const major = within(sections[0] as HTMLElement);
+        expect(major.getByText('50.0%')).toBeInTheDocument();
+        const mirror = within(sections[1] as HTMLElement);
+        expect(mirror.getAllByText('50.0%')).toHaveLength(2);
+
+        expect(screen.getByText(/Major 6 of 6 ticks/)).toBeInTheDocument();
+        expect(screen.getByText(/Mirror 2 of 2 ticks/)).toBeInTheDocument();
+        expect(window.localStorage.getItem(OVER_UNDER_MAJOR_KEY)).toBe('{"mode":"custom","ticks":6}');
+        expect(window.localStorage.getItem(OVER_UNDER_MIRROR_KEY)).toBe('{"mode":"custom","ticks":2}');
+    });
+
+    it('shows the configuration-unavailable state when an admin default cannot be resolved', () => {
+        setMockDefaults({ ouMajor: null, ouMinor: null });
+        mockUseDigitAnalysisContext.mockReturnValue({ quotes, decimalPlaces: 2, isLoading: false, error: null });
+        render(
+            <OverUnderHistogramCard
+                tickCount={1000}
+                barrier={3}
+                barrierMode='manual'
+                barrierRank='most_1'
+                prediction='over'
+                persistenceKey={OVER_UNDER_KEY}
+            />
+        );
+        expandCard('Over/Under Histogram');
+
+        expect(screen.getByText('Default configuration unavailable.')).toBeInTheDocument();
+        expect(screen.queryByText(/Major \d+ of/)).toBeNull();
+        expect(screen.queryByText(/Mirror \d+ of/)).toBeNull();
+    });
+
+    it('applies changed admin defaults the next time the card mounts', () => {
+        const first = renderCard();
+        expect(screen.getByText(/Major DEFAULT/)).toBeInTheDocument();
+        first.unmount();
+
+        // Administrator changes the confidential defaults (30 → 2).
+        setMockDefaults({ ouMajor: 2, ouMinor: 4 });
+        const { container } = renderCard();
+
+        // Major over the latest 2 digits (5, 6 — barrier 3: 100% over);
+        // mirror over the latest 4 digits (3, 4, 5, 6 — barrier 6:
+        // under {3,4,5}=3, equal {6}=1 → 75% under / 25% equal).
+        const sections = getSections(container);
+        const major = within(sections[0] as HTMLElement);
+        expect(major.getByText('100.0%')).toBeInTheDocument();
+        const mirror = within(sections[1] as HTMLElement);
+        expect(mirror.getByText('75.0%')).toBeInTheDocument();
+        expect(mirror.getByText('25.0%')).toBeInTheDocument();
+
+        expect(screen.getByText(/Major DEFAULT/)).toBeInTheDocument();
+        expect(screen.getByText(/Mirror DEFAULT/)).toBeInTheDocument();
+        expect(screen.queryByText(/of 2 ticks/)).toBeNull();
+        expect(screen.queryByText(/of 4 ticks/)).toBeNull();
+    });
+});
+
 describe('Trading Lab histogram cards — Match/Differs rank comparison', () => {
     beforeEach(() => {
         window.localStorage.clear();
+        mockHistogramDefaults.status = 'ready';
+        mockHistogramDefaults.values = {
+            ouMajor: 30,
+            ouMinor: 30,
+            evenOddConfirmation: 30,
+            riseFallConfirmation: 30,
+        };
         mockUseDigitAnalysisContext.mockReturnValue({ quotes: [], decimalPlaces: null, isLoading: false, error: null });
     });
 
@@ -235,7 +602,7 @@ describe('Trading Lab histogram cards — Match/Differs rank comparison', () => 
         expect(screen.getByText('LEAST-APPEARING DIGIT COMPARISON')).toBeInTheDocument();
         expect(screen.queryByText('PRIMARY / MAJOR DISTRIBUTION')).toBeNull();
         expect(screen.queryByText('CONFIRMATION DISTRIBUTION')).toBeNull();
-        expect(screen.queryByLabelText('Confirmation History (0 – 20,000)')).toBeNull();
+        expect(screen.queryByLabelText('Confirmation tick source')).toBeNull();
         expect(screen.getByText('7 of 1000 ticks')).toBeInTheDocument();
 
         // The Over/Under one-card dual-split format: the shared

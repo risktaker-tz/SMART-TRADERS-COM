@@ -3304,6 +3304,102 @@
         text-transform: uppercase;
     }
 
+    // ---- Histogram DEFAULT / CUSTOM window control ----
+    // Select + (CUSTOM mode only) compact tick input — the same visual
+    // language as the mirror/barrier selects and the confirmation input.
+    // In DEFAULT mode nothing numeric is rendered (confidential source).
+    &__histogram-window-control {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+    }
+
+    &__histogram-window-slot {
+        display: flex;
+        justify-content: center;
+        margin-bottom: 0.8rem;
+    }
+
+    &__histogram-window-select-wrap {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        vertical-align: middle;
+    }
+
+    &__histogram-window-select {
+        appearance: none;
+        -webkit-appearance: none;
+        max-width: 100%;
+        padding: 0.2rem 2rem 0.2rem 0.8rem;
+        border: 1.5px solid var(--border-normal);
+        border-radius: 6px;
+        background-color: var(--general-main-2);
+        color: var(--text-prominent);
+        font-size: 0.86rem;
+        font-weight: 700;
+        line-height: 1.3;
+        letter-spacing: 0.08em;
+        text-align: center;
+        text-align-last: center;
+        text-transform: uppercase;
+        cursor: pointer;
+        transition: border-color 0.2s;
+
+        &:hover {
+            border-color: var(--brand-red-coral);
+        }
+
+        &:focus {
+            outline: none;
+            border-color: var(--brand-red-coral);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--brand-red-coral);
+            outline-offset: 1px;
+        }
+    }
+
+    &__histogram-window-select-chevron {
+        position: absolute;
+        right: 0.45rem;
+        width: 1rem;
+        height: 1rem;
+        color: var(--text-less-prominent);
+        pointer-events: none;
+    }
+
+    &__histogram-window-input {
+        width: 7.5rem;
+        padding: 0.2rem 0.8rem;
+        border: 1.5px solid var(--border-normal);
+        border-radius: 6px;
+        background-color: var(--general-main-2);
+        color: var(--text-prominent);
+        font-size: 1rem;
+        font-weight: 700;
+        line-height: 1.3;
+        text-align: center;
+        transition: border-color 0.2s;
+
+        &:hover {
+            border-color: var(--brand-red-coral);
+        }
+
+        &:focus {
+            outline: none;
+            border-color: var(--brand-red-coral);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--brand-red-coral);
+            outline-offset: 1px;
+        }
+    }
+
     // ---- Match/Differs most/least comparison halves (Over/Under dual format) ----
     // ONE card split into TWO equal side-by-side halves by the shared
     // dtl__histogram-dual grid (stacking below 600px): MOST-APPEARING
@@ -3480,6 +3576,21 @@
         }
 
         &__histogram-confirmation-input {
+            width: 6.5rem;
+            font-size: 0.9rem;
+            padding: 0.15rem 0.6rem;
+        }
+
+        &__histogram-window-control {
+            gap: 0.35rem;
+        }
+
+        &__histogram-window-select {
+            font-size: 0.78rem;
+            padding: 0.15rem 1.7rem 0.15rem 0.7rem;
+        }
+
+        &__histogram-window-input {
             width: 6.5rem;
             font-size: 0.9rem;
             padding: 0.15rem 0.6rem;
