@@ -4,12 +4,13 @@ import ThemeSelector, { getActiveThemePresetId } from '@/components/layout/foote
 import Button from '@/components/shared_ui/button';
 import useThemeSwitcher from '@/hooks/useThemeSwitcher';
 import { useTranslations } from '@deriv-com/translations';
-import { LabelPairedBriefcaseCaptionRegularIcon, LabelPairedChartMixedCaptionRegularIcon, LabelPairedGearCaptionRegularIcon } from '@deriv/quill-icons';
+import { LabelPairedBarsCaptionRegularIcon, LabelPairedBriefcaseCaptionRegularIcon, LabelPairedChartMixedCaptionRegularIcon, LabelPairedGearCaptionRegularIcon } from '@deriv/quill-icons';
 import { Lightbulb, Trophy } from 'lucide-react';
 import { ADMIN_TABS, ADMIN_TAB_NAMES } from '@/constants/admin-contents';
 import { clearAdminSession, hasAdminSession, validateAdminSession } from '@/utils/supabase/adminSession';
 import AdminLogin from '@/pages/admin/components/admin-login';
 import BotsManagementPage from './pages/BotsManagementPage';
+import TradingLabConfigPage from './pages/TradingLabConfigPage';
 import StatisticsPage from './pages/StatisticsPage';
 import SettingsPage from './pages/SettingsPage';
 import CompetitionManagement from '@/pages/admin/components/competition-management';
@@ -62,6 +63,8 @@ const AdminLayout: React.FC = () => {
                 const current_hash = location.hash.replace('#', '');
                 if (current_hash === 'bots_management') {
                         setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
+                } else if (current_hash === 'trading_lab') {
+                        setActiveTab(ADMIN_TABS.TRADING_LAB);
                 } else if (current_hash === 'statics') {
                         setActiveTab(ADMIN_TABS.STATICS);
                 } else if (current_hash === 'settings') {
@@ -120,6 +123,17 @@ const AdminLayout: React.FC = () => {
                         />
                         <span>{localize('Bots Management')}</span>
                     </div>
+                    <div
+                        className={`admin-layout__tab ${activeTab === ADMIN_TABS.TRADING_LAB ? 'admin-layout__tab--active' : ''}`}
+                        onClick={() => handleTabChange(ADMIN_TABS.TRADING_LAB)}
+                    >
+                        <LabelPairedBarsCaptionRegularIcon
+                            height='20px'
+                            width='20px'
+                            fill='var(--text-general)'
+                        />
+                        <span>{localize('Trading Lab Histogram Configuration')}</span>
+                    </div>
                     <div 
                         className={`admin-layout__tab ${activeTab === ADMIN_TABS.STATICS ? 'admin-layout__tab--active' : ''}`}
                         onClick={() => handleTabChange(ADMIN_TABS.STATICS)}
@@ -162,6 +176,7 @@ const AdminLayout: React.FC = () => {
             {/* Scrollable Content Area */}
             <div className='admin-layout__content'>
                 {activeTab === ADMIN_TABS.BOTS_MANAGEMENT && <BotsManagementPage />}
+                {activeTab === ADMIN_TABS.TRADING_LAB && <TradingLabConfigPage />}
                 {activeTab === ADMIN_TABS.STATICS && <StatisticsPage />}
                 {activeTab === ADMIN_TABS.SETTINGS && <SettingsPage />}
                 {activeTab === ADMIN_TABS.COMPETITIONS && <CompetitionManagement />}

@@ -4,6 +4,7 @@ import { useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/d
 import Icon from '@/components/shared_ui/icon/icon';
 import Text from '@/components/shared_ui/text';
 import {
+    HISTOGRAM_CUSTOM_DEFAULT_TICKS,
     HISTOGRAM_WINDOW_MAX,
     HISTOGRAM_WINDOW_MIN,
     type TTradingLabHistogramDefaultsStatus,
@@ -102,7 +103,10 @@ const HistogramEmptyState = ({ message }: { message: string }) => (
 //     card's own localStorage key so changing one window NEVER touches
 //     any other section or the general tick configuration — and vice
 //     versa: the general history lives in the engine config and is never
-//     read or written from a histogram card.
+//     read or written from a histogram card. The first switch to CUSTOM
+//     pre-fills the neutral public 300-tick seed (HISTOGRAM_CUSTOM_DEFAULT_TICKS)
+//     — never the confidential admin default — and the user can edit it
+//     freely within the supported range.
 //
 // DATA INTEGRITY: every window is computed from the shared legitimate
 // tick stream (the 20,000-tick history buffer maintained by
@@ -143,7 +147,8 @@ export type THistogramWindowMode = 'default' | 'custom';
 
 export type THistogramWindowPreference = {
     mode: THistogramWindowMode;
-    /** Custom tick quantity — present once the user has entered one. */
+    /** Custom tick quantity — present once the user has entered one (a
+     * fresh CUSTOM switch seeds the neutral public 300-tick default). */
     ticks?: number;
 };
 
@@ -209,7 +214,7 @@ const useHistogramWindowPreference = (
     const setMode = (mode: THistogramWindowMode) => {
         persist(
             mode === 'custom'
-                ? { mode: 'custom', ...(preference.ticks !== undefined ? { ticks: preference.ticks } : {}) }
+                ? { mode: 'custom', ticks: preference.ticks ?? HISTOGRAM_CUSTOM_DEFAULT_TICKS }
                 : { mode: 'default' }
         );
     };
@@ -310,7 +315,9 @@ const WINDOW_CONFIG_LOADING_MESSAGE = 'Loading configuration...';
 const WINDOW_CONFIG_UNAVAILABLE_MESSAGE = 'Default configuration unavailable.';
 
 // Per-section empty-state message while a window cannot be resolved
-// (DEFAULT source missing, or CUSTOM without a quantity yet).
+// (DEFAULT source missing, or — defensively — CUSTOM without a quantity,
+// which the neutral 300-tick seed makes unreachable through the normal
+// control flows).
 const histogramWindowEmptyMessage = (
     preference: THistogramWindowPreference,
     resolution: THistogramDefaultWindowResolution

@@ -4,12 +4,13 @@ type TAdminTabIndex = {
 
 export const ADMIN_TABS: TAdminTabIndex = Object.freeze({
     BOTS_MANAGEMENT: 0,
-    STATICS: 1,
-    SETTINGS: 2,
-    COMPETITIONS: 3,
-    STRATEGIES: 4,
+    TRADING_LAB: 1,
+    STATICS: 2,
+    SETTINGS: 3,
+    COMPETITIONS: 4,
+    STRATEGIES: 5,
 });
 
-export const ADMIN_TAB_IDS = ['id-admin-bots-management', 'id-admin-statics', 'id-admin-settings', 'id-admin-competitions', 'id-admin-strategies'];
+export const ADMIN_TAB_IDS = ['id-admin-bots-management', 'id-admin-trading-lab', 'id-admin-statics', 'id-admin-settings', 'id-admin-competitions', 'id-admin-strategies'];
 
-export const ADMIN_TAB_NAMES = ['bots_management', 'statics', 'settings', 'competitions', 'strategies'] as const;
+export const ADMIN_TAB_NAMES = ['bots_management', 'trading_lab', 'statics', 'settings', 'competitions', 'strategies'] as const;
