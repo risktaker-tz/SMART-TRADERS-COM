@@ -3231,6 +3231,175 @@
         line-height: 1.4;
     }
 
+    // ---- Primary / Confirmation sections (Rise/Fall & Even/Odd histograms) ----
+    // The PRIMARY section (the existing Trading Lab tick history) gets the
+    // solid box; the CONFIRMATION section (its own independent short-term
+    // window) gets the dashed box — instantly tellable apart while both
+    // stay fully readable.
+    &__histogram-dual-section--primary {
+        padding: 0.9rem 0.9rem 0.5rem;
+        border: 1px solid var(--border-normal);
+        border-radius: 8px;
+    }
+
+    &__histogram-dual-section--confirmation {
+        padding: 0.9rem 0.9rem 0.5rem;
+        border: 1px dashed var(--border-disabled);
+        border-radius: 8px;
+    }
+
+    // ---- Confirmation history control ----
+    // Compact number input inside the CONFIRMATION section — the same
+    // editing conventions as "Ticks to Analyse", at section-title scale.
+    &__histogram-confirmation-control {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+        margin-bottom: 0.8rem;
+    }
+
+    &__histogram-confirmation-label {
+        color: var(--text-less-prominent);
+        font-size: 0.78rem;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+    }
+
+    &__histogram-confirmation-input {
+        width: 7.5rem;
+        padding: 0.2rem 0.8rem;
+        border: 1.5px solid var(--border-normal);
+        border-radius: 6px;
+        background-color: var(--general-main-2);
+        color: var(--text-prominent);
+        font-size: 1rem;
+        font-weight: 700;
+        line-height: 1.3;
+        text-align: center;
+        transition: border-color 0.2s;
+
+        &:hover {
+            border-color: var(--brand-red-coral);
+        }
+
+        &:focus {
+            outline: none;
+            border-color: var(--brand-red-coral);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--brand-red-coral);
+            outline-offset: 1px;
+        }
+    }
+
+    &__histogram-confirmation-suffix {
+        color: var(--text-less-prominent);
+        font-size: 0.78rem;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+    }
+
+    // ---- Match/Differs rank-comparison histogram ----
+    // ONE card, TWO stacked comparison sections over the same tick
+    // history: each section holds two independent rank dropdowns with a
+    // VS between them, the resolved actual digits, and a two-bar
+    // comparison histogram.
+    &__histogram-comparison {
+        display: flex;
+        flex-direction: column;
+        gap: 1.6rem;
+    }
+
+    &__histogram-comparison-section {
+        min-width: 0;
+    }
+
+    &__histogram-comparison-section + &__histogram-comparison-section {
+        padding-top: 1.6rem;
+        border-top: 1px solid var(--border-disabled);
+    }
+
+    &__histogram-comparison-controls {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 0.6rem;
+        margin-bottom: 0.5rem;
+    }
+
+    &__histogram-comparison-vs {
+        color: var(--text-less-prominent);
+        font-size: 0.85rem;
+        font-weight: 700;
+        letter-spacing: 0.09em;
+    }
+
+    &__histogram-comparison-actual {
+        margin-bottom: 0.6rem;
+        color: var(--text-prominent);
+        font-size: 1rem;
+        font-weight: 500;
+        line-height: 1.3;
+        text-align: center;
+    }
+
+    // Compact rank dropdown — the same native select + chevron treatment
+    // as the mirror/major barrier selects, at section-title scale.
+    &__histogram-rank-select-wrap {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        vertical-align: middle;
+    }
+
+    &__histogram-rank-select {
+        appearance: none;
+        -webkit-appearance: none;
+        max-width: 100%;
+        padding: 0.2rem 2rem 0.2rem 0.8rem;
+        border: 1.5px solid var(--border-normal);
+        border-radius: 6px;
+        background-color: var(--general-main-2);
+        color: var(--text-prominent);
+        font-size: 1rem;
+        font-weight: 700;
+        line-height: 1.3;
+        letter-spacing: 0.02em;
+        text-align: center;
+        text-align-last: center;
+        cursor: pointer;
+        transition: border-color 0.2s;
+
+        &:hover {
+            border-color: var(--brand-red-coral);
+        }
+
+        &:focus {
+            outline: none;
+            border-color: var(--brand-red-coral);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--brand-red-coral);
+            outline-offset: 1px;
+        }
+    }
+
+    &__histogram-rank-select-chevron {
+        position: absolute;
+        right: 0.45rem;
+        width: 1rem;
+        height: 1rem;
+        color: var(--text-less-prominent);
+        pointer-events: none;
+    }
+
     @media screen and (max-width: 600px) {
         &__histogram {
             grid-template-columns: 2.4rem minmax(0, 1fr);
@@ -3303,6 +3472,48 @@
 
         &__histogram-mirror-footer {
             font-size: 0.8rem;
+        }
+
+        &__histogram-confirmation-control {
+            gap: 0.35rem;
+        }
+
+        &__histogram-confirmation-label,
+        &__histogram-confirmation-suffix {
+            font-size: 0.68rem;
+        }
+
+        &__histogram-confirmation-input {
+            width: 6.5rem;
+            font-size: 0.9rem;
+            padding: 0.15rem 0.6rem;
+        }
+
+        &__histogram-comparison {
+            gap: 1.2rem;
+        }
+
+        &__histogram-comparison-section + &__histogram-comparison-section {
+            padding-top: 1.2rem;
+        }
+
+        &__histogram-comparison-controls {
+            gap: 0.4rem;
+        }
+
+        &__histogram-comparison-vs {
+            font-size: 0.75rem;
+        }
+
+        &__histogram-rank-select {
+            font-size: 0.9rem;
+            padding: 0.15rem 1.7rem 0.15rem 0.6rem;
+        }
+
+        &__histogram-rank-select-chevron {
+            right: 0.35rem;
+            width: 0.85rem;
+            height: 0.85rem;
         }
 
         &__histogram-grid {

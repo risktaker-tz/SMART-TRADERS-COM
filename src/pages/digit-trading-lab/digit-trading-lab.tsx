@@ -347,6 +347,7 @@ import {
 } from './advanced-over-under-pro-tool-engine';
 import {
     EvenOddHistogramCard,
+    MatchDiffersHistogramCard,
     OverUnderBarrierHistogramCard,
     OverUnderHistogramCard,
     OverUnderToolHistogramCard,
@@ -9367,6 +9368,10 @@ const DigitTradingLabInner = () => {
                         <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
                             <Last10Digits tickCount={tickCount} />
                         </CollapsibleCard>
+                        <MatchDiffersHistogramCard
+                            tickCount={tickCount}
+                            persistenceKey='digit_trading_lab_histogram_open.matches_differs'
+                        />
                         <TradingPanel
                             contractType='matches_differs'
                             config={configs.matches_differs}

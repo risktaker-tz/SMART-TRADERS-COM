@@ -1,9 +1,11 @@
-import React, { useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import classNames from 'classnames';
 import { useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import Icon from '@/components/shared_ui/icon/icon';
 import Text from '@/components/shared_ui/text';
 import CollapsibleCard from './collapsible-card';
+import type { MatchesRank } from './matches-tool-engine';
+import { createMatchesDistribution, MATCHES_RANK_OPTIONS, resolveMatchesRank } from './matches-tool-engine';
 import type { PercentageRank } from './strategy-builder-engine';
 import { getRankedDigitsFromDigits } from './strategy-builder-engine';
 
@@ -79,6 +81,123 @@ const HistogramEmptyState = ({ message }: { message: string }) => (
         <Text size='xs' color='less-prominent'>{message}</Text>
     </div>
 );
+
+// ───────────── Confirmation history (Rise/Fall & Even/Odd) ─────────────
+// Short-term confirmation windows for the Rise/Fall and Even/Odd
+// histogram cards. Each card owns an INDEPENDENT confirmation history:
+//   • Default: 100 ticks.
+//   • Editable range: 0 – 20,000 ticks.
+//   • Persisted per card view under its own localStorage key
+//     ('digit_trading_lab_histogram_confirmation.<view>', derived from
+//     the card's open/close persistenceKey) so changing the confirmation
+//     window NEVER touches the primary "Ticks to Analyse" setting — and
+//     vice versa: the primary history lives in the engine config and is
+//     never read or written from a histogram card.
+
+const CONFIRMATION_HISTORY_DEFAULT = 100;
+const CONFIRMATION_HISTORY_MIN = 0;
+const CONFIRMATION_HISTORY_MAX = 20000;
+const HISTOGRAM_OPEN_STORAGE_PREFIX = 'digit_trading_lab_histogram_open.';
+const CONFIRMATION_STORAGE_PREFIX = 'digit_trading_lab_histogram_confirmation.';
+
+const toConfirmationStorageKey = (persistenceKey: string): string =>
+    persistenceKey.startsWith(HISTOGRAM_OPEN_STORAGE_PREFIX)
+        ? CONFIRMATION_STORAGE_PREFIX + persistenceKey.slice(HISTOGRAM_OPEN_STORAGE_PREFIX.length)
+        : `${persistenceKey}.confirmation_history`;
+
+const normalizeConfirmationHistory = (value: number): number => {
+    if (!Number.isFinite(value)) return CONFIRMATION_HISTORY_DEFAULT;
+    return Math.min(CONFIRMATION_HISTORY_MAX, Math.max(CONFIRMATION_HISTORY_MIN, Math.round(value)));
+};
+
+// Confirmation-window state. Lives in the CARD component (above
+// CollapsibleCard's children) so it survives fold/unfold, and persists to
+// the card's own localStorage key so it survives reloads and market
+// switches. The primary history is never read or written here.
+const useConfirmationHistory = (persistenceKey: string): {
+    confirmationHistory: number;
+    setConfirmationHistory: (value: number) => void;
+} => {
+    const storageKey = toConfirmationStorageKey(persistenceKey);
+    const [confirmationHistory, setConfirmationHistoryState] = useState<number>(() => {
+        try {
+            const stored = window.localStorage.getItem(storageKey);
+            if (stored === null) return CONFIRMATION_HISTORY_DEFAULT;
+            const parsed = Number(stored);
+            return Number.isFinite(parsed) ? normalizeConfirmationHistory(parsed) : CONFIRMATION_HISTORY_DEFAULT;
+        } catch {
+            return CONFIRMATION_HISTORY_DEFAULT;
+        }
+    });
+    const setConfirmationHistory = (value: number) => {
+        const next = normalizeConfirmationHistory(value);
+        setConfirmationHistoryState(next);
+        try {
+            window.localStorage.setItem(storageKey, String(next));
+        } catch {
+            /* best-effort — the window still applies */
+        }
+    };
+    return { confirmationHistory, setConfirmationHistory };
+};
+
+// Compact number input for the confirmation window — the same editing
+// conventions as the "Ticks to Analyse" input (local string state, clamped
+// commit on every keystroke, display restored on blur).
+const ConfirmationHistoryControl = ({
+    value,
+    onChange,
+}: {
+    value: number;
+    onChange: (value: number) => void;
+}) => {
+    const inputId = useId();
+    const [local, setLocal] = useState(value.toString());
+    useEffect(() => {
+        setLocal(value.toString());
+    }, [value]);
+
+    return (
+        <div className='dtl__histogram-confirmation-control'>
+            <label className='dtl__histogram-confirmation-label' htmlFor={inputId}>
+                {'Confirmation History (0 – 20,000)'}
+            </label>
+            <input
+                id={inputId}
+                type='number'
+                className='dtl__histogram-confirmation-input'
+                value={local}
+                min={CONFIRMATION_HISTORY_MIN}
+                max={CONFIRMATION_HISTORY_MAX}
+                step={1}
+                onChange={event => {
+                    const raw = event.target.value;
+                    setLocal(raw);
+                    if (raw !== '') {
+                        const parsed = parseInt(raw, 10);
+                        if (!Number.isNaN(parsed)) onChange(parsed);
+                    }
+                }}
+                onBlur={() => setLocal(value.toString())}
+            />
+            <span className='dtl__histogram-confirmation-suffix'>ticks</span>
+        </div>
+    );
+};
+
+// Shared section shell for the PRIMARY / CONFIRMATION dual layout — a
+// centered bold title with its role badge, matching the existing
+// dual-section design language of the Over/Under histogram cards.
+const HistogramSectionTitle = ({ title, badge }: { title: string; badge: string }) => (
+    <div className='dtl__histogram-section-title'>
+        {title}
+        <span className='dtl__histogram-role-badge'>{badge}</span>
+    </div>
+);
+
+// Footer note shared by the PRIMARY + CONFIRMATION cards.
+const CONFIRMATION_FOOTNOTE =
+    'Primary analyses the Trading Lab tick history (Ticks to Analyse); Confirmation analyses its own independent short-term window — changing either never changes the other.';
 
 const DistributionHistogram = ({ bars, chartLabel }: { bars: HistogramBar[]; chartLabel: string }) => {
     const ariaSummary = `${chartLabel}. ${bars
@@ -1036,13 +1155,16 @@ export const OverUnderToolHistogramCard = ({
 
 export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount: number; persistenceKey: string }) => {
     const { quotes, decimalPlaces, isLoading, error } = useDigitAnalysisContext();
+    const { confirmationHistory, setConfirmationHistory } = useConfirmationHistory(persistenceKey);
 
-    const result = useMemo(() => {
+    // PRIMARY — the existing Trading Lab tick-history window. The
+    // calculation is byte-identical to the card's original single
+    // histogram (same parity derivation as EvenOddPanel).
+    const primary = useMemo(() => {
         if (!quotes.length || decimalPlaces === null) return null;
         const dp = decimalPlaces ?? 2;
         const relevant = quotes.slice(-tickCount);
         if (!relevant.length) return null;
-        // Same parity derivation as EvenOddPanel (digits from toFixed slice).
         let evenCount = 0;
         relevant.forEach(quote => {
             const digit = Number(quote.toFixed(dp).slice(-1));
@@ -1060,34 +1182,96 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
         };
     }, [quotes, decimalPlaces, tickCount]);
 
+    // CONFIRMATION — the short-term window over the latest
+    // `confirmationHistory` ticks. Completely independent of tickCount
+    // (the primary history): changing either never changes the other.
+    const confirmation = useMemo(() => {
+        if (!quotes.length || decimalPlaces === null) return null;
+        const dp = decimalPlaces ?? 2;
+        const relevant = quotes.slice(-confirmationHistory);
+        if (!relevant.length) return null;
+        let evenCount = 0;
+        relevant.forEach(quote => {
+            const digit = Number(quote.toFixed(dp).slice(-1));
+            if (digit % 2 === 0) evenCount += 1;
+        });
+        const total = relevant.length;
+        const oddCount = total - evenCount;
+        if (!total) return null;
+        return {
+            sampleSize: total,
+            bars: [
+                { label: 'EVEN', percentage: (evenCount / total) * 100, color: EVEN_BAR_COLOR },
+                { label: 'ODD', percentage: (oddCount / total) * 100, color: ODD_BAR_COLOR },
+            ],
+        };
+    }, [quotes, decimalPlaces, confirmationHistory]);
+
+    if (error) {
+        return (
+            <CollapsibleCard
+                title='Even/Odd Histogram'
+                subtitle={`Primary ${primary?.sampleSize ?? 0} of ${tickCount} · Confirmation ${confirmation?.sampleSize ?? 0} of ${confirmationHistory} ticks`}
+                defaultOpen={false}
+                persistenceKey={persistenceKey}
+            >
+                <HistogramEmptyState message={error} />
+            </CollapsibleCard>
+        );
+    }
+
     return (
         <CollapsibleCard
             title='Even/Odd Histogram'
-            subtitle={`${result?.sampleSize ?? 0} of ${tickCount} ticks`}
+            subtitle={`Primary ${primary?.sampleSize ?? 0} of ${tickCount} · Confirmation ${confirmation?.sampleSize ?? 0} of ${confirmationHistory} ticks`}
             defaultOpen={false}
             persistenceKey={persistenceKey}
         >
-            {isLoading ? (
-                <HistogramEmptyState message='Loading...' />
-            ) : error ? (
-                <HistogramEmptyState message={error} />
-            ) : result ? (
-                <DistributionHistogram bars={result.bars} chartLabel='Even versus odd distribution histogram' />
-            ) : (
-                <HistogramEmptyState message='Waiting for data...' />
-            )}
+            <div className='dtl__histogram-dual'>
+                <div className='dtl__histogram-dual-section dtl__histogram-dual-section--primary'>
+                    <HistogramSectionTitle title='PRIMARY / MAJOR DISTRIBUTION' badge='PRIMARY' />
+                    {primary ? (
+                        <DistributionHistogram bars={primary.bars} chartLabel='Even versus odd primary distribution histogram' />
+                    ) : (
+                        <HistogramEmptyState message={isLoading ? 'Loading...' : 'Waiting for data...'} />
+                    )}
+                </div>
+                <div className='dtl__histogram-dual-section dtl__histogram-dual-section--confirmation'>
+                    <HistogramSectionTitle title='CONFIRMATION DISTRIBUTION' badge='CONFIRMATION' />
+                    <ConfirmationHistoryControl value={confirmationHistory} onChange={setConfirmationHistory} />
+                    {confirmation ? (
+                        <DistributionHistogram bars={confirmation.bars} chartLabel='Even versus odd confirmation distribution histogram' />
+                    ) : (
+                        <HistogramEmptyState
+                            message={
+                                confirmationHistory === 0
+                                    ? 'Confirmation window is 0 ticks.'
+                                    : isLoading
+                                      ? 'Loading...'
+                                      : 'Waiting for data...'
+                            }
+                        />
+                    )}
+                </div>
+            </div>
+            <div className='dtl__histogram-mirror-footer'>{CONFIRMATION_FOOTNOTE}</div>
         </CollapsibleCard>
     );
 };
 
 // ───────────── Quotes-based card (Rise/Fall) ─────────────
-// Consumes the same quotes prop as RiseFallPanel, but analyses the FULL
-// configured tick window: tickCount ticks ⇒ tickCount tick-to-tick
-// movements, so exactly `tickCount` transitions are classified (never
-// tickCount − 1, and never fewer due to equal ticks being dropped).
-// Every movement is accounted for as RISE, FALL or EQUAL — the three
-// percentages always sum to exactly 100% and sampleSize always equals
-// the number of analysed ticks. Zero guessing.
+// Consumes the same quotes prop as RiseFallPanel and splits into TWO
+// sections over the same real-time quote stream (no second pipeline):
+//   • PRIMARY / MAJOR — the existing Trading Lab tick-history window
+//     (tickCount ticks ⇒ tickCount tick-to-tick movements, so exactly
+//     `tickCount` transitions are classified — never tickCount − 1, and
+//     never fewer due to equal ticks being dropped). Every movement is
+//     accounted for as RISE, FALL or EQUAL — the three percentages always
+//     sum to exactly 100% and sampleSize always equals the number of
+//     analysed ticks. Zero guessing.
+//   • CONFIRMATION — a short-term window over the latest
+//     `confirmationHistory` ticks (default 100, editable 0 – 20,000,
+//     fully independent of the primary history).
 
 export const RiseFallHistogramCard = ({
     quotes,
@@ -1098,7 +1282,11 @@ export const RiseFallHistogramCard = ({
     tickCount: number;
     persistenceKey: string;
 }) => {
-    const result = useMemo(() => {
+    const { confirmationHistory, setConfirmationHistory } = useConfirmationHistory(persistenceKey);
+
+    // PRIMARY — the existing calculation, byte-identical to the card's
+    // original single histogram.
+    const primary = useMemo(() => {
         // tickCount movements require tickCount + 1 consecutive quotes.
         const relevant = quotes.slice(-(tickCount + 1));
         if (relevant.length < 2) return null;
@@ -1122,18 +1310,63 @@ export const RiseFallHistogramCard = ({
         };
     }, [quotes, tickCount]);
 
+    // CONFIRMATION — the same classification over the latest
+    // `confirmationHistory` ticks. Completely independent of tickCount
+    // (the primary history): changing either never changes the other.
+    const confirmation = useMemo(() => {
+        // confirmationHistory movements require confirmationHistory + 1
+        // consecutive quotes.
+        const relevant = quotes.slice(-(confirmationHistory + 1));
+        if (relevant.length < 2) return null;
+        let riseCount = 0;
+        let fallCount = 0;
+        let equalCount = 0;
+        for (let i = 1; i < relevant.length; i++) {
+            if (relevant[i] > relevant[i - 1]) riseCount += 1;
+            else if (relevant[i] < relevant[i - 1]) fallCount += 1;
+            else equalCount += 1;
+        }
+        const total = riseCount + fallCount + equalCount;
+        if (!total) return null;
+        return {
+            sampleSize: total,
+            bars: [
+                { label: 'RISE', percentage: (riseCount / total) * 100, color: RISE_BAR_COLOR },
+                { label: 'FALL', percentage: (fallCount / total) * 100, color: FALL_BAR_COLOR },
+                { label: 'EQUAL', percentage: (equalCount / total) * 100, color: EQUAL_BAR_COLOR },
+            ],
+        };
+    }, [quotes, confirmationHistory]);
+
     return (
         <CollapsibleCard
             title='Rise/Fall Histogram'
-            subtitle={`${result?.sampleSize ?? 0} of ${tickCount} ticks`}
+            subtitle={`Primary ${primary?.sampleSize ?? 0} of ${tickCount} · Confirmation ${confirmation?.sampleSize ?? 0} of ${confirmationHistory} ticks`}
             defaultOpen={false}
             persistenceKey={persistenceKey}
         >
-            {result ? (
-                <DistributionHistogram bars={result.bars} chartLabel='Rise versus fall distribution histogram' />
-            ) : (
-                <HistogramEmptyState message='Waiting for data...' />
-            )}
+            <div className='dtl__histogram-dual'>
+                <div className='dtl__histogram-dual-section dtl__histogram-dual-section--primary'>
+                    <HistogramSectionTitle title='PRIMARY / MAJOR DISTRIBUTION' badge='PRIMARY' />
+                    {primary ? (
+                        <DistributionHistogram bars={primary.bars} chartLabel='Rise versus fall primary distribution histogram' />
+                    ) : (
+                        <HistogramEmptyState message='Waiting for data...' />
+                    )}
+                </div>
+                <div className='dtl__histogram-dual-section dtl__histogram-dual-section--confirmation'>
+                    <HistogramSectionTitle title='CONFIRMATION DISTRIBUTION' badge='CONFIRMATION' />
+                    <ConfirmationHistoryControl value={confirmationHistory} onChange={setConfirmationHistory} />
+                    {confirmation ? (
+                        <DistributionHistogram bars={confirmation.bars} chartLabel='Rise versus fall confirmation distribution histogram' />
+                    ) : (
+                        <HistogramEmptyState
+                            message={confirmationHistory === 0 ? 'Confirmation window is 0 ticks.' : 'Waiting for data...'}
+                        />
+                    )}
+                </div>
+            </div>
+            <div className='dtl__histogram-mirror-footer'>{CONFIRMATION_FOOTNOTE}</div>
         </CollapsibleCard>
     );
 };
@@ -1201,6 +1434,205 @@ export const SnapshotHistogramCard = ({
                 />
             ) : (
                 <HistogramEmptyState message='Waiting for data...' />
+            )}
+        </CollapsibleCard>
+    );
+};
+
+// ───────────── Match/Differs rank-comparison card ─────────────
+// ONE card with TWO comparison sections over the SAME configured tick
+// history (the existing "Ticks to Analyse" window — there is NO
+// primary/confirmation split inside Match/Differs):
+//   • SECTION 1 — MOST-APPEARING DIGIT COMPARISON: two independent rank
+//     dropdowns (1st … 10th Most Appearing; defaults 1st vs 2nd).
+//   • SECTION 2 — LEAST-APPEARING DIGIT COMPARISON: two independent rank
+//     dropdowns (1st … 10th Least Appearing; defaults 1st vs 2nd).
+// Ranks are POSITIONS in the live frequency ranking, never permanent
+// digits: every render resolves each selected rank to the digit that
+// currently holds it, reusing the existing resolveMatchesRank convention
+// (deterministic tie-handling: count descending/ascending, then digit
+// ascending). Same-rank selections (e.g. 1st vs 1st) are fully supported
+// and displayed exactly as configured — the user controls the
+// comparison. Digit frequencies come from the same real-time tick
+// stream as every other card (no second pipeline, no synthetic data),
+// so new ticks update the rankings and both histograms live, and any
+// selector change re-resolves immediately.
+
+const MOST_RANK_OPTIONS = MATCHES_RANK_OPTIONS.filter(option => option.value.startsWith('most_'));
+const LEAST_RANK_OPTIONS = MATCHES_RANK_OPTIONS.filter(option => option.value.startsWith('least_'));
+
+// Positional comparison colours — the same left/right accent pair the
+// lab already uses for two-sided comparisons (indigo vs amber).
+const COMPARISON_LEFT_COLOR = '#818cf8';
+const COMPARISON_RIGHT_COLOR = '#f59e0b';
+
+// Compact rank dropdown — the same native select + chevron treatment as
+// the mirror/major barrier selects, at section-title scale.
+const RankSelect = ({
+    value,
+    options,
+    onChange,
+    ariaLabel,
+}: {
+    value: MatchesRank;
+    options: Array<{ value: MatchesRank; label: string }>;
+    onChange: (value: MatchesRank) => void;
+    ariaLabel: string;
+}) => (
+    <span className='dtl__histogram-rank-select-wrap'>
+        <select
+            className='dtl__histogram-rank-select'
+            value={value}
+            aria-label={ariaLabel}
+            onChange={event => onChange(event.target.value as MatchesRank)}
+        >
+            {options.map(option => (
+                <option key={option.value} value={option.value}>
+                    {option.label}
+                </option>
+            ))}
+        </select>
+        <Icon icon='IcChevronDown' className='dtl__histogram-rank-select-chevron' />
+    </span>
+);
+
+// One comparison section: title, the two independent rank dropdowns with
+// a VS between them, the resolved actual digits, and the two-bar
+// comparison histogram of those digits' live frequencies.
+const RankComparisonSection = ({
+    title,
+    options,
+    leftRank,
+    rightRank,
+    onLeftRankChange,
+    onRightRankChange,
+    left,
+    right,
+    chartLabel,
+}: {
+    title: string;
+    options: Array<{ value: MatchesRank; label: string }>;
+    leftRank: MatchesRank;
+    rightRank: MatchesRank;
+    onLeftRankChange: (value: MatchesRank) => void;
+    onRightRankChange: (value: MatchesRank) => void;
+    left: { digit: number; percentage: number } | null;
+    right: { digit: number; percentage: number } | null;
+    chartLabel: string;
+}) => (
+    <div className='dtl__histogram-comparison-section'>
+        <div className='dtl__histogram-section-title'>{title}</div>
+        <div className='dtl__histogram-comparison-controls'>
+            <RankSelect
+                value={leftRank}
+                options={options}
+                onChange={onLeftRankChange}
+                ariaLabel={`${title} first rank`}
+            />
+            <span className='dtl__histogram-comparison-vs' aria-hidden='true'>
+                VS
+            </span>
+            <RankSelect
+                value={rightRank}
+                options={options}
+                onChange={onRightRankChange}
+                ariaLabel={`${title} second rank`}
+            />
+        </div>
+        {left && right ? (
+            <>
+                <div className='dtl__histogram-comparison-actual' role='status'>
+                    {`Actual: Digit ${left.digit} vs Digit ${right.digit}`}
+                </div>
+                <DistributionHistogram
+                    bars={[
+                        { label: `DIGIT ${left.digit}`, percentage: left.percentage, color: COMPARISON_LEFT_COLOR },
+                        { label: `DIGIT ${right.digit}`, percentage: right.percentage, color: COMPARISON_RIGHT_COLOR },
+                    ]}
+                    chartLabel={chartLabel}
+                />
+            </>
+        ) : (
+            <HistogramEmptyState message='Waiting for data...' />
+        )}
+    </div>
+);
+
+export const MatchDiffersHistogramCard = ({ tickCount, persistenceKey }: { tickCount: number; persistenceKey: string }) => {
+    const { quotes, decimalPlaces, isLoading, error } = useDigitAnalysisContext();
+
+    // Four INDEPENDENT rank selections — the two dropdowns inside each
+    // section are not linked (any combination, including the same rank on
+    // both sides, is valid), and the two sections do not share selections.
+    // State lives here, above CollapsibleCard's children, so it survives
+    // card folds; it re-resolves against the live ranking on every tick.
+    const [mostLeftRank, setMostLeftRank] = useState<MatchesRank>('most_1');
+    const [mostRightRank, setMostRightRank] = useState<MatchesRank>('most_2');
+    const [leastLeftRank, setLeastLeftRank] = useState<MatchesRank>('least_1');
+    const [leastRightRank, setLeastRightRank] = useState<MatchesRank>('least_2');
+
+    // ONE shared dataset: the existing configured tick history drives the
+    // digit-frequency snapshot, and BOTH comparison sections resolve
+    // their ranks against it (never separate windows).
+    const analysis = useMemo(() => {
+        if (!quotes.length || decimalPlaces === null) return null;
+        const dp = decimalPlaces ?? 2;
+        const relevant = quotes.slice(-tickCount);
+        if (!relevant.length) return null;
+        // Same digit derivation as EvenOddHistogramCard / OverUnderHistogramCard.
+        const digits = relevant.map(quote => Number(quote.toFixed(dp).slice(-1)));
+        const snapshot = createMatchesDistribution(digits, tickCount);
+        if (!snapshot.sampleSize) return null;
+        return {
+            snapshot,
+            mostLeft: resolveMatchesRank(snapshot, mostLeftRank),
+            mostRight: resolveMatchesRank(snapshot, mostRightRank),
+            leastLeft: resolveMatchesRank(snapshot, leastLeftRank),
+            leastRight: resolveMatchesRank(snapshot, leastRightRank),
+        };
+    }, [quotes, decimalPlaces, tickCount, mostLeftRank, mostRightRank, leastLeftRank, leastRightRank]);
+
+    return (
+        <CollapsibleCard
+            title='Match/Differs Histogram'
+            subtitle={`${analysis?.snapshot.sampleSize ?? 0} of ${tickCount} ticks`}
+            defaultOpen={false}
+            persistenceKey={persistenceKey}
+        >
+            {error ? (
+                <HistogramEmptyState message={error} />
+            ) : analysis ? (
+                <>
+                    <div className='dtl__histogram-comparison'>
+                        <RankComparisonSection
+                            title='MOST-APPEARING DIGIT COMPARISON'
+                            options={MOST_RANK_OPTIONS}
+                            leftRank={mostLeftRank}
+                            rightRank={mostRightRank}
+                            onLeftRankChange={setMostLeftRank}
+                            onRightRankChange={setMostRightRank}
+                            left={analysis.mostLeft}
+                            right={analysis.mostRight}
+                            chartLabel='Most appearing digit rank comparison histogram'
+                        />
+                        <RankComparisonSection
+                            title='LEAST-APPEARING DIGIT COMPARISON'
+                            options={LEAST_RANK_OPTIONS}
+                            leftRank={leastLeftRank}
+                            rightRank={leastRightRank}
+                            onLeftRankChange={setLeastLeftRank}
+                            onRightRankChange={setLeastRightRank}
+                            left={analysis.leastLeft}
+                            right={analysis.leastRight}
+                            chartLabel='Least appearing digit rank comparison histogram'
+                        />
+                    </div>
+                    <div className='dtl__histogram-mirror-footer'>
+                        Both comparison sections analyse the same configured tick history — each selected rank resolves live to the digit currently holding it.
+                    </div>
+                </>
+            ) : (
+                <HistogramEmptyState message={isLoading ? 'Loading...' : 'Waiting for data...'} />
             )}
         </CollapsibleCard>
     );
