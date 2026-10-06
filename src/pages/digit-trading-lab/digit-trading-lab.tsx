@@ -354,6 +354,25 @@ import {
     RiseFallHistogramCard,
     SnapshotHistogramCard,
 } from './distribution-histogram-card';
+import {
+    familyHasBarrierCard,
+    getNewContractDurationUnitOptions,
+    getNewContractFamilyDurationUnits,
+    getNewContractSideSpec,
+    isNewContractFamily,
+    NEW_CONTRACT_FAMILY_LABELS,
+    NEW_CONTRACT_FAMILY_PANEL_COLORS,
+    NEW_CONTRACT_FAMILY_SIDES,
+    NewContractFamily,
+    NewContractSide,
+    NewContractTradeExtras,
+} from './deriv-contract-catalog';
+import {
+    LiveBarrierUpdatesCard,
+    MultiplierSettingsCard,
+    resolveNewContractPurchasePlan,
+    useNewContractAvailability,
+} from './new-contract-cards';
 import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
@@ -761,6 +780,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: { expiryEpoch: null, isTicks: true },
         advanced_over_under_pro: { expiryEpoch: null, isTicks: true },
         high_low_tick: { expiryEpoch: null, isTicks: true },
+        multipliers: { expiryEpoch: null, isTicks: true },
+        touch_no_touch: { expiryEpoch: null, isTicks: true },
+        vanilla_options: { expiryEpoch: null, isTicks: true },
+        turbo_options: { expiryEpoch: null, isTicks: true },
+        between_contracts: { expiryEpoch: null, isTicks: true },
+        in_out_contracts: { expiryEpoch: null, isTicks: true },
+        asian_options: { expiryEpoch: null, isTicks: true },
+        reset_call_put: { expiryEpoch: null, isTicks: true },
     });
     // Force re-render every second for countdown by ticking a dummy state off server_time
     const [, setCountdownTick] = useState(0);
@@ -854,7 +881,73 @@ const DigitTradingLabInner = () => {
         strategy_builder: { ...DEFAULT_SESSION },
         advanced_over_under_pro: { ...DEFAULT_SESSION },
         high_low_tick: { ...DEFAULT_SESSION },
+        multipliers: { ...DEFAULT_SESSION },
+        touch_no_touch: { ...DEFAULT_SESSION },
+        vanilla_options: { ...DEFAULT_SESSION },
+        turbo_options: { ...DEFAULT_SESSION },
+        between_contracts: { ...DEFAULT_SESSION },
+        in_out_contracts: { ...DEFAULT_SESSION },
+        asian_options: { ...DEFAULT_SESSION },
+        reset_call_put: { ...DEFAULT_SESSION },
     });
+
+    // New contract families — open position tracking (multipliers are
+    // open-ended deals) + the live deal P/L forwarded from the
+    // proposal_open_contract stream. Kept per-family so one card never
+    // sees another card's position.
+    const [newContractOpen, setNewContractOpen] = useState<Partial<Record<DigitContractType, { contractId: string; purchaseTime: number | null }>>>({});
+    const [newContractLiveProfit, setNewContractLiveProfit] = useState<number | null>(null);
+    const [newContractCloseBusy, setNewContractCloseBusy] = useState(false);
+    const closeNewContractPosition = useCallback(async (ct: DigitContractType) => {
+        const open = newContractOpen[ct];
+        if (!open?.contractId || !api_base?.api || newContractCloseBusy) return;
+        setNewContractCloseBusy(true);
+        try {
+            const response: any = await api_base.api.send({ sell: open.contractId, price: 0 });
+            if (response?.error) {
+                emitError(`Sell rejected: ${response.error.message || response.error.code || 'unknown error'}`);
+            } else {
+                // The contract is now sold server-side. Clear the card's
+                // open-position state immediately — when the session is
+                // running the settlement stream also re-confirms this, and
+                // when it is stopped there is no live stream to do it.
+                setNewContractOpen(prev => {
+                    if (!(ct in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[ct];
+                    return next;
+                });
+                setNewContractLiveProfit(null);
+            }
+        } catch (error: any) {
+            emitError(`Sell failed: ${error?.message || 'network error'}`);
+        } finally {
+            setNewContractCloseBusy(false);
+        }
+    }, [newContractCloseBusy, newContractOpen]);
+    const cancelNewContract = useCallback(async (ct: DigitContractType) => {
+        const open = newContractOpen[ct];
+        if (!open?.contractId || !api_base?.api || newContractCloseBusy) return;
+        setNewContractCloseBusy(true);
+        try {
+            const response: any = await api_base.api.send({ cancel: 1, contract_id: open.contractId });
+            if (response?.error) {
+                emitError(`Cancel rejected: ${response.error.message || response.error.code || 'unknown error'}`);
+            } else {
+                setNewContractOpen(prev => {
+                    if (!(ct in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[ct];
+                    return next;
+                });
+                setNewContractLiveProfit(null);
+            }
+        } catch (error: any) {
+            emitError(`Cancel failed: ${error?.message || 'network error'}`);
+        } finally {
+            setNewContractCloseBusy(false);
+        }
+    }, [newContractCloseBusy, newContractOpen]);
 
     // ── Refs to avoid stale closures ──
     const configsRef = useRef(configs);
@@ -885,6 +978,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: -1,
         advanced_over_under_pro: -1,
         high_low_tick: -1,
+        multipliers: -1,
+        touch_no_touch: -1,
+        vanilla_options: -1,
+        turbo_options: -1,
+        between_contracts: -1,
+        in_out_contracts: -1,
+        asian_options: -1,
+        reset_call_put: -1,
     });
     const fastTriggerRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: 0,
@@ -901,6 +1002,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: 0,
         advanced_over_under_pro: 0,
         high_low_tick: 0,
+        multipliers: 0,
+        touch_no_touch: 0,
+        vanilla_options: 0,
+        turbo_options: 0,
+        between_contracts: 0,
+        in_out_contracts: 0,
+        asian_options: 0,
+        reset_call_put: 0,
     });
     const fixedEntrySmartStateRef = useRef<Partial<Record<DigitContractType, FixedEntrySmartState>>>({});
     const fixedEntryManualRevisionRef = useRef<Partial<Record<DigitContractType, number>>>({});
@@ -931,6 +1040,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: false,
         advanced_over_under_pro: false,
         high_low_tick: false,
+        multipliers: false,
+        touch_no_touch: false,
+        vanilla_options: false,
+        turbo_options: false,
+        between_contracts: false,
+        in_out_contracts: false,
+        asian_options: false,
+        reset_call_put: false,
     });
     const continuousRecoveryAnalysisPendingRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
@@ -947,6 +1064,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: false,
         advanced_over_under_pro: false,
         high_low_tick: false,
+        multipliers: false,
+        touch_no_touch: false,
+        vanilla_options: false,
+        turbo_options: false,
+        between_contracts: false,
+        in_out_contracts: false,
+        asian_options: false,
+        reset_call_put: false,
     });
     const continuousRecoveryAnalysisRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: -1,
@@ -963,6 +1088,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: -1,
         advanced_over_under_pro: -1,
         high_low_tick: -1,
+        multipliers: 0,
+        touch_no_touch: 0,
+        vanilla_options: 0,
+        turbo_options: 0,
+        between_contracts: 0,
+        in_out_contracts: 0,
+        asian_options: 0,
+        reset_call_put: 0,
     });
     const continuousStrategyExecutionRef = useRef<ContinuousStrategyExecution | null>(null);
     // Incremented on stay-on-winner loss to force the scanner useEffect to restart
@@ -993,6 +1126,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: 0,
         advanced_over_under_pro: 0,
         high_low_tick: 0,
+        multipliers: 0,
+        touch_no_touch: 0,
+        vanilla_options: 0,
+        turbo_options: 0,
+        between_contracts: 0,
+        in_out_contracts: 0,
+        asian_options: 0,
+        reset_call_put: 0,
     });
     const strategyNextEligibleAtRef = useRef<Record<string, number>>({});
     const strategyLastTradeTickRef = useRef<Record<string, number>>({});
@@ -1072,6 +1213,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: null,
         advanced_over_under_pro: null,
         high_low_tick: null,
+        multipliers: null,
+        touch_no_touch: null,
+        vanilla_options: null,
+        turbo_options: null,
+        between_contracts: null,
+        in_out_contracts: null,
+        asian_options: null,
+        reset_call_put: null,
     });
 
     // Running loop refs per contract type
@@ -1084,6 +1233,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: false,
         advanced_over_under_pro: false,
         high_low_tick: false,
+        multipliers: false,
+        touch_no_touch: false,
+        vanilla_options: false,
+        turbo_options: false,
+        between_contracts: false,
+        in_out_contracts: false,
+        asian_options: false,
+        reset_call_put: false,
     });
 
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
@@ -1095,6 +1252,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: 0,
         advanced_over_under_pro: 0,
         high_low_tick: 0,
+        multipliers: 0,
+        touch_no_touch: 0,
+        vanilla_options: 0,
+        turbo_options: 0,
+        between_contracts: 0,
+        in_out_contracts: 0,
+        asian_options: 0,
+        reset_call_put: 0,
     });
     const runSequenceRef = useRef(0);
     const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
@@ -1106,6 +1271,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: null,
         advanced_over_under_pro: null,
         high_low_tick: null,
+        multipliers: null,
+        touch_no_touch: null,
+        vanilla_options: null,
+        turbo_options: null,
+        between_contracts: null,
+        in_out_contracts: null,
+        asian_options: null,
+        reset_call_put: null,
     });
     const isRunActive = useCallback((ct: DigitContractType, generation: number, runId?: string) => {
         const context = runContextRef.current[ct];
@@ -1123,6 +1296,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: null,
         advanced_over_under_pro: null,
         high_low_tick: null,
+        multipliers: null,
+        touch_no_touch: null,
+        vanilla_options: null,
+        turbo_options: null,
+        between_contracts: null,
+        in_out_contracts: null,
+        asian_options: null,
+        reset_call_put: null,
     });
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
         over_under: null,
@@ -1133,6 +1314,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: null,
         advanced_over_under_pro: null,
         high_low_tick: null,
+        multipliers: null,
+        touch_no_touch: null,
+        vanilla_options: null,
+        turbo_options: null,
+        between_contracts: null,
+        in_out_contracts: null,
+        asian_options: null,
+        reset_call_put: null,
     });
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
         over_under: new Set(),
@@ -1143,6 +1332,14 @@ const DigitTradingLabInner = () => {
         only_ups_downs: new Set(), strategy_builder: new Set(),
         advanced_over_under_pro: new Set(),
         high_low_tick: new Set(),
+        multipliers: new Set(),
+        touch_no_touch: new Set(),
+        vanilla_options: new Set(),
+        turbo_options: new Set(),
+        between_contracts: new Set(),
+        in_out_contracts: new Set(),
+        asian_options: new Set(),
+        reset_call_put: new Set(),
     });
 
     const fireTradeRef = useRef<(ct: DigitContractType, generation: number) => void>(() => {});
@@ -1178,6 +1375,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: false,
         advanced_over_under_pro: false,
         high_low_tick: false,
+        multipliers: false,
+        touch_no_touch: false,
+        vanilla_options: false,
+        turbo_options: false,
+        between_contracts: false,
+        in_out_contracts: false,
+        asian_options: false,
+        reset_call_put: false,
     });
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
         over_under: null,
@@ -1188,6 +1393,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: null,
         advanced_over_under_pro: null,
         high_low_tick: null,
+        multipliers: null,
+        touch_no_touch: null,
+        vanilla_options: null,
+        turbo_options: null,
+        between_contracts: null,
+        in_out_contracts: null,
+        asian_options: null,
+        reset_call_put: null,
     });
 
     // Fast mode is driven by fresh websocket quotes. Each quote may open at
@@ -1224,6 +1437,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: null,
         advanced_over_under_pro: null,
         high_low_tick: null,
+        multipliers: null,
+        touch_no_touch: null,
+        vanilla_options: null,
+        turbo_options: null,
+        between_contracts: null,
+        in_out_contracts: null,
+        asian_options: null,
+        reset_call_put: null,
     });
     // For auto-mode: stores the resolved { symbol, barrier } when condition triggers
     const autoConditionResultRef = useRef<{ symbol: string; barrier: number } | null>(null);
@@ -3420,6 +3641,10 @@ const DigitTradingLabInner = () => {
     // Reading it here gives the value at render time only. All trade-time reads must
     // use chart_store?.symbol directly (not this variable) to get the live value.
     const currentCurrency = client.currency || 'USD';
+
+    // New contract families — dynamic availability discovery for the
+    // lab-selected market (cached contracts_for; shared across cards).
+    const newContractAvailability = useNewContractAvailability(selectedMarketSymbol);
 
     // Config updater — updates BOTH state AND ref immediately so fireTrade
     // always reads the latest config on the next tick, even mid-session.
@@ -5931,6 +6156,26 @@ const DigitTradingLabInner = () => {
         }
         const derivType = getDerivContractType(prediction!);
         const needsBarrier = ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(derivType);
+
+        // ─── New contract families: resolve the verified contract-specific
+        // parameters (barrier offsets, multiplier extras, duration clamp).
+        // An invalid configuration never reaches the proposal API and is
+        // never retried — the user must correct it in the card first.
+        let newContractExtras: NewContractTradeExtras | undefined;
+        if (isNewContractFamily(ct)) {
+            const plan = resolveNewContractPurchasePlan(ct, config, prediction as NewContractSide);
+            if (!plan.ok) {
+                runningLoopRef.current[ct] = false;
+                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
+                updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
+                try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); } catch { /* non-critical */ }
+                emitError(plan.error);
+                return;
+            }
+            newContractExtras = plan.extras;
+            tradeDuration = plan.duration;
+            tradeDurationUnit = plan.durationUnit;
+        }
         const liveBalance = parseFloat(client.balance) || 0;
         const stakeSession = isMultipleStrategies && triggeredStrategy
             ? strategyLegSessionsRef.current[triggeredStrategy.id] || DEFAULT_SESSION
@@ -7069,6 +7314,10 @@ const DigitTradingLabInner = () => {
                 // Only sent for TICKHIGH / TICKLOW — every other contract
                 // keeps its exact existing request shape.
                 selectedTick: ct === 'high_low_tick' ? config.highLowTickSelectedTick : undefined,
+                // New contract families: verified barrier offsets, multiplier,
+                // limit order and cancellation. Undefined for every pre-existing
+                // contract type — their request shapes stay byte-identical.
+                newContractExtras,
             }, {
                 shouldContinue: () => isRunActive(ct, generation, runId),
                 signal: runContext.controller.signal,
@@ -7151,6 +7400,20 @@ const DigitTradingLabInner = () => {
         try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
         openContractCountRef.current[ct] += 1;
         continuousRecoveryAnalysisPendingRef.current[ct] = false;
+
+        // Multipliers are open-ended: track the real purchased contract id
+        // (and its purchase time, for the cancellation window) so the
+        // Multiplier Settings card can offer sell / cancel while it runs.
+        if (ct === 'multipliers' && result?.contract_id) {
+            setNewContractOpen(prev => ({
+                ...prev,
+                [ct]: {
+                    contractId: String(result.contract_id),
+                    purchaseTime: result.buy_time ?? Math.floor(Date.now() / 1000),
+                },
+            }));
+            setNewContractLiveProfit(0);
+        }
 
         if (isContinuous) {
             continuousExecutionReadyRef.current[ct] = true;
@@ -7438,6 +7701,18 @@ const DigitTradingLabInner = () => {
             result.contract_id,
             (profit: number, settledContract: Record<string, unknown> | null) => {
                 strategySettlementUnsubsRef.current.delete(settlementUnsubscribe);
+                // Multiplier deals are open-ended: whenever one settles
+                // (stop-out, limit order, manual sell or cancellation) the
+                // card's open-position state clears, even mid-run.
+                if (ct === 'multipliers') {
+                    setNewContractOpen(prev => {
+                        if (!(ct in prev)) return prev;
+                        const next = { ...prev };
+                        delete next[ct];
+                        return next;
+                    });
+                    setNewContractLiveProfit(null);
+                }
                 if (!isRunActive(ct, generation, runId)) return;
                 openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
                 // Read LATEST config/session from refs
@@ -8246,6 +8521,11 @@ const DigitTradingLabInner = () => {
                     tick_count: liveContract.tick_count || (isTicks ? tradeDuration : undefined),
                     tick_passed: liveContract.tick_passed || 0,
                 });
+                // Multipliers are open-ended: surface the live deal P/L on
+                // the card while the position runs.
+                if (ct === 'multipliers') {
+                    setNewContractLiveProfit(parseFloat(liveContract?.current_profit as string) || 0);
+                }
             },
         );
         settlementUnsubscribe = unsubscribe;
@@ -10161,6 +10441,113 @@ const DigitTradingLabInner = () => {
                         />
                     </>
                 )}
+                {isNewContractFamily(contractType) && (() => {
+                    const family: NewContractFamily = contractType;
+                    const familyConfig = configs[family];
+                    const familySession = sessions[family];
+                    const sides = NEW_CONTRACT_FAMILY_SIDES[family];
+                    const sideSpecs = sides.map(side => getNewContractSideSpec(side));
+                    const selectedSide = (familyConfig.prediction as NewContractSide | null) ?? sides[0];
+                    const selectedSideSpec = getNewContractSideSpec(selectedSide);
+                    const sideAvailable = !newContractAvailability || newContractAvailability.has(selectedSideSpec.derivType);
+                    const familyMarketName = (api_base?.active_symbols as any[])?.find((market: any) => market.symbol === selectedMarketSymbol)?.display_name || selectedMarketSymbol;
+                    // Spot from the SHARED live tick stream — only when the
+                    // stream's symbol matches the lab's selected market, so
+                    // barrier values can never be computed from another market.
+                    const liveSpot = streamSymbol === selectedMarketSymbol && quotes.length
+                        ? quotes[quotes.length - 1]
+                        : null;
+                    const barrierCardContext = {
+                        contractType: family,
+                        config: familyConfig,
+                        updateConfig,
+                        spot: liveSpot,
+                        decimalPlaces: streamDecimalPlaces ?? 2,
+                        symbol: selectedMarketSymbol,
+                        symbolDisplayName: familyMarketName,
+                        currency: currentCurrency,
+                        availableDerivTypes: newContractAvailability,
+                        selectedSide,
+                    };
+                    const familySideAvailable = Boolean(familyConfig.prediction) && sideAvailable;
+                    const familyStartHint = !familyConfig.prediction
+                        ? `Choose ${sideSpecs.map(spec => spec.label).join(' or ')} first`
+                        : !sideAvailable
+                            ? `${selectedSideSpec.label} (${selectedSideSpec.derivType}) is not offered for ${selectedMarketSymbol || 'the selected market'}`
+                            : undefined;
+                    return (
+                        <>
+                            <TradingPanel
+                                contractType={family}
+                                config={familyConfig}
+                                session={familySession}
+                                updateConfig={updateConfig}
+                                startTrading={startTrading}
+                                stopTrading={stopTrading}
+                                resetSession={resetSession}
+                                predictionOptions={sideSpecs.map(spec => ({ value: spec.side as PredictionSide, label: spec.label }))}
+                                panelLabel={NEW_CONTRACT_FAMILY_LABELS[family]}
+                                panelColor={NEW_CONTRACT_FAMILY_PANEL_COLORS[family]}
+                                contractInfo={activeContractRef.current[family]}
+                                serverTimeEpoch={serverTimeEpoch}
+                                canStart={familySideAvailable}
+                                startHint={familyStartHint}
+                                hideDuration={family === 'multipliers'}
+                                renderSection='trading-card'
+                            />
+                            {family === 'multipliers' && (
+                                <MultiplierSettingsCard
+                                    {...barrierCardContext}
+                                    sessionIsRunning={familySession.isRunning}
+                                    openContractId={newContractOpen[family]?.contractId ?? null}
+                                    openContractPurchaseTime={newContractOpen[family]?.purchaseTime ?? null}
+                                    onClosePosition={() => closeNewContractPosition(family)}
+                                    onCancelContract={() => cancelNewContract(family)}
+                                    closeBusy={newContractCloseBusy}
+                                />
+                            )}
+                            {/* Shared price-movement analytics — the SAME
+                                Rise/Fall histogram card (price-based, default
+                                window from the lab's 1,000-tick analysis
+                                setting). No digit analysis is mounted on the
+                                new contract families. */}
+                            <RiseFallHistogramCard
+                                quotes={quotes}
+                                tickCount={tickCount}
+                                persistenceKey={`digit_trading_lab_histogram_open.${family}`}
+                            />
+                            <TradingPanel
+                                contractType={family}
+                                config={familyConfig}
+                                session={familySession}
+                                updateConfig={updateConfig}
+                                startTrading={startTrading}
+                                stopTrading={stopTrading}
+                                resetSession={resetSession}
+                                predictionOptions={sideSpecs.map(spec => ({ value: spec.side as PredictionSide, label: spec.label }))}
+                                panelLabel={NEW_CONTRACT_FAMILY_LABELS[family]}
+                                panelColor={NEW_CONTRACT_FAMILY_PANEL_COLORS[family]}
+                                contractInfo={activeContractRef.current[family]}
+                                serverTimeEpoch={serverTimeEpoch}
+                                canStart={familySideAvailable}
+                                startHint={familyStartHint}
+                                hideDuration={family === 'multipliers'}
+                                renderSection='start-control'
+                                startControlExtraCard={familyHasBarrierCard(family)
+                                    ? <LiveBarrierUpdatesCard {...barrierCardContext} />
+                                    : undefined}
+                            />
+                            {familySession.isRunning && newContractOpen[family]?.contractId && newContractLiveProfit !== null && (
+                                <div className='dtl__barrier-live-strip'>
+                                    <Text size='xxs' color='less-prominent'>Open {NEW_CONTRACT_FAMILY_LABELS[family]} deal</Text>
+                                    <Text size='xxs' weight='bold' style={{ color: newContractLiveProfit >= 0 ? '#22c55e' : '#f87171' }}>
+                                        {newContractLiveProfit >= 0 ? '+' : ''}{newContractLiveProfit.toFixed(2)} {currentCurrency}
+                                    </Text>
+                                </div>
+                            )}
+                        </>
+                    );
+                })()}
                 {contractType === 'strategy_builder' && (
                     <>
                         <StrategyBuilderEditor
@@ -17022,6 +17409,13 @@ interface TradingPanelProps {
     toolbarContent?: React.ReactNode;
     hideDuration?: boolean;
     lockExecutionMode?: boolean;
+    /**
+     * Optional extra card rendered inside the 'start-control' section
+     * between the Start/Stop Control card and the Trade Settings card —
+     * used by the new contract families for the dedicated Live Barrier
+     * Updates card (which must stay separate from Trade Settings).
+     */
+    startControlExtraCard?: React.ReactNode;
     // Split card layout for the three basic contracts (Over/Under,
     // Even/Odd, Rise/Fall): 'trading-card' renders only the contract
     // trading card (prediction controls + Entry Point) so it can be
@@ -17185,7 +17579,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     startTrading, stopTrading, resetSession,
     predictionOptions = [], panelLabel, panelColor, digitMarkets = [],
     contractInfo, serverTimeEpoch,
-    canStart, startHint, toolbarContent, hideDuration = false, lockExecutionMode = false, renderSection,
+    canStart, startHint, toolbarContent, hideDuration = false, lockExecutionMode = false, startControlExtraCard = null, renderSection,
 }) => {
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDesc = getMmDescription(config.mmType);
@@ -17428,8 +17822,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                         <NumberField label='Trade Limit' hint='Maximum settled trades; 0 means unlimited' value={config.tradeLimit} onChange={v => updateConfig(contractType, { tradeLimit: Math.round(v) })} min={0} step={1} />
                         {!hideDuration && (
                             <NumberField
-                                label={contractType === 'rise_fall' || contractType === 'rise_fall_tool' ? 'Duration' : 'Duration (ticks)'}
-                                hint={contractType === 'rise_fall' || contractType === 'rise_fall_tool' ? `Duration per contract (1-${getDurationLimits(contractType, config.durationUnit).max})` : 'Ticks per contract (1-10)'}
+                                label={contractType === 'rise_fall' || contractType === 'rise_fall_tool' || isNewContractFamily(contractType) ? 'Duration' : 'Duration (ticks)'}
+                                hint={isNewContractFamily(contractType)
+                                    ? `Duration per contract (${getDurationLimits(contractType, config.durationUnit).min}-${getDurationLimits(contractType, config.durationUnit).max} ${config.durationUnit} — verified limits)`
+                                    : contractType === 'rise_fall' || contractType === 'rise_fall_tool' ? `Duration per contract (1-${getDurationLimits(contractType, config.durationUnit).max})` : 'Ticks per contract (1-10)'}
                                 value={config.purchaseDuration}
                                 onChange={v => {
                                     const limits = getDurationLimits(contractType, config.durationUnit);
@@ -17440,13 +17836,32 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 step={1}
                             />
                         )}
-                        {!hideDuration && (contractType === 'rise_fall' || contractType === 'rise_fall_tool') && (
+                        {!hideDuration && (contractType === 'rise_fall' || contractType === 'rise_fall_tool' || isNewContractFamily(contractType)) && (
                             <DropdownField
                                 label='Duration Unit'
                                 hint='Time unit for contract duration'
                                 value={config.durationUnit}
-                                options={DURATION_UNIT_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
-                                onChange={v => updateConfig(contractType, { durationUnit: v as DurationUnit })}
+                                options={isNewContractFamily(contractType)
+                                    ? getNewContractDurationUnitOptions(contractType)
+                                    : DURATION_UNIT_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
+                                onChange={v => {
+                                    // Switching to a unit the family does not
+                                    // support falls back to its first verified
+                                    // unit (e.g. Asian → ticks only).
+                                    if (isNewContractFamily(contractType)) {
+                                        const supported = getNewContractFamilyDurationUnits(contractType);
+                                        updateConfig(contractType, {
+                                            durationUnit: (supported.includes(v as DurationUnit) ? v as DurationUnit : supported[0]) as DurationUnit,
+                                            purchaseDuration: (() => {
+                                                const nextUnit = supported.includes(v as DurationUnit) ? v as DurationUnit : supported[0];
+                                                const limits = getDurationLimits(contractType, nextUnit);
+                                                return Math.min(limits.max, Math.max(limits.min, Math.round(config.purchaseDuration)));
+                                            })(),
+                                        });
+                                    } else {
+                                        updateConfig(contractType, { durationUnit: v as DurationUnit });
+                                    }
+                                }}
                             />
                         )}
                         {contractType === 'high_low_tick' && (
@@ -17877,8 +18292,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
 
             {/* High/Low Tick has no entry-point concept — the contract is a
                 pure tick-position prediction (selected_tick), so the fixed
-                entry-point editor is not rendered for it. */}
-            {contractType !== 'strategy_builder' && contractType !== 'matches_tool' && contractType !== 'differs_tool' && contractType !== 'advanced_over_under_pro' && contractType !== 'high_low_tick' && (
+                entry-point editor is not rendered for it. The new contract
+                families likewise have no digit entry point: their contract
+                parameters live in their own dedicated cards. */}
+            {contractType !== 'strategy_builder' && contractType !== 'matches_tool' && contractType !== 'differs_tool' && contractType !== 'advanced_over_under_pro' && contractType !== 'high_low_tick' && !isNewContractFamily(contractType) && (
                 <FixedEntryPointEditor
                     contractType={contractType}
                     config={config}
@@ -17941,6 +18358,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
             <>
                 {startControlCard}
                 {hedgingCard}
+                {startControlExtraCard}
                 {tradeSettingsCard}
             </>
         );

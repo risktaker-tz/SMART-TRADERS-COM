@@ -23,6 +23,20 @@ import {
     DEFAULT_OUP_ADVANCED_GAPS,
     OupAdvancedGapConfig,
 } from './advanced-over-under-pro-tool-engine';
+import {
+    buildNewContractProposalRequest,
+    CANCELLATION_OPTIONS,
+    CancellationOption,
+    getNewContractDurationLimits,
+    getSideForDerivType,
+    isValidBarrierOffset,
+    isNewContractDerivType,
+    isNewContractFamily,
+    MULTIPLIER_CHOICES,
+    NEW_CONTRACT_FAMILY_SIDES,
+    NewContractFamily,
+    NewContractTradeExtras,
+} from './deriv-contract-catalog';
 
 // ───────────── Types ─────────────
 export type DigitContractType =
@@ -30,7 +44,12 @@ export type DigitContractType =
     | 'even_odd' | 'even_odd_tool' | 'gap_pattern_ranking'
     | 'matches_differs' | 'matches_tool' | 'differs_tool'
     | 'rise_fall' | 'rise_fall_tool' | 'only_ups_downs' | 'strategy_builder'
-    | 'advanced_over_under_pro' | 'high_low_tick';
+    | 'advanced_over_under_pro' | 'high_low_tick'
+    // New contract families — independent cards, each with its own
+    // execution state and contract-specific parameters. See
+    // deriv-contract-catalog.ts for the verified Deriv API rules.
+    | 'multipliers' | 'touch_no_touch' | 'vanilla_options' | 'turbo_options'
+    | 'between_contracts' | 'in_out_contracts' | 'asian_options' | 'reset_call_put';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'cwr';
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
@@ -79,7 +98,12 @@ export type PurchaseTimingUnit = DurationUnit; // reuse same units (t/s/m/h/d)
 export type ActivationTrigger = 'loss' | 'win' | 'recovery_win' | 'drawdown' | 'total_trades' | 'profit_target';
 export type ResetStakeTrigger = 'win' | 'loss' | 'profit_gte';
 export type ResetStakeProfitMode = 'base_stake' | 'custom';
-export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs' | 'rise' | 'fall' | 'only_ups' | 'only_downs' | 'tick_high' | 'tick_low';
+export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs' | 'rise' | 'fall' | 'only_ups' | 'only_downs' | 'tick_high' | 'tick_low'
+    // New contract families: the "prediction" IS the selected contract
+    // side inside the family card (e.g. Multiplier Up / Multiplier Down).
+    | 'multup' | 'multdown' | 'touch' | 'notouch' | 'vanilla_call' | 'vanilla_put'
+    | 'turbo_long' | 'turbo_short' | 'ends_between' | 'stays_between'
+    | 'ends_out' | 'goes_out' | 'asian_up' | 'asian_down' | 'reset_call' | 'reset_put';
 export type StakeMode = 'fixed' | 'percentage';
 export type EntryCondition = 'none' | 'second_least_to_least';
 export type EntryConditionMarket = string; // symbol like 'R_100' or '__auto__'
@@ -267,6 +291,34 @@ export interface ContractTypeConfig {
     highLowTickHedgeCountdown: boolean;
     highLowTickHedgeCountdownValue: number;
     highLowTickHedgeCountdownUnit: 's' | 't' | 'm' | 'h';
+    // ─── New contract families (see deriv-contract-catalog.ts) ───
+    // Barrier values are SIGNED OFFSET strings ("+1.00" / "-0.50") — the
+    // exact representation the Deriv proposal API expects for sub-24h
+    // contracts. AUTO mode uses the default offset; each barrier can be
+    // switched to CUSTOM individually from the Live Barrier Updates card.
+    // These fields are shared by the barrier families; each family keeps
+    // its own config entry, so one card never sees another's barriers.
+    barrierUpper: string;
+    barrierLower: string;
+    barrierUpperCustom: boolean;
+    barrierLowerCustom: boolean;
+    // Single-barrier families (Touch / No Touch): the sign decides the
+    // side of the barrier relative to spot.
+    barrierTouch: string;
+    barrierTouchCustom: boolean;
+    // Vanilla / Turbo: the chosen strike / knock-out offset. AUTO mode
+    // snaps to the API's live barrier_choices; CUSTOM allows a typed one.
+    vanillaStrike: string;
+    vanillaStrikeCustom: boolean;
+    turboBarrier: string;
+    turboBarrierCustom: boolean;
+    // Multipliers: multiplier value, optional automatic close orders and
+    // an optional purchased cancellation window.
+    multiplier: number;
+    multiplierLimitOrderEnabled: boolean;
+    multiplierTakeProfit: number;
+    multiplierStopLoss: number;
+    multiplierCancellation: CancellationOption;
     /**
      * ─── Rise + Fall Hedging (Rise/Fall contract only) ───
      * OFF by default. When enabled, the bot takes BOTH contract sides
@@ -563,6 +615,23 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     purchaseTimingUnit: 'm',
     // High/Low Tick Tool defaults — 10-tick window with tick 5 selected.
     highLowTickSelectedTick: 5,
+    // New contract families — verified defaults. Barrier offsets follow
+    // the API's relative-barrier representation for sub-24h contracts.
+    barrierUpper: '+1.00',
+    barrierLower: '-1.00',
+    barrierUpperCustom: false,
+    barrierLowerCustom: false,
+    barrierTouch: '+0.50',
+    barrierTouchCustom: false,
+    vanillaStrike: '+0.00',
+    vanillaStrikeCustom: false,
+    turboBarrier: '-1.90',
+    turboBarrierCustom: false,
+    multiplier: 100,
+    multiplierLimitOrderEnabled: false,
+    multiplierTakeProfit: 5,
+    multiplierStopLoss: 5,
+    multiplierCancellation: 'none',
     // Hedging is OFF by default — the bot only takes both sides when the
     // user explicitly enables it.
     highLowTickHedging: false,
@@ -671,6 +740,24 @@ const PREDICTION_TO_CONTRACT: Record<PredictionSide, string> = {
     only_downs: 'RUNLOW',
     tick_high: 'TICKHIGH',
     tick_low: 'TICKLOW',
+    // New contract families — official identifiers verified against the
+    // current proposal schema + live contracts_for responses.
+    multup: 'MULTUP',
+    multdown: 'MULTDOWN',
+    touch: 'ONETOUCH',
+    notouch: 'NOTOUCH',
+    vanilla_call: 'VANILLALONGCALL',
+    vanilla_put: 'VANILLALONGPUT',
+    turbo_long: 'TURBOSLONG',
+    turbo_short: 'TURBOSSHORT',
+    ends_between: 'EXPIRYRANGE',
+    stays_between: 'RANGE',
+    ends_out: 'EXPIRYMISS',
+    goes_out: 'UPORDOWN',
+    asian_up: 'ASIANU',
+    asian_down: 'ASIAND',
+    reset_call: 'RESETCALL',
+    reset_put: 'RESETPUT',
 };
 
 // ───────────── High/Low Tick contract helpers ─────────────
@@ -919,6 +1006,23 @@ export function getDurationLimits(ct: DigitContractType, unit?: DurationUnit): {
     if (ct === 'rise_fall' && unit) {
         const opt = DURATION_UNIT_OPTIONS.find(o => o.value === unit);
         return opt ? { min: opt.min, max: opt.max } : { min: 1, max: 10 };
+    }
+    // New contract families use the verified per-side ranges from the
+    // catalog (e.g. Asian 5-10 ticks, Turbo 15-59s, Reset m/h only).
+    if (isNewContractFamily(ct)) {
+        const familySides = NEW_CONTRACT_FAMILY_SIDES[ct];
+        if (unit && familySides.length) {
+            const ranges = familySides
+                .map(side => getNewContractDurationLimits(side, unit))
+                .filter((range): range is { min: number; max: number } => range !== null);
+            if (ranges.length) {
+                return {
+                    min: Math.min(...ranges.map(range => range.min)),
+                    max: Math.max(...ranges.map(range => range.max)),
+                };
+            }
+        }
+        return { min: 1, max: 10 };
     }
     return { min: 1, max: 10 };
 }
@@ -2205,7 +2309,9 @@ let digitMarketsPromise: Promise<{ symbol: string; display_name: string }[]> | n
 const marketContractTypesCache = new Map<string, string[]>();
 const marketContractTypesPromises = new Map<string, Promise<string[]>>();
 
-async function getMarketContractTypes(symbol: string): Promise<string[]> {
+// Exported for the new contract families' availability discovery
+// (Live Barrier Updates cards + Start gating query contracts_for).
+export async function getMarketContractTypes(symbol: string): Promise<string[]> {
     const cached = marketContractTypesCache.get(symbol);
     if (cached) return cached;
     const pending = marketContractTypesPromises.get(symbol);
@@ -2367,6 +2473,8 @@ export interface DigitContractPurchaseParams {
     durationUnit?: DurationUnit;
     /** [High/Low Tick only] The future tick position (1-based) predicted to hold the highest (TICKHIGH) or lowest (TICKLOW) value. */
     selectedTick?: number;
+    /** [New contract families only] Verified contract-specific extras (barrier offsets, multiplier, limit order, cancellation). */
+    newContractExtras?: NewContractTradeExtras;
 }
 
 export interface DigitContractPurchaseResult {
@@ -2489,10 +2597,36 @@ export function getHotProposalKey(params: DigitContractPurchaseParams): string {
         params.duration,
         params.durationUnit || 't',
         params.selectedTick ?? '',
+        // New contract families: distinct offsets / multiplier / limit
+        // order / cancellation must never share a pre-warmed stream.
+        params.newContractExtras?.barrierOffsets?.barrier ?? '',
+        params.newContractExtras?.barrierOffsets?.barrier2 ?? '',
+        params.newContractExtras?.multiplier ?? '',
+        params.newContractExtras?.limitOrder ? JSON.stringify(params.newContractExtras.limitOrder) : '',
+        params.newContractExtras?.cancellation ?? '',
     ].join('|');
 }
 
 function makeProposalRequest(params: DigitContractPurchaseParams, subscribe = false): Record<string, unknown> {
+    // New contract families build their exact request through the
+    // verified catalog (barrier/barrier2 offsets, multiplier, limit
+    // order, cancellation, and duration omission for multipliers).
+    // Every pre-existing contract type keeps the byte-identical request
+    // shape below.
+    if (isNewContractDerivType(params.contractType) && params.newContractExtras) {
+        const side = getSideForDerivType(params.contractType);
+        if (side) {
+            return buildNewContractProposalRequest({
+                symbol: params.symbol,
+                currency: params.currency,
+                stake: params.stake,
+                side,
+                duration: params.duration,
+                durationUnit: params.durationUnit || 't',
+                extras: params.newContractExtras,
+            }, subscribe);
+        }
+    }
     const proposalReq: Record<string, unknown> = {
         proposal: 1,
         amount: params.stake,
@@ -3028,6 +3162,27 @@ const mergeStoredConfig = (
         riseFallTrendIdentifierEmaPeriod: Math.max(2, Math.round(finiteStoredNumber(stored?.riseFallTrendIdentifierEmaPeriod, 14))),
         riseFallTrendIdentifierBbPeriod: Math.max(2, Math.round(finiteStoredNumber(stored?.riseFallTrendIdentifierBbPeriod, 20))),
         riseFallTrendIdentifierBbDeviation: Math.max(0.1, finiteStoredNumber(stored?.riseFallTrendIdentifierBbDeviation, 2)),
+        // New contract families — unsafe stored values resolve to the
+        // verified defaults (never propagated into a proposal request).
+        // Offsets re-validate through the catalog parser; optional-chaining
+        // keeps undefined / malformed stored values on the default path.
+        barrierUpper: isValidBarrierOffset(`${stored?.barrierUpper ?? ''}`) ? `${stored?.barrierUpper}` : DEFAULT_CONFIG.barrierUpper,
+        barrierLower: isValidBarrierOffset(`${stored?.barrierLower ?? ''}`) ? `${stored?.barrierLower}` : DEFAULT_CONFIG.barrierLower,
+        barrierUpperCustom: stored?.barrierUpperCustom === true,
+        barrierLowerCustom: stored?.barrierLowerCustom === true,
+        barrierTouch: isValidBarrierOffset(`${stored?.barrierTouch ?? ''}`) ? `${stored?.barrierTouch}` : DEFAULT_CONFIG.barrierTouch,
+        barrierTouchCustom: stored?.barrierTouchCustom === true,
+        vanillaStrike: isValidBarrierOffset(`${stored?.vanillaStrike ?? ''}`) ? `${stored?.vanillaStrike}` : DEFAULT_CONFIG.vanillaStrike,
+        vanillaStrikeCustom: stored?.vanillaStrikeCustom === true,
+        turboBarrier: isValidBarrierOffset(`${stored?.turboBarrier ?? ''}`) ? `${stored?.turboBarrier}` : DEFAULT_CONFIG.turboBarrier,
+        turboBarrierCustom: stored?.turboBarrierCustom === true,
+        multiplier: MULTIPLIER_CHOICES.includes(Number(stored?.multiplier) as never) ? Number(stored?.multiplier) : DEFAULT_CONFIG.multiplier,
+        multiplierLimitOrderEnabled: stored?.multiplierLimitOrderEnabled === true,
+        multiplierTakeProfit: Math.max(0, finiteStoredNumber(stored?.multiplierTakeProfit, DEFAULT_CONFIG.multiplierTakeProfit)),
+        multiplierStopLoss: Math.max(0, finiteStoredNumber(stored?.multiplierStopLoss, DEFAULT_CONFIG.multiplierStopLoss)),
+        multiplierCancellation: (CANCELLATION_OPTIONS as readonly string[]).includes(String(stored?.multiplierCancellation))
+            ? (stored?.multiplierCancellation as CancellationOption)
+            : 'none',
     };
 };
 
@@ -3129,6 +3284,36 @@ export function applyTradingLabDefaultsV2(): void {
     }
 }
 
+// New contract families share one defaults table (all barrier /
+// multiplier defaults live in DEFAULT_CONFIG); only the per-family
+// duration defaults differ, and every one of them was verified against
+// live proposal responses (see deriv-contract-catalog.ts). Execution
+// mode defaults to back-to-back — the family's side selector IS the
+// trade signal, matching the migrated Rise/Fall default.
+const NEW_FAMILY_CONFIG_DEFAULTS: Record<NewContractFamily, Partial<ContractTypeConfig>> = {
+    multipliers: { purchaseDuration: 1, durationUnit: 'm', executionMode: 'continuous' },
+    touch_no_touch: { purchaseDuration: 5, durationUnit: 'm', executionMode: 'continuous' },
+    vanilla_options: { purchaseDuration: 30, durationUnit: 'm', executionMode: 'continuous' },
+    turbo_options: { purchaseDuration: 15, durationUnit: 's', executionMode: 'continuous' },
+    between_contracts: { purchaseDuration: 5, durationUnit: 'm', executionMode: 'continuous' },
+    in_out_contracts: { purchaseDuration: 5, durationUnit: 'm', executionMode: 'continuous' },
+    asian_options: { purchaseDuration: 5, durationUnit: 't', executionMode: 'continuous' },
+    reset_call_put: { purchaseDuration: 10, durationUnit: 'm', executionMode: 'continuous' },
+};
+
+const NEW_FAMILY_CONFIG_ENTRIES = (
+    stored: Partial<Record<string, unknown>> | undefined,
+): Pick<Record<DigitContractType, ContractTypeConfig>, NewContractFamily> => ({
+    multipliers: mergeStoredConfig(stored?.multipliers as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.multipliers),
+    touch_no_touch: mergeStoredConfig(stored?.touch_no_touch as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.touch_no_touch),
+    vanilla_options: mergeStoredConfig(stored?.vanilla_options as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.vanilla_options),
+    turbo_options: mergeStoredConfig(stored?.turbo_options as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.turbo_options),
+    between_contracts: mergeStoredConfig(stored?.between_contracts as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.between_contracts),
+    in_out_contracts: mergeStoredConfig(stored?.in_out_contracts as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.in_out_contracts),
+    asian_options: mergeStoredConfig(stored?.asian_options as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.asian_options),
+    reset_call_put: mergeStoredConfig(stored?.reset_call_put as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.reset_call_put),
+});
+
 export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> {
     try {
         // One-time v2 defaults migration — runs BEFORE the blob is read so
@@ -3178,6 +3363,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 highLowTickSelectedTick: 5,
             }),
             strategy_builder: mergeStoredConfig(),
+            ...NEW_FAMILY_CONFIG_ENTRIES(undefined),
         };
         const parsed = JSON.parse(raw) as StoredConfig;
         return {
@@ -3227,6 +3413,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 durationUnit: 't' as DurationUnit,
             },
             strategy_builder: mergeStoredConfig(parsed.strategy_builder),
+            ...NEW_FAMILY_CONFIG_ENTRIES(parsed),
         };
     } catch {
         return {
@@ -3269,6 +3456,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 highLowTickSelectedTick: 5,
             }),
             strategy_builder: mergeStoredConfig(),
+            ...NEW_FAMILY_CONFIG_ENTRIES(undefined),
         };
     }
 }

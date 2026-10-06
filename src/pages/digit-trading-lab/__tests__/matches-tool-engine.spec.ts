@@ -40,6 +40,16 @@ describe('Trading Lab Matches Tool', () => {
             'strategy_builder',
             'advanced_over_under_pro',
             'high_low_tick',
+            // New contract families — appended after the existing tools,
+            // each an independent card (see deriv-contract-catalog.ts).
+            'multipliers',
+            'touch_no_touch',
+            'vanilla_options',
+            'turbo_options',
+            'between_contracts',
+            'in_out_contracts',
+            'asian_options',
+            'reset_call_put',
         ]);
     });
 

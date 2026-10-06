@@ -64,6 +64,16 @@ export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     { value: 'strategy_builder', label: 'Strategy Builder' },
     { value: 'advanced_over_under_pro', label: 'Advanced Over & Under Pro' },
     { value: 'high_low_tick', label: 'High/Low Tick' },
+    // New contract families — independent cards with their own execution
+    // state and contract-specific parameters (see deriv-contract-catalog.ts).
+    { value: 'multipliers', label: 'Multipliers' },
+    { value: 'touch_no_touch', label: 'Touch/No Touch' },
+    { value: 'vanilla_options', label: 'Vanilla Options' },
+    { value: 'turbo_options', label: 'Turbo Options' },
+    { value: 'between_contracts', label: 'Ends Between/Stays Between' },
+    { value: 'in_out_contracts', label: 'In/Out (Ends Out/Goes Out)' },
+    { value: 'asian_options', label: 'Asian Options' },
+    { value: 'reset_call_put', label: 'Reset Call/Put' },
 ] as const;
 
 export const MATCHES_RANK_OPTIONS: Array<{ value: MatchesRank; label: string }> = [
