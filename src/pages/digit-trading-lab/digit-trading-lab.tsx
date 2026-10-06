@@ -17065,133 +17065,216 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         if (contractType === 'matches_tool') setMatchesSettingsOpen(false);
     }, [contractType]);
 
-    return (
-        <CollapsibleCard title={`${panelLabel} Trading`} className={classNames('dtl__section--trading', {
-            'dtl__section--matches-trading': contractType === 'matches_tool',
-        })}>
-            {/* ── Row 1: Prediction Buttons + Start/Stop ── */}
-            <div className='dtl__trading-row'>
-                {toolbarContent || (
-                    <div className='dtl__prediction-group'>
-                        {predictionOptions.map(opt => (
-                            <button
-                                key={opt.value}
-                                className={classNames('dtl__prediction-btn', { 'dtl__prediction-btn--active': config.prediction === opt.value })}
-                                style={config.prediction === opt.value ? { borderColor: panelColor, backgroundColor: `${panelColor}22`, color: panelColor } : undefined}
-                                onClick={() => updateConfig(contractType, { prediction: opt.value })}
-                            >
-                                {opt.label}
-                            </button>
-                        ))}
+    // Trade Settings is rendered as its own separate card for the three
+    // basic contracts — Over/Under, Even/Odd and Rise/Fall — so each
+    // trading card keeps only its prediction controls, Entry Point,
+    // Start button and execution-mode options. Every other contract and
+    // tool keeps Trade Settings inline inside its trading card exactly
+    // as before.
+    const separateTradeSettings = contractType === 'over_under' || contractType === 'even_odd' || contractType === 'rise_fall';
+
+    // Hedging lives in its own card directly below the trading card —
+    // folded by default, unfoldable at any time — wherever hedging
+    // applies (High/Low Tick, Rise/Fall and Over/Under). All controls,
+    // ids, bindings and defaults are unchanged; only the card
+    // relationship changes.
+    const hedgingCard = contractType === 'high_low_tick' ? (
+        <CollapsibleCard title='Hedging (High + Low)' defaultOpen={false}>
+            <div className='dtl__mm-body'>
+                <div className='dtl__mm-reset-heading'>
+                    <div>
+                        <Text size='xxs' color='less-prominent'>
+                            Off by default. When enabled, every trade buys BOTH sides (High Tick + Low Tick) together at the same entry spot and stake — same exit spot. Money management applies only when both legs lose (settled hedge PnL negative).
+                        </Text>
                     </div>
-                )}
-                <div className='dtl__action-group'>
-                    <div className='dtl__execution-mode'>
-                        <DropdownField
-                            label='Execution mode'
-                            value={config.executionMode}
-                            options={[
-                                { value: 'conditions', label: 'Check conditions each trade' },
-                                { value: 'continuous', label: 'Back to back after first signal' },
-                                {
-                                    value: 'continuous_recovery_analysis',
-                                    label: 'Back to back + analysis after recovery',
-                                },
-                            ]}
-                            onChange={value => updateConfig(contractType, { executionMode: value as ExecutionMode })}
-                            disabled={session.isRunning || lockExecutionMode}
-                            noLabel
-                        />
-                    </div>
-                    {!session.isRunning ? (
-                        <button className='dtl__start-btn' disabled={!startEnabled} onClick={() => startTrading(contractType)} title={!startEnabled ? (startHint || 'Complete the required setup first') : 'Start trading'}>
-                            Start
-                        </button>
-                    ) : (
-                        <button className='dtl__stop-btn' onClick={() => stopTrading(contractType)}>
-                            Stop
-                        </button>
-                    )}
-                    {session.totalTrades > 0 && !session.isRunning && (
-                        <button className='dtl__reset-btn' onClick={() => resetSession(contractType)}>Reset</button>
-                    )}
+                    <ToggleSwitch
+                        id={`dtl-hlt-hedging-${contractType}`}
+                        name='Hedging (High + Low)'
+                        is_enabled={config.highLowTickHedging}
+                        handleToggle={() => updateConfig(contractType, { highLowTickHedging: !config.highLowTickHedging })}
+                    />
                 </div>
-            </div>
-
-            {/* High/Low Tick has no entry-point concept — the contract is a
-                pure tick-position prediction (selected_tick), so the fixed
-                entry-point editor is not rendered for it. */}
-            {contractType !== 'strategy_builder' && contractType !== 'matches_tool' && contractType !== 'differs_tool' && contractType !== 'advanced_over_under_pro' && contractType !== 'high_low_tick' && (
-                <FixedEntryPointEditor
-                    contractType={contractType}
-                    config={config}
-                    onChange={entryPoint => updateConfig(contractType, { entryPoint })}
-                />
-            )}
-
-            {/* ── Row 2: Session Stats Bar ── */}
-            {session.totalTrades > 0 && (
-                <div className='dtl__stats-bar'>
-                    <div className='dtl__stat'>
-                        <span className='dtl__stat-label'>PnL</span>
-                        <span className='dtl__stat-value' style={{ color: pnlColor }}>
-                            {session.sessionPnl >= 0 ? '+' : ''}{session.sessionPnl.toFixed(2)}
-                        </span>
-                    </div>
-                    <div className='dtl__stat'>
-                        <span className='dtl__stat-label'>Stake</span>
-                        <span className='dtl__stat-value'>{session.currentStake.toFixed(2)}</span>
-                    </div>
-                    <div className='dtl__stat'>
-                        <span className='dtl__stat-label'>W / L</span>
-                        <span className='dtl__stat-value'>
-                            <span style={{ color: '#22c55e' }}>{session.wins}</span>
-                            <span className='dtl__stat-sep'>/</span>
-                            <span style={{ color: '#f87171' }}>{session.losses}</span>
-                        </span>
-                    </div>
-                    <div className='dtl__stat'>
-                        <span className='dtl__stat-label'>Streak</span>
-                        <span className='dtl__stat-value'>
-                            {session.consecutiveLosses > 0 && <span style={{ color: '#f87171' }}>{session.consecutiveLosses}L</span>}
-                            {session.consecutiveWins > 0 && <span style={{ color: '#22c55e' }}>{session.consecutiveWins}W</span>}
-                            {session.consecutiveLosses === 0 && session.consecutiveWins === 0 && <span>-</span>}
-                        </span>
-                    </div>
-                    {session.isRecoveryMode && (
-                        <div className='dtl__stat dtl__stat--recovery'>
-                            <span className='dtl__stat-label'>Recovery</span>
-                            <span className='dtl__stat-value' style={{ color: '#f59e0b' }}>{session.recoveryWins}W</span>
+                {config.highLowTickHedging && (
+                    <div className='dtl__mm-row'>
+                        <div className='dtl__mm-field'>
+                            <div className='dtl__mm-reset-heading'>
+                                <div>
+                                    <Text size='xs' color='prominent'>Hedge Countdown</Text>
+                                    <Text size='xxs' color='less-prominent'>
+                                        ON by default. Waits for the configured time boundary before each hedge purchase — aligns both legs to the same entry tick. Editable 0–60.
+                                    </Text>
+                                </div>
+                                <ToggleSwitch
+                                    id={`dtl-hlt-countdown-${contractType}`}
+                                    name='Hedge Countdown'
+                                    is_enabled={config.highLowTickHedgeCountdown}
+                                    handleToggle={() => updateConfig(contractType, { highLowTickHedgeCountdown: !config.highLowTickHedgeCountdown })}
+                                />
+                            </div>
                         </div>
-                    )}
-                    {session.isWaitingForSettlement && (
-                        <ContractCountdown contractInfo={contractInfo} serverTimeEpoch={serverTimeEpoch} />
-                    )}
-                </div>
-            )}
-
-            {/* ── Row 3: Trading Config ── */}
-            <div className={classNames('dtl__mm', { 'dtl__matches-trade-settings': contractType === 'matches_tool' })}>
-                {contractType === 'matches_tool' ? (
-                    <button
-                        type='button'
-                        className='dtl__matches-fold-toggle dtl__matches-trade-settings-toggle'
-                        aria-expanded={matchesSettingsOpen}
-                        onClick={() => setMatchesSettingsOpen(open => !open)}
-                    >
-                        <span>
-                            <span className='dtl__matches-fold-title'>Trade Settings</span>
-                            <span className='dtl__matches-fold-subtitle'>Stake, limits, duration, speed and money management</span>
-                        </span>
-                        <Icon icon='IcChevronDown' className={classNames('dtl__matches-fold-chevron', { 'dtl__matches-fold-chevron--open': matchesSettingsOpen })} />
-                    </button>
-                ) : (
-                    <div className='dtl__mm-header'>
-                        <Text size='xs' weight='bold' color='less-prominent'>TRADE SETTINGS</Text>
+                        {config.highLowTickHedgeCountdown && (
+                            <>
+                                <div className='dtl__mm-field'>
+                                    <NumberField
+                                        label='Countdown Value'
+                                        hint='Time to wait before each hedge purchase. Default 5 (editable 0–60).'
+                                        value={config.highLowTickHedgeCountdownValue}
+                                        onChange={value => updateConfig(contractType, {
+                                            highLowTickHedgeCountdownValue: Math.min(60, Math.max(0, Math.round(value))),
+                                        })}
+                                        min={0}
+                                        max={60}
+                                        step={1}
+                                    />
+                                </div>
+                                <div className='dtl__mm-field'>
+                                    <DropdownField
+                                        label='Countdown Unit'
+                                        hint='Seconds, ticks, minutes, or hours. Default seconds.'
+                                        value={config.highLowTickHedgeCountdownUnit}
+                                        options={[
+                                            { value: 's', label: 'Seconds' },
+                                            { value: 't', label: 'Ticks' },
+                                            { value: 'm', label: 'Minutes' },
+                                            { value: 'h', label: 'Hours' },
+                                        ]}
+                                        onChange={value => updateConfig(contractType, {
+                                            highLowTickHedgeCountdownUnit: value as 's' | 't' | 'm' | 'h',
+                                        })}
+                                    />
+                                </div>
+                            </>
+                        )}
                     </div>
                 )}
-                {(contractType !== 'matches_tool' || matchesSettingsOpen) && (
-                    <div className='dtl__mm-body'>
+            </div>
+        </CollapsibleCard>
+    ) : contractType === 'rise_fall' ? (
+        <CollapsibleCard title='Hedging (Rise + Fall)' defaultOpen={false}>
+            <div className='dtl__mm-body'>
+                <div className='dtl__mm-reset-heading'>
+                    <div>
+                        <Text size='xxs' color='less-prominent'>
+                            Off by default. When enabled, every trade buys BOTH sides (Rise + Fall) together at the same entry spot — same exit spot. Each leg keeps its own money management: a profitable hedge returns both legs to base, a negative hedge recovers only the losing leg(s), and both legs recover only when both lose.
+                        </Text>
+                    </div>
+                    <ToggleSwitch
+                        id={`dtl-rf-hedging-${contractType}`}
+                        name='Hedging (Rise + Fall)'
+                        is_enabled={config.riseFallHedging}
+                        handleToggle={() => updateConfig(contractType, { riseFallHedging: !config.riseFallHedging })}
+                    />
+                </div>
+                {config.riseFallHedging && (
+                    <div className='dtl__mm-row'>
+                        <div className='dtl__mm-field'>
+                            <div className='dtl__mm-reset-heading'>
+                                <div>
+                                    <Text size='xs' color='prominent'>Hedge Countdown</Text>
+                                    <Text size='xxs' color='less-prominent'>
+                                        OFF by default. When enabled, waits for the configured time boundary before each hedge purchase — aligns both legs to the same entry tick. Editable 0–60.
+                                    </Text>
+                                </div>
+                                <ToggleSwitch
+                                    id={`dtl-rf-countdown-${contractType}`}
+                                    name='Hedge Countdown'
+                                    is_enabled={config.riseFallHedgeCountdown}
+                                    handleToggle={() => updateConfig(contractType, { riseFallHedgeCountdown: !config.riseFallHedgeCountdown })}
+                                />
+                            </div>
+                        </div>
+                        {config.riseFallHedgeCountdown && (
+                            <>
+                                <div className='dtl__mm-field'>
+                                    <NumberField
+                                        label='Countdown Value'
+                                        hint='Time to wait before each hedge purchase. Default 5 (editable 0–60).'
+                                        value={config.riseFallHedgeCountdownValue}
+                                        onChange={value => updateConfig(contractType, {
+                                            riseFallHedgeCountdownValue: Math.min(60, Math.max(0, Math.round(value))),
+                                        })}
+                                        min={0}
+                                        max={60}
+                                        step={1}
+                                    />
+                                </div>
+                                <div className='dtl__mm-field'>
+                                    <DropdownField
+                                        label='Countdown Unit'
+                                        hint='Seconds, ticks, minutes, or hours. Default seconds.'
+                                        value={config.riseFallHedgeCountdownUnit}
+                                        options={[
+                                            { value: 's', label: 'Seconds' },
+                                            { value: 't', label: 'Ticks' },
+                                            { value: 'm', label: 'Minutes' },
+                                            { value: 'h', label: 'Hours' },
+                                        ]}
+                                        onChange={value => updateConfig(contractType, {
+                                            riseFallHedgeCountdownUnit: value as 's' | 't' | 'm' | 'h',
+                                        })}
+                                    />
+                                </div>
+                            </>
+                        )}
+                    </div>
+                )}
+            </div>
+        </CollapsibleCard>
+    ) : contractType === 'over_under' ? (
+        <CollapsibleCard title='Hedging (Over + Under)' defaultOpen={false}>
+            <div className='dtl__mm-body'>
+                <div className='dtl__mm-reset-heading'>
+                    <div>
+                        <Text size='xxs' color='less-prominent'>
+                            Off by default. When enabled, every trade buys BOTH sides (Over + Under) together at the same entry spot — same exit spot, no countdown, no delay or fallback. The two hedge barriers below override the normal prediction barrier. Defaults: Over 5 and Under 4 (editable).
+                        </Text>
+                    </div>
+                    <ToggleSwitch
+                        id={`dtl-ou-hedging-${contractType}`}
+                        name='Hedging (Over + Under)'
+                        is_enabled={config.overUnderHedging}
+                        handleToggle={() => updateConfig(contractType, { overUnderHedging: !config.overUnderHedging })}
+                    />
+                </div>
+                {config.overUnderHedging && (
+                    <div className='dtl__mm-row'>
+                        <div className='dtl__mm-field'>
+                            <NumberField
+                                label='Over Barrier'
+                                hint='DIGITOVER barrier — the Over leg wins when the last digit is above it. Default 5 (editable 0–8).'
+                                value={config.overUnderHedgeOverBarrier}
+                                onChange={value => updateConfig(contractType, {
+                                    overUnderHedgeOverBarrier: Math.min(8, Math.max(0, Math.round(value))),
+                                })}
+                                min={0}
+                                max={8}
+                                step={1}
+                            />
+                        </div>
+                        <div className='dtl__mm-field'>
+                            <NumberField
+                                label='Under Barrier'
+                                hint='DIGITUNDER barrier — the Under leg wins when the last digit is below it. Default 4 (editable 1–9).'
+                                value={config.overUnderHedgeUnderBarrier}
+                                onChange={value => updateConfig(contractType, {
+                                    overUnderHedgeUnderBarrier: Math.min(9, Math.max(1, Math.round(value))),
+                                })}
+                                min={1}
+                                max={9}
+                                step={1}
+                            />
+                        </div>
+                    </div>
+                )}
+            </div>
+        </CollapsibleCard>
+    ) : null;
+
+    // Shared Trade Settings body — rendered inline inside the trading
+    // card for every contract that keeps Trade Settings there, and
+    // inside the separate Trade Settings card for the three basic
+    // contracts. One definition, no duplicated controls or state.
+    const tradeSettingsBody = (<>
                     {/* Base Stake + Take Profit + Stop Loss + Duration */}
                     <div className='dtl__mm-row'>
                         <DropdownField
@@ -17260,225 +17343,6 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             onChange={v => updateConfig(contractType, { tickSpeed: v as TickSpeed })}
                         />
                     </div>
-
-                    {/* High/Low Tick Hedging — OFF by default. Both sides
-                        (TICKHIGH + TICKLOW) bought together at the same
-                        entry/exit spots; MM engages only when the settled
-                        hedge's total PnL is negative (both legs lost). */}
-                    {contractType === 'high_low_tick' && (
-                        <div className='dtl__mm-row dtl__mm-row--activation'>
-                            <div className='dtl__mm-field dtl__mm-field--full'>
-                                <div className='dtl__mm-reset-heading'>
-                                    <div>
-                                        <Text size='s' color='prominent'>Hedging (High + Low)</Text>
-                                        <Text size='xxs' color='less-prominent'>
-                                            Off by default. When enabled, every trade buys BOTH sides (High Tick + Low Tick) together at the same entry spot and stake — same exit spot. Money management applies only when both legs lose (settled hedge PnL negative).
-                                        </Text>
-                                    </div>
-                                    <ToggleSwitch
-                                        id={`dtl-hlt-hedging-${contractType}`}
-                                        name='Hedging (High + Low)'
-                                        is_enabled={config.highLowTickHedging}
-                                        handleToggle={() => updateConfig(contractType, { highLowTickHedging: !config.highLowTickHedging })}
-                                    />
-                                </div>
-                                {config.highLowTickHedging && (
-                                    <div className='dtl__mm-row'>
-                                        <div className='dtl__mm-field'>
-                                            <div className='dtl__mm-reset-heading'>
-                                                <div>
-                                                    <Text size='xs' color='prominent'>Hedge Countdown</Text>
-                                                    <Text size='xxs' color='less-prominent'>
-                                                        ON by default. Waits for the configured time boundary before each hedge purchase — aligns both legs to the same entry tick. Editable 0–60.
-                                                    </Text>
-                                                </div>
-                                                <ToggleSwitch
-                                                    id={`dtl-hlt-countdown-${contractType}`}
-                                                    name='Hedge Countdown'
-                                                    is_enabled={config.highLowTickHedgeCountdown}
-                                                    handleToggle={() => updateConfig(contractType, { highLowTickHedgeCountdown: !config.highLowTickHedgeCountdown })}
-                                                />
-                                            </div>
-                                        </div>
-                                        {config.highLowTickHedgeCountdown && (
-                                            <>
-                                                <div className='dtl__mm-field'>
-                                                    <NumberField
-                                                        label='Countdown Value'
-                                                        hint='Time to wait before each hedge purchase. Default 5 (editable 0–60).'
-                                                        value={config.highLowTickHedgeCountdownValue}
-                                                        onChange={value => updateConfig(contractType, {
-                                                            highLowTickHedgeCountdownValue: Math.min(60, Math.max(0, Math.round(value))),
-                                                        })}
-                                                        min={0}
-                                                        max={60}
-                                                        step={1}
-                                                    />
-                                                </div>
-                                                <div className='dtl__mm-field'>
-                                                    <DropdownField
-                                                        label='Countdown Unit'
-                                                        hint='Seconds, ticks, minutes, or hours. Default seconds.'
-                                                        value={config.highLowTickHedgeCountdownUnit}
-                                                        options={[
-                                                            { value: 's', label: 'Seconds' },
-                                                            { value: 't', label: 'Ticks' },
-                                                            { value: 'm', label: 'Minutes' },
-                                                            { value: 'h', label: 'Hours' },
-                                                        ]}
-                                                        onChange={value => updateConfig(contractType, {
-                                                            highLowTickHedgeCountdownUnit: value as 's' | 't' | 'm' | 'h',
-                                                        })}
-                                                    />
-                                                </div>
-                                            </>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Rise + Fall Hedging — OFF by default. Both sides
-                        (CALL + PUT) bought together at the same entry/exit
-                        spots; each leg keeps its own money management —
-                        a profitable hedge returns both legs to base, a
-                        negative hedge recovers only the losing leg(s),
-                        and both legs recover only when both lose. */}
-                    {contractType === 'rise_fall' && (
-                        <div className='dtl__mm-row dtl__mm-row--activation'>
-                            <div className='dtl__mm-field dtl__mm-field--full'>
-                                <div className='dtl__mm-reset-heading'>
-                                    <div>
-                                        <Text size='s' color='prominent'>Hedging (Rise + Fall)</Text>
-                                        <Text size='xxs' color='less-prominent'>
-                                            Off by default. When enabled, every trade buys BOTH sides (Rise + Fall) together at the same entry spot — same exit spot. Each leg keeps its own money management: a profitable hedge returns both legs to base, a negative hedge recovers only the losing leg(s), and both legs recover only when both lose.
-                                        </Text>
-                                    </div>
-                                    <ToggleSwitch
-                                        id={`dtl-rf-hedging-${contractType}`}
-                                        name='Hedging (Rise + Fall)'
-                                        is_enabled={config.riseFallHedging}
-                                        handleToggle={() => updateConfig(contractType, { riseFallHedging: !config.riseFallHedging })}
-                                    />
-                                </div>
-                                {config.riseFallHedging && (
-                                    <div className='dtl__mm-row'>
-                                        <div className='dtl__mm-field'>
-                                            <div className='dtl__mm-reset-heading'>
-                                                <div>
-                                                    <Text size='xs' color='prominent'>Hedge Countdown</Text>
-                                                    <Text size='xxs' color='less-prominent'>
-                                                        OFF by default. When enabled, waits for the configured time boundary before each hedge purchase — aligns both legs to the same entry tick. Editable 0–60.
-                                                    </Text>
-                                                </div>
-                                                <ToggleSwitch
-                                                    id={`dtl-rf-countdown-${contractType}`}
-                                                    name='Hedge Countdown'
-                                                    is_enabled={config.riseFallHedgeCountdown}
-                                                    handleToggle={() => updateConfig(contractType, { riseFallHedgeCountdown: !config.riseFallHedgeCountdown })}
-                                                />
-                                            </div>
-                                        </div>
-                                        {config.riseFallHedgeCountdown && (
-                                            <>
-                                                <div className='dtl__mm-field'>
-                                                    <NumberField
-                                                        label='Countdown Value'
-                                                        hint='Time to wait before each hedge purchase. Default 5 (editable 0–60).'
-                                                        value={config.riseFallHedgeCountdownValue}
-                                                        onChange={value => updateConfig(contractType, {
-                                                            riseFallHedgeCountdownValue: Math.min(60, Math.max(0, Math.round(value))),
-                                                        })}
-                                                        min={0}
-                                                        max={60}
-                                                        step={1}
-                                                    />
-                                                </div>
-                                                <div className='dtl__mm-field'>
-                                                    <DropdownField
-                                                        label='Countdown Unit'
-                                                        hint='Seconds, ticks, minutes, or hours. Default seconds.'
-                                                        value={config.riseFallHedgeCountdownUnit}
-                                                        options={[
-                                                            { value: 's', label: 'Seconds' },
-                                                            { value: 't', label: 'Ticks' },
-                                                            { value: 'm', label: 'Minutes' },
-                                                            { value: 'h', label: 'Hours' },
-                                                        ]}
-                                                        onChange={value => updateConfig(contractType, {
-                                                            riseFallHedgeCountdownUnit: value as 's' | 't' | 'm' | 'h',
-                                                        })}
-                                                    />
-                                                </div>
-                                            </>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Over + Under Hedging — OFF by default. Both sides
-                        (DIGITOVER + DIGITUNDER) bought together at the
-                        same entry/exit spots with NO countdown; the two
-                        hedge barriers below override the normal single
-                        prediction barrier (never used while hedging is
-                        ON). Each leg keeps its own money management with
-                        the same combined-PnL decision matrix the Rise +
-                        Fall hedge uses. The barrier fields are hidden
-                        while hedging is OFF and cleanly revealed when
-                        turned ON. */}
-                    {contractType === 'over_under' && (
-                        <div className='dtl__mm-row dtl__mm-row--activation'>
-                            <div className='dtl__mm-field dtl__mm-field--full'>
-                                <div className='dtl__mm-reset-heading'>
-                                    <div>
-                                        <Text size='s' color='prominent'>Hedging (Over + Under)</Text>
-                                        <Text size='xxs' color='less-prominent'>
-                                            Off by default. When enabled, every trade buys BOTH sides (Over + Under) together at the same entry spot — same exit spot, no countdown, no delay or fallback. The two hedge barriers below override the normal prediction barrier. Defaults: Over 5 and Under 4 (editable).
-                                        </Text>
-                                    </div>
-                                    <ToggleSwitch
-                                        id={`dtl-ou-hedging-${contractType}`}
-                                        name='Hedging (Over + Under)'
-                                        is_enabled={config.overUnderHedging}
-                                        handleToggle={() => updateConfig(contractType, { overUnderHedging: !config.overUnderHedging })}
-                                    />
-                                </div>
-                                {config.overUnderHedging && (
-                                    <div className='dtl__mm-row'>
-                                        <div className='dtl__mm-field'>
-                                            <NumberField
-                                                label='Over Barrier'
-                                                hint='DIGITOVER barrier — the Over leg wins when the last digit is above it. Default 5 (editable 0–8).'
-                                                value={config.overUnderHedgeOverBarrier}
-                                                onChange={value => updateConfig(contractType, {
-                                                    overUnderHedgeOverBarrier: Math.min(8, Math.max(0, Math.round(value))),
-                                                })}
-                                                min={0}
-                                                max={8}
-                                                step={1}
-                                            />
-                                        </div>
-                                        <div className='dtl__mm-field'>
-                                            <NumberField
-                                                label='Under Barrier'
-                                                hint='DIGITUNDER barrier — the Under leg wins when the last digit is below it. Default 4 (editable 1–9).'
-                                                value={config.overUnderHedgeUnderBarrier}
-                                                onChange={value => updateConfig(contractType, {
-                                                    overUnderHedgeUnderBarrier: Math.min(9, Math.max(1, Math.round(value))),
-                                                })}
-                                                min={1}
-                                                max={9}
-                                                step={1}
-                                            />
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    )}
 
                     {/* MM Strategy + Parameter */}
                     <div className='dtl__mm-row'>
@@ -17753,10 +17617,156 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             )}
                         </div>
                     )}
+        </>
+    );
+
+    return (
+        <>
+        <CollapsibleCard title={`${panelLabel} Trading`} className={classNames('dtl__section--trading', {
+            'dtl__section--matches-trading': contractType === 'matches_tool',
+        })}>
+            {/* ── Row 1: Prediction Buttons + Start/Stop ── */}
+            <div className='dtl__trading-row'>
+                {toolbarContent || (
+                    <div className='dtl__prediction-group'>
+                        {predictionOptions.map(opt => (
+                            <button
+                                key={opt.value}
+                                className={classNames('dtl__prediction-btn', { 'dtl__prediction-btn--active': config.prediction === opt.value })}
+                                style={config.prediction === opt.value ? { borderColor: panelColor, backgroundColor: `${panelColor}22`, color: panelColor } : undefined}
+                                onClick={() => updateConfig(contractType, { prediction: opt.value })}
+                            >
+                                {opt.label}
+                            </button>
+                        ))}
                     </div>
                 )}
+                <div className='dtl__action-group'>
+                    <div className='dtl__execution-mode'>
+                        <DropdownField
+                            label='Execution mode'
+                            value={config.executionMode}
+                            options={[
+                                { value: 'conditions', label: 'Check conditions each trade' },
+                                { value: 'continuous', label: 'Back to back after first signal' },
+                                {
+                                    value: 'continuous_recovery_analysis',
+                                    label: 'Back to back + analysis after recovery',
+                                },
+                            ]}
+                            onChange={value => updateConfig(contractType, { executionMode: value as ExecutionMode })}
+                            disabled={session.isRunning || lockExecutionMode}
+                            noLabel
+                        />
+                    </div>
+                    {!session.isRunning ? (
+                        <button className='dtl__start-btn' disabled={!startEnabled} onClick={() => startTrading(contractType)} title={!startEnabled ? (startHint || 'Complete the required setup first') : 'Start trading'}>
+                            Start
+                        </button>
+                    ) : (
+                        <button className='dtl__stop-btn' onClick={() => stopTrading(contractType)}>
+                            Stop
+                        </button>
+                    )}
+                    {session.totalTrades > 0 && !session.isRunning && (
+                        <button className='dtl__reset-btn' onClick={() => resetSession(contractType)}>Reset</button>
+                    )}
+                </div>
             </div>
+
+            {/* High/Low Tick has no entry-point concept — the contract is a
+                pure tick-position prediction (selected_tick), so the fixed
+                entry-point editor is not rendered for it. */}
+            {contractType !== 'strategy_builder' && contractType !== 'matches_tool' && contractType !== 'differs_tool' && contractType !== 'advanced_over_under_pro' && contractType !== 'high_low_tick' && (
+                <FixedEntryPointEditor
+                    contractType={contractType}
+                    config={config}
+                    onChange={entryPoint => updateConfig(contractType, { entryPoint })}
+                />
+            )}
+
+            {/* ── Row 2: Session Stats Bar ── */}
+            {session.totalTrades > 0 && (
+                <div className='dtl__stats-bar'>
+                    <div className='dtl__stat'>
+                        <span className='dtl__stat-label'>PnL</span>
+                        <span className='dtl__stat-value' style={{ color: pnlColor }}>
+                            {session.sessionPnl >= 0 ? '+' : ''}{session.sessionPnl.toFixed(2)}
+                        </span>
+                    </div>
+                    <div className='dtl__stat'>
+                        <span className='dtl__stat-label'>Stake</span>
+                        <span className='dtl__stat-value'>{session.currentStake.toFixed(2)}</span>
+                    </div>
+                    <div className='dtl__stat'>
+                        <span className='dtl__stat-label'>W / L</span>
+                        <span className='dtl__stat-value'>
+                            <span style={{ color: '#22c55e' }}>{session.wins}</span>
+                            <span className='dtl__stat-sep'>/</span>
+                            <span style={{ color: '#f87171' }}>{session.losses}</span>
+                        </span>
+                    </div>
+                    <div className='dtl__stat'>
+                        <span className='dtl__stat-label'>Streak</span>
+                        <span className='dtl__stat-value'>
+                            {session.consecutiveLosses > 0 && <span style={{ color: '#f87171' }}>{session.consecutiveLosses}L</span>}
+                            {session.consecutiveWins > 0 && <span style={{ color: '#22c55e' }}>{session.consecutiveWins}W</span>}
+                            {session.consecutiveLosses === 0 && session.consecutiveWins === 0 && <span>-</span>}
+                        </span>
+                    </div>
+                    {session.isRecoveryMode && (
+                        <div className='dtl__stat dtl__stat--recovery'>
+                            <span className='dtl__stat-label'>Recovery</span>
+                            <span className='dtl__stat-value' style={{ color: '#f59e0b' }}>{session.recoveryWins}W</span>
+                        </div>
+                    )}
+                    {session.isWaitingForSettlement && (
+                        <ContractCountdown contractInfo={contractInfo} serverTimeEpoch={serverTimeEpoch} />
+                    )}
+                </div>
+            )}
+
+            {/* ── Row 3: Trading Config — kept inline inside the trading card
+                for every contract and tool except the three basic contracts,
+                which render Trade Settings as the separate card below. ── */}
+            {!separateTradeSettings && (
+            <div className={classNames('dtl__mm', { 'dtl__matches-trade-settings': contractType === 'matches_tool' })}>
+                {contractType === 'matches_tool' ? (
+                    <button
+                        type='button'
+                        className='dtl__matches-fold-toggle dtl__matches-trade-settings-toggle'
+                        aria-expanded={matchesSettingsOpen}
+                        onClick={() => setMatchesSettingsOpen(open => !open)}
+                    >
+                        <span>
+                            <span className='dtl__matches-fold-title'>Trade Settings</span>
+                            <span className='dtl__matches-fold-subtitle'>Stake, limits, duration, speed and money management</span>
+                        </span>
+                        <Icon icon='IcChevronDown' className={classNames('dtl__matches-fold-chevron', { 'dtl__matches-fold-chevron--open': matchesSettingsOpen })} />
+                    </button>
+                ) : (
+                    <div className='dtl__mm-header'>
+                        <Text size='xs' weight='bold' color='less-prominent'>TRADE SETTINGS</Text>
+                    </div>
+                )}
+                {(contractType !== 'matches_tool' || matchesSettingsOpen) && (
+                    <div className='dtl__mm-body'>{tradeSettingsBody}</div>
+                )}
+            </div>
+            )}
         </CollapsibleCard>
+
+        {hedgingCard}
+
+        {/* ── Separate Trade Settings card for the three basic contracts
+            (Over/Under, Even/Odd, Rise/Fall) — identical controls,
+            bindings and state, rendered in their own card. ── */}
+        {separateTradeSettings && (
+            <CollapsibleCard title='Trade Settings' subtitle='Stake, limits, duration, speed and money management'>
+                <div className='dtl__mm-body'>{tradeSettingsBody}</div>
+            </CollapsibleCard>
+        )}
+        </>
     );
 };
 
