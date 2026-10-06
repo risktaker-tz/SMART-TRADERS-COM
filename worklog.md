@@ -271,3 +271,28 @@ Stage Summary:
 - Zero-delay start in every speed mode; medium and fast now genuinely faster than normal (hot proposals remove the per-trade proposal round trip; fast fires immediately on Start instead of waiting for the next tick); normal/medium between-trade cadences (1.2 s / 0.35 s) and every settlement/scanner/sequence behavior untouched.
 - Histogram DEFAULT/CUSTOM confirmed real-time Deriv-seeded (ticks_history 20k seed + live subscribed stream, recomputed per tick).
 - Deliverables: 1 commit on main per repo; tests 1123/1127 green; typechecks/builds clean.
+
+---
+Task ID: speed-ladder-v2
+Agent: main (Super Z)
+Task: Fix Medium and Fast Tick speed modes (both sites) — user reported both behave identically to Normal after d70a9cf/15b37fb. Spec: Fast Tick must take the next trade at the beginning of EVERY new tick without waiting for settlements (default-bot fastTickExecutionEnabled semantics); Medium must be the balanced middle between Normal and Fast. Everything else intact.
+
+Work Log:
+- Root cause analysis: with the deployed code, the five sequence/scanner tools (Matches, Differs, Advanced OUP, Over/Under Tool, Even/Odd Tool) hard-coded canOverlapContracts=false — in EVERY speed mode their next purchase was blocked until settlement, so Normal/Medium/Fast all collapsed to (settlement + small delta) ≈ the same perceived pace. Additionally Medium+mm:none on the trading card overlapped on a 350 ms after-buy timer — faster than Fast Tick itself (semantically inverted ladder), while Medium+MM was settle+350 ms (barely distinguishable from Normal's settle+1.2 s).
+- Studied the default bot's fastTickExecutionEnabled end-to-end (Purchase.js onSuccess → prepareFastTickNextPurchase re-arms IMMEDIATELY after buy ACK; Ticks.js waitForNextTick 150 ms window; Proposal.js persistent subscribed proposals; settlements tracked via bulkContractIds in the background and never gating the next purchase).
+- Engine fix 1 — speed ladder (getTickDelay): normal 1200 ms (unchanged); medium 350 ms → 0 ms (re-enter the INSTANT a trade settles; still one trade at a time); fast 0 (tick-driven, unchanged).
+- Engine fix 2 — canOpenBeforeSettlement(speed, mmType) → speed === 'fast' only. Fast Tick overlaps for EVERY money-management type; Normal and Medium are result-serial. The MM type now shapes only the stake, never the cadence (kills the inverted 350 ms machine-gun for medium+none).
+- Engine fix 3 — hot-proposal fallback wait 350 ms → 120 ms (HOT_PROPOSAL_FALLBACK_WAIT_MS): when a hot proposal is not already waiting, the fresh request is the faster path; waiting longer only added latency to every re-entry in every mode.
+- Lab fix 1 — canOverlapContracts: isFast ? true : <existing>. Fast Tick now overlaps for EVERY contract type including the five tools (per-tick purchases, settlements update MM state in the background); the tools' own decision gates (scanner locks, sequence plans, entry triggers) remain fully intact inside fireTrade.
+- Lab fix 2 — the six tool trigger/plan-lock call sites (matches/differs/OUP scanner triggers, O/U + Even/Odd plan locks, matches isRunning effect) now call scheduleFastTrade instead of scheduleTrade(ct, gen, 0): identical 0 ms scheduling plus the fast-tick revision bump that fireTrade's one-consumption-per-trigger guard now requires for the tools in Fast mode. Five scanner useEffect dependency arrays updated accordingly.
+- Audited every remaining direct scheduleTrade call: all are !isFast/fast-guarded settlement or retry paths, or pre-existing guard-active paths (rise_fall_tool purchase-timing boundaries) — no Fast-mode path can be rejected by the consumption guard.
+- Histogram DEFAULT/CUSTOM re-verified (surgical): both windows compute from useDigitStream's live Deriv-seeded quotes (ticks_history count=20000 seed + live ticks subscribe:1, epoch-deduped, watchdog-recovered), recomputed via useMemo([quotes]) on every tick. No change needed.
+- Updated TICK_SPEED_OPTIONS descriptions to document the exact ladder: Normal = settle + 1.2 s pause; Medium = instant re-entry on settlement, one trade at a time; Fast Tick = next trade at the beginning of every new tick, settlements never block.
+- Tests: updated getTickDelay medium expectation (350→0) and canOpenBeforeSettlement medium+none (true→false); added exhaustive ladder spec over all seven MmType values × three speeds.
+- Verification: DSmart jest 82 suites / 1124 tests green; tsc --noEmit clean; production build OK.
+
+Stage Summary:
+- New speed ladder (all contract types, all MM types): Normal = settlement + 1.2 s pause; Medium = settlement + 0 s (instant re-entry, one trade at a time — the balanced middle); Fast Tick = one purchase attempt at the beginning of every new websocket tick with settlements tracked in the background (default-bot fastTickExecutionEnabled semantics, learned without its mistakes).
+- Zero-delay Start behavior from d70a9cf preserved in every mode; scanner/sequence/hedging/MM logic untouched.
+- Histogram confirmed real-time Deriv-seeded (DEFAULT and CUSTOM).
+- Commit author: Zacharia <zachariafx@gmail.com> (DSmart) / Zacharia <fxzacharia@gmail.com> (Uhakika).

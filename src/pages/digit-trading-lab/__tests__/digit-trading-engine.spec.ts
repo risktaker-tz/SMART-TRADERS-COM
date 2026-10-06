@@ -480,9 +480,9 @@ describe('Trading Lab purchase serialization', () => {
         expect(isPurchaseBlocked(false, 'fast', true)).toBe(false);
     });
 
-    it('keeps normal and medium delays distinct while fast mode is tick-driven', () => {
+    it('keeps the speed ladder ordered: normal pauses, medium re-enters instantly, fast is tick-driven', () => {
         expect(getTickDelay('normal')).toBe(1200);
-        expect(getTickDelay('medium')).toBe(350);
+        expect(getTickDelay('medium')).toBe(0);
         expect(getTickDelay('fast')).toBe(0);
     });
 
@@ -569,9 +569,23 @@ describe('Trading Lab purchase serialization', () => {
         expect(markets.map(market => market.symbol)).toEqual(['1HZ10V', 'R_25', 'R_50']);
     });
 
-    it('keeps Medium settlement-safe for money management while Fast mirrors XML overlap', () => {
+    it('documents the speed-mode ladder: only Fast Tick executes settlement-independently, for every money-management type', () => {
+        // Normal:   result-serial + 1.2 s pause.
+        // Medium:   result-serial + 0 s pause (instant re-entry on settlement).
+        // Fast Tick: one purchase at the beginning of every new tick — open
+        //            contracts settle in the background and never block the
+        //            next purchase (default-bot fastTickExecutionEnabled).
+        // The money-management type shapes the stake only — never the cadence.
+        (['none', 'martingale', 'add', 'percentage', 'compound_win', 'compound_loss', 'cwr'] as const).forEach(mmType => {
+            expect(canOpenBeforeSettlement('fast', mmType)).toBe(true);
+            expect(canOpenBeforeSettlement('medium', mmType)).toBe(false);
+            expect(canOpenBeforeSettlement('normal', mmType)).toBe(false);
+        });
+    });
+
+    it('keeps Medium result-serial (one trade at a time) while Fast mirrors the default bot overlap', () => {
         expect(canOpenBeforeSettlement('normal', 'none')).toBe(false);
-        expect(canOpenBeforeSettlement('medium', 'none')).toBe(true);
+        expect(canOpenBeforeSettlement('medium', 'none')).toBe(false);
         expect(canOpenBeforeSettlement('fast', 'none')).toBe(true);
         expect(canOpenBeforeSettlement('medium', 'martingale')).toBe(false);
         expect(canOpenBeforeSettlement('fast', 'percentage')).toBe(true);

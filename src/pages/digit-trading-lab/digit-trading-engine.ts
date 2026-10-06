@@ -785,16 +785,25 @@ export function getMmDefaultParam(mmType: MmType): number {
 }
 
 // ───────────── Tick Speed helpers ─────────────
+// The three-mode ladder (mirrors the default bot's execution semantics):
+//   Normal    — result-serial: wait for each settlement, pause 1.2 s.
+//   Medium    — result-serial, ZERO pause: re-enter the instant a trade
+//               settles (the balanced middle speed — clearly faster than
+//               Normal, one trade at a time unlike Fast Tick).
+//   Fast Tick — settlement-independent: one purchase attempt at the
+//               beginning of EVERY new websocket tick; open contracts
+//               settle in the background and never block the next purchase
+//               (the default bot's fastTickExecutionEnabled behavior).
 export const TICK_SPEED_OPTIONS: { value: TickSpeed; label: string; description: string }[] = [
-    { value: 'normal', label: 'Normal', description: 'Wait for settlement, then pause 1.2 seconds before the next execution' },
-    { value: 'medium', label: 'Medium', description: 'Use a controlled 0.35 second execution cadence' },
-    { value: 'fast', label: 'Fast Tick', description: 'Use a hot proposal for one purchase attempt on every fresh websocket tick' },
+    { value: 'normal', label: 'Normal', description: 'Wait for the settlement of each trade, then pause 1.2 seconds before the next execution' },
+    { value: 'medium', label: 'Medium', description: 'Re-enter the instant each trade settles — zero pause, one trade at a time (balanced between Normal and Fast Tick)' },
+    { value: 'fast', label: 'Fast Tick', description: 'Take the next trade at the beginning of every new tick — settlements never block the next purchase' },
 ];
 
 export function getTickDelay(speed: TickSpeed): number {
     switch (speed) {
         case 'fast': return 0;     // Fast mode is driven by websocket ticks.
-        case 'medium': return 350;
+        case 'medium': return 0;   // Medium re-enters the instant a trade settles.
         default: return 1200;
     }
 }
@@ -810,7 +819,8 @@ export function shouldConsumeFastTrigger(lastConsumedRevision: number, triggerRe
 /**
  * ZERO-DELAY START — the first execution of a run fires IMMEDIATELY (0 ms)
  * in EVERY speed mode. The speed-mode cadence (normal's 1.2 s post-
- * settlement pause, medium's 0.35 s cadence, fast's fresh-tick drive)
+ * settlement pause, medium's instant re-entry on settlement, fast's
+ * fresh-tick drive)
  * governs only the SUBSEQUENT executions, exactly as each mode's
  * description documents ("...before the NEXT execution"). A trade that a
  * trader deliberately starts must never sit behind an artificial pause —
@@ -1090,13 +1100,22 @@ export function calculateNextStake(
 }
 
 /**
- * Medium overlaps only result-independent trades. Fast Tick mirrors the XML
- * engine: it keeps executing from the latest settled stake while earlier
- * contracts remain open, then applies each result in settlement order.
+ * Whether the NEXT purchase may go out while a previous contract is still
+ * open (settlement-independent execution).
+ *
+ * Only Fast Tick overlaps — for EVERY money-management type — exactly like
+ * the default bot's fastTickExecutionEnabled: the next trade fires at the
+ * beginning of every new tick without waiting for settlements, and open
+ * contracts settle in the background (overlapping trades run at the current
+ * stake until a settlement updates the money-management state).
+ *
+ * Normal and Medium are result-serial (one trade at a time); their
+ * difference is the post-settlement pause (1.2 s vs 0 s). The money-
+ * management type no longer participates in this decision — it only shapes
+ * the stake, never the cadence.
  */
-export function canOpenBeforeSettlement(speed: TickSpeed, mmType: MmType): boolean {
-    if (speed === 'fast') return true;
-    return speed === 'medium' && mmType === 'none';
+export function canOpenBeforeSettlement(speed: TickSpeed, _mmType: MmType): boolean {
+    return speed === 'fast';
 }
 
 /**
@@ -2369,9 +2388,11 @@ export interface PurchaseExecutionControl {
      * purchase shape and re-published by Deriv on every tick, so the buy
      * goes out the moment the decision to purchase is made — no avoidable
      * proposal latency. When no unconsumed proposal is available within
-     * the built-in 350 ms wait, the purchase automatically falls back to
+     * the built-in 120 ms wait, the purchase automatically falls back to
      * the exact fresh-request path, so enabling this flag can never stall
-     * or slow a purchase.
+     * or slow a purchase. (120 ms, not longer: when a hot proposal is not
+     * already waiting, the fresh request is the faster path — waiting
+     * longer only adds latency to every re-entry.)
      */
     useHotProposal?: boolean;
 }
@@ -2416,6 +2437,13 @@ type HotProposalStream = {
 };
 
 const hotProposalStreams = new Map<string, HotProposalStream>();
+
+/**
+ * How long a hot-proposal purchase waits for the NEXT unconsumed proposal
+ * push before falling back to a fresh `proposal: 1` request. Kept short —
+ * see PurchaseExecutionControl.useHotProposal.
+ */
+const HOT_PROPOSAL_FALLBACK_WAIT_MS = 120;
 
 /**
  * Upper bound on simultaneously live hot-proposal streams. Each distinct
@@ -2568,7 +2596,7 @@ async function takeHotProposal(params: DigitContractPurchaseParams): Promise<Hot
         const timeout = setTimeout(() => {
             stream?.waiters.delete(onProposal);
             resolve(null);
-        }, 350);
+        }, HOT_PROPOSAL_FALLBACK_WAIT_MS);
         stream?.waiters.add(onProposal);
     });
     if (proposal && stream) stream.lastConsumedId = proposal.id;

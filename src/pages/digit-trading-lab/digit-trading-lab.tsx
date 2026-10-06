@@ -1584,7 +1584,10 @@ const DigitTradingLabInner = () => {
                 && !purchaseInFlightRef.current.matches_tool
                 && !sessionsRef.current.matches_tool.isWaitingForSettlement
             ) {
-                scheduleTrade('matches_tool', runGenerationRef.current.matches_tool, 0);
+                // scheduleFastTrade = 0 ms scheduling + the fast-tick revision
+                // bump that authorizes exactly one Fast-mode consumption in
+                // fireTrade (in normal/medium the bump is inert).
+                scheduleFastTrade('matches_tool', runGenerationRef.current.matches_tool);
             }
         };
 
@@ -1730,7 +1733,7 @@ const DigitTradingLabInner = () => {
         matchesScannerConnectionRevision,
         matchesScannerMarketGroups,
         matchesScannerMarkets,
-        scheduleTrade,
+        scheduleFastTrade,
         tickCount,
     ]);
 
@@ -1914,7 +1917,7 @@ const DigitTradingLabInner = () => {
                 && !purchaseInFlightRef.current.differs_tool
                 && !sessionsRef.current.differs_tool.isWaitingForSettlement
             ) {
-                scheduleTrade('differs_tool', runGenerationRef.current.differs_tool, 0);
+                scheduleFastTrade('differs_tool', runGenerationRef.current.differs_tool);
             }
         };
 
@@ -2087,7 +2090,7 @@ const DigitTradingLabInner = () => {
         differsScannerConnectionRevision,
         differsScannerMarketGroups,
         differsScannerMarkets,
-        scheduleTrade,
+        scheduleFastTrade,
         tickCount,
     ]);
 
@@ -2367,7 +2370,7 @@ const DigitTradingLabInner = () => {
                 && !purchaseInFlightRef.current.advanced_over_under_pro
                 && !sessionsRef.current.advanced_over_under_pro.isWaitingForSettlement
             ) {
-                scheduleTrade('advanced_over_under_pro', runGenerationRef.current.advanced_over_under_pro, 0);
+                scheduleFastTrade('advanced_over_under_pro', runGenerationRef.current.advanced_over_under_pro);
             }
             // ── SAFETY-NET ARMING: always-fresh scanner guarantee.
             // This block runs on EVERY tick (for every market) and is the
@@ -2625,7 +2628,7 @@ const DigitTradingLabInner = () => {
         oupScannerConnectionRevision,
         oupScannerMarketGroups,
         oupScannerMarkets,
-        scheduleTrade,
+        scheduleFastTrade,
         tickCount,
     ]);
 
@@ -2816,7 +2819,7 @@ const DigitTradingLabInner = () => {
                 overUnderExecutionPlanRef.current = {
                     decision: outcome.decision,
                 };
-                scheduleTrade('over_under_tool', runGenerationRef.current.over_under_tool, 0);
+                scheduleFastTrade('over_under_tool', runGenerationRef.current.over_under_tool);
             }
         };
 
@@ -2959,7 +2962,7 @@ const DigitTradingLabInner = () => {
         overUnderConnectionRevision,
         overUnderMarketGroups,
         overUnderMarkets,
-        scheduleTrade,
+        scheduleFastTrade,
         tickCount,
     ]);
 
@@ -3152,7 +3155,7 @@ const DigitTradingLabInner = () => {
                 evenOddExecutionPlanRef.current = {
                     decision: outcome.decision,
                 };
-                scheduleTrade('even_odd_tool', runGenerationRef.current.even_odd_tool, 0);
+                scheduleFastTrade('even_odd_tool', runGenerationRef.current.even_odd_tool);
             }
         };
 
@@ -3296,7 +3299,7 @@ const DigitTradingLabInner = () => {
         evenOddConnectionRevision,
         evenOddMarketGroups,
         evenOddMarkets,
-        scheduleTrade,
+        scheduleFastTrade,
         tickCount,
     ]);
 
@@ -4969,15 +4972,28 @@ const DigitTradingLabInner = () => {
             strategiesRef.current,
             strategyExecutionSettingsRef.current,
         ).some(strategy => strategy.conditionGroups.some(group => (group.tradeActions?.length || 0) > 1));
-        const canOverlapContracts = ct === 'matches_tool' || ct === 'over_under_tool' || ct === 'even_odd_tool' || ct === 'differs_tool' || ct === 'advanced_over_under_pro'
-            ? false
-            : ct === 'strategy_builder'
-                ? isMultipleStrategies || (
-                isContinuous &&
-                !hasRoutedStrategyActions &&
-                canOpenBeforeSettlement(config.tickSpeed, config.mmType)
-            )
-                : canOpenBeforeSettlement(config.tickSpeed, config.mmType);
+        // ── Speed-mode overlap policy ──
+        // FAST TICK overlaps for EVERY contract type (the default bot's
+        // fastTickExecutionEnabled semantics): the next purchase goes out
+        // at the beginning of every new websocket tick while earlier
+        // contracts are still open — settlements never block the next
+        // trade, they only update money-management state in the background.
+        // The five sequence/scanner tools therefore also stack purchases
+        // per tick in Fast mode, still gated by their own decision logic
+        // (scanner locks, sequence plans, entry triggers) inside fireTrade.
+        // Normal and Medium are result-serial for every type; their
+        // difference is the post-settlement pause (1.2 s vs 0 s).
+        const canOverlapContracts = isFast
+            ? true
+            : ct === 'matches_tool' || ct === 'over_under_tool' || ct === 'even_odd_tool' || ct === 'differs_tool' || ct === 'advanced_over_under_pro'
+                ? false
+                : ct === 'strategy_builder'
+                    ? isMultipleStrategies || (
+                    isContinuous &&
+                    !hasRoutedStrategyActions &&
+                    canOpenBeforeSettlement(config.tickSpeed, config.mmType)
+                )
+                    : canOpenBeforeSettlement(config.tickSpeed, config.mmType);
         let strategyResolutionReserved = false;
 
         const releaseStrategyReservation = () => {
@@ -5802,8 +5818,10 @@ const DigitTradingLabInner = () => {
             }
         }
 
-        // Normal execution is result-serial. Medium and Fast keep their own
-        // pacing while settlement updates the stake state in the background.
+        // Speed-mode pacing gate: Normal and Medium are result-serial
+        // (isPurchaseBlocked waits for settlement); Fast Tick overlaps —
+        // settlements update money-management state in the background while
+        // the next purchase goes out at every new tick.
         if (
             purchaseInFlightRef.current[ct] ||
             (!canOverlapContracts && isPurchaseBlocked(false, config.tickSpeed, isMultipleStrategies ? false : session.isWaitingForSettlement)) ||
@@ -7400,9 +7418,11 @@ const DigitTradingLabInner = () => {
             }
         }
 
-        // Medium mode advances on a controlled timer after buy ACK.
-        // Multiple Strategies uses the same timer to evaluate another selected
-        // strategy while independent open legs settle. Fast is quote-driven.
+        // Multiple Strategies (medium) advances on a timer after buy ACK to
+        // evaluate another selected strategy while independent open legs
+        // settle — with medium's 0 ms delay this evaluates continuously, each
+        // leg still gated by its own signal. Fast is quote-driven; single
+        // contracts in every mode are advanced by their settlement path.
         if (
             runningLoopRef.current[ct] &&
             config.tickSpeed === 'medium' &&
@@ -8244,9 +8264,9 @@ const DigitTradingLabInner = () => {
             && !purchaseInFlightRef.current.matches_tool
             && !sessionsRef.current.matches_tool.isWaitingForSettlement
         ) {
-            scheduleTrade('matches_tool', runGenerationRef.current.matches_tool, 0);
+            scheduleFastTrade('matches_tool', runGenerationRef.current.matches_tool);
         }
-    }, [quotes, scheduleTrade, sessions.matches_tool.isRunning]);
+    }, [quotes, scheduleFastTrade, sessions.matches_tool.isRunning]);
 
     // Start trading
     const startTrading = useCallback((ct: DigitContractType) => {
@@ -8446,9 +8466,9 @@ const DigitTradingLabInner = () => {
         // The FIRST execution of the run fires immediately in every speed
         // mode — a deliberately started trade must never sit behind an
         // artificial pause. The speed-mode cadence (normal's post-settlement
-        // pause, medium's 0.35 s cadence, fast's fresh-tick drive) governs
-        // only the SUBSEQUENT executions, exactly as each mode's
-        // description documents ("...before the NEXT execution").
+        // pause, medium's instant re-entry on settlement, fast's fresh-tick
+        // drive) governs only the SUBSEQUENT executions, exactly as each
+        // mode's description documents ("...before the NEXT execution").
         // scheduleFastTrade also bumps the fast-tick revision, which
         // authorizes exactly one consumption for Fast Tick + Overlap
         // contracts (the same authorization every later tick-driven
