@@ -117,6 +117,167 @@ const CUSTOM_THEME_VARIABLES = [
 export const getThemePresetById = (id?: string | null) =>
     THEME_PRESETS.find(preset => preset.id === id) || DEFAULT_THEME_PRESETS[0];
 
+// ---------------------------------------------------------------------------
+// Scoped themes (navigation bar / Home tab)
+//
+// The navigation bar (.dc-tabs--main__tabs) and the Home tab (.smart-home)
+// carry their own color definitions and therefore need their own dedicated
+// theme selection in the Color Modes & Themes menu. Each scope resolves its
+// own target element and stores its preset id under its own localStorage key;
+// when no preset is stored for a scope, the target simply inherits the
+// app-wide theme from <body> exactly as before.
+// ---------------------------------------------------------------------------
+
+export type TThemeScope = 'app' | 'navbar' | 'home';
+export type TScopedThemeTarget = Exclude<TThemeScope, 'app'>;
+
+export const THEME_SCOPE_STORAGE_KEYS: Record<TThemeScope, string> = {
+    app: THEME_PRESET_STORAGE_KEY,
+    navbar: 'theme_preset_navbar',
+    home: 'theme_preset_home',
+};
+
+export const THEME_SCOPE_TARGET_SELECTORS: Record<TScopedThemeTarget, string> = {
+    navbar: '.dc-tabs--main__tabs',
+    home: '.smart-home',
+};
+
+export const getScopedThemePresetId = (scope: TScopedThemeTarget) => {
+    if (typeof window === 'undefined') return null;
+    return localStorage.getItem(THEME_SCOPE_STORAGE_KEYS[scope]);
+};
+
+// Pure color helpers: every THEME_PRESETS color is a #rgb/#rrggbb literal, but
+// non-hex inputs (rgb()/rgba()/named colors from future presets) pass through
+// untouched so a malformed value can never blank a surface.
+const parseHexColor = (color: string) => {
+    const hex = color.trim().replace(/^#/, '');
+    if (!/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(hex)) return null;
+    const channels =
+        hex.length === 3
+            ? hex.split('').map(channel => parseInt(channel + channel, 16))
+            : [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+    return channels;
+};
+
+export const hexToRgba = (color: string, alpha: number) => {
+    const channels = parseHexColor(color);
+    if (!channels) return color;
+    return `rgba(${channels[0]}, ${channels[1]}, ${channels[2]}, ${alpha})`;
+};
+
+export const mixHex = (base: string, tint: string, weight: number) => {
+    const baseChannels = parseHexColor(base);
+    const tintChannels = parseHexColor(tint);
+    if (!baseChannels || !tintChannels) return base;
+    const mixed = baseChannels.map(
+        (channel, index) => Math.round(channel * (1 - weight) + tintChannels[index] * weight)
+    );
+    return `#${mixed.map(channel => channel.toString(16).padStart(2, '0')).join('')}`;
+};
+
+// The navigation bar reads the --primary-navigation-* custom properties that
+// main.scss defines with the original navy palette; the derived values below
+// override them inline on the live element for the chosen preset.
+export const deriveNavbarThemeVariables = (preset: TThemePreset): Record<string, string> => ({
+    '--primary-navigation-background': preset.bg,
+    '--primary-navigation-active': preset.panel,
+    '--primary-navigation-icon': preset.accent,
+    '--primary-navigation-text': preset.text,
+    '--primary-navigation-hover': hexToRgba(preset.accent, 0.09),
+    '--primary-navigation-divider': hexToRgba(preset.accent, 0.16),
+});
+
+// The Home tab reads the --smart-home-* custom properties that dashboard.scss
+// defines with the original light-pink/blue literals as fallbacks, so the
+// default (no dedicated Home theme) look is byte-identical to before.
+export const deriveSmartHomeThemeVariables = (preset: TThemePreset): Record<string, string> => ({
+    '--smart-home-bg-1': mixHex(preset.bg, preset.accent, 0.04),
+    '--smart-home-bg-2': preset.bg,
+    '--smart-home-bg-3': mixHex(preset.bg, preset.accent2, 0.05),
+    '--smart-home-glow-1': hexToRgba(preset.accent, 0.2),
+    '--smart-home-glow-2': hexToRgba(preset.accent2, 0.2),
+    '--smart-home-text': preset.text,
+    '--smart-home-muted': hexToRgba(preset.text, 0.66),
+    '--smart-home-bell-bg': hexToRgba(preset.bg, 0.82),
+    '--smart-home-bell-border': hexToRgba(preset.text, 0.08),
+    '--smart-home-bell-shadow': hexToRgba(preset.accent2, 0.12),
+    '--smart-home-bell-count-bg': preset.accent,
+    '--smart-home-balance': preset.accent2,
+    '--smart-home-notifications-bg': hexToRgba(preset.bg, 0.96),
+    '--smart-home-notifications-border': hexToRgba(preset.text, 0.1),
+    '--smart-home-notifications-shadow': hexToRgba(preset.text, 0.18),
+    '--smart-home-link': preset.accent2,
+    '--smart-home-notification-card-bg': preset.bg,
+    '--smart-home-unread-border': hexToRgba(preset.accent, 0.45),
+    '--smart-home-unread-inset': preset.accent,
+    '--smart-home-logo-shadow': hexToRgba(preset.accent, 0.22),
+    '--smart-home-eyebrow': preset.accent,
+    '--smart-home-card-bg': hexToRgba(preset.bg, 0.78),
+    '--smart-home-card-border': hexToRgba(preset.text, 0.09),
+    '--smart-home-card-shadow': hexToRgba(preset.accent2, 0.11),
+    '--smart-home-card-caption': hexToRgba(preset.text, 0.62),
+    '--smart-home-card-hover-border': hexToRgba(preset.accent, 0.28),
+    '--smart-home-card-hover-shadow': hexToRgba(preset.accent2, 0.16),
+    '--smart-home-comp-border': hexToRgba(preset.accent2, 0.32),
+    '--smart-home-comp-badge': preset.accent2,
+    '--smart-home-comp-active-bg': `linear-gradient(135deg, ${hexToRgba(preset.text, 0.96)}, ${hexToRgba(preset.accent2, 0.9)})`,
+    '--smart-home-comp-active-border': hexToRgba(preset.accent2, 0.6),
+    '--smart-home-comp-active-shadow': hexToRgba(preset.accent2, 0.18),
+});
+
+export const deriveScopedThemeVariables = (scope: TScopedThemeTarget, preset: TThemePreset) =>
+    scope === 'navbar' ? deriveNavbarThemeVariables(preset) : deriveSmartHomeThemeVariables(preset);
+
+const getScopedThemeTarget = (scope: TScopedThemeTarget) =>
+    (typeof document === 'undefined' ? null : document.querySelector<HTMLElement>(THEME_SCOPE_TARGET_SELECTORS[scope]));
+
+const removeScopedThemeVariables = (target: HTMLElement, scope: TScopedThemeTarget) => {
+    const neutralPreset = DEFAULT_THEME_PRESETS[0];
+    Object.keys(deriveScopedThemeVariables(scope, neutralPreset)).forEach(variable =>
+        target.style.removeProperty(variable)
+    );
+    target.removeAttribute('data-theme-preset');
+    target.classList.remove('theme--light', 'theme--dark');
+};
+
+// Applies the scope's stored (or explicitly passed) preset to its live target
+// element. When the target is not mounted (e.g. the Home tab while the user is
+// on another tab), the choice is still persisted and takes effect the moment
+// the target mounts (main.tsx / home.tsx re-apply on mount).
+export const applyScopedThemePreset = (scope: TScopedThemeTarget, presetId?: string | null) => {
+    if (typeof document === 'undefined') return null;
+
+    const scopeKey = THEME_SCOPE_STORAGE_KEYS[scope];
+    const requestedId = presetId ?? localStorage.getItem(scopeKey);
+    if (!requestedId) return null;
+
+    const preset = getThemePresetById(requestedId);
+    localStorage.setItem(scopeKey, preset.id);
+
+    const target = getScopedThemeTarget(scope);
+    if (!target) return preset;
+
+    removeScopedThemeVariables(target, scope);
+    target.classList.toggle('theme--light', preset.mode === 'light');
+    target.classList.toggle('theme--dark', preset.mode === 'dark');
+    target.dataset.themePreset = preset.id;
+    Object.entries(deriveScopedThemeVariables(scope, preset)).forEach(([variable, value]) =>
+        target.style.setProperty(variable, value)
+    );
+
+    return preset;
+};
+
+// "Reset to app theme": drops the scope's stored preset and returns its target
+// to inheriting the app-wide theme from <body>.
+export const clearScopedThemePreset = (scope: TScopedThemeTarget) => {
+    if (typeof window !== 'undefined') localStorage.removeItem(THEME_SCOPE_STORAGE_KEYS[scope]);
+    if (typeof document === 'undefined') return;
+    const target = getScopedThemeTarget(scope);
+    if (target) removeScopedThemeVariables(target, scope);
+};
+
 export const getThemePresetCategories = () =>
     THEME_PRESETS.reduce<Record<string, TThemePreset[]>>((categories, preset) => {
         categories[preset.category] = categories[preset.category] || [];

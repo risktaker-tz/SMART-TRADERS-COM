@@ -1,4 +1,14 @@
-import { getThemePresetCategories, THEME_PRESET_STORAGE_KEY } from '@/utils/theme-presets';
+import { useState } from 'react';
+import {
+    applyScopedThemePreset,
+    clearScopedThemePreset,
+    getScopedThemePresetId,
+    getThemePresetById,
+    getThemePresetCategories,
+    THEME_SCOPE_STORAGE_KEYS,
+    TScopedThemeTarget,
+    TThemeScope,
+} from '@/utils/theme-presets';
 import './theme-selector.scss';
 
 type TThemeSelectorProps = {
@@ -9,8 +19,60 @@ type TThemeSelectorProps = {
 
 const CATEGORY_ORDER = ['Default', 'Neon Glass Light', 'Neon Glass Dark', 'Premium Light', 'Premium Dark'];
 
+type TThemeScopeOption = {
+    id: TThemeScope;
+    label: string;
+    note: string;
+};
+
+// The Color Modes & Themes menu offers one dedicated theme selection per
+// surface: the whole app (the existing behavior), the navigation bar and the
+// Home tab — each surface keeps its own independent preset.
+const THEME_SCOPES: TThemeScopeOption[] = [
+    {
+        id: 'app',
+        label: 'Whole App',
+        note: 'Choose a premium color style. This only changes CSS colors and keeps app performance intact.',
+    },
+    {
+        id: 'navbar',
+        label: 'Navigation Bar',
+        note: 'Choose a dedicated theme for the navigation bar. The rest of the app keeps the Whole App theme.',
+    },
+    {
+        id: 'home',
+        label: 'Home Tab',
+        note: 'Choose a dedicated theme for the Home tab. The rest of the app keeps the Whole App theme.',
+    },
+];
+
 const ThemeSelector = ({ activePresetId, onClose, onSelect }: TThemeSelectorProps) => {
     const categories = getThemePresetCategories();
+    const [scope, setScope] = useState<TThemeScope>('app');
+    const [scopedPresetIds, setScopedPresetIds] = useState<Record<TScopedThemeTarget, string | null>>({
+        navbar: getScopedThemePresetId('navbar'),
+        home: getScopedThemePresetId('home'),
+    });
+
+    const isScopedSelection = scope !== 'app';
+    const scopedPresetId = isScopedSelection ? scopedPresetIds[scope] : null;
+    const activePresetIdForScope = isScopedSelection ? scopedPresetId : activePresetId;
+    const scopeOption = THEME_SCOPES.find(option => option.id === scope) || THEME_SCOPES[0];
+
+    const handleSelectPreset = (preset_id: string) => {
+        if (!isScopedSelection) {
+            onSelect(preset_id);
+            return;
+        }
+        applyScopedThemePreset(scope, preset_id);
+        setScopedPresetIds(previous => ({ ...previous, [scope]: preset_id }));
+    };
+
+    const handleResetScope = () => {
+        if (!isScopedSelection) return;
+        clearScopedThemePreset(scope);
+        setScopedPresetIds(previous => ({ ...previous, [scope]: null }));
+    };
 
     return (
         <div className='theme-selector' role='dialog' aria-modal='true' aria-label='Color Modes & Themes'>
@@ -18,13 +80,43 @@ const ThemeSelector = ({ activePresetId, onClose, onSelect }: TThemeSelectorProp
             <div className='theme-selector__panel'>
                 <div className='theme-selector__header'>
                     <div>
-                        <h2>Color Modes & Themes</h2>
-                        <p>Choose a premium color style. This only changes CSS colors and keeps app performance intact.</p>
+                        <h2>Color Modes &amp; Themes</h2>
+                        <p>{scopeOption.note}</p>
                     </div>
                     <button type='button' className='theme-selector__close' onClick={onClose} aria-label='Close'>
                         ×
                     </button>
                 </div>
+
+                <div className='theme-selector__scope-tabs' role='tablist' aria-label='Theme target'>
+                    {THEME_SCOPES.map(option => (
+                        <button
+                            type='button'
+                            role='tab'
+                            key={option.id}
+                            aria-selected={scope === option.id}
+                            className={`theme-selector__scope-tab ${scope === option.id ? 'theme-selector__scope-tab--active' : ''}`}
+                            onClick={() => setScope(option.id)}
+                        >
+                            {option.label}
+                        </button>
+                    ))}
+                </div>
+
+                {isScopedSelection && (
+                    <div className='theme-selector__scope-status'>
+                        <span className='theme-selector__scope-pill'>
+                            {scopedPresetId
+                                ? `Using ${getThemePresetById(scopedPresetId).name}`
+                                : 'Following the Whole App theme'}
+                        </span>
+                        {scopedPresetId && (
+                            <button type='button' className='theme-selector__reset' onClick={handleResetScope}>
+                                Reset to app theme
+                            </button>
+                        )}
+                    </div>
+                )}
 
                 <div className='theme-selector__content'>
                     {CATEGORY_ORDER.map(category => (
@@ -32,14 +124,14 @@ const ThemeSelector = ({ activePresetId, onClose, onSelect }: TThemeSelectorProp
                             <h3>{category}</h3>
                             <div className='theme-selector__grid'>
                                 {categories[category]?.map(preset => {
-                                    const isActive = preset.id === activePresetId;
+                                    const isActive = preset.id === activePresetIdForScope;
 
                                     return (
                                         <button
                                             type='button'
                                             className={`theme-selector__card ${isActive ? 'theme-selector__card--active' : ''}`}
                                             key={preset.id}
-                                            onClick={() => onSelect(preset.id)}
+                                            onClick={() => handleSelectPreset(preset.id)}
                                             style={{
                                                 ['--theme-bg' as string]: preset.bg,
                                                 ['--theme-panel' as string]: preset.panel,
@@ -77,7 +169,7 @@ const ThemeSelector = ({ activePresetId, onClose, onSelect }: TThemeSelectorProp
 
 export const getActiveThemePresetId = () => {
     if (typeof window === 'undefined') return 'default-light';
-    return localStorage.getItem(THEME_PRESET_STORAGE_KEY) || (localStorage.getItem('theme') === 'dark' ? 'default-dark' : 'default-light');
+    return localStorage.getItem(THEME_SCOPE_STORAGE_KEYS.app) || (localStorage.getItem('theme') === 'dark' ? 'default-dark' : 'default-light');
 };
 
 export default ThemeSelector;

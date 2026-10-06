@@ -3,6 +3,7 @@ import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
+import { applyScopedThemePreset } from '@/utils/theme-presets';
 import ChunkLoader from '@/components/loader/chunk-loader';
 import DesktopWrapper from '@/components/shared_ui/desktop-wrapper';
 import Dialog from '@/components/shared_ui/dialog';
@@ -148,6 +149,15 @@ const AppWrapper = observer(() => {
             setActiveTab(HOME);
         }
     }, [active_tab, areFeatureFlagsLoaded, flags.payment_agents_enabled, HOME, setActiveTab]);
+
+    // Dedicated navigation-bar / Home-tab themes persist under their own
+    // storage keys; re-apply them to the live elements on every mount so a
+    // page reload or navigation restores the saved scoped looks. Without a
+    // stored scoped preset both surfaces keep inheriting the app theme.
+    React.useEffect(() => {
+        applyScopedThemePreset('navbar');
+        applyScopedThemePreset('home');
+    }, []);
 
     // Trade type modal state
     const [tradeTypeModalState, setTradeTypeModalState] = useState(getModalState());

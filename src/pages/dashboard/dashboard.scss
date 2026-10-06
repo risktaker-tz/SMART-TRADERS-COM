@@ -481,10 +481,10 @@
 
 .smart-home {
     background:
-        radial-gradient(circle at 10% 12%, rgba(255, 47, 75, 0.2), transparent 28rem),
-        radial-gradient(circle at 88% 72%, rgba(45, 103, 255, 0.2), transparent 38rem),
-        linear-gradient(135deg, #fff3f6 0%, #ffffff 46%, #eef5ff 100%);
-    color: #111722;
+        radial-gradient(circle at 10% 12%, var(--smart-home-glow-1, rgba(255, 47, 75, 0.2)), transparent 28rem),
+        radial-gradient(circle at 88% 72%, var(--smart-home-glow-2, rgba(45, 103, 255, 0.2)), transparent 38rem),
+        linear-gradient(135deg, var(--smart-home-bg-1, #fff3f6) 0%, var(--smart-home-bg-2, #ffffff) 46%, var(--smart-home-bg-3, #eef5ff) 100%);
+    color: var(--smart-home-text, #111722);
     display: flex;
     flex-direction: column;
     height: var(--tab-content-height);
@@ -558,10 +558,10 @@
 
     &__bell {
         align-items: center;
-        background: rgba(255, 255, 255, 0.82);
-        border: 1px solid rgba(17, 23, 34, 0.08);
+        background: var(--smart-home-bell-bg, rgba(255, 255, 255, 0.82));
+        border: 1px solid var(--smart-home-bell-border, rgba(17, 23, 34, 0.08));
         border-radius: 999px;
-        box-shadow: 0 1.8rem 4rem rgba(37, 99, 235, 0.12);
+        box-shadow: 0 1.8rem 4rem var(--smart-home-bell-shadow, rgba(37, 99, 235, 0.12));
         cursor: pointer;
         display: inline-flex;
         height: 4.4rem;
@@ -572,7 +572,7 @@
 
     &__bell-count {
         align-items: center;
-        background: #ff304f;
+        background: var(--smart-home-bell-count-bg, #ff304f);
         border-radius: 999px;
         color: #ffffff;
         display: inline-flex;
@@ -588,7 +588,7 @@
     }
 
     &__balance {
-        color: #16b8c3;
+        color: var(--smart-home-balance, #16b8c3);
         font-size: 1.6rem;
         font-weight: 800;
         white-space: nowrap;
@@ -599,10 +599,10 @@
     }
 
     &__notifications {
-        background: rgba(255, 255, 255, 0.96);
-        border: 1px solid rgba(17, 23, 34, 0.1);
+        background: var(--smart-home-notifications-bg, rgba(255, 255, 255, 0.96));
+        border: 1px solid var(--smart-home-notifications-border, rgba(17, 23, 34, 0.1));
         border-radius: 0.8rem;
-        box-shadow: 0 2.4rem 6rem rgba(17, 23, 34, 0.18);
+        box-shadow: 0 2.4rem 6rem var(--smart-home-notifications-shadow, rgba(17, 23, 34, 0.18));
         max-height: min(50rem, calc(100vh - 14rem));
         overflow: auto;
         padding: 1.6rem;
@@ -626,7 +626,7 @@
         button {
             background: transparent;
             border: 0;
-            color: #2563eb;
+            color: var(--smart-home-link, #2563eb);
             cursor: pointer;
             font-size: 1.2rem;
             font-weight: 700;
@@ -641,10 +641,10 @@
     }
 
     &__notification-card {
-        background: #ffffff;
-        border: 1px solid rgba(17, 23, 34, 0.08);
+        background: var(--smart-home-notification-card-bg, #ffffff);
+        border: 1px solid var(--smart-home-card-border, rgba(17, 23, 34, 0.08));
         border-radius: 0.8rem;
-        color: #111722;
+        color: var(--smart-home-text, #111722);
         cursor: pointer;
         display: flex;
         flex-direction: column;
@@ -658,20 +658,20 @@
         }
 
         small {
-            color: #687385;
+            color: var(--smart-home-muted, #687385);
             font-size: 1.2rem;
             line-height: 1.5;
             white-space: pre-wrap;
         }
 
         &--unread {
-            border-color: rgba(255, 48, 79, 0.45);
-            box-shadow: inset 0.4rem 0 0 #ff304f;
+            border-color: var(--smart-home-unread-border, rgba(255, 48, 79, 0.45));
+            box-shadow: inset 0.4rem 0 0 var(--smart-home-unread-inset, #ff304f);
         }
     }
 
     &__empty-note {
-        color: #687385;
+        color: var(--smart-home-muted, #687385);
         font-size: 1.3rem;
         margin: 0;
     }
@@ -691,7 +691,7 @@
 
     &__logo {
         border-radius: 2.6rem;
-        box-shadow: 0 2.4rem 5.5rem rgba(255, 48, 79, 0.22);
+        box-shadow: 0 2.4rem 5.5rem var(--smart-home-logo-shadow, rgba(255, 48, 79, 0.22));
         font-size: 3.4rem;
         height: 9.2rem;
         margin-bottom: 2.4rem;
@@ -706,7 +706,7 @@
     }
 
     &__eyebrow {
-        color: #ff304f;
+        color: var(--smart-home-eyebrow, #ff304f);
         font-size: 1.3rem;
         font-weight: 800;
         letter-spacing: 0.3rem;
@@ -718,7 +718,7 @@
     }
 
     h1 {
-        color: #111722;
+        color: var(--smart-home-text, #111722);
         font-size: clamp(3.4rem, 5vw, 5.2rem);
         font-weight: 850;
         letter-spacing: 0;
@@ -745,11 +745,11 @@
     }
 
     &__card {
-        background: rgba(255, 255, 255, 0.78);
-        border: 1px solid rgba(17, 23, 34, 0.09);
+        background: var(--smart-home-card-bg, rgba(255, 255, 255, 0.78));
+        border: 1px solid var(--smart-home-card-border, rgba(17, 23, 34, 0.09));
         border-radius: 0.8rem;
-        box-shadow: 0 2.4rem 5.5rem rgba(37, 99, 235, 0.11);
-        color: #111722;
+        box-shadow: 0 2.4rem 5.5rem var(--smart-home-card-shadow, rgba(37, 99, 235, 0.11));
+        color: var(--smart-home-text, #111722);
         cursor: pointer;
         display: flex;
         flex-direction: column;
@@ -765,15 +765,15 @@
         }
 
         span {
-            color: #718098;
+            color: var(--smart-home-card-caption, #718098);
             font-size: 1.3rem;
             font-weight: 700;
         }
 
         &:hover,
         &:focus-visible {
-            border-color: rgba(255, 48, 79, 0.28);
-            box-shadow: 0 3rem 6rem rgba(37, 99, 235, 0.16);
+            border-color: var(--smart-home-card-hover-border, rgba(255, 48, 79, 0.28));
+            box-shadow: 0 3rem 6rem var(--smart-home-card-hover-shadow, rgba(37, 99, 235, 0.16));
             outline: none;
             transform: translateY(-0.2rem);
         }
@@ -784,11 +784,11 @@
         }
 
         &--competition {
-            border-color: rgba(19, 189, 182, 0.32);
+            border-color: var(--smart-home-comp-border, rgba(19, 189, 182, 0.32));
             position: relative;
 
             &::after {
-                background: #13bdb6;
+                background: var(--smart-home-comp-badge, #13bdb6);
                 border-radius: 999px;
                 color: #ffffff;
                 content: 'REAL';
@@ -802,9 +802,9 @@
         }
 
         &--competition-active {
-            background: linear-gradient(135deg, rgba(17, 23, 34, 0.96), rgba(29, 68, 95, 0.95));
-            border-color: rgba(19, 189, 182, 0.6);
-            box-shadow: 0 2.8rem 6rem rgba(19, 189, 182, 0.18);
+            background: var(--smart-home-comp-active-bg, linear-gradient(135deg, rgba(17, 23, 34, 0.96), rgba(29, 68, 95, 0.95)));
+            border-color: var(--smart-home-comp-active-border, rgba(19, 189, 182, 0.6));
+            box-shadow: 0 2.8rem 6rem var(--smart-home-comp-active-shadow, rgba(19, 189, 182, 0.18));
             color: #ffffff;
 
             span {

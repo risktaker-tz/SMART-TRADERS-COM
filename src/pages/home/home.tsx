@@ -6,6 +6,7 @@ import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import { useStore } from '@/hooks/useStore';
 import { fetchAdminGuides, getActiveNotifications, TAdminGuide } from '@/utils/supabase/adminGuides';
 import { fetchPublicCompetitionSummary, TPublicCompetitionSummary } from '@/utils/supabase/competitions';
+import { applyScopedThemePreset } from '@/utils/theme-presets';
 import { localize } from '@deriv-com/translations';
 
 type THomeProps = {
@@ -56,6 +57,14 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
         return () => {
             isMounted = false;
         };
+    }, []);
+
+    // A dedicated Home-tab theme (chosen in Color Modes & Themes → Home Tab)
+    // is applied inline on this section, so it must be re-applied every time
+    // the Home tab mounts. Without a stored Home theme this is a no-op and the
+    // section keeps inheriting the app-wide theme.
+    useEffect(() => {
+        applyScopedThemePreset('home');
     }, []);
 
     useEffect(() => {

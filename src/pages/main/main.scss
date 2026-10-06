@@ -245,7 +245,7 @@
 
                     &__item--main__tabs {
                         border: 0;
-                        border-inline-end: 1px solid rgb(44 185 243 / 16%);
+                        border-inline-end: 1px solid var(--primary-navigation-divider, rgb(44 185 243 / 16%));
                         border-radius: 0;
                         display: flex;
                         flex: 0 0 auto;
@@ -278,7 +278,7 @@
                             color: var(--primary-navigation-text);
 
                             &:hover {
-                                background: rgb(44 185 243 / 9%);
+                                background: var(--primary-navigation-hover, rgb(44 185 243 / 9%));
                             }
                         }
 
