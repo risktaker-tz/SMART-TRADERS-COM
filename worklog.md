@@ -247,3 +247,27 @@ Work Log:
 Stage Summary:
 - Admin App Statistics now load automatically whenever a Deriv session exists in the browser (any storage shape); the reconnect prompt appears only when genuinely signed out. Login in another tab is picked up live.
 - Deliverable: single commit on main; tests 1098/1098 green; typecheck and build clean.
+
+---
+Task ID: 7
+Agent: main
+Task: Trading Lab start-delay + speed-mode integrity fix (dsmarttraders.com + uhakikafx.com). Clicking Start must fire the first trade with ZERO artificial delay in every speed mode; medium and fast must be genuinely faster than normal; all documented speed cadences between subsequent executions stay intact. Also verify the histogram DEFAULT/CUSTOM data is real-time Deriv-seeded.
+
+Work Log:
+- Investigated the referenced commit f051e03 — startTrading's initial scheduleTrade(getTickDelay(speed)) was byte-identical there; the delay is structural (normal: 1200 ms dead wait before the FIRST trade; medium: 350 ms; fast: no start timer at all, waits for the next websocket tick), plus every non-fast purchase paid a fresh `proposal: 1` round trip before the buy.
+- Audited all 25+ scheduleTrade call sites: only the startTrading tail is a first-trade path; every other call is a post-settlement / post-ACK / condition-retry next-trade path that keeps its speed cadence.
+- Fix 1 (engine): new exported pure decision shouldScheduleImmediateFirstTrade(ct, config) — true for every contract type in every speed mode; false only for the scanner-driven tools with auto-purchase armed (they stay scanner-gated, documented behavior).
+- Fix 2 (lab startTrading tail): replaced the speed-delayed initial schedule with scheduleFastTrade(ct, generation) — 0 ms schedule for ALL modes; the revision bump also authorizes exactly one Fast-Tick+Overlap consumption (the same authorization every later tick-driven execution goes through); inert in non-fast modes. Deps array updated.
+- Fix 3 (lab fireTrade main purchase): useHotProposal: true for every speed mode (was isFast) — the pre-warmed SUBSCRIBED proposal stream (Deriv re-publishes per tick) replaces the per-trade fresh proposal round trip; engine's built-in 350 ms wait + fresh-request fallback guarantees a hot path can never stall a purchase. Speed-mode cadence between executions unchanged.
+- Fix 4 (engine, safety): hot proposal streams now bounded — lastUsedAt tracking + LRU eviction past 8 live streams (waiters resolved null → fresh-request fallback; server forget sent). Protects against unbounded subscription growth under martingale stake progression now that all modes use hot proposals.
+- Hot proposal lifecycle verified: cleared on start (line 8281), stop (8478), full stop (8732) — complete coverage.
+- Histogram verification (no code change needed): useDigitStream seeds from Deriv ticks_history count=20000 + live subscribe:1 ticks (epoch-deduped); every histogram card recomputes via useMemo([quotes]) on EVERY live tick; DEFAULT windows resolve from the user's Ticks-to-Analyse (primary) or the confidential admin defaults via /api/trading-lab-config (network-fresh per mount, live-refreshed on admin save); CUSTOM windows slice the same real stream; no padding/fallback exists. VERDICT: real-time Deriv-seeded, correct.
+- Tests: 4 new engine specs — immediate first trade for every mode/contract, scanner-tool gating with auto-purchase armed, scanner tools immediate in manual mode, LRU hot-proposal eviction (9 stakes → exactly one forget of the least-recently-used stream, all purchases succeed).
+- Verification: DSmart jest 82 suites / 1123 tests green; tsc --noEmit clean; eslint zero new findings (1 pre-existing prefer-const on untouched code, present at HEAD); production build OK. Uhakika same: 82 suites / 1127 tests green, tsc clean, build OK; file diffs between repos identical except the pre-existing single branding line (UHAKIKA FX - Trading Lab Strategy Report).
+- Timing after fix: Start click → buy submitted = one proposal-subscribe RTT + one buy RTT (the physical minimum for a proposal-based purchase, same as the default bot builder). The 1.2 s / 350 ms artificial start waits are gone; fast mode no longer idles until the next market tick.
+- Will commit as Zacharia <zachariafx@gmail.com> and push to origin/main on the SMART-TRADERS-COM repository.
+
+Stage Summary:
+- Zero-delay start in every speed mode; medium and fast now genuinely faster than normal (hot proposals remove the per-trade proposal round trip; fast fires immediately on Start instead of waiting for the next tick); normal/medium between-trade cadences (1.2 s / 0.35 s) and every settlement/scanner/sequence behavior untouched.
+- Histogram DEFAULT/CUSTOM confirmed real-time Deriv-seeded (ticks_history 20k seed + live subscribed stream, recomputed per tick).
+- Deliverables: 1 commit on main per repo; tests 1123/1127 green; typechecks/builds clean.

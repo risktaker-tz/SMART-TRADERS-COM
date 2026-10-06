@@ -32,6 +32,7 @@ import {
     shouldReplaceScheduledTrade,
     shouldResumeAnalysisAfterCycleReset,
     shouldRetryPurchaseAttempt,
+    shouldScheduleImmediateFirstTrade,
     shouldUseChartFastTickDriver,
     subscribeToContractSettlement,
     waitForPurchaseRetry,
@@ -483,6 +484,41 @@ describe('Trading Lab purchase serialization', () => {
         expect(getTickDelay('normal')).toBe(1200);
         expect(getTickDelay('medium')).toBe(350);
         expect(getTickDelay('fast')).toBe(0);
+    });
+
+    it('schedules the FIRST execution of a run immediately in every speed mode', () => {
+        // The speed cadence owns only the SUBSEQUENT executions — the very
+        // first trade after clicking Start must never sit behind a pause.
+        (['normal', 'medium', 'fast'] as const).forEach(() => {
+            (['over_under', 'even_odd', 'rise_fall', 'high_low_tick', 'matches_tool', 'differs_tool', 'strategy_builder'] as const).forEach(ct => {
+                expect(shouldScheduleImmediateFirstTrade(ct, {
+                    overUnderAutoPurchase: false,
+                    evenOddAutoPurchase: false,
+                })).toBe(true);
+            });
+        });
+    });
+
+    it('keeps the scanner-driven tools scanner-gated when auto-purchase is armed', () => {
+        expect(shouldScheduleImmediateFirstTrade('over_under_tool', {
+            overUnderAutoPurchase: true,
+            evenOddAutoPurchase: false,
+        })).toBe(false);
+        expect(shouldScheduleImmediateFirstTrade('even_odd_tool', {
+            overUnderAutoPurchase: false,
+            evenOddAutoPurchase: true,
+        })).toBe(false);
+    });
+
+    it('schedules the scanner tools immediately in manual mode', () => {
+        expect(shouldScheduleImmediateFirstTrade('over_under_tool', {
+            overUnderAutoPurchase: false,
+            evenOddAutoPurchase: false,
+        })).toBe(true);
+        expect(shouldScheduleImmediateFirstTrade('even_odd_tool', {
+            overUnderAutoPurchase: false,
+            evenOddAutoPurchase: false,
+        })).toBe(true);
     });
 
     it('keeps the earliest scheduled execution instead of flickering between timers', () => {
@@ -1055,6 +1091,62 @@ describe('Trading Lab proposal payloads', () => {
         expect(getHotProposalKey(base)).not.toBe(getHotProposalKey({ ...base, symbol: 'R_50' }));
         expect(getHotProposalKey(base)).not.toBe(getHotProposalKey({ ...base, stake: 0.7 }));
         expect(getHotProposalKey(base)).not.toBe(getHotProposalKey({ ...base, barrier: 4 }));
+    });
+
+    it('bounds live hot proposal streams and evicts the least recently used', async () => {
+        // A money-management progression walks through different stakes —
+        // each stake owns one subscribed stream. Past the 8-stream bound
+        // the least recently used stream is forgotten server-side while
+        // every purchase still succeeds.
+        const unsubscribe = jest.fn();
+        let proposalSeq = 0;
+        const send = jest.fn((request: Record<string, unknown>) => {
+            if ('forget' in request) return Promise.resolve({ forget: true });
+            if ('buy' in request) {
+                return Promise.resolve({ buy: { contract_id: `contract-${String(request.buy)}`, buy_price: '0.35' } });
+            }
+            proposalSeq += 1;
+            return Promise.resolve({
+                proposal: { id: `proposal-${proposalSeq}`, ask_price: '0.35' },
+                subscription: { id: `sub-${proposalSeq}` },
+            });
+        });
+        (api_base as unknown as {
+            api: {
+                send: jest.Mock;
+                onMessage: jest.Mock;
+            };
+        }).api = {
+            send,
+            onMessage: jest.fn(() => ({ subscribe: jest.fn(() => ({ unsubscribe })) })),
+        };
+
+        const purchaseWithStake = (stake: number) => purchaseDigitContract({
+            symbol: 'R_100',
+            currency: 'USD',
+            stake,
+            contractType: 'DIGITEVEN',
+            duration: 1,
+            durationUnit: 't',
+        }, { useHotProposal: true });
+
+        // Nine distinct stakes — one past the stream limit.
+        const stakes = [0.35, 0.36, 0.37, 0.38, 0.39, 0.40, 0.41, 0.42, 0.43];
+        for (const stake of stakes) {
+            const result = await purchaseWithStake(stake);
+            expect(result?.error).toBeUndefined();
+        }
+
+        // The very first stream (stake 0.35 — the least recently used) must
+        // have been forgotten once the ninth stream pushed the set past 8.
+        const forgetCalls = send.mock.calls
+            .map(call => call[0] as Record<string, unknown>)
+            .filter(request => 'forget' in request);
+        expect(forgetCalls.length).toBe(1);
+        expect(forgetCalls[0].forget).toBe('sub-1');
+
+        clearHotProposalSubscriptions();
+        expect(unsubscribe).toHaveBeenCalled();
     });
 
     it('opens a subscribed hot proposal stream for Fast Tick purchases', async () => {

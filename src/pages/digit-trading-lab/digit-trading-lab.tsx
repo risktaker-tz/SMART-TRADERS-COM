@@ -120,6 +120,7 @@ import {
     shouldReplaceScheduledTrade,
     shouldRetryPurchaseAttempt,
     shouldResumeAnalysisAfterCycleReset,
+    shouldScheduleImmediateFirstTrade,
     shouldUseChartFastTickDriver,
     STAKE_MODE_OPTIONS,
     StakeMode,
@@ -7053,7 +7054,17 @@ const DigitTradingLabInner = () => {
             }, {
                 shouldContinue: () => isRunActive(ct, generation, runId),
                 signal: runContext.controller.signal,
-                useHotProposal: isFast,
+                // HOT PROPOSAL IN EVERY SPEED MODE — the purchase goes out
+                // the moment the bot decides to buy, from the pre-warmed
+                // subscribed proposal stream (re-published by Deriv on every
+                // tick) instead of a fresh `proposal: 1` round trip. When no
+                // unconsumed proposal is available within the built-in 350 ms
+                // wait, the engine automatically falls back to the exact
+                // fresh-request path, so this can never stall a purchase.
+                // This is the same mechanism Fast Tick has always used; the
+                // speed-mode CADENCE (1.2 s / 0.35 s / per-tick) between
+                // executions is unchanged and still owns the pacing.
+                useHotProposal: true,
             });
             if (result && !result.error) break; // success
             lastError = result?.error || 'Unknown error';
@@ -8431,10 +8442,23 @@ const DigitTradingLabInner = () => {
             if (txHandler) { observer.unregister('bot.contract', txHandler); observer.register('bot.contract', txHandler); }
         } catch { /* non-critical */ }
 
-        if (config.tickSpeed !== 'fast' && !(ct === 'over_under_tool' && config.overUnderAutoPurchase) && !(ct === 'even_odd_tool' && config.evenOddAutoPurchase)) {
-            scheduleTrade(ct, generation, getTickDelay(config.tickSpeed));
+        // ── ZERO-DELAY START ──
+        // The FIRST execution of the run fires immediately in every speed
+        // mode — a deliberately started trade must never sit behind an
+        // artificial pause. The speed-mode cadence (normal's post-settlement
+        // pause, medium's 0.35 s cadence, fast's fresh-tick drive) governs
+        // only the SUBSEQUENT executions, exactly as each mode's
+        // description documents ("...before the NEXT execution").
+        // scheduleFastTrade also bumps the fast-tick revision, which
+        // authorizes exactly one consumption for Fast Tick + Overlap
+        // contracts (the same authorization every later tick-driven
+        // execution goes through); in non-fast modes the bump is inert.
+        // The scanner-driven tools keep their scanner gating (no timer
+        // until the scanner locks a decision).
+        if (shouldScheduleImmediateFirstTrade(ct, config)) {
+            scheduleFastTrade(ct, generation);
         }
-    }, [client.balance, run_panel, scheduleTrade, summary_card, transactions]);
+    }, [client.balance, run_panel, scheduleFastTrade, summary_card, transactions]);
 
     startTradingRef.current = startTrading;
 

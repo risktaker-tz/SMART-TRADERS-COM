@@ -807,6 +807,28 @@ export function shouldConsumeFastTrigger(lastConsumedRevision: number, triggerRe
     return triggerRevision > lastConsumedRevision;
 }
 
+/**
+ * ZERO-DELAY START — the first execution of a run fires IMMEDIATELY (0 ms)
+ * in EVERY speed mode. The speed-mode cadence (normal's 1.2 s post-
+ * settlement pause, medium's 0.35 s cadence, fast's fresh-tick drive)
+ * governs only the SUBSEQUENT executions, exactly as each mode's
+ * description documents ("...before the NEXT execution"). A trade that a
+ * trader deliberately starts must never sit behind an artificial pause —
+ * in options trading a start delay is a direct execution-price risk.
+ *
+ * The two scanner-driven contract tools keep their scanner gating: with
+ * auto-purchase armed there is NO timer at start — the purchase fires the
+ * moment the scanner locks a valid decision (their documented behavior).
+ */
+export function shouldScheduleImmediateFirstTrade(
+    contractType: DigitContractType,
+    config: Pick<ContractTypeConfig, 'overUnderAutoPurchase' | 'evenOddAutoPurchase'>,
+): boolean {
+    if (contractType === 'over_under_tool' && config.overUnderAutoPurchase) return false;
+    if (contractType === 'even_odd_tool' && config.evenOddAutoPurchase) return false;
+    return true;
+}
+
 export function shouldUseChartFastTickDriver(
     contractType: DigitContractType,
     strategyAutoMarkets: boolean,
@@ -2341,6 +2363,16 @@ export interface DigitContractPurchaseResult {
 export interface PurchaseExecutionControl {
     shouldContinue?: () => boolean;
     signal?: AbortSignal;
+    /**
+     * Purchase from the pre-warmed SUBSCRIBED proposal stream instead of a
+     * fresh `proposal: 1` round trip. The stream is keyed by the exact
+     * purchase shape and re-published by Deriv on every tick, so the buy
+     * goes out the moment the decision to purchase is made — no avoidable
+     * proposal latency. When no unconsumed proposal is available within
+     * the built-in 350 ms wait, the purchase automatically falls back to
+     * the exact fresh-request path, so enabling this flag can never stall
+     * or slow a purchase.
+     */
     useHotProposal?: boolean;
 }
 
@@ -2379,9 +2411,45 @@ type HotProposalStream = {
     messageSubscription: { unsubscribe?: () => void } | null;
     initializing: Promise<HotProposal | null> | null;
     waiters: Set<(proposal: HotProposal | null) => void>;
+    /** Last time this stream's proposal was requested — drives the bounded-growth eviction below. */
+    lastUsedAt: number;
 };
 
 const hotProposalStreams = new Map<string, HotProposalStream>();
+
+/**
+ * Upper bound on simultaneously live hot-proposal streams. Each distinct
+ * purchase shape (symbol/stake/barrier/...) owns one subscribed stream; a
+ * money-management progression walks through different stakes, so without
+ * a bound the streams of superseded stakes would keep receiving a
+ * proposal push on every tick until the next Start clears them. Evicting
+ * the least-recently-used streams keeps the subscription set small while
+ * never disturbing the active back-to-back keys (e.g. the two legs of a
+ * hedge batch, or the current stake the bot is firing from).
+ */
+const HOT_PROPOSAL_STREAM_LIMIT = 8;
+
+const evictStaleHotProposalStreams = (protectedKeys: Set<string>): void => {
+    if (hotProposalStreams.size <= HOT_PROPOSAL_STREAM_LIMIT) return;
+    const candidates = [...hotProposalStreams.entries()]
+        .filter(([key]) => !protectedKeys.has(key))
+        .sort(([, a], [, b]) => a.lastUsedAt - b.lastUsedAt);
+    let toEvict = hotProposalStreams.size - HOT_PROPOSAL_STREAM_LIMIT;
+    for (const [key, stream] of candidates) {
+        if (toEvict <= 0) break;
+        hotProposalStreams.delete(key);
+        toEvict -= 1;
+        // Resolving the waiters with null routes those purchases through
+        // the existing fresh-request fallback — an evicted stream never
+        // fails a purchase, it only loses its pre-warmed proposal.
+        stream.waiters.forEach(resolve => resolve(null));
+        stream.waiters.clear();
+        stream.messageSubscription?.unsubscribe?.();
+        if (stream.subscriptionId && api_base?.api) {
+            try { api_base.api.send({ forget: stream.subscriptionId }); } catch { /* best-effort */ }
+        }
+    }
+};
 
 export function getHotProposalKey(params: DigitContractPurchaseParams): string {
     return [
@@ -2474,9 +2542,14 @@ async function takeHotProposal(params: DigitContractPurchaseParams): Promise<Hot
             messageSubscription: null,
             initializing: null,
             waiters: new Set(),
+            lastUsedAt: Date.now(),
         };
         hotProposalStreams.set(key, stream);
+        // A brand-new key may push the live set past the bound — evict the
+        // stalest streams, never the ones this call protects (its own key).
+        evictStaleHotProposalStreams(new Set([key]));
     }
+    stream.lastUsedAt = Date.now();
     if (!stream.initializing && !stream.subscriptionId) {
         stream.initializing = initializeHotProposalStream(params, stream).finally(() => {
             if (stream) stream.initializing = null;
