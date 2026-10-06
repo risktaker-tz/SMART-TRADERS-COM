@@ -50,7 +50,20 @@ export const getActiveDerivStatisticsSession = () => {
     return liveToken && liveLoginId ? { loginId: liveLoginId, token: liveToken } : null;
 };
 
+// A developer account may be signed into the browser through deriv.com itself,
+// never through this site's login button. This origin cannot read deriv.com's
+// cookies, but the OAuth authorize round-trip reuses that session silently —
+// no login form, no consent, no prompt — and returns with a token from which
+// the statistics load on their own. The bridge runs only when no session is
+// resolvable in this origin's storage and the once-per-browser-session guard
+// is unset; it is kept as a pure decision so tests can pin it.
+export const shouldAutoConnectDerivStatisticsSession = (
+    session: ReturnType<typeof getActiveDerivStatisticsSession>,
+    autoconnectAlreadyAttempted: boolean
+) => !session && !autoconnectAlreadyAttempted;
+
 const STATISTICS_OAUTH_ATTEMPT_KEY = 'admin_statistics_oauth_attempted';
+export const STATISTICS_AUTOCONNECT_ATTEMPT_KEY = 'admin_statistics_autoconnect_attempted';
 const STATISTICS_RETURN_PATH = '/admin_tz#statics';
 
 // App Details Component
@@ -430,6 +443,7 @@ const AppStatistics: React.FC = () => {
 
             setNeedsStatisticsAccess(false);
             window.sessionStorage.removeItem(STATISTICS_OAUTH_ATTEMPT_KEY);
+            window.sessionStorage.removeItem(STATISTICS_AUTOCONNECT_ATTEMPT_KEY);
             setMarkupStats(parseMarkupStatisticsResponse(response));
         } catch (err) {
             console.error('Error fetching markup stats:', err);
@@ -502,6 +516,25 @@ const AppStatistics: React.FC = () => {
         void reconnectForStatistics();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [needsStatisticsAccess]);
+
+    // Developer account already signed into deriv.com in this browser: bridge that
+    // session in silently instead of demanding a manual reconnect. When no Deriv
+    // session exists at all, the same redirect simply lands on Deriv's login page —
+    // the destination the manual "Connect statistics access" button already leads
+    // to — and the guard keeps this page loop-free for the rest of the session.
+    useEffect(() => {
+        if (
+            !shouldAutoConnectDerivStatisticsSession(
+                getActiveDerivStatisticsSession(),
+                window.sessionStorage.getItem(STATISTICS_AUTOCONNECT_ATTEMPT_KEY) === 'true'
+            )
+        ) {
+            return;
+        }
+        window.sessionStorage.setItem(STATISTICS_AUTOCONNECT_ATTEMPT_KEY, 'true');
+        void reconnectForStatistics();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     // Handle month selection change
     const handleMonthChange = (item: TItem) => {

@@ -1,4 +1,8 @@
-import { getActiveDerivStatisticsSession } from '../pages/AppStatistics';
+import {
+    getActiveDerivStatisticsSession,
+    shouldAutoConnectDerivStatisticsSession,
+    STATISTICS_AUTOCONNECT_ATTEMPT_KEY,
+} from '../pages/AppStatistics';
 
 // The statistics session resolver is the guard against the "Deriv Account
 // Required" reconnect prompt: a developer account that is already signed
@@ -98,5 +102,39 @@ describe('getActiveDerivStatisticsSession', () => {
 
     it('returns null only when no shape holds a session (the reconnect prompt stays accurate)', () => {
         expect(getActiveDerivStatisticsSession()).toBeNull();
+    });
+});
+
+describe('shouldAutoConnectDerivStatisticsSession', () => {
+    beforeEach(clearSessionStorage);
+    afterAll(clearSessionStorage);
+
+    it('bridges deriv.com-only sessions silently: no resolvable session and guard unset', () => {
+        expect(shouldAutoConnectDerivStatisticsSession(null, false)).toBe(true);
+    });
+
+    it('never bridges when a session already exists in this origin — statistics load directly', () => {
+        expect(shouldAutoConnectDerivStatisticsSession({ loginId: 'CR90000100', token: 'a1-token' }, false)).toBe(
+            false
+        );
+    });
+
+    it('never bridges twice in the same browser session (redirect-loop guard)', () => {
+        expect(shouldAutoConnectDerivStatisticsSession(null, true)).toBe(false);
+    });
+
+    it('keeps the silent-bridge guard distinct from the scope-upgrade guard', () => {
+        expect(STATISTICS_AUTOCONNECT_ATTEMPT_KEY).toBe('admin_statistics_autoconnect_attempted');
+        expect(STATISTICS_AUTOCONNECT_ATTEMPT_KEY).not.toBe('admin_statistics_oauth_attempted');
+    });
+
+    it('reaches the bridge decision only after the resolver finds nothing', () => {
+        // End-to-end wiring of the decision inputs: a deriv.com-only browser
+        // (nothing stored) resolves null, which arms the silent bridge; a stored
+        // single-token shape resolves a session, which disarms it.
+        expect(shouldAutoConnectDerivStatisticsSession(getActiveDerivStatisticsSession(), false)).toBe(true);
+
+        window.localStorage.setItem('authToken', 'a1-auth-token');
+        expect(shouldAutoConnectDerivStatisticsSession(getActiveDerivStatisticsSession(), false)).toBe(false);
     });
 });
