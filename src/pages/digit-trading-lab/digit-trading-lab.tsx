@@ -37,6 +37,7 @@ import CollapsibleCard from './collapsible-card';
 import {
     ACTIVATION_OPTIONS,
     ActivationTrigger,
+    applyTradingLabDefaultsV2,
     BarrierCountDirection,
     BarrierCountMatchMode,
     BarrierMode,
@@ -66,11 +67,13 @@ import {
     FixedEntryPointMode,
     FixedEntryPointSource,
     formatCountdown,
+    createOverUnderHedgeLegSessions,
     createRiseFallHedgeLegSessions,
     getCwrRecoveryDefaultParam,
     getCwrRecoveryParamHint,
     getCwrRecoveryParamLabel,
     getDerivContractType,
+    getOverUnderHedgeLegStake,
     getRiseFallHedgeLegStake,
     hasExecutionPrediction,
     getDigitMarkets,
@@ -96,8 +99,12 @@ import {
     PurchaseTimingUnit,
     processTradeResult,
     processHedgeTradeResult,
+    processOverUnderHedgeResult,
     processRiseFallHedgeResult,
+    formatOverUnderHedgeLog,
     formatRiseFallHedgeLog,
+    OverUnderHedgeDecision,
+    OverUnderHedgeLegSessions,
     RiseFallHedgeDecision,
     RiseFallHedgeLegSessions,
     purchaseDigitContract,
@@ -773,7 +780,14 @@ const DigitTradingLabInner = () => {
         return 'most_1' as PercentageRank;
     });
     const [settlementSoundsEnabled, setSettlementSoundsEnabled] = useState<boolean>(() => {
-        try { const s = localStorage.getItem(ANALYSIS_STORAGE_KEY); return s ? JSON.parse(s).settlementSoundsEnabled === true : false; } catch { return false; }
+        try {
+            // One-time v2 defaults migration first (flips the legacy
+            // implicitly-persisted `false` to the new ON default), then
+            // read: ON unless the user EXPLICITLY turned it off.
+            applyTradingLabDefaultsV2();
+            const s = localStorage.getItem(ANALYSIS_STORAGE_KEY);
+            return s ? JSON.parse(s).settlementSoundsEnabled !== false : true;
+        } catch { return true; }
     });
     const [strategies, setStrategies] = useState<StrategyRule[]>(loadStrategies);
     const [strategyExecutionSettings, setStrategyExecutionSettings] = useState<StrategyExecutionSettings>(loadStrategyExecutionSettings);
@@ -994,6 +1008,11 @@ const DigitTradingLabInner = () => {
     // after BOTH legs settle (see processRiseFallHedgeResult). Created on
     // start / first hedge purchase, cleared on stop.
     const riseFallHedgeLegSessionsRef = useRef<RiseFallHedgeLegSessions | null>(null);
+    // Over + Under Hedging — per-leg money-management state for the
+    // DIGITOVER + DIGITUNDER hedge cycle (Over/Under contract only).
+    // Same lifecycle as the Rise + Fall hedge leg sessions: created on
+    // Start when hedging is ON, dropped on Stop / when hedging is OFF.
+    const overUnderHedgeLegSessionsRef = useRef<OverUnderHedgeLegSessions | null>(null);
     const strategyResolutionInFlightRef = useRef(false);
     const strategyAutoScannerCleanupRef = useRef<() => void>(() => {});
     // Stay On Winning Market: when enabled + auto markets, locks to the market that
@@ -5795,12 +5814,15 @@ const DigitTradingLabInner = () => {
 
         // High/Low Tick hedging needs no High/Low prediction — the hedge
         // always takes BOTH sides. Rise + Fall hedging needs no Rise/Fall
-        // prediction for the same reason. Every other contract type still
-        // requires its prediction before a purchase may proceed.
+        // prediction for the same reason. Over + Under hedging needs no
+        // single Over/Under prediction either — the two hedge barriers
+        // replace it. Every other contract type still requires its
+        // prediction before a purchase may proceed.
         if (
             !prediction &&
             !(ct === 'high_low_tick' && config.highLowTickHedging) &&
-            !(ct === 'rise_fall' && config.riseFallHedging)
+            !(ct === 'rise_fall' && config.riseFallHedging) &&
+            !(ct === 'over_under' && config.overUnderHedging)
         ) {
             if (strategyResolutionReserved) releaseStrategyReservation();
             return;
@@ -6689,6 +6711,316 @@ const DigitTradingLabInner = () => {
                 );
                 rfUnsubscribe = rfSubscription.unsubscribe;
                 strategySettlementUnsubsRef.current.add(rfUnsubscribe);
+            });
+            return;
+        }
+
+        // ─── Over + Under Hedging (OFF by default) ───
+        // When enabled, the bot takes BOTH contract sides of the
+        // Over/Under contract (DIGITOVER + DIGITUNDER) as ONE
+        // synchronized hedge cycle: identical market and duration — and,
+        // because the batch validates every leg first and then submits
+        // both buy requests together with no micro delays, identical
+        // entry and exit spots. There is NO countdown for this hedge:
+        // upon Start (or the next back-to-back cycle) both legs are
+        // purchased immediately, together, with no delay and no
+        // fallback. The two hedge barriers (default Over 5 / Under 4,
+        // both user-editable) OVERRIDE the normal single prediction
+        // barrier — it is never used while hedging is ON. Each leg
+        // keeps its OWN money-management state and the final decision
+        // is made ONLY after BOTH legs have settled, from their actual
+        // settled P&Ls (see processOverUnderHedgeResult):
+        //   - combined PnL positive  → NO recovery — both legs return
+        //     to base, even if one leg individually lost.
+        //   - combined PnL negative  → ONLY the losing leg(s) advance
+        //     through the user-configured money-management system; the
+        //     winning leg stays at base.
+        //   - combined PnL exactly 0 → break-even policy (no progression).
+        if (ct === 'over_under' && config.overUnderHedging) {
+            // Hedge barriers — the user-configured Over and Under
+            // barriers that replace the normal single prediction
+            // barrier. Clamped to the Deriv-accepted ranges
+            // (DIGITOVER 0–8, DIGITUNDER 1–9).
+            const ouHedgeOverBarrier = Math.min(8, Math.max(0, Math.round(config.overUnderHedgeOverBarrier)));
+            const ouHedgeUnderBarrier = Math.min(9, Math.max(1, Math.round(config.overUnderHedgeUnderBarrier)));
+
+            // ── Per-leg stakes: each leg uses its OWN money-management
+            // state. After a negative hedge only the losing leg(s) carry a
+            // progressed stake; the winning leg is back at base.
+            const ouLiveBalance = parseFloat(client.balance) || 0;
+            if (!overUnderHedgeLegSessionsRef.current) {
+                overUnderHedgeLegSessionsRef.current = createOverUnderHedgeLegSessions(config, ouLiveBalance);
+            }
+            const ouLegSessions = overUnderHedgeLegSessionsRef.current;
+            const ouLegTypes: ('DIGITOVER' | 'DIGITUNDER')[] = ['DIGITOVER', 'DIGITUNDER'];
+            const ouHedgeParams: DigitContractPurchaseParams[] = [
+                {
+                    symbol: tradeSymbol,
+                    currency: currentCurrency,
+                    stake: getOverUnderHedgeLegStake(config, ouLegSessions.over, ouLiveBalance),
+                    contractType: 'DIGITOVER',
+                    barrier: ouHedgeOverBarrier,
+                    duration: tradeDuration,
+                    durationUnit: tradeDurationUnit,
+                },
+                {
+                    symbol: tradeSymbol,
+                    currency: currentCurrency,
+                    stake: getOverUnderHedgeLegStake(config, ouLegSessions.under, ouLiveBalance),
+                    contractType: 'DIGITUNDER',
+                    barrier: ouHedgeUnderBarrier,
+                    duration: tradeDuration,
+                    durationUnit: tradeDurationUnit,
+                },
+            ];
+
+            // Same retry policy as the Rise + Fall hedge: retry only when
+            // EVERY leg failed (nothing was purchased). A partial result
+            // means at least one leg is live — never retry that.
+            let ouHedgeResults: DigitContractPurchaseResult[] = [];
+            let ouLastError = '';
+            for (let ouAttempt = 1; ouAttempt <= 5; ouAttempt++) {
+                if (!isRunActive(ct, generation, runId)) {
+                    releasePurchaseOwnership();
+                    return;
+                }
+                ouHedgeResults = await purchaseDigitContractsBatch(ouHedgeParams, {
+                    shouldContinue: () => isRunActive(ct, generation, runId),
+                    signal: runContext.controller.signal,
+                });
+                if (!ouHedgeResults.every(ouResult => ouResult.error)) break;
+                ouLastError = ouHedgeResults[0]?.error || 'Unknown error';
+                const ouIsDefinitive = ouLastError.includes('InputValidationFailed')
+                    || ouLastError.includes('InvalidContractProposal')
+                    || ouLastError.includes('Insufficient funds')
+                    || ouLastError.includes('MinMax')
+                    || ouLastError.includes('Authorization required');
+                if (ouIsDefinitive || !shouldRetryPurchaseAttempt(ouLastError) || ouAttempt === 5) break;
+                const ouMayRetry = await waitForPurchaseRetry(1000 * Math.pow(2, ouAttempt - 1), {
+                    shouldContinue: () => isRunActive(ct, generation, runId),
+                    signal: runContext.controller.signal,
+                });
+                if (!ouMayRetry) break;
+            }
+
+            releasePurchaseOwnership();
+            if (!isRunActive(ct, generation, runId)) return;
+
+            const ouHedgeLegs = ouHedgeResults
+                .map((ouResult, index) => ({ result: ouResult, legType: ouLegTypes[index] }))
+                .filter(leg => !leg.result.error && leg.result.contract_id);
+
+            if (!ouHedgeLegs.length) {
+                runningLoopRef.current[ct] = false;
+                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
+                updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
+                emitError(`Digit Lab purchase failed: ${ouLastError || 'Unknown error'}`);
+                try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                return;
+            }
+
+            // A partial hedge (one leg only) or split buy acknowledgments
+            // break the both-sides / same-entry invariant — stop NEW
+            // entries; the purchased legs still settle and feed the
+            // session below so the user never loses sight of the exposure.
+            if (ouHedgeLegs.length !== ouLegTypes.length) {
+                runningLoopRef.current[ct] = false;
+                emitError('Over + Under hedge warning: only part of the hedge was purchased. New entries were stopped; review the open contracts in Transactions.');
+            } else {
+                const ouBuyTimes = new Set(ouHedgeLegs.map(leg => leg.result.buy_time).filter(Boolean));
+                if (ouBuyTimes.size > 1) {
+                    runningLoopRef.current[ct] = false;
+                    emitError('Over + Under hedge timing warning: the provider acknowledged the hedge legs at different entry times. New entries were stopped.');
+                }
+            }
+
+            try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
+            openContractCountRef.current[ct] += ouHedgeLegs.length;
+            continuousRecoveryAnalysisPendingRef.current[ct] = false;
+
+            const ouFirstLeg = ouHedgeLegs[0];
+            if (ouFirstLeg.result.buy_time) {
+                activeContractRef.current[ct] = {
+                    expiryEpoch: computeExpiryEpoch(ouFirstLeg.result.buy_time, tradeDuration, tradeDurationUnit),
+                    isTicks: tradeDurationUnit === 't',
+                };
+            }
+
+            // Money management must wait for settlement so the next hedge's
+            // legs always stake the latest per-leg MM values.
+            if (!canOverlapContracts) {
+                updateSession(ct, { isWaitingForSettlement: true });
+                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+            }
+
+            const ouMarketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
+            const ouDurationText = tradeDurationUnit === 't'
+                ? `${tradeDuration} tick${tradeDuration > 1 ? 's' : ''}`
+                : `${tradeDuration} ${DURATION_UNIT_OPTIONS.find(o => o.value === tradeDurationUnit)?.label || tradeDurationUnit}${tradeDuration > 1 ? 's' : ''}`;
+
+            // ── Emit each purchased leg to the journal + Summary drawer ──
+            ouHedgeLegs.forEach(({ result: ouResult, legType }) => {
+                const ouLegLabel = legType === 'DIGITOVER' ? `Over ${ouHedgeOverBarrier}` : `Under ${ouHedgeUnderBarrier}`;
+                const ouLongcode = `${ouLegLabel} on ${ouMarketName} with ${ouDurationText} duration — synchronized hedge`;
+                emitToJournal(LogTypes.PURCHASE, { longcode: ouLongcode, transaction_id: ouResult.transaction_ids?.buy });
+                emitContract({
+                    contract_id: ouResult.contract_id,
+                    id: ouResult.contract_id,
+                    accountID: client.loginid,
+                    contract_type: legType,
+                    shortcode: legType,
+                    longcode: ouLongcode,
+                    underlying_symbol: tradeSymbol,
+                    display_name: ouMarketName,
+                    purchase_time: ouResult.buy_time,
+                    date_start: ouResult.buy_time,
+                    date_expiry: ouResult.buy_time
+                        ? computeExpiryEpoch(ouResult.buy_time, tradeDuration, tradeDurationUnit)
+                        : undefined,
+                    tick_count: tradeDurationUnit === 't' ? tradeDuration : undefined,
+                    tick_passed: 0,
+                    is_sold: 0,
+                    is_expired: 0,
+                    status: 'open',
+                    buy_price: ouResult.buy_price,
+                    payout: ouResult.payout,
+                    bid_price: ouResult.buy_price,
+                    profit: 0,
+                    currency: currentCurrency,
+                    sell_price: 0,
+                    transaction_ids: ouResult.transaction_ids,
+                    entry_spot: undefined,
+                    exit_spot: undefined,
+                    current_spot: undefined,
+                });
+            });
+
+            // ── Settlement: wait for BOTH legs, then apply the hedge
+            // decision matrix on the combined settled P&L ──
+            // Each leg settles independently (drawer updates + per-leg
+            // sounds + per-leg journal lines), but the hedge-level money
+            // management decision (which leg recovers) is deferred until
+            // both legs have reported their actual settled P&L.
+            const ouSettledProfits: Record<string, number> = {};
+            const ouSettledContracts: Record<string, Record<string, unknown> | null> = {};
+            const finishOuHedgeSettlement = () => {
+                // PARTIAL SETTLEMENT STATE: while only one leg has settled
+                // the hedge cycle stays PENDING — no final decision, no
+                // reset, no money-management progression.
+                if (Object.keys(ouSettledProfits).length !== ouHedgeLegs.length) return;
+                if (!isRunActive(ct, generation, runId)) return;
+                const overProfit = ouSettledProfits['DIGITOVER'] ?? 0;
+                const underProfit = ouSettledProfits['DIGITUNDER'] ?? 0;
+                const latestConfig = configsRef.current[ct];
+                const settlementBalance = parseFloat(client.balance) || 0;
+                const latestLegs = overUnderHedgeLegSessionsRef.current
+                    || createOverUnderHedgeLegSessions(latestConfig, settlementBalance);
+                const ouDecision: OverUnderHedgeDecision = processOverUnderHedgeResult(
+                    overProfit,
+                    underProfit,
+                    latestConfig,
+                    latestLegs,
+                    settlementBalance,
+                );
+                overUnderHedgeLegSessionsRef.current = {
+                    over: ouDecision.overSession,
+                    under: ouDecision.underSession,
+                };
+
+                // Same entry/exit spots are non-negotiable: if the settled
+                // legs report different entry or exit timestamps the hedge
+                // invariant was broken by the provider — stop new entries.
+                const ouStarts = new Set(Object.values(ouSettledContracts)
+                    .map(contract => contract?.entry_tick_time ?? contract?.date_start)
+                    .filter(Boolean));
+                const ouExpiries = new Set(Object.values(ouSettledContracts)
+                    .map(contract => contract?.exit_tick_time ?? contract?.date_expiry)
+                    .filter(Boolean));
+                if (ouHedgeLegs.length > 1 && (ouStarts.size > 1 || ouExpiries.size > 1)) {
+                    runningLoopRef.current[ct] = false;
+                    emitError('Over + Under hedge timing warning: settled legs did not report identical entry and exit spots. New entries were stopped.');
+                }
+
+                // Aggregate session accounting: both legs' REAL settled
+                // results with MM disabled on the aggregate (the per-leg
+                // money management lives in the leg sessions above). This
+                // is the same pattern the Rise + Fall hedge uses.
+                const ouRiskConfig: ContractTypeConfig = { ...latestConfig, mmType: 'none', activationTrigger: null };
+                let ouAggregate = sessionsRef.current[ct];
+                let ouStopReason: string | null = null;
+                [overProfit, underProfit].forEach(profit => {
+                    if (ouStopReason) return;
+                    const processed = processTradeResult(profit, ouRiskConfig, ouAggregate);
+                    ouAggregate = processed.session;
+                    if (processed.shouldStop) ouStopReason = processed.stopReason;
+                });
+                // The session's displayed stake is the next hedge's total
+                // exposure: over leg stake + under leg stake.
+                ouAggregate.currentStake = ouDecision.overSession.currentStake + ouDecision.underSession.currentStake;
+                ouAggregate.isWaitingForSettlement = false;
+                ouAggregate.isRunning = runningLoopRef.current[ct] && !ouStopReason;
+                sessionsRef.current = { ...sessionsRef.current, [ct]: ouAggregate };
+                setSessions(prev => ({ ...prev, [ct]: ouAggregate }));
+                activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+
+                // One auditable journal line for the settled hedge decision.
+                safeEmit('ui.log.notify', { message: formatOverUnderHedgeLog(overProfit, underProfit, ouDecision) });
+
+                if (ouStopReason) {
+                    runningLoopRef.current[ct] = false;
+                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                    emitError(`Digit Lab: ${ouStopReason} — Final PnL: ${ouAggregate.sessionPnl >= 0 ? '+' : ''}${ouAggregate.sessionPnl.toFixed(2)}`);
+                }
+                if (!runningLoopRef.current[ct]) {
+                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                    return;
+                }
+                const ouSpeed = configsRef.current[ct].tickSpeed;
+                if (ouSpeed !== 'fast') scheduleTrade(ct, generation, getTickDelay(ouSpeed));
+            };
+
+            ouHedgeLegs.forEach(({ result: ouResult, legType }) => {
+                let ouUnsubscribe: () => void = () => undefined;
+                const ouSubscription = subscribeToContractSettlement(
+                    ouResult.contract_id,
+                    (profit: number, settledContract: Record<string, unknown> | null) => {
+                        strategySettlementUnsubsRef.current.delete(ouUnsubscribe);
+                        if (!isRunActive(ct, generation, runId)) return;
+                        openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                        ouSettledProfits[legType] = profit;
+                        ouSettledContracts[legType] = settledContract;
+                        playSettlementSound(profit, settlementSoundsEnabledRef.current);
+
+                        // Feed the settled leg to the Summary drawer.
+                        if (settledContract) {
+                            emitContract({
+                                ...settledContract,
+                                id: (settledContract as any).contract_id,
+                                accountID: client.loginid,
+                                shortcode: legType,
+                                contract_type: legType,
+                                underlying_symbol: tradeSymbol,
+                                display_name: ouMarketName,
+                                currency: currentCurrency,
+                                is_sold: true,
+                                is_completed: true,
+                                buy_price: ouResult.buy_price,
+                                payout: ouResult.payout,
+                                profit,
+                                transaction_ids: ouResult.transaction_ids
+                                    ? { ...(settledContract as any).transaction_ids, buy: ouResult.transaction_ids.buy }
+                                    : (settledContract as any).transaction_ids,
+                            });
+                        }
+                        // Per-leg journal entry — each leg is a real contract.
+                        emitToJournal(profit > 0 ? LogTypes.PROFIT : LogTypes.LOST, { currency: currentCurrency, profit });
+                        emitContractStatus({ id: ouResult.contract_id, data: 3 });
+                        finishOuHedgeSettlement();
+                    },
+                    tradeDurationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
+                );
+                ouUnsubscribe = ouSubscription.unsubscribe;
+                strategySettlementUnsubsRef.current.add(ouUnsubscribe);
             });
             return;
         }
@@ -8048,11 +8380,21 @@ const DigitTradingLabInner = () => {
         } else if (ct === 'rise_fall') {
             riseFallHedgeLegSessionsRef.current = null;
         }
+        // Over + Under Hedging: same fresh per-leg money-management state
+        // for the DIGITOVER + DIGITUNDER hedge cycle. Cleared again on
+        // stop / when hedging is off.
+        if (ct === 'over_under' && config.overUnderHedging) {
+            overUnderHedgeLegSessionsRef.current = createOverUnderHedgeLegSessions(config, startingBalance);
+        } else if (ct === 'over_under') {
+            overUnderHedgeLegSessionsRef.current = null;
+        }
         const groupedStake = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode !== 'disabled'
             ? Object.values(strategyLegSessionsRef.current).reduce((total, leg) => total + leg.currentStake, 0)
             : ct === 'rise_fall' && config.riseFallHedging && riseFallHedgeLegSessionsRef.current
                 ? riseFallHedgeLegSessionsRef.current.rise.currentStake + riseFallHedgeLegSessionsRef.current.fall.currentStake
-                : calculateNextStake(config, DEFAULT_SESSION, startingBalance);
+                : ct === 'over_under' && config.overUnderHedging && overUnderHedgeLegSessionsRef.current
+                    ? overUnderHedgeLegSessionsRef.current.over.currentStake + overUnderHedgeLegSessionsRef.current.under.currentStake
+                    : calculateNextStake(config, DEFAULT_SESSION, startingBalance);
         const freshSession: SessionState = {
             ...DEFAULT_SESSION,
             isRunning: true,
@@ -8207,6 +8549,13 @@ const DigitTradingLabInner = () => {
             // so a stopped hedge cycle can never contaminate the next run.
             // The next start rebuilds both legs fresh at the base stake.
             riseFallHedgeLegSessionsRef.current = null;
+        }
+        if (ct === 'over_under') {
+            // Over + Under Hedging: same cleanup — drop the per-leg
+            // money-management state so a stopped hedge cycle can never
+            // contaminate the next run. The next start rebuilds both legs
+            // fresh at the base stake.
+            overUnderHedgeLegSessionsRef.current = null;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -9210,6 +9559,10 @@ const DigitTradingLabInner = () => {
                             panelColor='#818cf8'
                             contractInfo={activeContractRef.current.over_under}
                             serverTimeEpoch={serverTimeEpoch}
+                            canStart={configs.over_under.overUnderHedging || Boolean(configs.over_under.prediction)}
+                            startHint={configs.over_under.overUnderHedging
+                                ? 'Over + Under Hedging buys both sides together — no prediction needed'
+                                : 'Choose Over or Under first'}
                         />
                     </>
                 )}
@@ -17016,7 +17369,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                                 <div>
                                                     <Text size='xs' color='prominent'>Hedge Countdown</Text>
                                                     <Text size='xxs' color='less-prominent'>
-                                                        ON by default. Waits for the configured time boundary before each hedge purchase — aligns both legs to the same entry tick. Editable 0–60.
+                                                        OFF by default. When enabled, waits for the configured time boundary before each hedge purchase — aligns both legs to the same entry tick. Editable 0–60.
                                                     </Text>
                                                 </div>
                                                 <ToggleSwitch
@@ -17060,6 +17413,67 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                                 </div>
                                             </>
                                         )}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Over + Under Hedging — OFF by default. Both sides
+                        (DIGITOVER + DIGITUNDER) bought together at the
+                        same entry/exit spots with NO countdown; the two
+                        hedge barriers below override the normal single
+                        prediction barrier (never used while hedging is
+                        ON). Each leg keeps its own money management with
+                        the same combined-PnL decision matrix the Rise +
+                        Fall hedge uses. The barrier fields are hidden
+                        while hedging is OFF and cleanly revealed when
+                        turned ON. */}
+                    {contractType === 'over_under' && (
+                        <div className='dtl__mm-row dtl__mm-row--activation'>
+                            <div className='dtl__mm-field dtl__mm-field--full'>
+                                <div className='dtl__mm-reset-heading'>
+                                    <div>
+                                        <Text size='s' color='prominent'>Hedging (Over + Under)</Text>
+                                        <Text size='xxs' color='less-prominent'>
+                                            Off by default. When enabled, every trade buys BOTH sides (Over + Under) together at the same entry spot — same exit spot, no countdown, no delay or fallback. The two hedge barriers below override the normal prediction barrier. Defaults: Over 5 and Under 4 (editable).
+                                        </Text>
+                                    </div>
+                                    <ToggleSwitch
+                                        id={`dtl-ou-hedging-${contractType}`}
+                                        name='Hedging (Over + Under)'
+                                        is_enabled={config.overUnderHedging}
+                                        handleToggle={() => updateConfig(contractType, { overUnderHedging: !config.overUnderHedging })}
+                                    />
+                                </div>
+                                {config.overUnderHedging && (
+                                    <div className='dtl__mm-row'>
+                                        <div className='dtl__mm-field'>
+                                            <NumberField
+                                                label='Over Barrier'
+                                                hint='DIGITOVER barrier — the Over leg wins when the last digit is above it. Default 5 (editable 0–8).'
+                                                value={config.overUnderHedgeOverBarrier}
+                                                onChange={value => updateConfig(contractType, {
+                                                    overUnderHedgeOverBarrier: Math.min(8, Math.max(0, Math.round(value))),
+                                                })}
+                                                min={0}
+                                                max={8}
+                                                step={1}
+                                            />
+                                        </div>
+                                        <div className='dtl__mm-field'>
+                                            <NumberField
+                                                label='Under Barrier'
+                                                hint='DIGITUNDER barrier — the Under leg wins when the last digit is below it. Default 4 (editable 1–9).'
+                                                value={config.overUnderHedgeUnderBarrier}
+                                                onChange={value => updateConfig(contractType, {
+                                                    overUnderHedgeUnderBarrier: Math.min(9, Math.max(1, Math.round(value))),
+                                                })}
+                                                min={1}
+                                                max={9}
+                                                step={1}
+                                            />
+                                        </div>
                                     </div>
                                 )}
                             </div>

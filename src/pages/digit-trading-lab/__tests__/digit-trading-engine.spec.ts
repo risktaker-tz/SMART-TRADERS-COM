@@ -2,6 +2,7 @@ jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {}
 
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import {
+    applyTradingLabDefaultsV2,
     calculateNextStake,
     canOpenBeforeSettlement,
     checkBarrierCountCondition,
@@ -201,6 +202,93 @@ describe('Trading Lab settlement sounds', () => {
         expect(getSettlementSoundId(-1, true)).toBe('error');
         expect(getSettlementSoundId(0, true)).toBeNull();
         expect(getSettlementSoundId(Number.NaN, true)).toBeNull();
+    });
+});
+
+describe('Trading Lab defaults migration v2', () => {
+    const readBlob = (): Record<string, any> =>
+        JSON.parse(localStorage.getItem('digit_trading_lab_config') || '{}');
+
+    it('loads the new defaults for a fresh install (sound on, duration 1, back-to-back, countdown off)', () => {
+        localStorage.clear();
+        const configs = loadAllConfigs();
+        expect(configs.rise_fall.purchaseDuration).toBe(1);
+        expect(configs.rise_fall.executionMode).toBe('continuous');
+        expect(configs.even_odd.executionMode).toBe('continuous');
+        expect(configs.over_under.executionMode).toBe('continuous');
+        expect(configs.rise_fall.riseFallHedgeCountdown).toBe(false);
+        // The migration records its marker even for fresh installs so a
+        // later explicit choice is never mistaken for the old default.
+        expect(readBlob().dtl_defaults_v2_applied).toBe(true);
+    });
+
+    it('flips the legacy implicit defaults exactly once and writes the marker', () => {
+        localStorage.clear();
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            settlementSoundsEnabled: false,
+            rise_fall: { purchaseDuration: 3, executionMode: 'conditions', riseFallHedgeCountdown: true },
+            even_odd: { executionMode: 'conditions' },
+            over_under: { executionMode: 'conditions' },
+            matches_tool: { executionMode: 'conditions' },
+        }));
+        const configs = loadAllConfigs();
+        expect(configs.rise_fall.purchaseDuration).toBe(1);
+        expect(configs.rise_fall.riseFallHedgeCountdown).toBe(false);
+        expect(configs.rise_fall.executionMode).toBe('continuous');
+        expect(configs.even_odd.executionMode).toBe('continuous');
+        expect(configs.over_under.executionMode).toBe('continuous');
+        // The Matches Tool (and every other contract) is untouched.
+        expect(configs.matches_tool.executionMode).toBe('conditions');
+        // The flipped settlement-sound pref is persisted in the blob.
+        expect(readBlob().settlementSoundsEnabled).toBe(true);
+        expect(readBlob().dtl_defaults_v2_applied).toBe(true);
+    });
+
+    it('never re-flips after the marker exists — explicit re-choices stick', () => {
+        localStorage.clear();
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            rise_fall: { purchaseDuration: 3, executionMode: 'conditions' },
+        }));
+        loadAllConfigs(); // first run flips + marks
+        // The user deliberately re-chooses the old values afterwards.
+        const blob = readBlob();
+        blob.rise_fall.purchaseDuration = 3;
+        blob.rise_fall.executionMode = 'conditions';
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify(blob));
+        const configs = loadAllConfigs();
+        expect(configs.rise_fall.purchaseDuration).toBe(3);
+        expect(configs.rise_fall.executionMode).toBe('conditions');
+    });
+
+    it('preserves stored values that differ from the old defaults', () => {
+        localStorage.clear();
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            rise_fall: { purchaseDuration: 5, executionMode: 'continuous_recovery_analysis' },
+            even_odd: { executionMode: 'continuous' },
+        }));
+        const configs = loadAllConfigs();
+        expect(configs.rise_fall.purchaseDuration).toBe(5);
+        expect(configs.rise_fall.executionMode).toBe('continuous_recovery_analysis');
+        expect(configs.even_odd.executionMode).toBe('continuous');
+    });
+
+    it('is idempotent — running it twice changes nothing the second time', () => {
+        localStorage.clear();
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            settlementSoundsEnabled: false,
+            rise_fall: { purchaseDuration: 3, executionMode: 'conditions' },
+        }));
+        applyTradingLabDefaultsV2();
+        const afterFirst = readBlob();
+        applyTradingLabDefaultsV2();
+        expect(readBlob()).toEqual(afterFirst);
+    });
+
+    it('leaves malformed storage untouched without throwing', () => {
+        localStorage.clear();
+        localStorage.setItem('digit_trading_lab_config', '{ this is not JSON }');
+        expect(() => applyTradingLabDefaultsV2()).not.toThrow();
+        expect(localStorage.getItem('digit_trading_lab_config')).toBe('{ this is not JSON }');
     });
 });
 

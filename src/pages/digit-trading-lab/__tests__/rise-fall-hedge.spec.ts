@@ -15,6 +15,7 @@ import {
     processTradeResult,
     purchaseDigitContractsBatch,
     RiseFallHedgeLegSessions,
+    saveConfig,
 } from '../digit-trading-engine';
 
 import type { ContractTypeConfig } from '../digit-trading-engine';
@@ -368,21 +369,39 @@ describe('Trading Lab Rise + Fall hedge — same-entry batch enforcement (spec �
 });
 
 describe('Trading Lab Rise + Fall hedge — persistence and isolation', () => {
-    it('persists an explicitly enabled hedge and normalizes countdown values', () => {
+    it('persists an explicitly enabled hedge and countdown, and normalizes countdown values', () => {
         localStorage.clear();
         const all = loadAllConfigs();
         all.rise_fall = {
             ...all.rise_fall,
             riseFallHedging: true,
+            riseFallHedgeCountdown: true,
             riseFallHedgeCountdownValue: 999,
             riseFallHedgeCountdownUnit: 'h',
         };
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify(all));
+        // Save through the app's real save path — it merges with the
+        // existing blob, so the v2 defaults-migration marker survives
+        // and the explicit countdown opt-in is never re-flipped.
+        saveConfig('rise_fall', all.rise_fall);
         const reloaded = loadAllConfigs().rise_fall;
         expect(reloaded.riseFallHedging).toBe(true);
         expect(reloaded.riseFallHedgeCountdown).toBe(true);
         expect(reloaded.riseFallHedgeCountdownValue).toBe(60); // clamped 0–60
         expect(reloaded.riseFallHedgeCountdownUnit).toBe('h');
+    });
+
+    it('defaults the hedge countdown to OFF — only an explicit stored true re-enables it', () => {
+        localStorage.clear();
+        const all = loadAllConfigs();
+        saveConfig('rise_fall', { ...all.rise_fall, riseFallHedging: true });
+        const reloaded = loadAllConfigs().rise_fall;
+        expect(reloaded.riseFallHedgeCountdown).toBe(false);
+
+        localStorage.clear();
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            rise_fall: { riseFallHedgeCountdown: undefined },
+        }));
+        expect(loadAllConfigs().rise_fall.riseFallHedgeCountdown).toBe(false);
     });
 
     it('resolves missing, falsy or malformed stored hedge values to OFF', () => {

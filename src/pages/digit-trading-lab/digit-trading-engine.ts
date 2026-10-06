@@ -288,13 +288,42 @@ export interface ContractTypeConfig {
     riseFallHedging: boolean;
     /**
      * Rise + Fall Hedge Countdown — same alignment mechanism as the
-     * High/Low Tick hedge countdown: when ON (default), the bot waits
-     * for the configured time boundary before each hedge purchase so
-     * both legs share one entry (and therefore one exit) spot.
+     * High/Low Tick hedge countdown. OFF by default (users can turn it
+     * on): when ON, the bot waits for the configured time boundary
+     * before each hedge purchase so both legs share one entry (and
+     * therefore one exit) spot.
      */
     riseFallHedgeCountdown: boolean;
     riseFallHedgeCountdownValue: number;
     riseFallHedgeCountdownUnit: 's' | 't' | 'm' | 'h';
+    /**
+     * ─── Over + Under Hedging (Over/Under contract only) ───
+     * OFF by default. When enabled, the bot takes BOTH contract sides
+     * (DIGITOVER + DIGITUNDER) as ONE synchronized hedge cycle: same
+     * market and duration — and, because the batch validates every leg
+     * first and then submits both buy requests together with NO micro
+     * delays and NO countdown, identical entry and exit spots. The
+     * hedge OVERRIDES the normal single prediction barrier: it is never
+     * used while hedging is ON. Instead the two hedge barriers below
+     * (default Over 5 / Under 4, both user-editable) are purchased
+     * together at the same entry. Each leg keeps its OWN
+     * money-management state and the COMBINED settled PnL decides
+     * recovery through the same decision matrix the Rise + Fall hedge
+     * uses (see processOverUnderHedgeResult).
+     */
+    overUnderHedging: boolean;
+    /**
+     * DIGITOVER hedge barrier — the Over leg wins when the last digit
+     * is strictly ABOVE this value. Deriv accepts 0–8; default 5
+     * (covers digits 6–9).
+     */
+    overUnderHedgeOverBarrier: number;
+    /**
+     * DIGITUNDER hedge barrier — the Under leg wins when the last digit
+     * is strictly BELOW this value. Deriv accepts 1–9; default 4
+     * (covers digits 0–3).
+     */
+    overUnderHedgeUnderBarrier: number;
     /**
      * Auto Market Trend Scanner — analyzes supported High/Low Tick
      * markets for directional trends using EMA, Bollinger Bands, and
@@ -541,11 +570,19 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     highLowTickHedgeCountdownValue: 5,
     highLowTickHedgeCountdownUnit: 's',
     // Rise + Fall Hedging is OFF by default — the bot only takes both
-    // sides (CALL + PUT) when the user explicitly enables it.
+    // sides (CALL + PUT) when the user explicitly enables it. The hedge
+    // countdown is likewise OFF by default (users can turn it on).
     riseFallHedging: false,
-    riseFallHedgeCountdown: true,
+    riseFallHedgeCountdown: false,
     riseFallHedgeCountdownValue: 5,
     riseFallHedgeCountdownUnit: 's',
+    // Over + Under Hedging is OFF by default — the bot only takes both
+    // sides (DIGITOVER + DIGITUNDER) when the user explicitly enables
+    // it. Default hedge barriers: Over 5 (wins on digits 6–9) and
+    // Under 4 (wins on digits 0–3), purchased together at one entry.
+    overUnderHedging: false,
+    overUnderHedgeOverBarrier: 5,
+    overUnderHedgeUnderBarrier: 4,
     trendScannerEnabled: false,
     trendScannerTimeframe: '1h',
     trendScannerDirection: 'both',
@@ -576,7 +613,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
 
 export const hasExecutionPrediction = (
     contractType: DigitContractType,
-    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute'> & { highLowTickHedging?: boolean; riseFallHedging?: boolean }
+    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute'> & { highLowTickHedging?: boolean; riseFallHedging?: boolean; overUnderHedging?: boolean }
 ): boolean =>
     contractType === 'strategy_builder' ||
     Boolean(config.prediction) ||
@@ -587,6 +624,10 @@ export const hasExecutionPrediction = (
     // Rise + Fall hedging likewise takes BOTH sides (CALL + PUT), so no
     // Rise/Fall prediction is required to start the hedge.
     (contractType === 'rise_fall' && config.riseFallHedging === true) ||
+    // Over + Under hedging likewise takes BOTH sides (DIGITOVER +
+    // DIGITUNDER) with its own two barriers, so no single Over/Under
+    // prediction is required to start the hedge.
+    (contractType === 'over_under' && config.overUnderHedging === true) ||
     (contractType === 'over_under_tool' && config.overUnderAutoPurchase) ||
     (contractType === 'even_odd_tool' && config.evenOddAutoPurchase) ||
     (contractType === 'advanced_over_under_pro' && config.oupScannerAutoExecute);
@@ -1783,6 +1824,127 @@ export function formatRiseFallHedgeLog(
     return `Rise + Fall Hedge — Rise: ${legResult(riseProfit)} (${signed(riseProfit)}) | Fall: ${legResult(fallProfit)} (${signed(fallProfit)}) | Combined P&L: ${signed(decision.combinedPnl)} | Result: ${result} | Recovery: ${recovery}`;
 }
 
+// ───────────── Core: Over + Under hedge → per-leg MM ─────────────
+//
+// An Over + Under hedge is ONE cycle with TWO legs (DIGITOVER +
+// DIGITUNDER) bought together at the same entry spot — NO countdown,
+// the batch fires immediately on Start. The legs settle independently
+// at the broker, but the money-management decision is made ONLY after
+// BOTH legs have settled, using their ACTUAL settled P&Ls through the
+// exact same combined-PnL decision matrix the Rise + Fall hedge uses
+// (the matrix implementation is delegated to processRiseFallHedgeResult
+// so the two hedges can never diverge):
+//
+//   combinedHedgePnL = overPnL + underPnL
+//
+//   - combined > 0 → PROFITABLE hedge: NO recovery for either leg.
+//   - combined < 0 → NEGATIVE hedge: ONLY the losing leg(s) advance
+//     through the user-configured money-management system.
+//   - combined === 0 → break-even: no progression, streaks break.
+//
+// With the default barriers (Over 5 / Under 4) the digits 4 and 5 make
+// BOTH legs lose; any other digit makes exactly one leg win. The matrix
+// above handles every payout combination without special-casing.
+export interface OverUnderHedgeLegSessions {
+    over: SessionState;
+    under: SessionState;
+}
+
+export interface OverUnderHedgeDecision {
+    overSession: SessionState;
+    underSession: SessionState;
+    combinedPnl: number;
+    outcome: RiseFallHedgeOutcome;
+    /** True when the Over leg lost under a negative hedge and must advance its money-management progression. */
+    overRecovery: boolean;
+    /** True when the Under leg lost under a negative hedge and must advance its money-management progression. */
+    underRecovery: boolean;
+}
+
+/**
+ * Fresh per-leg sessions for a new Over + Under hedging run — the exact
+ * same base-stake computation the Rise + Fall hedge legs use (respects
+ * fixed vs % of balance stake modes).
+ */
+export function createOverUnderHedgeLegSessions(
+    config: ContractTypeConfig,
+    currentBalance: number,
+): OverUnderHedgeLegSessions {
+    const legs = createRiseFallHedgeLegSessions(config, currentBalance);
+    return { over: legs.rise, under: legs.fall };
+}
+
+/**
+ * Stake for one leg of the next Over + Under hedge — identical
+ * resolution to the Rise + Fall hedge legs (percentage-of-balance
+ * without money management reads the live balance; every other mode
+ * uses the leg's own tracked stake state).
+ */
+export function getOverUnderHedgeLegStake(
+    config: ContractTypeConfig,
+    legSession: SessionState,
+    currentBalance: number,
+): number {
+    return getRiseFallHedgeLegStake(config, legSession, currentBalance);
+}
+
+/**
+ * The Over + Under hedge decision matrix. Called ONLY after BOTH legs
+ * of the hedge cycle have settled with their actual broker-reported
+ * P&Ls. Delegates to processRiseFallHedgeResult — the single source of
+ * truth for the two-legged combined-PnL matrix — mapping Over→Rise and
+ * Under→Fall, so the two hedge features can never drift apart.
+ */
+export function processOverUnderHedgeResult(
+    overProfit: number,
+    underProfit: number,
+    config: ContractTypeConfig,
+    previousLegs: OverUnderHedgeLegSessions,
+    currentBalance = 0,
+): OverUnderHedgeDecision {
+    const decision = processRiseFallHedgeResult(
+        overProfit,
+        underProfit,
+        config,
+        { rise: previousLegs.over, fall: previousLegs.under },
+        currentBalance,
+    );
+    return {
+        overSession: decision.riseSession,
+        underSession: decision.fallSession,
+        combinedPnl: decision.combinedPnl,
+        outcome: decision.outcome,
+        overRecovery: decision.riseRecovery,
+        underRecovery: decision.fallRecovery,
+    };
+}
+
+/**
+ * Single auditable journal line for a settled Over + Under hedge —
+ * the Over/Under sibling of formatRiseFallHedgeLog.
+ */
+export function formatOverUnderHedgeLog(
+    overProfit: number,
+    underProfit: number,
+    decision: OverUnderHedgeDecision,
+): string {
+    const legResult = (profit: number): string => (profit > 0 ? 'WIN' : profit < 0 ? 'LOSS' : 'DRAW');
+    const signed = (value: number): string => `${value >= 0 ? '+' : ''}${value.toFixed(2)}`;
+    const recovery = decision.overRecovery && decision.underRecovery
+        ? 'OVER + UNDER'
+        : decision.overRecovery
+            ? 'OVER ONLY'
+            : decision.underRecovery
+                ? 'UNDER ONLY'
+                : 'NONE';
+    const result = decision.outcome === 'PROFITABLE'
+        ? 'PROFITABLE HEDGE'
+        : decision.outcome === 'BREAK_EVEN'
+            ? 'BREAK-EVEN HEDGE'
+            : 'NEGATIVE HEDGE';
+    return `Over + Under Hedge — Over: ${legResult(overProfit)} (${signed(overProfit)}) | Under: ${legResult(underProfit)} (${signed(underProfit)}) | Combined P&L: ${signed(decision.combinedPnl)} | Result: ${result} | Recovery: ${recovery}`;
+}
+
 // ───────────── Entry Trigger: Digit Barrier Count ─────────────
 
 export interface BarrierCountTriggerSettings {
@@ -2725,12 +2887,19 @@ const mergeStoredConfig = (
             ? stored.highLowTickHedgeCountdownUnit : 's',
         // Rise + Fall Hedging stays opt-in exactly like the High/Low Tick
         // hedge: only an explicit `true` re-enables it — missing, falsy or
-        // malformed stored values all resolve to OFF.
+        // malformed stored values all resolve to OFF. The hedge countdown
+        // is likewise opt-in: only an explicit `true` keeps it ON.
         riseFallHedging: stored?.riseFallHedging === true,
-        riseFallHedgeCountdown: stored?.riseFallHedgeCountdown !== false,
+        riseFallHedgeCountdown: stored?.riseFallHedgeCountdown === true,
         riseFallHedgeCountdownValue: Math.min(60, Math.max(0, Math.round(finiteStoredNumber(stored?.riseFallHedgeCountdownValue, 5)))),
         riseFallHedgeCountdownUnit: (stored?.riseFallHedgeCountdownUnit === 't' || stored?.riseFallHedgeCountdownUnit === 'm' || stored?.riseFallHedgeCountdownUnit === 'h')
             ? stored.riseFallHedgeCountdownUnit : 's',
+        // Over + Under Hedging stays opt-in exactly like the other
+        // hedges: only an explicit `true` re-enables it. Barriers clamp
+        // to the Deriv-accepted ranges — DIGITOVER 0–8, DIGITUNDER 1–9.
+        overUnderHedging: stored?.overUnderHedging === true,
+        overUnderHedgeOverBarrier: Math.min(8, Math.max(0, Math.round(finiteStoredNumber(stored?.overUnderHedgeOverBarrier, 5)))),
+        overUnderHedgeUnderBarrier: Math.min(9, Math.max(1, Math.round(finiteStoredNumber(stored?.overUnderHedgeUnderBarrier, 4)))),
         trendScannerEnabled: stored?.trendScannerEnabled === true,
         trendScannerTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerTimeframe as string) ? stored?.trendScannerTimeframe : '1h') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
         trendScannerDirection: (stored?.trendScannerDirection === 'bullish' || stored?.trendScannerDirection === 'bearish') ? stored.trendScannerDirection : 'both',
@@ -2797,11 +2966,76 @@ function normalizeOupAdvancedGaps(stored: unknown): OupAdvancedGapConfig[] {
     return result.slice(0, 8);
 }
 
-export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> {
+// ───────────── Defaults migration v2 (one-time) ─────────────
+// A shipped-defaults revision: values that were saved by earlier
+// versions as the resolved DEFAULT (never deliberately chosen by the
+// user) move to the new defaults exactly once per browser. A marker
+// key inside the same storage blob records that v2 ran; any LATER
+// explicit user choice — including re-choosing an old default — is
+// always preserved afterwards.
+//
+// Flips applied when the marker is absent:
+//   1. settlementSoundsEnabled: false → true        (sound ON by default)
+//   2. rise_fall.purchaseDuration: 3 → 1            (duration default 1)
+//   3. rise_fall/even_odd/over_under
+//      .executionMode: 'conditions' → 'continuous'  (back-to-back default)
+//   4. rise_fall.riseFallHedgeCountdown: true → false (hedge countdown OFF)
+const DEFAULTS_MIGRATION_MARKER = 'dtl_defaults_v2_applied';
+const DEFAULTS_MIGRATION_EXECUTION_MODE_TYPES: DigitContractType[] = ['rise_fall', 'even_odd', 'over_under'];
+
+export function applyTradingLabDefaultsV2(): void {
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) {
+            // Fresh install: nothing to flip, but still record the marker
+            // so a later explicit choice (e.g. re-choosing duration 3) is
+            // never mistaken for the old implicit default.
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({ [DEFAULTS_MIGRATION_MARKER]: true }));
+            return;
+        }
+        const blob = JSON.parse(raw) as Record<string, any>;
+        if (typeof blob !== 'object' || blob === null || Array.isArray(blob)) return;
+        if (blob[DEFAULTS_MIGRATION_MARKER] === true) return;
+        // 1. Settlement sounds: ON by default — the old implicit `false`
+        //    (persisted on mount by earlier versions) flips to `true`.
+        if (blob.settlementSoundsEnabled === false) {
+            blob.settlementSoundsEnabled = true;
+        }
+        const riseFall = blob.rise_fall;
+        if (typeof riseFall === 'object' && riseFall !== null) {
+            // 2. Rise/Fall default duration 3 → 1.
+            if (riseFall.purchaseDuration === 3) {
+                riseFall.purchaseDuration = 1;
+            }
+            // 4. Rise + Fall hedge countdown: OFF by default.
+            if (riseFall.riseFallHedgeCountdown === true) {
+                riseFall.riseFallHedgeCountdown = false;
+            }
+        }
+        // 3. Execution mode: 'Back to back after first signal' by default
+        //    for the three basic contracts.
+        DEFAULTS_MIGRATION_EXECUTION_MODE_TYPES.forEach(ct => {
+            const stored = blob[ct];
+            if (typeof stored === 'object' && stored !== null && stored.executionMode === 'conditions') {
+                stored.executionMode = 'continuous';
+            }
+        });
+        blob[DEFAULTS_MIGRATION_MARKER] = true;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(blob));
+    } catch {
+        // Malformed or unavailable storage: the fresh-default paths below
+        // already produce the v2 defaults, so failing silently is safe.
+    }
+}
+
+export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> {
+    try {
+        // One-time v2 defaults migration — runs BEFORE the blob is read so
+        // both this load and every later read see the migrated values.
+        applyTradingLabDefaultsV2();
+        const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return {
-            over_under: mergeStoredConfig(),
+            over_under: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
             over_under_tool: mergeStoredConfig(undefined, {
                 baseStake: 1,
                 takeProfit: 1,
@@ -2812,7 +3046,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 activationCount: 1,
                 prediction: 'over',
             }),
-            even_odd: mergeStoredConfig(),
+            even_odd: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
             even_odd_tool: mergeStoredConfig(undefined, {
                 baseStake: 1,
                 takeProfit: 1,
@@ -2828,7 +3062,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
             advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
-            rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
+            rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' }),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
             high_low_tick: mergeStoredConfig(undefined, {
@@ -2846,7 +3080,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
         };
         const parsed = JSON.parse(raw) as StoredConfig;
         return {
-            over_under: mergeStoredConfig(parsed.over_under),
+            over_under: mergeStoredConfig(parsed.over_under, { executionMode: 'continuous' }),
             over_under_tool: mergeStoredConfig(parsed.over_under_tool, {
                 baseStake: 1,
                 takeProfit: 1,
@@ -2857,7 +3091,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 activationCount: 1,
                 prediction: 'over',
             }),
-            even_odd: mergeStoredConfig(parsed.even_odd),
+            even_odd: mergeStoredConfig(parsed.even_odd, { executionMode: 'continuous' }),
             even_odd_tool: mergeStoredConfig(parsed.even_odd_tool, {
                 baseStake: 1,
                 takeProfit: 1,
@@ -2873,7 +3107,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(parsed.differs_tool, { prediction: 'differs', executionMode: 'continuous' }),
             advanced_over_under_pro: mergeStoredConfig(parsed.advanced_over_under_pro, { prediction: 'over', executionMode: 'continuous' }),
-            rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 3 }),
+            rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 1, executionMode: 'continuous' }),
             rise_fall_tool: { ...mergeStoredConfig(parsed.rise_fall_tool, { purchaseDuration: 1, durationUnit: 'm' }), purchaseDuration: 1, durationUnit: 'm' as DurationUnit },
             only_ups_downs: mergeStoredConfig(parsed.only_ups_downs, { purchaseDuration: 2 }),
             // High/Low Tick is a tick-duration contract: durationUnit is
@@ -2895,7 +3129,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
         };
     } catch {
         return {
-            over_under: mergeStoredConfig(),
+            over_under: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
             over_under_tool: mergeStoredConfig(undefined, {
                 baseStake: 1,
                 takeProfit: 1,
@@ -2906,7 +3140,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 activationCount: 1,
                 prediction: 'over',
             }),
-            even_odd: mergeStoredConfig(),
+            even_odd: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
             even_odd_tool: mergeStoredConfig(undefined, {
                 baseStake: 1,
                 takeProfit: 1,
@@ -2922,7 +3156,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
             advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
-            rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
+            rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' }),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
             high_low_tick: mergeStoredConfig(undefined, {
