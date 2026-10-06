@@ -23,10 +23,27 @@ const MonthSelectorAutocomplete = Autocomplete as unknown as React.ComponentType
     React.ComponentProps<typeof Autocomplete> & { inputMode?: string }
 >;
 
-const getActiveDerivStatisticsSession = () => {
+// Resolves the browser's active Deriv session for the statistics page.
+// A developer account that is already signed into the browser must never be
+// asked to reconnect: besides the active-account token map (active_loginid +
+// accountsList) and any live authorized WS session, every login path also
+// writes the same active token to authToken / session_token / callback_token.
+// As long as ANY of these shapes holds the session, the statistics load
+// directly; only when none of them do is the session treated as absent.
+export const getActiveDerivStatisticsSession = () => {
     const storedToken = V2GetActiveToken();
     const storedLoginId = V2GetActiveClientId();
     if (storedToken && storedLoginId) return { loginId: storedLoginId, token: storedToken };
+
+    const readStoredSessionToken = (key: string) => (window.localStorage.getItem(key) || '').trim();
+    const singleSessionToken =
+        readStoredSessionToken('authToken') ||
+        readStoredSessionToken('session_token') ||
+        readStoredSessionToken('callback_token');
+    if (singleSessionToken) {
+        const loginId = readStoredSessionToken('active_loginid') || 'deriv-active-session';
+        return { loginId, token: singleSessionToken };
+    }
 
     const liveToken = api_base.token;
     const liveLoginId = api_base.account_id;
@@ -503,6 +520,20 @@ const AppStatistics: React.FC = () => {
         void loadData();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [activeLoginid, isAuthorized]);
+
+    // A Deriv login or logout in another browser tab reflects here immediately:
+    // the moment a developer account session lands in the browser's storage,
+    // the statistics load on their own — no manual reload, no reconnect prompt.
+    useEffect(() => {
+        const sessionStorageKeys = ['accountsList', 'active_loginid', 'authToken', 'session_token', 'callback_token'];
+        const handleSessionStorageChange = (event: StorageEvent) => {
+            if (event.storageArea !== window.localStorage) return;
+            if (event.key === null || sessionStorageKeys.includes(event.key)) void loadData();
+        };
+        window.addEventListener('storage', handleSessionStorageChange);
+        return () => window.removeEventListener('storage', handleSessionStorageChange);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     // When month changes, fetch new markup stats (but not app details)
     useEffect(() => {

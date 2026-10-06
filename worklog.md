@@ -228,3 +228,22 @@ Stage Summary:
 - Existing Matches Tool untouched (no Matches Tool files modified)
 - No unrelated files/functionality modified — final diff is 3 files, +196/-18 lines
 - Will commit as Zacharia <zachariafx@gmail.com> and push to origin/main on the SMART-TRADERS-COM repository
+
+---
+Task ID: 6
+Agent: main
+Task: Admin App Statistics must never show the "Deriv Account Required" reconnect prompt while a Deriv developer account is already signed into the browser — statistics load directly from any existing session shape. (Requested for both dsmarttraders.com and uhakikafx.com; identical surgical change applied to both.)
+
+Work Log:
+- Root cause: the statistics session resolver only recognized the active-account token map (active_loginid + accountsList) and a live authorized WS session (api_base). On a direct /admin_tz page load the WS is never authorized, so any browser whose account map was missing/out of sync — while the single-token session keys every login path also writes (authToken / session_token / callback_token) still held the active developer token — was treated as signed-out and shown the reconnect prompt.
+- Fix in src/pages/admin_tz/pages/AppStatistics.tsx (+32/-1): getActiveDerivStatisticsSession() now resolves, in order: (1) active-account token map (unchanged, single source of truth), (2) authToken → session_token → callback_token single-token shapes (trimmed, blank-safe) with best-effort loginId, (3) live authorized WS session (unchanged). The "Deriv Account Required" box now renders only when NO shape holds a session.
+- Reactivity: new storage-event listener — a Deriv login/logout in another browser tab (accountsList / active_loginid / authToken / session_token / callback_token, or a full clear) immediately re-runs loadData(), so statistics appear the moment a developer session lands in the browser without a manual reload. (localStorage.clear() fires key=null — handled.)
+- Everything else intact: admin panel Supabase gating, once-per-session application_read auto-reconnect for markup statistics, error boxes, month selector, Refresh button, WS authorize path, UserStatistics.
+- New spec src/pages/admin_tz/__tests__/app-statistics-session.spec.ts (7 tests): resolution priority, single-token fallback chain (authToken > session_token > callback_token), blank-key skipping, neutral loginId derivation, live-WS fallback, null-only-when-absent. Mock note: api_base mock uses getters so the jest hoisting-sensitive state object is dereferenced lazily (factory-time dereference produced undefined under babel import hoisting).
+- Verification: npx tsc --noEmit clean; eslint zero findings on both changed files; full jest 81 suites / 1098 tests passing; npm run build success.
+- Diff: 1 file modified +32/-1, 1 spec added. No other files touched.
+- Will commit as Zacharia <zachariafx@gmail.com> and push to origin/main on the SMART-TRADERS-COM repository.
+
+Stage Summary:
+- Admin App Statistics now load automatically whenever a Deriv session exists in the browser (any storage shape); the reconnect prompt appears only when genuinely signed out. Login in another tab is picked up live.
+- Deliverable: single commit on main; tests 1098/1098 green; typecheck and build clean.
