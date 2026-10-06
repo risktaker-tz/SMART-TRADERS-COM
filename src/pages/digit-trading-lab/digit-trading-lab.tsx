@@ -9525,6 +9525,32 @@ const DigitTradingLabInner = () => {
 
                 {contractType === 'over_under' && (
                     <>
+                        {/* Trading card — second card of the lab, right
+                            below the first card. Start/Stop control and
+                            session stats live in their own card further
+                            below, just after the histogram card. */}
+                        <TradingPanel
+                            contractType='over_under'
+                            config={configs.over_under}
+                            session={sessions.over_under}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[
+                                { value: 'over' as PredictionSide, label: 'Over' },
+                                { value: 'under' as PredictionSide, label: 'Under' },
+                            ]}
+                            panelLabel='Over/Under'
+                            panelColor='#818cf8'
+                            contractInfo={activeContractRef.current.over_under}
+                            serverTimeEpoch={serverTimeEpoch}
+                            canStart={configs.over_under.overUnderHedging || Boolean(configs.over_under.prediction)}
+                            startHint={configs.over_under.overUnderHedging
+                                ? 'Over + Under Hedging buys both sides together — no prediction needed'
+                                : 'Choose Over or Under first'}
+                            renderSection='trading-card'
+                        />
                         <OverUnderPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} barrier={barrier} />
                         <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
                             <Last10Digits tickCount={tickCount} />
@@ -9563,6 +9589,7 @@ const DigitTradingLabInner = () => {
                             startHint={configs.over_under.overUnderHedging
                                 ? 'Over + Under Hedging buys both sides together — no prediction needed'
                                 : 'Choose Over or Under first'}
+                            renderSection='start-control'
                         />
                     </>
                 )}
@@ -9695,6 +9722,28 @@ const DigitTradingLabInner = () => {
                 )}
                 {contractType === 'even_odd' && (
                     <>
+                        {/* Trading card — second card of the lab, right
+                            below the first card. Start/Stop control and
+                            session stats live in their own card further
+                            below, just after the histogram card. */}
+                        <TradingPanel
+                            contractType='even_odd'
+                            config={configs.even_odd}
+                            session={sessions.even_odd}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[
+                                { value: 'even' as PredictionSide, label: 'Even' },
+                                { value: 'odd' as PredictionSide, label: 'Odd' },
+                            ]}
+                            panelLabel='Even/Odd'
+                            panelColor='#22c55e'
+                            contractInfo={activeContractRef.current.even_odd}
+                            serverTimeEpoch={serverTimeEpoch}
+                            renderSection='trading-card'
+                        />
                         <EvenOddPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} />
                         <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
                             <Last10Digits tickCount={tickCount} />
@@ -9716,6 +9765,7 @@ const DigitTradingLabInner = () => {
                             panelColor='#22c55e'
                             contractInfo={activeContractRef.current.even_odd}
                             serverTimeEpoch={serverTimeEpoch}
+                            renderSection='start-control'
                         />
                     </>
                 )}
@@ -9865,6 +9915,32 @@ const DigitTradingLabInner = () => {
                 )}
                 {contractType === 'rise_fall' && (
                     <>
+                        {/* Trading card — second card of the lab, right
+                            below the first card. Start/Stop control and
+                            session stats live in their own card further
+                            below, just after the histogram card. */}
+                        <TradingPanel
+                            contractType='rise_fall'
+                            config={configs.rise_fall}
+                            session={sessions.rise_fall}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[
+                                { value: 'rise' as PredictionSide, label: 'Rise' },
+                                { value: 'fall' as PredictionSide, label: 'Fall' },
+                            ]}
+                            panelLabel='Rise/Fall'
+                            panelColor='#3b82f6'
+                            contractInfo={activeContractRef.current.rise_fall}
+                            serverTimeEpoch={serverTimeEpoch}
+                            canStart={configs.rise_fall.riseFallHedging || Boolean(configs.rise_fall.prediction)}
+                            startHint={configs.rise_fall.riseFallHedging
+                                ? 'Rise + Fall Hedging buys both sides together — no prediction needed'
+                                : 'Choose Rise or Fall first'}
+                            renderSection='trading-card'
+                        />
                         <RiseFallPanel quotes={quotes} tickCount={tickCount} />
                         <RiseFallTrendIdentifier
                             config={configs.rise_fall}
@@ -9896,6 +9972,7 @@ const DigitTradingLabInner = () => {
                             startHint={configs.rise_fall.riseFallHedging
                                 ? 'Rise + Fall Hedging buys both sides together — no prediction needed'
                                 : 'Choose Rise or Fall first'}
+                            renderSection='start-control'
                         />
                     </>
                 )}
@@ -16901,6 +16978,15 @@ interface TradingPanelProps {
     toolbarContent?: React.ReactNode;
     hideDuration?: boolean;
     lockExecutionMode?: boolean;
+    // Split card layout for the three basic contracts (Over/Under,
+    // Even/Odd, Rise/Fall): 'trading-card' renders only the contract
+    // trading card (prediction controls + Entry Point) so it can be
+    // placed as the second card of the lab, right below the first card;
+    // 'start-control' renders the Start/Stop Control card (start modes +
+    // Start/Stop/Reset + session stats) followed by the hedging and
+    // Trade Settings cards, placed just below the histogram card.
+    // Omitted for every other contract and tool — one intact render.
+    renderSection?: 'trading-card' | 'start-control';
 }
 
 const FixedEntryPointEditor: React.FC<{
@@ -17055,7 +17141,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     startTrading, stopTrading, resetSession,
     predictionOptions = [], panelLabel, panelColor, digitMarkets = [],
     contractInfo, serverTimeEpoch,
-    canStart, startHint, toolbarContent, hideDuration = false, lockExecutionMode = false,
+    canStart, startHint, toolbarContent, hideDuration = false, lockExecutionMode = false, renderSection,
 }) => {
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDesc = getMmDescription(config.mmType);
@@ -17065,13 +17151,17 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         if (contractType === 'matches_tool') setMatchesSettingsOpen(false);
     }, [contractType]);
 
-    // Trade Settings is rendered as its own separate card for the three
-    // basic contracts — Over/Under, Even/Odd and Rise/Fall — so each
-    // trading card keeps only its prediction controls, Entry Point,
-    // Start button and execution-mode options. Every other contract and
-    // tool keeps Trade Settings inline inside its trading card exactly
-    // as before.
-    const separateTradeSettings = contractType === 'over_under' || contractType === 'even_odd' || contractType === 'rise_fall';
+    // The three basic contracts — Over/Under, Even/Odd and Rise/Fall —
+    // use the split card layout: their trading card keeps only its
+    // prediction controls and Entry Point and is rendered as the second
+    // card of the lab (right below the first card), while Start/Stop
+    // control and Trade Settings each live in their own separate cards
+    // rendered just below the histogram card. Every other contract and
+    // tool keeps everything inline inside its trading card exactly as
+    // before.
+    const isBasicContract = contractType === 'over_under' || contractType === 'even_odd' || contractType === 'rise_fall';
+    const separateTradeSettings = isBasicContract;
+    const separateStartControl = isBasicContract;
 
     // Hedging lives in its own card directly below the trading card —
     // folded by default, unfoldable at any time — wherever hedging
@@ -17620,12 +17710,109 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         </>
     );
 
-    return (
-        <>
+    // Start/Stop action group — the start modes (execution mode), the
+    // Start/Stop buttons and the Reset button. Rendered inline in the
+    // trading card's first row for every contract except the three basic
+    // contracts, whose Start/Stop control lives in its own card just
+    // below the histogram card.
+    const actionGroup = (
+        <div className='dtl__action-group'>
+            <div className='dtl__execution-mode'>
+                <DropdownField
+                    label='Execution mode'
+                    value={config.executionMode}
+                    options={[
+                        { value: 'conditions', label: 'Check conditions each trade' },
+                        { value: 'continuous', label: 'Back to back after first signal' },
+                        {
+                            value: 'continuous_recovery_analysis',
+                            label: 'Back to back + analysis after recovery',
+                        },
+                    ]}
+                    onChange={value => updateConfig(contractType, { executionMode: value as ExecutionMode })}
+                    disabled={session.isRunning || lockExecutionMode}
+                    noLabel
+                />
+            </div>
+            {!session.isRunning ? (
+                <button className='dtl__start-btn' disabled={!startEnabled} onClick={() => startTrading(contractType)} title={!startEnabled ? (startHint || 'Complete the required setup first') : 'Start trading'}>
+                    Start
+                </button>
+            ) : (
+                <button className='dtl__stop-btn' onClick={() => stopTrading(contractType)}>
+                    Stop
+                </button>
+            )}
+            {session.totalTrades > 0 && !session.isRunning && (
+                <button className='dtl__reset-btn' onClick={() => resetSession(contractType)}>Reset</button>
+            )}
+        </div>
+    );
+
+    // Session stats bar — PnL, Stake, W/L, Streak (plus the Recovery
+    // badge and live contract countdown when applicable). Visible once
+    // the first trade of the session has been placed, exactly as before.
+    const statsBar = session.totalTrades > 0 ? (
+        <div className='dtl__stats-bar'>
+            <div className='dtl__stat'>
+                <span className='dtl__stat-label'>PnL</span>
+                <span className='dtl__stat-value' style={{ color: pnlColor }}>
+                    {session.sessionPnl >= 0 ? '+' : ''}{session.sessionPnl.toFixed(2)}
+                </span>
+            </div>
+            <div className='dtl__stat'>
+                <span className='dtl__stat-label'>Stake</span>
+                <span className='dtl__stat-value'>{session.currentStake.toFixed(2)}</span>
+            </div>
+            <div className='dtl__stat'>
+                <span className='dtl__stat-label'>W / L</span>
+                <span className='dtl__stat-value'>
+                    <span style={{ color: '#22c55e' }}>{session.wins}</span>
+                    <span className='dtl__stat-sep'>/</span>
+                    <span style={{ color: '#f87171' }}>{session.losses}</span>
+                </span>
+            </div>
+            <div className='dtl__stat'>
+                <span className='dtl__stat-label'>Streak</span>
+                <span className='dtl__stat-value'>
+                    {session.consecutiveLosses > 0 && <span style={{ color: '#f87171' }}>{session.consecutiveLosses}L</span>}
+                    {session.consecutiveWins > 0 && <span style={{ color: '#22c55e' }}>{session.consecutiveWins}W</span>}
+                    {session.consecutiveLosses === 0 && session.consecutiveWins === 0 && <span>-</span>}
+                </span>
+            </div>
+            {session.isRecoveryMode && (
+                <div className='dtl__stat dtl__stat--recovery'>
+                    <span className='dtl__stat-label'>Recovery</span>
+                    <span className='dtl__stat-value' style={{ color: '#f59e0b' }}>{session.recoveryWins}W</span>
+                </div>
+            )}
+            {session.isWaitingForSettlement && (
+                <ContractCountdown contractInfo={contractInfo} serverTimeEpoch={serverTimeEpoch} />
+            )}
+        </div>
+    ) : null;
+
+    // Start/Stop Control card for the three basic contracts — the start
+    // modes, the Start/Stop/Reset buttons and the session stats (PnL,
+    // Stake, W/L, Streak) in one dedicated card placed just below the
+    // histogram card. Every control, id, binding, label and default is
+    // unchanged; only the card relationship changes.
+    const startControlCard = separateStartControl ? (
+        <CollapsibleCard title='Start / Stop Control' subtitle={`${panelLabel} — execution mode, start/stop and session stats`}>
+            <div className='dtl__trading-row'>
+                {actionGroup}
+            </div>
+            {statsBar}
+        </CollapsibleCard>
+    ) : null;
+
+    const tradingCard = (
         <CollapsibleCard title={`${panelLabel} Trading`} className={classNames('dtl__section--trading', {
             'dtl__section--matches-trading': contractType === 'matches_tool',
         })}>
-            {/* ── Row 1: Prediction Buttons + Start/Stop ── */}
+            {/* ── Row 1: Prediction Buttons (+ inline Start/Stop for every
+                contract except the three basic contracts, whose Start/Stop
+                control lives in its own card below the histogram card) ── */}
             <div className='dtl__trading-row'>
                 {toolbarContent || (
                     <div className='dtl__prediction-group'>
@@ -17641,37 +17828,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                         ))}
                     </div>
                 )}
-                <div className='dtl__action-group'>
-                    <div className='dtl__execution-mode'>
-                        <DropdownField
-                            label='Execution mode'
-                            value={config.executionMode}
-                            options={[
-                                { value: 'conditions', label: 'Check conditions each trade' },
-                                { value: 'continuous', label: 'Back to back after first signal' },
-                                {
-                                    value: 'continuous_recovery_analysis',
-                                    label: 'Back to back + analysis after recovery',
-                                },
-                            ]}
-                            onChange={value => updateConfig(contractType, { executionMode: value as ExecutionMode })}
-                            disabled={session.isRunning || lockExecutionMode}
-                            noLabel
-                        />
-                    </div>
-                    {!session.isRunning ? (
-                        <button className='dtl__start-btn' disabled={!startEnabled} onClick={() => startTrading(contractType)} title={!startEnabled ? (startHint || 'Complete the required setup first') : 'Start trading'}>
-                            Start
-                        </button>
-                    ) : (
-                        <button className='dtl__stop-btn' onClick={() => stopTrading(contractType)}>
-                            Stop
-                        </button>
-                    )}
-                    {session.totalTrades > 0 && !session.isRunning && (
-                        <button className='dtl__reset-btn' onClick={() => resetSession(contractType)}>Reset</button>
-                    )}
-                </div>
+                {!separateStartControl && actionGroup}
             </div>
 
             {/* High/Low Tick has no entry-point concept — the contract is a
@@ -17685,46 +17842,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 />
             )}
 
-            {/* ── Row 2: Session Stats Bar ── */}
-            {session.totalTrades > 0 && (
-                <div className='dtl__stats-bar'>
-                    <div className='dtl__stat'>
-                        <span className='dtl__stat-label'>PnL</span>
-                        <span className='dtl__stat-value' style={{ color: pnlColor }}>
-                            {session.sessionPnl >= 0 ? '+' : ''}{session.sessionPnl.toFixed(2)}
-                        </span>
-                    </div>
-                    <div className='dtl__stat'>
-                        <span className='dtl__stat-label'>Stake</span>
-                        <span className='dtl__stat-value'>{session.currentStake.toFixed(2)}</span>
-                    </div>
-                    <div className='dtl__stat'>
-                        <span className='dtl__stat-label'>W / L</span>
-                        <span className='dtl__stat-value'>
-                            <span style={{ color: '#22c55e' }}>{session.wins}</span>
-                            <span className='dtl__stat-sep'>/</span>
-                            <span style={{ color: '#f87171' }}>{session.losses}</span>
-                        </span>
-                    </div>
-                    <div className='dtl__stat'>
-                        <span className='dtl__stat-label'>Streak</span>
-                        <span className='dtl__stat-value'>
-                            {session.consecutiveLosses > 0 && <span style={{ color: '#f87171' }}>{session.consecutiveLosses}L</span>}
-                            {session.consecutiveWins > 0 && <span style={{ color: '#22c55e' }}>{session.consecutiveWins}W</span>}
-                            {session.consecutiveLosses === 0 && session.consecutiveWins === 0 && <span>-</span>}
-                        </span>
-                    </div>
-                    {session.isRecoveryMode && (
-                        <div className='dtl__stat dtl__stat--recovery'>
-                            <span className='dtl__stat-label'>Recovery</span>
-                            <span className='dtl__stat-value' style={{ color: '#f59e0b' }}>{session.recoveryWins}W</span>
-                        </div>
-                    )}
-                    {session.isWaitingForSettlement && (
-                        <ContractCountdown contractInfo={contractInfo} serverTimeEpoch={serverTimeEpoch} />
-                    )}
-                </div>
-            )}
+            {/* ── Row 2: Session Stats Bar — inline in the trading card for
+                every contract except the three basic contracts, whose
+                stats live in the Start/Stop Control card. ── */}
+            {!separateStartControl && statsBar}
 
             {/* ── Row 3: Trading Config — kept inline inside the trading card
                 for every contract and tool except the three basic contracts,
@@ -17755,17 +17876,37 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
             </div>
             )}
         </CollapsibleCard>
+    );
 
-        {hedgingCard}
+    // Separate Trade Settings card for the three basic contracts —
+    // identical controls, bindings and state, rendered in their own card.
+    const tradeSettingsCard = separateTradeSettings ? (
+        <CollapsibleCard title='Trade Settings' subtitle='Stake, limits, duration, speed and money management'>
+            <div className='dtl__mm-body'>{tradeSettingsBody}</div>
+        </CollapsibleCard>
+    ) : null;
 
-        {/* ── Separate Trade Settings card for the three basic contracts
-            (Over/Under, Even/Odd, Rise/Fall) — identical controls,
-            bindings and state, rendered in their own card. ── */}
-        {separateTradeSettings && (
-            <CollapsibleCard title='Trade Settings' subtitle='Stake, limits, duration, speed and money management'>
-                <div className='dtl__mm-body'>{tradeSettingsBody}</div>
-            </CollapsibleCard>
-        )}
+    // Split layout for the three basic contracts: the trading card is
+    // rendered on its own (placed as the second card of the lab, right
+    // below the first card), and the Start/Stop Control card, hedging
+    // card and Trade Settings card are rendered together just below the
+    // histogram card.
+    if (renderSection === 'trading-card') return tradingCard;
+    if (renderSection === 'start-control') {
+        return (
+            <>
+                {startControlCard}
+                {hedgingCard}
+                {tradeSettingsCard}
+            </>
+        );
+    }
+
+    return (
+        <>
+            {tradingCard}
+            {hedgingCard}
+            {tradeSettingsCard}
         </>
     );
 };
