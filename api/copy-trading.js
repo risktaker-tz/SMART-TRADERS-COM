@@ -363,103 +363,116 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
     let onlyCredentialFailures = summary.requested === 0 || Boolean(prior.reason === 'no_active_credentials');
 
     let offset = summary.processed;
-    for (;;) {
-        if (Date.now() >= deadline) {
-            exhausted = true;
-            break;
-        }
-        const { data: subscriptions, error: subscriptionsError } = await supabase
-            .from('copy_trading_subscriptions')
-            .select('id,credential_id,copier_loginid,copier_account_type,copier_currency')
-            .eq('trader_profile_id', profile.id)
-            .eq('status', 'approved')
-            .eq('is_enabled', true)
-            .eq('copier_account_type', accountType)
-            .eq('copier_currency', parameters.currency)
-            .order('copier_loginid', { ascending: true })
-            .range(offset, offset + BULK_PAGE_SIZE - 1);
-        if (subscriptionsError) throw subscriptionsError;
-        const page = subscriptions || [];
-        if (!page.length) break;
-        offset += page.length;
-        summary.processed += page.length;
-        const eligible = page.filter(item => item.credential_id && item.copier_loginid !== loginid);
-        if (!eligible.length) continue;
+    try {
+        await runFanOutLoop();
+    } catch (error) {
+        // A fan-out that dies mid-way (transient database or network failure)
+        // keeps the counts accumulated so far, so resuming the same execution
+        // continues from the same offset and already-served copiers are never
+        // purchased twice.
+        execution.result_summary = { ...summary, reason: 'execution_error' };
+        throw error;
+    }
 
-        const credentialIds = eligible.map(item => item.credential_id).filter(Boolean);
-        const { data: credentialRows, error: credentialError } = await supabase
-            .from('copy_trading_copier_credentials')
-            .select('id,copier_loginid,encrypted_token,token_iv,token_tag')
-            .in('id', credentialIds)
-            .eq('is_enabled', true);
-        if (credentialError) throw credentialError;
-        const accounts = buildBulkAccounts(eligible, credentialRows);
+    async function runFanOutLoop() {
+        for (;;) {
+            if (Date.now() >= deadline) {
+                exhausted = true;
+                break;
+            }
+            const { data: subscriptions, error: subscriptionsError } = await supabase
+                .from('copy_trading_subscriptions')
+                .select('id,credential_id,copier_loginid,copier_account_type,copier_currency')
+                .eq('trader_profile_id', profile.id)
+                .eq('status', 'approved')
+                .eq('is_enabled', true)
+                .eq('copier_account_type', accountType)
+                .eq('copier_currency', parameters.currency)
+                .order('copier_loginid', { ascending: true })
+                .range(offset, offset + BULK_PAGE_SIZE - 1);
+            if (subscriptionsError) throw subscriptionsError;
+            const page = subscriptions || [];
+            if (!page.length) break;
+            offset += page.length;
+            summary.processed += page.length;
+            const eligible = page.filter(item => item.credential_id && item.copier_loginid !== loginid);
+            if (!eligible.length) continue;
 
-        if (!accounts.length) {
-            // Every stored credential on this page is unusable — record the
-            // precise reason per account and move on; other pages proceed.
+            const credentialIds = eligible.map(item => item.credential_id).filter(Boolean);
+            const { data: credentialRows, error: credentialError } = await supabase
+                .from('copy_trading_copier_credentials')
+                .select('id,copier_loginid,encrypted_token,token_iv,token_tag')
+                .in('id', credentialIds)
+                .eq('is_enabled', true);
+            if (credentialError) throw credentialError;
+            const accounts = buildBulkAccounts(eligible, credentialRows);
+
+            if (!accounts.length) {
+                // Every stored credential on this page is unusable — record the
+                // precise reason per account and move on; other pages proceed.
+                summary.requested += eligible.length;
+                summary.failed += eligible.length;
+                await insertJournalRows(
+                    supabase,
+                    buildJournalRowsForBatch(eligible, [], {
+                        ok: true,
+                        executionId: execution.id,
+                        traderProfileId: profile.id,
+                        sourceTransactionId: execution.source_transaction_id,
+                        parameters,
+                        fallbackError: {
+                            code: 'no_active_credential',
+                            message: 'The stored credential could not be used for this account.',
+                        },
+                    })
+                );
+                continue;
+            }
+            onlyCredentialFailures = false;
+
+            let derivResponse = await callBulkPurchase(accountType, parameters, accounts);
+            // Bounded rate-limit handling: honour Retry-After once, then continue.
+            if (derivResponse.status === 429) {
+                const retryAfterSeconds = Number(derivResponse.headers?.get?.('retry-after')) || 2;
+                await new Promise(resolve => setTimeout(resolve, Math.min(retryAfterSeconds, 5) * 1000));
+                derivResponse = await callBulkPurchase(accountType, parameters, accounts);
+            }
+            const payload = await derivResponse.json().catch(() => ({}));
+            const results = Array.isArray(payload?.data?.transactions)
+                ? payload.data.transactions
+                : Array.isArray(payload?.results)
+                  ? payload.results
+                  : [];
+            const copiedInBatch = results.filter(isCopiedResult).length;
             summary.requested += eligible.length;
-            summary.failed += eligible.length;
+            summary.copied += copiedInBatch;
+            summary.failed += Math.max(0, eligible.length - copiedInBatch);
+            summary.batches += 1;
+            summary.upstream_status = derivResponse.status;
+            if (derivResponse.ok && copiedInBatch > 0) anyBatchOk = true;
+            const batchErrors = results
+                .filter(item => item?.error)
+                .map(item => ({ account_id: item.account_id, code: item.error.code, message: item.error.message }));
+            if (batchErrors.length) summary.errors = [...summary.errors, ...batchErrors].slice(0, 100);
+
             await insertJournalRows(
                 supabase,
-                buildJournalRowsForBatch(eligible, [], {
-                    ok: true,
+                buildJournalRowsForBatch(eligible, results, {
+                    ok: derivResponse.ok,
+                    upstreamStatus: derivResponse.status,
                     executionId: execution.id,
                     traderProfileId: profile.id,
                     sourceTransactionId: execution.source_transaction_id,
                     parameters,
-                    fallbackError: {
-                        code: 'no_active_credential',
-                        message: 'The stored credential could not be used for this account.',
-                    },
                 })
             );
-            continue;
-        }
-        onlyCredentialFailures = false;
 
-        let derivResponse = await callBulkPurchase(accountType, parameters, accounts);
-        // Bounded rate-limit handling: honour Retry-After once, then continue.
-        if (derivResponse.status === 429) {
-            const retryAfterSeconds = Number(derivResponse.headers?.get?.('retry-after')) || 2;
-            await new Promise(resolve => setTimeout(resolve, Math.min(retryAfterSeconds, 5) * 1000));
-            derivResponse = await callBulkPurchase(accountType, parameters, accounts);
-        }
-        const payload = await derivResponse.json().catch(() => ({}));
-        const results = Array.isArray(payload?.data?.transactions)
-            ? payload.data.transactions
-            : Array.isArray(payload?.results)
-              ? payload.results
-              : [];
-        const copiedInBatch = results.filter(isCopiedResult).length;
-        summary.requested += eligible.length;
-        summary.copied += copiedInBatch;
-        summary.failed += Math.max(0, eligible.length - copiedInBatch);
-        summary.batches += 1;
-        summary.upstream_status = derivResponse.status;
-        if (derivResponse.ok && copiedInBatch > 0) anyBatchOk = true;
-        const batchErrors = results
-            .filter(item => item?.error)
-            .map(item => ({ account_id: item.account_id, code: item.error.code, message: item.error.message }));
-        if (batchErrors.length) summary.errors = [...summary.errors, ...batchErrors].slice(0, 100);
-
-        await insertJournalRows(
-            supabase,
-            buildJournalRowsForBatch(eligible, results, {
-                ok: derivResponse.ok,
-                upstreamStatus: derivResponse.status,
-                executionId: execution.id,
-                traderProfileId: profile.id,
-                sourceTransactionId: execution.source_transaction_id,
-                parameters,
-            })
-        );
-
-        // A wholesale rejection (bad parameters, upstream outage) would fail
-        // every following page identically — stop instead of burning budget.
-        if (!derivResponse.ok && copiedInBatch === 0) {
-            exhausted = true;
-            break;
+            // A wholesale rejection (bad parameters, upstream outage) would fail
+            // every following page identically — stop instead of burning budget.
+            if (!derivResponse.ok && copiedInBatch === 0) {
+                exhausted = true;
+                break;
+            }
         }
     }
 
@@ -1126,15 +1139,21 @@ module.exports = async (request, response) => {
                 });
                 return sendJson(response, statusCode, summary);
             } catch (executionError) {
+                // Keep the processed counts so a resume continues the SAME
+                // execution from the same offset — copiers already served are
+                // never purchased twice after a transient failure.
+                const preserved = execution.result_summary || { reason: 'execution_error' };
                 await supabase
                     .from('copy_trading_executions')
                     .update({
                         status: 'failed',
                         completed_at: new Date().toISOString(),
-                        result_summary: { reason: 'execution_error' },
+                        result_summary: preserved,
                     })
                     .eq('id', execution.id);
-                throw executionError;
+                throw Object.assign(executionError, {
+                    executeFailure: { execution_id: execution.id, summary: preserved },
+                });
             }
         }
 
@@ -1318,6 +1337,9 @@ module.exports = async (request, response) => {
         const statusCode = Number(error?.statusCode) || 500;
         return sendJson(response, statusCode, {
             error: statusCode >= 500 ? 'Copy trading request failed.' : error.message || 'Copy trading request failed.',
+            // Copy execution failures carry the execution id so the fan-out can
+            // be resumed idempotently instead of silently losing copiers.
+            ...(error?.executeFailure || {}),
         });
     }
 };

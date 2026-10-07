@@ -327,4 +327,54 @@ describe('copy trading activity journal', () => {
             resume_execution_id: 'execution-1',
         });
     });
+
+    it('resumes the same execution after a transient execute failure instead of losing copiers', async () => {
+        sessionStorage.setItem('copy_trading_sharing:VRTC1234', 'true');
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce({
+                // The fan-out died mid-way — the server preserves the execution
+                // and reports its id so the SAME execution can be resumed.
+                ok: false,
+                status: 500,
+                json: async () => ({
+                    error: 'Copy trading request failed.',
+                    execution_id: 'execution-9',
+                    summary: { requested: 40, copied: 40, failed: 0, processed: 40 },
+                }),
+            })
+            .mockResolvedValueOnce({
+                // The resume continues past the processed copiers and finishes.
+                ok: true,
+                json: async () => ({ copied: 101, requested: 101, failed: 0, remaining: 0, execution_id: 'execution-9' }),
+            });
+
+        await notifyCopyTradingPurchase(parameters, 606);
+
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+        const firstBody = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+        expect(firstBody.action).toBe('execute');
+        expect(firstBody.source_transaction_id).toBe('606');
+        const resumeBody = JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body);
+        expect(resumeBody).toEqual({
+            action: 'execute',
+            loginid: 'VRTC1234',
+            resume_execution_id: 'execution-9',
+        });
+    });
+
+    it('gives up without resuming when a failure carries no execution id', async () => {
+        sessionStorage.setItem('copy_trading_sharing:VRTC1234', 'true');
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: false,
+            status: 500,
+            json: async () => ({ error: 'Copy trading request failed.' }),
+        });
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+        await notifyCopyTradingPurchase(parameters, 707);
+
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalled();
+        warn.mockRestore();
+    });
 });

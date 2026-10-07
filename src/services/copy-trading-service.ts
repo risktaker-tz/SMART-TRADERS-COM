@@ -76,7 +76,15 @@ const request = async <T>(action: string, args: Record<string, unknown> = {}): P
         body: JSON.stringify({ action, loginid, ...args }),
     });
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(payload.error || 'Copy trading request failed.');
+    if (!response.ok) {
+        const requestError = new Error(payload.error || 'Copy trading request failed.') as Error & {
+            payload?: Record<string, unknown>;
+        };
+        // Execute failures carry the failed execution's id (and preserved
+        // counts) so the fan-out can be resumed exactly where it stopped.
+        requestError.payload = payload;
+        throw requestError;
+    }
     return payload as T;
 };
 
@@ -332,10 +340,21 @@ export const notifyCopyTradingPurchase = async (
             sessionStorage.setItem(markerKey, sharingEnabled);
         }
         if (sharingEnabled !== 'true') return;
-        let result = await request<CopyExecutionResult>('execute', {
-            contract_parameters: contractParameters,
-            source_transaction_id: String(sourceTransactionId),
-        });
+        let result: CopyExecutionResult;
+        try {
+            result = await request<CopyExecutionResult>('execute', {
+                contract_parameters: contractParameters,
+                source_transaction_id: String(sourceTransactionId),
+            });
+        } catch (error) {
+            // A transient failure that interrupted the fan-out keeps the
+            // execution (and its processed counts) server-side — resuming the
+            // SAME execution continues from the same offset, so copiers already
+            // served are never purchased twice.
+            const payload = (error as Error & { payload?: CopyExecutionResult })?.payload;
+            if (!payload?.execution_id) throw error;
+            result = { ...payload, remaining: 1 };
+        }
         // Drain audiences that exceed a single server-side processing budget.
         // Still strictly fire-and-forget for trading: this loop lives inside
         // the same background promise and can never delay a purchase.

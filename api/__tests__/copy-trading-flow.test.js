@@ -734,6 +734,108 @@ describe('copy trading endpoint flow', () => {
         expect(global.fetch).not.toHaveBeenCalled();
     });
 
+    it('preserves processed counts when the fan-out dies mid-way and resumes without re-purchasing', async () => {
+        const encrypted = handler.__test.encryptToken('trade-enabled-copier-token');
+        const contractParameters = {
+            amount: 1,
+            basis: 'stake',
+            contract_type: 'CALL',
+            currency: 'USD',
+            duration: 1,
+            duration_unit: 't',
+            symbol: 'R_100',
+        };
+
+        // 1) First attempt: the credential lookup dies after page one was
+        //    processed — the execution must keep its processed counts.
+        const first = await invoke(
+            {
+                action: 'execute',
+                source_transaction_id: 'tx-transient',
+                contract_parameters: contractParameters,
+            },
+            [
+                { data: { id: 'profile-1', is_enabled: true } },
+                { data: { id: 'execution-1' } },
+                {
+                    data: [
+                        {
+                            id: 'subscription-1',
+                            credential_id: 'credential-1',
+                            copier_loginid: 'CRFOLLOW1',
+                            copier_account_type: 'real',
+                            copier_currency: 'USD',
+                        },
+                    ],
+                },
+                { data: null, error: { message: 'database connection lost' } },
+                { data: null },
+            ]
+        );
+
+        expect(first.response.statusCode).toBe(500);
+        expect(first.response.payload).toEqual(
+            expect.objectContaining({
+                error: 'Copy trading request failed.',
+                execution_id: 'execution-1',
+            })
+        );
+        expect(first.response.payload.summary).toEqual(expect.objectContaining({ processed: 1 }));
+        const failureUpdate = first.calls.filter(call => call.table === 'copy_trading_executions' && call.operation === 'update').at(-1);
+        expect(failureUpdate.payload).toEqual(
+            expect.objectContaining({ status: 'failed', result_summary: expect.objectContaining({ processed: 1 }) })
+        );
+
+        // 2) Resume: continues past the already-processed copier and purchases
+        //    only the remaining one — the served copier is never bought twice.
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                data: { transactions: [{ account_id: 'CRFOLLOW2', contract_id: 777, transaction_id: 9, buy_price: 1 }] },
+            }),
+        });
+        const second = await invoke(
+            { action: 'execute', resume_execution_id: 'execution-1' },
+            [
+                { data: { id: 'profile-1', is_enabled: true } },
+                {
+                    data: {
+                        id: 'execution-1',
+                        trader_profile_id: 'profile-1',
+                        master_loginid: 'CRTRADER1',
+                        source_transaction_id: 'tx-transient',
+                        status: 'failed',
+                        result_summary: { requested: 0, copied: 0, failed: 0, batches: 0, processed: 1 },
+                        contract_parameters: contractParameters,
+                    },
+                },
+                {
+                    data: [
+                        {
+                            id: 'subscription-2',
+                            credential_id: 'credential-2',
+                            copier_loginid: 'CRFOLLOW2',
+                            copier_account_type: 'real',
+                            copier_currency: 'USD',
+                        },
+                    ],
+                },
+                { data: [{ id: 'credential-2', copier_loginid: 'CRFOLLOW2', ...encrypted }] },
+                { data: null },
+                { data: null },
+            ]
+        );
+
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(global.fetch.mock.calls[0][1].body).accounts).toEqual([
+            { token: 'trade-enabled-copier-token', account_id: 'CRFOLLOW2' },
+        ]);
+        expect(second.response.payload).toEqual(
+            expect.objectContaining({ requested: 1, copied: 1, failed: 0, remaining: 0, execution_id: 'execution-1' })
+        );
+    });
+
     it('records a skipped execution when there are no eligible approved copiers', async () => {
         const { calls, response } = await invoke(
             {
