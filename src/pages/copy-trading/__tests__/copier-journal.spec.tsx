@@ -137,10 +137,13 @@ describe('Copier activity journal (card layout)', () => {
 
         unfold('Journal for trades from Zacharia FX');
 
+        // Wait for the RENDERED records (not just the request): under heavy
+        // parallel test load the mocked fetch resolution and the resulting
+        // re-render can land after the request-call assertion.
+        await waitFor(() => expect(screen.getByText('DIGITOVER · 1HZ10V')).toBeInTheDocument());
         await waitFor(() =>
             expect(mockListCopierEntries).toHaveBeenLastCalledWith(15, 0, { traderProfileId: 'profile-1' })
         );
-        expect(screen.getByText('DIGITOVER · 1HZ10V')).toBeInTheDocument();
         expect(screen.getByText('Won')).toBeInTheDocument();
         expect(screen.getByText('+1.85 USD')).toBeInTheDocument();
     });

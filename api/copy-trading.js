@@ -931,31 +931,46 @@ module.exports = async (request, response) => {
             if (profileError || copyingError) throw profileError || copyingError;
             let followers = [];
             let copierCredentials = [];
+            let executionToken = null;
             if (profile) {
-                const [{ data: followerRows, error: followerError }, { data: credentialRows, error: credentialError }] =
-                    await Promise.all([
-                        supabase
-                            .from('copy_trading_subscriptions')
-                            .select('*')
-                            .eq('trader_profile_id', profile.id)
-                            .order('updated_at', { ascending: false }),
-                        supabase
-                            .from('copy_trading_copier_credentials')
-                            .select(
-                                'id,copier_loginid,copier_account_type,copier_currency,is_enabled,last_validated_at,updated_at'
-                            )
-                            .eq('trader_profile_id', profile.id)
-                            .order('created_at', { ascending: true }),
-                    ]);
-                if (followerError || credentialError) throw followerError || credentialError;
+                const [
+                    { data: followerRows, error: followerError },
+                    { data: credentialRows, error: credentialError },
+                    { data: traderCredentialRow, error: traderCredentialError },
+                ] = await Promise.all([
+                    supabase
+                        .from('copy_trading_subscriptions')
+                        .select('*')
+                        .eq('trader_profile_id', profile.id)
+                        .order('updated_at', { ascending: false }),
+                    supabase
+                        .from('copy_trading_copier_credentials')
+                        .select(
+                            'id,copier_loginid,copier_account_type,copier_currency,is_enabled,last_validated_at,updated_at'
+                        )
+                        .eq('trader_profile_id', profile.id)
+                        .order('created_at', { ascending: true }),
+                    // Safe columns only — encrypted token material never leaves
+                    // the server. Absent (null) simply means the provider has
+                    // not registered their one-time execution token yet.
+                    supabase
+                        .from('copy_trading_trader_credentials')
+                        .select('id,loginid,account_type,currency,is_enabled,last_validated_at,updated_at')
+                        .eq('trader_profile_id', profile.id)
+                        .maybeSingle(),
+                ]);
+                if (followerError || credentialError || traderCredentialError)
+                    throw followerError || credentialError || traderCredentialError;
                 followers = (followerRows || []).filter(row => row.status !== 'revoked').map(publicSubscription);
                 copierCredentials = (credentialRows || []).map(publicCredential);
+                executionToken = traderCredentialRow;
             }
             return sendJson(response, 200, {
                 account: { loginid, account_type: activeAccount.is_virtual ? 'demo' : 'real' },
                 profile: publicProfile(profile),
                 copier_credentials: copierCredentials,
                 followers,
+                execution_token: executionToken,
                 // Revoked relationships are obsolete records — they never
                 // belong in the active Copy Trading UI. Removal deletes the
                 // row entirely, and any legacy revoked rows are filtered here.
@@ -1123,6 +1138,88 @@ module.exports = async (request, response) => {
             const relationshipError = relationshipResults.find(result => result.error)?.error;
             if (relationshipError) throw relationshipError;
             return sendJson(response, 200, { credentials: (data || []).map(publicCredential) });
+        }
+
+        if (action === 'register_trader_token') {
+            // The trader's OWN execution token: a trade-scoped PAT that owns
+            // the SIGNED-IN account. The official bulk-purchase endpoint
+            // authorizes every accounts[] entry — the trader's own leg
+            // included — with its own per-account PAT (OAuth tokens are not
+            // accepted there), so this ONE-TIME registration is what lets the
+            // trader's contract execute inside the SAME request as their
+            // copiers (identical entry/exit). The token is validated against
+            // Deriv, stored encrypted, and never displayed or returned again.
+            const executionToken = String(body.execution_token || '').trim();
+            if (!TOKEN_PATTERN.test(executionToken)) throw new Error('Enter a valid Deriv trade token.');
+            const now = new Date().toISOString();
+            let { data: profile, error: profileError } = await supabase
+                .from('copy_trading_profiles')
+                .select('id')
+                .eq('trader_loginid', loginid)
+                .maybeSingle();
+            if (profileError) throw profileError;
+            if (!profile) {
+                const created = { trader_loginid: loginid, public_code: makePublicCode(), display_name: `Trader ${loginid.slice(-4)}`, is_enabled: true, updated_at: now };
+                const { data: upserted, error: upsertError } = await supabase
+                    .from('copy_trading_profiles')
+                    .upsert(created, { onConflict: 'trader_loginid', ignoreDuplicates: false })
+                    .select('id')
+                    .single();
+                if (upsertError) throw upsertError;
+                profile = upserted;
+            }
+            const ownedAccounts = (await listDerivAccountsForToken(executionToken)).filter(
+                account => account.loginid === loginid
+            );
+            const tradableAccounts = await filterTradableAccounts(executionToken, ownedAccounts);
+            if (!tradableAccounts.length)
+                throw Object.assign(
+                    new Error(
+                        'This token cannot place trades for the signed-in account. Create a trade-enabled token for THIS account (trade scope) and try again.'
+                    ),
+                    { statusCode: 400 }
+                );
+            const account = tradableAccounts[0];
+            const { data, error } = await supabase
+                .from('copy_trading_trader_credentials')
+                .upsert(
+                    {
+                        trader_profile_id: profile.id,
+                        loginid,
+                        account_type: account.is_virtual ? 'demo' : 'real',
+                        currency: String(account.currency || '').toUpperCase(),
+                        ...encryptToken(executionToken),
+                        is_enabled: true,
+                        last_validated_at: now,
+                        updated_at: now,
+                    },
+                    { onConflict: 'trader_profile_id' }
+                )
+                .select('id,loginid,account_type,currency,is_enabled,last_validated_at,updated_at')
+                .single();
+            if (error) throw error;
+            return sendJson(response, 200, { execution_token: data });
+        }
+
+        if (action === 'remove_trader_token') {
+            // Removes ONLY the trader's own execution token — never the
+            // profile, code, copier credentials, or relationships. Without it
+            // the trader's purchases simply take the direct path again and
+            // mirror via the legacy notify fan-out.
+            const { data: profile, error: profileError } = await supabase
+                .from('copy_trading_profiles')
+                .select('id')
+                .eq('trader_loginid', loginid)
+                .maybeSingle();
+            if (profileError) throw profileError;
+            if (!profile) return sendJson(response, 200, { removed: false });
+            const { error } = await supabase
+                .from('copy_trading_trader_credentials')
+                .delete()
+                .eq('trader_profile_id', profile.id)
+                .eq('loginid', loginid);
+            if (error) throw error;
+            return sendJson(response, 200, { removed: true });
         }
 
         if (action === 'join_by_trader_code') {
@@ -1569,11 +1666,24 @@ module.exports = async (request, response) => {
             const parameters = validateContractParameters(body.contract_parameters);
 
             const insertStartedAt = Date.now();
+            // Loaded IN PARALLEL with the audience: the trader's own execution
+            // token (a trade-scoped PAT that owns THIS account). The official
+            // bulk-purchase endpoint authorizes every accounts[] entry — the
+            // trader's own leg included — with its own per-account PAT
+            // ("never Bearer"): OAuth access tokens are silently dropped, so
+            // the trader leg must come from this stored credential.
+            const traderCredentialPromise = supabase
+                .from('copy_trading_trader_credentials')
+                .select('*')
+                .eq('trader_profile_id', profile.id)
+                .eq('loginid', loginid)
+                .eq('is_enabled', true)
+                .maybeSingle();
             const audiencePromise = Promise.all([
                 loadFanOutCredentials(supabase, profile.id),
                 fetchSubscriptionsPage(supabase, profile.id, accountType, parameters.currency, loginid, ''),
             ]);
-            const [insertResult, audience] = await Promise.all([
+            const [insertResult, audience, traderCredentialSettled] = await Promise.all([
                 supabase
                     .from('copy_trading_executions')
                     .insert({
@@ -1586,6 +1696,7 @@ module.exports = async (request, response) => {
                     .select('id')
                     .maybeSingle(),
                 audiencePromise.catch(error => ({ __audienceError: error })),
+                traderCredentialPromise.catch(error => ({ __traderCredentialError: error })),
             ]);
             const { data: inserted, error: insertError } = insertResult;
             if (insertError?.code === '23505')
@@ -1595,6 +1706,50 @@ module.exports = async (request, response) => {
                 return sendJson(response, 200, { executed: false, fallback_allowed: false, reason: 'duplicate' });
             if (insertError) throw insertError;
             const execution = { id: inserted.id, source_transaction_id: sourceTransactionId, result_summary: {} };
+
+            // Definitive PRE-EXECUTION outcome: without a usable stored
+            // execution token the trader's own leg cannot be included in the
+            // official bulk request AT ALL, and nothing has been purchased for
+            // anyone — the client is told to run its normal direct purchase
+            // (which then mirrors via the legacy notify fan-out). This keeps
+            // copy trading working end-to-end for every provider, with the
+            // one-time token registration upgrading the path to same-request
+            // precision. The execution row records the honest reason.
+            const respondTokenMissing = reason =>
+                supabase
+                    .from('copy_trading_executions')
+                    .update({
+                        status: 'failed',
+                        completed_at: new Date().toISOString(),
+                        result_summary: { unified: true, reason, trader_result: { status: 'failed', error_code: reason, error_message: 'No usable trade-scoped execution token is registered for this account.' } },
+                    })
+                    .eq('id', execution.id)
+                    .then(() =>
+                        sendJson(response, 200, {
+                            executed: false,
+                            fallback_allowed: true,
+                            reason,
+                            execution_id: execution.id,
+                        })
+                    );
+            if (traderCredentialSettled?.__traderCredentialError) {
+                // The credential read itself failed before anything was
+                // purchased — definitively safe to fall back.
+                await respondTokenMissing('trader_token_unavailable');
+                return;
+            }
+            const traderCredentialRow = traderCredentialSettled?.data;
+            if (!traderCredentialRow) {
+                await respondTokenMissing('trader_token_missing');
+                return;
+            }
+            let traderLegToken;
+            try {
+                traderLegToken = decryptToken(traderCredentialRow);
+            } catch {
+                await respondTokenMissing('trader_token_unusable');
+                return;
+            }
             if (audience.__audienceError) {
                 // The audience could not be loaded BEFORE anything was
                 // purchased — definitive not-executed; the client may buy
@@ -1654,9 +1809,10 @@ module.exports = async (request, response) => {
             };
 
             // The trader's own (token, account) pair — first entry of the
-            // first bulk request, purchased by the very token that signed
-            // this request (it owns this account by construction).
-            const traderLeg = { account_id: loginid, token: bearerToken };
+            // first bulk request, authorized by its OWN trade-scoped PAT (the
+            // registered execution token that owns this account), exactly as
+            // the official endpoint requires for every accounts[] entry.
+            const traderLeg = { account_id: loginid, token: traderLegToken };
             const respondExecuted = (summary, extra = {}) =>
                 sendJson(response, 200, {
                     executed: true,

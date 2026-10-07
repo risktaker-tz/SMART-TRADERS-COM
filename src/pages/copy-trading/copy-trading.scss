@@ -216,6 +216,24 @@
         width: 100%;
     }
 
+    // The trader's own one-time trade execution token (unified same-request
+    // execution) — a compact sub-panel inside the sharing section.
+    &__execution-token {
+        align-items: flex-start;
+        border-top: 1px solid var(--general-section-3);
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        margin-top: 1.6rem;
+        padding-top: 1.6rem;
+        width: 100%;
+
+        .copy-trading__form {
+            margin-top: 0.8rem;
+            width: 100%;
+        }
+    }
+
     // Stable short identifier chip for copy accounts / trader relationships —
     // derived from the database id, so multiple accounts/tokens can never be
     // confused regardless of list order.

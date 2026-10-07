@@ -44,12 +44,27 @@ export interface CopyTradingBalance {
     currency?: string;
 }
 
+/** The provider's own registered execution token — safe metadata only; the
+ * token material itself never leaves the server. Present only after the
+ * one-time registration that lets the trader's own contract execute inside
+ * the SAME official bulk-purchase request as their copiers. */
+export interface CopyTradingExecutionToken {
+    id: string;
+    loginid: string;
+    account_type: 'demo' | 'real';
+    currency: string;
+    is_enabled: boolean;
+    last_validated_at: string;
+    updated_at: string;
+}
+
 export interface CopyTradingOverview {
     account: { loginid: string; account_type: 'demo' | 'real' };
     profile: CopyTradingProfile | null;
     copier_credentials: CopyTradingCopierCredential[];
     followers: CopyTradingSubscription[];
     copying: CopyTradingSubscription[];
+    execution_token?: CopyTradingExecutionToken | null;
 }
 
 const LEGACY_STORAGE_KEYS = ['copy_trading_tokens', 'copy_trading_enabled', 'trader_accounts_states'];
@@ -75,6 +90,11 @@ export interface ProviderDispatchHint {
     sharingEnabled: boolean;
     /** Approved + enabled copiers matching the CURRENT account type. */
     activeCopiers: number;
+    /** Whether the provider has registered their one-time trade-scoped
+     * execution token — required for the unified same-request path (the
+     * official bulk-purchase endpoint needs a per-account PAT for the
+     * trader's own leg; OAuth tokens are not accepted there). */
+    hasExecutionToken: boolean;
     updatedAt: number;
 }
 
@@ -98,6 +118,8 @@ const readProviderMarker = (loginid: string): ProviderDispatchHint | null => {
         return {
             sharingEnabled: parsed.sharingEnabled === true,
             activeCopiers: Number(parsed.activeCopiers) || 0,
+            // Markers written before execution tokens existed never claim one.
+            hasExecutionToken: parsed.hasExecutionToken === true,
             updatedAt: Number(parsed.updatedAt) || 0,
         };
     } catch {
@@ -116,6 +138,7 @@ const providerHintFromOverview = (overview: CopyTradingOverview): ProviderDispat
             follower.is_enabled &&
             follower.copier_account_type === overview.account.account_type
     ).length,
+    hasExecutionToken: Boolean(overview.execution_token && overview.execution_token.is_enabled),
     updatedAt: Date.now(),
 });
 
@@ -166,7 +189,8 @@ export const resolveProviderDispatchHint = async (waitMs = 0): Promise<ProviderD
         const updated = loginid ? readProviderMarker(loginid) : null;
         if (updated && Date.now() - updated.updatedAt < PROVIDER_RECHECK_INTERVAL_MS) return updated;
     }
-    return marker || (loginid ? { sharingEnabled: shouldNotifySync(), activeCopiers: 0, updatedAt: 0 } : null);
+    return marker ||
+        (loginid ? { sharingEnabled: shouldNotifySync(), activeCopiers: 0, hasExecutionToken: false, updatedAt: 0 } : null);
 };
 
 const shouldNotifySync = (): boolean => {
@@ -302,28 +326,26 @@ export const setCopierTraderName = async (subscriptionId: string, traderName: st
         trader_name: traderName,
     });
 
-export interface CopyTradingExecution {
-    id: string;
-    status: 'processing' | 'completed' | 'partial' | 'failed' | 'skipped';
-    source_transaction_id: string;
-    contract_summary: { contract_type: string; symbol: string; amount: number; currency: string };
-    result_summary: {
-        reason?: string;
-        requested?: number;
-        copied?: number;
-        failed?: number;
-        remaining?: number;
-        processed?: number;
-    };
-    created_at: string;
-    completed_at: string | null;
-}
+/** Registers the provider's OWN trade-scoped execution token (one-time,
+ * encrypted server-side, never displayed again). This is what enables the
+ * unified same-request execution: identical entry/exit for the trader and
+ * every copier. */
+export const registerTraderToken = async (executionToken: string): Promise<CopyTradingExecutionToken> => {
+    const { execution_token: token } = await request<{ execution_token: CopyTradingExecutionToken }>(
+        'register_trader_token',
+        { execution_token: executionToken }
+    );
+    // Refresh the dispatch hint so the very next purchase routes through the
+    // unified path without waiting for the next throttled overview.
+    await refreshProviderDispatchHint(true).catch(() => null);
+    return token;
+};
 
-/** Recent replication attempts for the signed-in trader — the operational
- * proof that accepted trades are mirroring (or the exact reason one did not). */
-export const listRecentCopyExecutions = async (): Promise<CopyTradingExecution[]> => {
-    const { executions } = await request<{ executions: CopyTradingExecution[] }>('list_executions');
-    return executions || [];
+/** Removes ONLY the provider's execution token — purchases revert to the
+ * direct path and mirror via the legacy notify fan-out. */
+export const removeTraderToken = async (): Promise<void> => {
+    await request<{ removed: boolean }>('remove_trader_token');
+    await refreshProviderDispatchHint(true).catch(() => null);
 };
 
 // ───────────── Activity journal (signal provider) ─────────────

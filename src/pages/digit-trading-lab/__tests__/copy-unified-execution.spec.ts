@@ -42,8 +42,19 @@ const flushAsync = async () => {
     for (let i = 0; i < 10; i += 1) await Promise.resolve();
 };
 
-const activeProvider = { sharingEnabled: true, activeCopiers: 2, updatedAt: Date.now() };
-const soloTrader = { sharingEnabled: true, activeCopiers: 0, updatedAt: Date.now() };
+const activeProvider = {
+    sharingEnabled: true,
+    activeCopiers: 2,
+    hasExecutionToken: true,
+    updatedAt: Date.now(),
+};
+const activeProviderWithoutToken = {
+    sharingEnabled: true,
+    activeCopiers: 2,
+    hasExecutionToken: false,
+    updatedAt: Date.now(),
+};
+const soloTrader = { sharingEnabled: true, activeCopiers: 0, hasExecutionToken: false, updatedAt: Date.now() };
 
 const baseParams = {
     symbol: 'R_100',
@@ -133,6 +144,30 @@ describe('unified same-request execution routing', () => {
         expect(mockNotifyPurchase).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps the instant direct purchase when the provider has no registered execution token', async () => {
+        // The official bulk-purchase endpoint needs a per-account trade-scoped
+        // PAT for every accounts[] entry — an OAuth token there is silently
+        // dropped. Without the registered token the unified path can never
+        // include the trader's own leg, so the purchase takes the instant
+        // direct route and mirrors via the legacy notify instead.
+        mockHint.mockResolvedValue(activeProviderWithoutToken);
+        const send = jest.fn()
+            .mockResolvedValueOnce({ proposal: { id: 'p-2b', ask_price: '10' } })
+            .mockResolvedValueOnce({
+                buy: { contract_id: 'c-2b', buy_price: '10', payout: '19', balance_after: '100', transaction_ids: { buy: '78' } },
+            });
+        installApi(send);
+
+        const result = await purchaseDigitContract(baseParams);
+
+        // ZERO copy-trading round trips in front of the purchase.
+        expect(mockUnified).not.toHaveBeenCalled();
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({ buy: 'p-2b' }));
+        expect(result?.contract_id).toBe('c-2b');
+        await flushAsync();
+        expect(mockNotifyPurchase).toHaveBeenCalledTimes(1);
+    });
+
     it('falls back to the direct purchase after a definitive pre-execution rejection', async () => {
         mockHint.mockResolvedValue(activeProvider);
         mockUnified.mockResolvedValue({ status: 'not-executed', fallbackAllowed: true, reason: 'sharing_disabled' });
@@ -169,6 +204,24 @@ describe('unified same-request execution routing', () => {
         expect(send).toHaveBeenCalledTimes(1);
         expect(result?.error).toContain('could not be confirmed');
         expect(result?.error).toContain('No automatic retry');
+        expect(mockNotifyPurchase).not.toHaveBeenCalled();
+    });
+
+    it('surfaces the upstream Deriv error alongside the unconfirmed outcome', async () => {
+        mockHint.mockResolvedValue(activeProvider);
+        mockUnified.mockResolvedValue({
+            status: 'not-executed',
+            fallbackAllowed: false,
+            reason: 'trader_purchase_failed',
+            error: 'Insufficient balance on the trader account.',
+        });
+        const send = jest.fn().mockResolvedValueOnce({ proposal: { id: 'p-4b', ask_price: '10' } });
+        installApi(send);
+
+        const result = await purchaseDigitContract(baseParams);
+
+        expect(result?.error).toContain('could not be confirmed (trader_purchase_failed)');
+        expect(result?.error).toContain('Insufficient balance on the trader account.');
         expect(mockNotifyPurchase).not.toHaveBeenCalled();
     });
 

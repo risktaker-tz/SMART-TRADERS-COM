@@ -11,10 +11,12 @@ import {
     getCopierJournalSummary,
     getCopyTradingJournalSummary,
     joinTraderByCode,
-    listCopyTradingJournalEntries,
     listCopierJournalEntries,
+    listCopyTradingJournalEntries,
     notifyCopyTradingPurchase,
     registerCopierToken,
+    registerTraderToken,
+    removeTraderToken,
     requestUnifiedCopyPurchase,
     resolveProviderDispatchHint,
     setCopierCredentialEnabled,
@@ -480,13 +482,31 @@ describe('unified same-request execution dispatch', () => {
     it('resolves the provider dispatch hint from a fresh marker without any request', async () => {
         sessionStorage.setItem(
             'copy_trading_provider:VRTC1234',
+            JSON.stringify({ sharingEnabled: true, activeCopiers: 3, hasExecutionToken: true, updatedAt: Date.now() })
+        );
+
+        const hint = await resolveProviderDispatchHint(0);
+
+        expect(hint).toEqual({
+            sharingEnabled: true,
+            activeCopiers: 3,
+            hasExecutionToken: true,
+            updatedAt: expect.any(Number),
+        });
+        expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('never claims an execution token from markers written before registration existed', async () => {
+        sessionStorage.setItem(
+            'copy_trading_provider:VRTC1234',
             JSON.stringify({ sharingEnabled: true, activeCopiers: 3, updatedAt: Date.now() })
         );
 
         const hint = await resolveProviderDispatchHint(0);
 
-        expect(hint).toEqual({ sharingEnabled: true, activeCopiers: 3, updatedAt: expect.any(Number) });
-        expect(global.fetch).not.toHaveBeenCalled();
+        expect(hint).toEqual(
+            expect.objectContaining({ sharingEnabled: true, activeCopiers: 3, hasExecutionToken: false })
+        );
     });
 
     it('seeds the provider marker from an overview and counts matching active copiers only', async () => {
@@ -506,12 +526,73 @@ describe('unified same-request execution dispatch', () => {
 
         const hint = await resolveProviderDispatchHint(250);
 
-        expect(hint).toEqual({ sharingEnabled: true, activeCopiers: 1, updatedAt: expect.any(Number) });
+        expect(hint).toEqual({
+            sharingEnabled: true,
+            activeCopiers: 1,
+            hasExecutionToken: false,
+            updatedAt: expect.any(Number),
+        });
         expect(JSON.parse(sessionStorage.getItem('copy_trading_provider:VRTC1234') || '{}')).toEqual(
             expect.objectContaining({ sharingEnabled: true, activeCopiers: 1 })
         );
         // The sharing marker stays in sync for the legacy notify path.
         expect(sessionStorage.getItem('copy_trading_sharing:VRTC1234')).toBe('true');
+    });
+
+    it('marks the dispatch hint ready for unified execution once the execution token is registered', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                account: { loginid: 'VRTC1234', account_type: 'demo' },
+                profile: { id: 'profile-1', public_code: 'TRADER01', display_name: 'T', is_enabled: true },
+                followers: [{ id: 's1', status: 'approved', is_enabled: true, copier_account_type: 'demo' }],
+                copying: [],
+                execution_token: {
+                    id: 'tc-1',
+                    loginid: 'VRTC1234',
+                    account_type: 'demo',
+                    currency: 'USD',
+                    is_enabled: true,
+                    last_validated_at: 'now',
+                    updated_at: 'now',
+                },
+            }),
+        });
+
+        const hint = await resolveProviderDispatchHint(250);
+
+        expect(hint).toEqual(
+            expect.objectContaining({
+                sharingEnabled: true,
+                activeCopiers: 1,
+                hasExecutionToken: true,
+            })
+        );
+    });
+
+    it('registers and removes the execution token through dedicated actions', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                execution_token: { id: 'tc-1', loginid: 'VRTC1234', account_type: 'demo', is_enabled: true },
+                removed: true,
+            }),
+        });
+
+        const token = await registerTraderToken('trade-scoped-token-material');
+        expect(token).toEqual(expect.objectContaining({ id: 'tc-1' }));
+        const registerBody = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+        expect(registerBody).toEqual(
+            expect.objectContaining({ action: 'register_trader_token', execution_token: 'trade-scoped-token-material' })
+        );
+        // Registration refreshes the dispatch hint so the next purchase routes
+        // through the unified path immediately (second call = forced overview).
+        const refreshBody = JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body);
+        expect(refreshBody.action).toBe('overview');
+
+        await removeTraderToken();
+        const removeBody = JSON.parse((global.fetch as jest.Mock).mock.calls[2][1].body);
+        expect(removeBody).toEqual(expect.objectContaining({ action: 'remove_trader_token' }));
     });
 
     it('routes the copier-side journal through dedicated actions', async () => {

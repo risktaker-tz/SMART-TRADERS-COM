@@ -2831,7 +2831,13 @@ const tryUnifiedCopyPurchase = async (
         // Bounded hint resolution: a missing/stale provider marker waits at
         // most 250ms for a refresh, then falls back to the last-known state.
         const hint = await service.resolveProviderDispatchHint(250);
-        if (!hint?.sharingEnabled || hint.activeCopiers < 1) return null;
+        // The unified path requires a registered trade-scoped execution token:
+        // the official bulk-purchase endpoint authorizes EVERY accounts[] entry
+        // (the trader's own leg included) with its own per-account PAT — an
+        // OAuth token there is silently dropped, which would fail the trader's
+        // own purchase. Without the token the provider takes the instant
+        // direct purchase below and mirrors via the legacy notify fan-out.
+        if (!hint?.sharingEnabled || hint.activeCopiers < 1 || !hint.hasExecutionToken) return null;
         try {
             // Exactly ONE dispatch per intended trade — never retried here.
             outcome = await service.requestUnifiedCopyPurchase(copyParameters);
@@ -2909,7 +2915,9 @@ const tryUnifiedCopyPurchase = async (
         buy_price: 0,
         payout: 0,
         balance_after: 0,
-        error: `Copy trading purchase could not be confirmed (${outcome.reason}). No automatic retry was attempted — check your Deriv account statement before trading again.`,
+        error: `Copy trading purchase could not be confirmed (${outcome.reason}).${
+            outcome.error ? ` Deriv reported: ${outcome.error}.` : ''
+        } No automatic retry was attempted — check your Deriv account statement before trading again.`,
     };
 };
 
