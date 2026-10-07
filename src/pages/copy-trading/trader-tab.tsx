@@ -6,10 +6,12 @@ import Input from '@/components/shared_ui/input/input';
 import Text from '@/components/shared_ui/text';
 import {
     type CopyTradingBalance,
+    type CopyTradingExecution,
     type CopyTradingOverview,
     createTraderProfile,
     getCopierAccountBalances,
     getCopyTradingOverview,
+    listRecentCopyExecutions,
     registerCopierToken,
     removeCopierToken,
     setCopierCredentialEnabled,
@@ -27,6 +29,47 @@ const TRADER_CODE_PATTERN = /^[A-Z0-9]{8,16}$/;
 const stableAccountTag = (prefix: string, id: string) =>
     `${prefix}-${String(id || '').replace(/-/g, '').slice(0, 6).toUpperCase()}`;
 
+/** Human label for a recorded replication attempt. */
+const executionStatusLabel = (execution: CopyTradingExecution): string => {
+    switch (execution.status) {
+        case 'completed':
+            return localize('Copied');
+        case 'partial':
+            return localize('Partially copied');
+        case 'failed':
+            return localize('Copy failed');
+        case 'processing':
+            return localize('Processing');
+        default:
+            switch (execution.result_summary?.reason) {
+                case 'no_eligible_copiers':
+                    return localize('No matching copy account');
+                case 'no_active_credentials':
+                    return localize('No active copy account');
+                case 'sharing_disabled':
+                    return localize('Sharing was paused');
+                default:
+                    return localize('Skipped');
+            }
+    }
+};
+
+/** "2 copied" / "1 copied, 1 failed" detail line for fan-out results. */
+const executionDetailLabel = (execution: CopyTradingExecution): string => {
+    const copied = Number(execution.result_summary?.copied);
+    const failed = Number(execution.result_summary?.failed);
+    if (!Number.isFinite(copied) && !Number.isFinite(failed)) return '';
+    if (!Number.isFinite(failed) || failed === 0) return localize('{{count}} copied', { count: copied || 0 });
+    return localize('{{copied}} copied, {{failed}} failed', { copied: copied || 0, failed });
+};
+
+const executionTimeLabel = (createdAt: string): string => {
+    const moment = new Date(createdAt);
+    return Number.isFinite(moment.getTime())
+        ? moment.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        : '';
+};
+
 const TraderTab = observer(() => {
     const [overview, setOverview] = useState<CopyTradingOverview | null>(null);
     const [displayName, setDisplayName] = useState('');
@@ -43,6 +86,9 @@ const TraderTab = observer(() => {
     // Balance metadata per credential id — fetched for authorized copy
     // accounts whose token permits the balance read.
     const [balances, setBalances] = useState<Record<string, CopyTradingBalance>>({});
+    // Recent replication results — the live proof that accepted trades are
+    // mirroring to copy accounts (or the exact recorded reason one did not).
+    const [executions, setExecutions] = useState<CopyTradingExecution[]>([]);
 
     const refresh = useCallback(async () => {
         setError('');
@@ -64,6 +110,17 @@ const TraderTab = observer(() => {
                 }
             } else {
                 setBalances({});
+            }
+            // Replication activity is independent of copy accounts — it also
+            // shows why nothing mirrored (e.g. no eligible copy accounts yet).
+            if (nextOverview.profile) {
+                try {
+                    setExecutions(await listRecentCopyExecutions());
+                } catch {
+                    setExecutions([]);
+                }
+            } else {
+                setExecutions([]);
             }
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : localize('Copy trading could not be loaded.'));
@@ -416,6 +473,66 @@ const TraderTab = observer(() => {
                                                 is_disabled={busyId === credential.id}
                                                 secondary
                                             />
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </section>
+            )}
+
+            {overview?.profile && (
+                <section className='copy-trading__section'>
+                    <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
+                        <Localize i18n_default_text='Recent replication activity' />
+                    </Text>
+                    <Text as='p' size='xs' className='copy-trading__muted'>
+                        <Localize i18n_default_text='Every accepted trade mirrors automatically: demo trades copy to demo accounts, real trades to real accounts, in the same currency.' />
+                    </Text>
+                    {executions.length === 0 ? (
+                        <div className='copy-trading__empty'>
+                            <Text as='p' size='xs' className='copy-trading__empty-text'>
+                                <Localize i18n_default_text='No replication activity yet. Place a trade — each accepted trade appears here with its copy result.' />
+                            </Text>
+                        </div>
+                    ) : (
+                        <div className='copy-trading__relationship-list'>
+                            {executions.map(execution => {
+                                const succeeded = execution.status === 'completed';
+                                const contract = execution.contract_summary || {
+                                    contract_type: '',
+                                    symbol: '',
+                                    amount: 0,
+                                    currency: '',
+                                };
+                                const detail = executionDetailLabel(execution);
+                                return (
+                                    <div className='copy-trading__relationship' key={execution.id}>
+                                        <div>
+                                            <Text as='strong' size='xs'>
+                                                {`${contract.contract_type} · ${contract.symbol} · ${contract.amount} ${contract.currency}`.replace(
+                                                    /^(\s*·\s*)+/,
+                                                    ''
+                                                )}
+                                            </Text>
+                                            <Text as='p' size='xs' className='copy-trading__muted'>
+                                                {executionTimeLabel(execution.created_at)}
+                                                {execution.source_transaction_id
+                                                    ? ` · #${execution.source_transaction_id}`
+                                                    : ''}
+                                            </Text>
+                                        </div>
+                                        <div className='copy-trading__relationship-actions'>
+                                            {detail && <Text as='span' size='xs'>{detail}</Text>}
+                                            <span
+                                                className={classNames('copy-trading__status-badge', {
+                                                    'copy-trading__status-badge--active': succeeded,
+                                                    'copy-trading__status-badge--inactive': !succeeded,
+                                                })}
+                                            >
+                                                {executionStatusLabel(execution)}
+                                            </span>
                                         </div>
                                     </div>
                                 );

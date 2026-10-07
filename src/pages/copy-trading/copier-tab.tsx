@@ -64,7 +64,7 @@ const CopierTab = observer(() => {
             setJoinToken('');
             setSuccess(
                 localize(
-                    'Trader added. Their accepted trades copy to your account automatically while their sharing stays on.'
+                    'Trader added. Their accepted trades copy to the matching account automatically — demo trades to your demo, real trades to your real — while their sharing stays on.'
                 )
             );
             await refresh();
@@ -109,7 +109,7 @@ const CopierTab = observer(() => {
         <div className='copy-trading__tab-content'>
             <CopyTradingGuidance
                 title='How copying works'
-                body='Add a trader with their trader code and a trade-enabled Deriv token for your account — only a trader you trust. Once the code is authorized, every trade they accept while their sharing is on is copied to your account automatically. You can pause or remove each connection at any time; removal fully deletes it, so you can re-add the trader later without stale state.'
+                body='Add a trader with their trader code plus a trade-enabled Deriv token for your own account — Deriv itself executes every copied trade with that token through its official bulk-purchase API, so it cannot be skipped; it is encrypted immediately and is never visible to anyone, not even the trader. Account types always match: when the trader trades on demo, your demo account copies; when they trade on real, your real account copies — never a mix. You can pause or remove each connection at any time; removal fully deletes it, so you can re-add the trader later without stale state.'
             />
 
             {error && (
@@ -145,7 +145,7 @@ const CopierTab = observer(() => {
                             className='copy-trading__input'
                         />
                         <Text as='p' size='xs' className='copy-trading__muted'>
-                            <Localize i18n_default_text='Your token authorizes copying into your account, is encrypted on the server, and is never shown again. Only copy a trader you trust.' />
+                            <Localize i18n_default_text='Required by Deriv: copied trades are placed into your account with your own trade token. It is encrypted on the server and never shown again — the trader only ever sees their own code working.' />
                         </Text>
                     </div>
                     <div className='copy-trading__form-actions'>

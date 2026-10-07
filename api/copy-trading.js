@@ -217,6 +217,43 @@ const buildBulkAccounts = (eligible, credentialRows) => {
         .filter(Boolean);
 };
 
+/**
+ * Deriv's bulk-purchase endpoint executes each copy trade with the copier's
+ * own PAT and requires that PAT to own the paired account (trade scope).
+ * Proving tradability through the official OTP endpoint (the same permission
+ * bulk-purchase needs) keeps unusable (token, account) pairs out of storage:
+ * a token created on the demo account can never silently hold a real-account
+ * credential, and joining again with a second token can never overwrite a
+ * working credential with one that cannot trade that account. Definitive
+ * rejections (400/401/403) drop the account; transient unknowns (network
+ * errors, 5xx) keep it so a momentary blip can never block registration.
+ */
+const filterTradableAccounts = async (token, accounts) => {
+    const checks = await Promise.all(
+        (accounts || []).map(async account => {
+            try {
+                const response = await fetch(
+                    `${DERIV_REST_BASE_URL}/trading/v1/options/accounts/${encodeURIComponent(account.loginid)}/otp`,
+                    {
+                        method: 'POST',
+                        headers: {
+                            Authorization: `Bearer ${token}`,
+                            'Deriv-App-ID': DERIV_APP_ID,
+                            'Content-Type': 'application/json',
+                        },
+                    }
+                );
+                if (response.ok) return account;
+                if ([400, 401, 403].includes(response.status)) return null;
+                return account;
+            } catch {
+                return account;
+            }
+        })
+    );
+    return checks.filter(Boolean);
+};
+
 const requireOwnedSubscription = async (supabase, id, loginid) => {
     const { data, error } = await supabase
         .from('copy_trading_subscriptions')
@@ -425,10 +462,17 @@ module.exports = async (request, response) => {
                 profile = upserted;
             }
 
-            const copierAccounts = (await listDerivAccountsForToken(copierToken)).filter(
-                account => account.loginid !== loginid
+            const copierAccounts = await filterTradableAccounts(
+                copierToken,
+                (await listDerivAccountsForToken(copierToken)).filter(account => account.loginid !== loginid)
             );
-            if (!copierAccounts.length) throw new Error('This token does not contain an eligible copier account.');
+            if (!copierAccounts.length)
+                throw Object.assign(
+                    new Error(
+                        'This token cannot place trades for any of your Deriv accounts. Create a trade-enabled token for the account you want to copy with and try again.'
+                    ),
+                    { statusCode: 400 }
+                );
             const { data, error } = await supabase
                 .from('copy_trading_copier_credentials')
                 .upsert(
@@ -477,10 +521,17 @@ module.exports = async (request, response) => {
             if (profile.trader_loginid === loginid)
                 throw new Error('You cannot copy your own trades with your own trader code.');
 
-            const copierAccounts = (await listDerivAccountsForToken(copierToken)).filter(
-                account => account.loginid !== profile.trader_loginid
+            const copierAccounts = await filterTradableAccounts(
+                copierToken,
+                (await listDerivAccountsForToken(copierToken)).filter(account => account.loginid !== profile.trader_loginid)
             );
-            if (!copierAccounts.length) throw new Error('This token does not contain an eligible copy account.');
+            if (!copierAccounts.length)
+                throw Object.assign(
+                    new Error(
+                        'This token cannot place trades for any of your Deriv accounts. Create a trade-enabled token for the account you want to copy with and try again.'
+                    ),
+                    { statusCode: 400 }
+                );
             const { data, error } = await supabase
                 .from('copy_trading_copier_credentials')
                 .upsert(buildCredentialRecords(profile.id, copierAccounts, copierToken, now), {
@@ -569,6 +620,44 @@ module.exports = async (request, response) => {
                 })
             );
             return sendJson(response, 200, { balances });
+        }
+
+        if (action === 'list_executions') {
+            // Recent replication attempts for the signed-in trader: the
+            // operational proof that accepted trades mirror to copiers, with
+            // the exact reason recorded whenever one did not (no eligible
+            // copiers, sharing paused, upstream per-account errors, …). Only
+            // safe metadata is returned — never token or parameter secrets.
+            const { data: profile, error: profileError } = await supabase
+                .from('copy_trading_profiles')
+                .select('id')
+                .eq('trader_loginid', loginid)
+                .maybeSingle();
+            if (profileError) throw profileError;
+            if (!profile) return sendJson(response, 200, { executions: [] });
+            const { data: executions, error: executionsError } = await supabase
+                .from('copy_trading_executions')
+                .select('id,status,source_transaction_id,contract_parameters,result_summary,created_at,completed_at')
+                .eq('trader_profile_id', profile.id)
+                .order('created_at', { ascending: false })
+                .limit(15);
+            if (executionsError) throw executionsError;
+            return sendJson(response, 200, {
+                executions: (executions || []).map(row => ({
+                    id: row.id,
+                    status: row.status,
+                    source_transaction_id: row.source_transaction_id,
+                    contract_summary: {
+                        contract_type: String(row.contract_parameters?.contract_type || ''),
+                        symbol: String(row.contract_parameters?.underlying_symbol || row.contract_parameters?.symbol || ''),
+                        amount: Number(row.contract_parameters?.amount) || 0,
+                        currency: String(row.contract_parameters?.currency || ''),
+                    },
+                    result_summary: row.result_summary || {},
+                    created_at: row.created_at,
+                    completed_at: row.completed_at,
+                })),
+            });
         }
 
         if (action === 'remove_copier_token') {

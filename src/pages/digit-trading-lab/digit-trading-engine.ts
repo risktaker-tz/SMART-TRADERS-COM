@@ -2749,6 +2749,54 @@ export function clearHotProposalSubscriptions(): void {
     hotProposalStreams.clear();
 }
 
+// ───────────── Copy trading replication trigger ─────────────
+// Every accepted purchase in the Trading Lab (manual, automated and hedge
+// legs) must notify the copy trading service so the trade mirrors to every
+// authorized copier. Mirroring is strictly fire-and-forget: it can never
+// slow down, block, or fail a purchase.
+const COPY_SOURCE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/** Contract parameters for the mirror = the exact accepted proposal shape
+ * without the proposal/subscribe envelope keys. High/Low Tick requests
+ * already carry `underlying_symbol`, new families already carry their
+ * barrier/multiplier extras — the server whitelist accepts every field. */
+const toCopyTradingParameters = (proposalRequest: Record<string, unknown>): Record<string, unknown> => {
+    const { proposal: _proposal, subscribe: _subscribe, ...parameters } = proposalRequest;
+    return parameters;
+};
+
+/** Best transaction identifier for dedupe on the server: the buy
+ * transaction id when present, otherwise the contract id (stable + unique
+ * per accepted purchase either way). */
+const copySourceTransactionId = (buyResponse: {
+    buy?: {
+        transaction_ids?: { buy?: unknown };
+        transaction_id?: unknown;
+        contract_id?: unknown;
+    } | null;
+}): string => {
+    const buy = buyResponse?.buy || {};
+    const candidates = [buy.transaction_ids?.buy, buy.transaction_id, buy.contract_id];
+    for (const candidate of candidates) {
+        if (candidate === undefined || candidate === null) continue;
+        const sourceId = String(candidate);
+        if (COPY_SOURCE_ID_PATTERN.test(sourceId)) return sourceId;
+    }
+    return '';
+};
+
+/** Fire-and-forget mirroring of an accepted purchase to copy trading. */
+const notifyCopyTradeMirroring = (contractParameters: Record<string, unknown>, sourceTransactionId: string): void => {
+    try {
+        if (!contractParameters || !sourceTransactionId) return;
+        void import('@/services/copy-trading-service')
+            .then(({ notifyCopyTradingPurchase }) => notifyCopyTradingPurchase(contractParameters, sourceTransactionId))
+            .catch(() => undefined);
+    } catch {
+        // Copy mirroring must never disturb trade execution.
+    }
+};
+
 export async function purchaseDigitContract(
     params: DigitContractPurchaseParams,
     control: PurchaseExecutionControl = {},
@@ -2821,6 +2869,11 @@ export async function purchaseDigitContract(
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Buy rejected: ${String(errMsg)}` };
         }
         if (response?.buy) {
+            // Accepted purchase — mirror it to every authorized copier.
+            notifyCopyTradeMirroring(
+                toCopyTradingParameters(proposalReq),
+                copySourceTransactionId(response)
+            );
             return {
                 contract_id: response.buy.contract_id,
                 buy_price: parseFloat(response.buy.buy_price) || params.stake,
@@ -3532,6 +3585,8 @@ export async function purchaseDigitContractsBatch(
             return {
                 proposalId: String(response.proposal.id),
                 askPrice: parseFloat(response.proposal.ask_price) || item.stake,
+                // Each hedge leg mirrors with ITS OWN contract parameters.
+                copyParameters: toCopyTradingParameters(request),
             };
         } catch (error: unknown) {
             return { error: error instanceof Error ? error.message : 'Proposal network error' };
@@ -3577,6 +3632,11 @@ export async function purchaseDigitContractsBatch(
                     error: `Hedge buy failed: ${String(response?.error?.message || response?.error?.code || 'No buy response')}`,
                 };
             }
+            // Accepted hedge leg — mirror it with this leg's own shape.
+            notifyCopyTradeMirroring(
+                (proposal as { copyParameters?: Record<string, unknown> }).copyParameters || {},
+                copySourceTransactionId(response)
+            );
             return {
                 contract_id: String(response.buy.contract_id),
                 buy_price: parseFloat(response.buy.buy_price) || params[index].stake,

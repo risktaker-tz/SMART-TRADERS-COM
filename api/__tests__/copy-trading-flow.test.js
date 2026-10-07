@@ -174,6 +174,111 @@ describe('copy trading endpoint flow', () => {
         expect(response.payload.credentials[0]).not.toHaveProperty('encrypted_token');
     });
 
+    it('drops accounts the copier token cannot trade and keeps the tradable ones', async () => {
+        mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD' });
+        mockListDerivAccountsForToken.mockResolvedValue([
+            { loginid: 'VRTCCOPIER', account_type: 'demo', currency: 'USD', is_virtual: 1 },
+            { loginid: 'CRFOLLOW2', account_type: 'real', currency: 'USD', is_virtual: 0 },
+        ]);
+        // Deriv rejects the OTP tradability probe for the demo account
+        // (the token does not own it) and accepts the real account.
+        global.fetch = jest.fn(async url =>
+            String(url).includes('VRTCCOPIER') ? { ok: false, status: 403 } : { ok: true, status: 200 }
+        );
+        const stored = [
+            { id: 'credential-1', copier_loginid: 'CRFOLLOW2', copier_account_type: 'real', copier_currency: 'USD' },
+        ];
+        const { calls, response } = await invoke(
+            { action: 'join_by_trader_code', loginid: 'CRFOLLOW1', trader_code: 'abc12345', copier_token: 'copier-trade-token' },
+            [
+                { data: { id: 'profile-1', trader_loginid: 'CRTRADER1', display_name: 'Trader', public_code: 'ABC12345', is_enabled: true } },
+                { data: stored },
+                { data: { id: 'subscription-1' } },
+            ]
+        );
+
+        expect(response.statusCode).toBe(200);
+        const credentialUpsert = calls.find(call => call.table === 'copy_trading_copier_credentials');
+        expect(credentialUpsert.payload).toHaveLength(1);
+        expect(credentialUpsert.payload[0].copier_loginid).toBe('CRFOLLOW2');
+        const subscriptionUpsert = calls.find(call => call.table === 'copy_trading_subscriptions');
+        expect(subscriptionUpsert.payload.copier_loginid).toBe('CRFOLLOW2');
+    });
+
+    it('rejects joining when the token cannot trade any of the accounts', async () => {
+        mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD' });
+        mockListDerivAccountsForToken.mockResolvedValue([
+            { loginid: 'VRTCCOPIER', account_type: 'demo', currency: 'USD', is_virtual: 1 },
+        ]);
+        global.fetch = jest.fn(async () => ({ ok: false, status: 401 }));
+        const { response } = await invoke(
+            { action: 'join_by_trader_code', loginid: 'CRFOLLOW1', trader_code: 'abc12345', copier_token: 'copier-trade-token' },
+            [
+                { data: { id: 'profile-1', trader_loginid: 'CRTRADER1', display_name: 'Trader', public_code: 'ABC12345', is_enabled: true } },
+            ]
+        );
+
+        expect(response.statusCode).toBe(400);
+        expect(response.payload.error).toMatch(/cannot place trades/i);
+    });
+
+    it('keeps registration working when the tradability probe is transiently unavailable', async () => {
+        mockListDerivAccountsForToken.mockResolvedValue([
+            { loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD', is_virtual: 0 },
+        ]);
+        // Network failure while probing — a momentary blip must never block
+        // registration; the account is kept and bulk-purchase stays the
+        // authoritative gate.
+        global.fetch = jest.fn(async () => {
+            throw new Error('network blip');
+        });
+        const stored = [
+            { id: 'credential-1', copier_loginid: 'CRFOLLOW1', copier_account_type: 'real', copier_currency: 'USD' },
+        ];
+        const { response } = await invoke(
+            { action: 'register_copier_token', copier_token: 'trade-enabled-copier-token' },
+            [{ data: { id: 'profile-1' } }, { data: stored }, { data: { id: 'subscription-1' } }]
+        );
+
+        expect(response.statusCode).toBe(200);
+        expect(response.payload.credentials).toHaveLength(1);
+    });
+
+    it('lists recent replication activity with safe metadata only', async () => {
+        const { calls, response } = await invoke({ action: 'list_executions' }, [
+            { data: { id: 'profile-1' } },
+            {
+                data: [
+                    {
+                        id: 'execution-1',
+                        status: 'completed',
+                        source_transaction_id: '501',
+                        contract_parameters: { contract_type: 'CALL', underlying_symbol: 'R_100', amount: 1, currency: 'USD' },
+                        result_summary: { requested: 1, copied: 1, failed: 0 },
+                        created_at: '2026-01-01T00:00:00Z',
+                        completed_at: '2026-01-01T00:00:01Z',
+                    },
+                ],
+            },
+        ]);
+
+        expect(response.statusCode).toBe(200);
+        const executionsSelect = calls.find(
+            call => call.table === 'copy_trading_executions' && call.operation === 'select'
+        );
+        expect(executionsSelect.filters).toEqual([['eq', 'trader_profile_id', 'profile-1']]);
+        expect(response.payload.executions).toEqual([
+            expect.objectContaining({
+                id: 'execution-1',
+                status: 'completed',
+                source_transaction_id: '501',
+                contract_summary: { contract_type: 'CALL', symbol: 'R_100', amount: 1, currency: 'USD' },
+                result_summary: { requested: 1, copied: 1, failed: 0 },
+            }),
+        ]);
+        expect(JSON.stringify(response.payload)).not.toContain('encrypted_token');
+    });
+
     it('activates copying immediately when a copier token is registered', async () => {
         mockListDerivAccountsForToken.mockResolvedValue([
             { loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD', is_virtual: 0 },

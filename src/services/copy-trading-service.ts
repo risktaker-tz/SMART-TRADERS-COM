@@ -53,6 +53,11 @@ export interface CopyTradingOverview {
 const LEGACY_STORAGE_KEYS = ['copy_trading_tokens', 'copy_trading_enabled', 'trader_accounts_states'];
 const SHARING_STORAGE_PREFIX = 'copy_trading_sharing:';
 const notifiedTransactions = new Set<string>();
+/** A cached "sharing off" marker is re-checked at most once per interval so
+ * re-enabling sharing (even from another device) starts mirroring without a
+ * page reload, while fast tick trading never spams the overview endpoint. */
+const SHARING_RECHECK_INTERVAL_MS = 15_000;
+let lastSharingRecheckAt = 0;
 
 const getAuth = () => {
     const token = V2GetActiveToken?.();
@@ -151,6 +156,23 @@ export const setCopySubscriptionEnabled = async (subscriptionId: string, enabled
 export const revokeCopySubscription = async (subscriptionId: string) =>
     request<{ revoked: boolean }>('revoke_subscription', { subscription_id: subscriptionId });
 
+export interface CopyTradingExecution {
+    id: string;
+    status: 'processing' | 'completed' | 'partial' | 'failed' | 'skipped';
+    source_transaction_id: string;
+    contract_summary: { contract_type: string; symbol: string; amount: number; currency: string };
+    result_summary: { reason?: string; requested?: number; copied?: number; failed?: number };
+    created_at: string;
+    completed_at: string | null;
+}
+
+/** Recent replication attempts for the signed-in trader — the operational
+ * proof that accepted trades are mirroring (or the exact reason one did not). */
+export const listRecentCopyExecutions = async (): Promise<CopyTradingExecution[]> => {
+    const { executions } = await request<{ executions: CopyTradingExecution[] }>('list_executions');
+    return executions || [];
+};
+
 export const shouldNotifyCopyTrading = (): boolean => {
     try {
         const loginid = V2GetActiveClientId?.();
@@ -175,7 +197,8 @@ export const notifyCopyTradingPurchase = async (
         const { loginid } = getAuth();
         const markerKey = `${SHARING_STORAGE_PREFIX}${loginid}`;
         let sharingEnabled = sessionStorage.getItem(markerKey);
-        if (sharingEnabled === null) {
+        if (sharingEnabled !== 'true' && Date.now() - lastSharingRecheckAt >= SHARING_RECHECK_INTERVAL_MS) {
+            lastSharingRecheckAt = Date.now();
             const overview = await request<CopyTradingOverview>('overview');
             sharingEnabled = String(Boolean(overview.profile?.is_enabled));
             sessionStorage.setItem(markerKey, sharingEnabled);
@@ -194,4 +217,9 @@ export const clearAllCopyTradingData = async (): Promise<void> => {
     for (const key of LEGACY_STORAGE_KEYS) localStorage.removeItem(key);
     const loginid = V2GetActiveClientId?.();
     if (loginid) sessionStorage.removeItem(`${SHARING_STORAGE_PREFIX}${loginid}`);
+};
+
+/** Test hook — resets the sharing-marker recheck throttle. */
+export const __resetSharingRecheckForTest = (): void => {
+    lastSharingRecheckAt = 0;
 };
