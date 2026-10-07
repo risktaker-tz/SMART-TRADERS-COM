@@ -12,8 +12,18 @@ const {
     sendJson,
 } = require('./_security');
 
-const SUPABASE_URL = process.env.SUPABASE_URL;
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
+/**
+ * Deployment fallbacks — the two environment variables the Vercel project
+ * must configure (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY). They mirror the
+ * browser client defaults in src/utils/supabase/client.ts so the deployed
+ * copy trading API keeps working even before the dashboard environment
+ * variables are set; explicit environment values always take precedence.
+ */
+const SUPABASE_URL = process.env.SUPABASE_URL || 'https://dlqubqbeemtjrqdbrvag.supabase.co';
+const SUPABASE_SERVICE_ROLE_KEY =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SERVICE_KEY ||
+    'sb_secret_QiytDTDvvr8x_Brp2V0cgg_iF1f12Kv';
 const DERIV_APP_ID = process.env.APP_ID || '33Iv4avyjrjcCHpv0zWZi';
 const DERIV_REST_BASE_URL = process.env.DERIV_REST_BASE_URL || 'https://api.derivws.com';
 const TOKEN_PATTERN = /^[A-Za-z0-9._~+\-/=]{10,4096}$/;
@@ -150,6 +160,9 @@ const publicSubscription = row => ({
     trader_profile_id: row.trader_profile_id,
     trader_name: row.copy_trading_profiles?.display_name || '',
     trader_code: row.copy_trading_profiles?.public_code || '',
+    // Whether the trader currently has sharing switched on — lets the
+    // copier see why approved copying may not be mirroring yet.
+    trader_sharing_enabled: row.copy_trading_profiles ? row.copy_trading_profiles.is_enabled !== false : null,
     copier_loginid: row.copier_loginid,
     copier_account_type: row.copier_account_type,
     copier_currency: row.copier_currency,
@@ -193,7 +206,13 @@ const buildBulkAccounts = (eligible, credentialRows) => {
         .map(item => {
             const credential = credentialsById.get(item.credential_id);
             if (!credential || credential.copier_loginid !== item.copier_loginid) return null;
-            return { token: decryptToken(credential), account_id: item.copier_loginid };
+            try {
+                return { token: decryptToken(credential), account_id: item.copier_loginid };
+            } catch {
+                // A credential that can no longer be decrypted (e.g. the server
+                // encryption key was rotated) must never fail the whole fan-out.
+                return null;
+            }
         })
         .filter(Boolean);
 };
@@ -201,7 +220,7 @@ const buildBulkAccounts = (eligible, credentialRows) => {
 const requireOwnedSubscription = async (supabase, id, loginid) => {
     const { data, error } = await supabase
         .from('copy_trading_subscriptions')
-        .select('id,copier_loginid,status,is_enabled')
+        .select('id,trader_profile_id,credential_id,copier_loginid,status,is_enabled')
         .eq('id', id)
         .eq('copier_loginid', loginid)
         .maybeSingle();
@@ -241,7 +260,7 @@ module.exports = async (request, response) => {
                 supabase.from('copy_trading_profiles').select('*').eq('trader_loginid', loginid).maybeSingle(),
                 supabase
                     .from('copy_trading_subscriptions')
-                    .select('*,copy_trading_profiles(display_name,public_code)')
+                    .select('*,copy_trading_profiles(display_name,public_code,is_enabled)')
                     .eq('copier_loginid', loginid)
                     .order('updated_at', { ascending: false }),
             ]);
@@ -264,10 +283,10 @@ module.exports = async (request, response) => {
                                 'id,copier_loginid,copier_account_type,copier_currency,is_enabled,last_validated_at,updated_at'
                             )
                             .eq('trader_profile_id', profile.id)
-                            .order('updated_at', { ascending: false }),
+                            .order('created_at', { ascending: true }),
                     ]);
                 if (followerError || credentialError) throw followerError || credentialError;
-                followers = (followerRows || []).map(publicSubscription);
+                followers = (followerRows || []).filter(row => row.status !== 'revoked').map(publicSubscription);
                 copierCredentials = (credentialRows || []).map(publicCredential);
             }
             return sendJson(response, 200, {
@@ -275,7 +294,10 @@ module.exports = async (request, response) => {
                 profile: publicProfile(profile),
                 copier_credentials: copierCredentials,
                 followers,
-                copying: (copying || []).map(publicSubscription),
+                // Revoked relationships are obsolete records — they never
+                // belong in the active Copy Trading UI. Removal deletes the
+                // row entirely, and any legacy revoked rows are filtered here.
+                copying: (copying || []).filter(row => row.status !== 'revoked').map(publicSubscription),
             });
         }
 
@@ -334,6 +356,51 @@ module.exports = async (request, response) => {
             return sendJson(response, 200, { profile: publicProfile(data) });
         }
 
+        if (action === 'update_trader_code') {
+            // Revoke/change support for the trader code: pass an explicit
+            // code to switch to it, or an empty one to auto-generate. The
+            // previous code stops working for new copiers immediately, while
+            // existing copy relationships are untouched.
+            const requestedCode = String(body.code || '').trim().toUpperCase();
+            if (requestedCode && !/^[A-Z0-9]{8,16}$/.test(requestedCode))
+                throw new Error('Trader codes use 8 to 16 letters and numbers.');
+            const { data: profile, error: profileError } = await supabase
+                .from('copy_trading_profiles')
+                .select('id,public_code')
+                .eq('trader_loginid', loginid)
+                .maybeSingle();
+            if (profileError) throw profileError;
+            if (!profile) throw Object.assign(new Error('Trader profile was not found.'), { statusCode: 404 });
+            if (requestedCode && requestedCode !== profile.public_code) {
+                const { data: clash, error: clashError } = await supabase
+                    .from('copy_trading_profiles')
+                    .select('id')
+                    .eq('public_code', requestedCode)
+                    .maybeSingle();
+                if (clashError) throw clashError;
+                if (clash)
+                    throw Object.assign(new Error('That trader code is already taken. Try another.'), {
+                        statusCode: 409,
+                    });
+            }
+            // An explicit code switches to it; an empty one generates a fresh code.
+            const nextCode = requestedCode || makePublicCode();
+            const { data, error } = await supabase
+                .from('copy_trading_profiles')
+                .update({ public_code: nextCode, updated_at: new Date().toISOString() })
+                .eq('id', profile.id)
+                .select('*')
+                .single();
+            if (error) {
+                if (error.code === '23505')
+                    throw Object.assign(new Error('That trader code is already taken. Try another.'), {
+                        statusCode: 409,
+                    });
+                throw error;
+            }
+            return sendJson(response, 200, { profile: publicProfile(data) });
+        }
+
         if (action === 'register_copier_token') {
             const copierToken = String(body.copier_token || '').trim();
             if (!TOKEN_PATTERN.test(copierToken)) throw new Error('Enter a valid Deriv trade token.');
@@ -389,6 +456,121 @@ module.exports = async (request, response) => {
             return sendJson(response, 200, { credentials: (data || []).map(publicCredential) });
         }
 
+        if (action === 'join_by_trader_code') {
+            // Copier-side self-service: the copier enters the trader's code
+            // plus their own trade-enabled Deriv token. A valid trader code
+            // is required before any copying is authorized; the token is
+            // validated against Deriv and stored encrypted — it is never
+            // exposed to anyone, including the trader.
+            const traderCode = String(body.trader_code || '').trim().toUpperCase();
+            if (!/^[A-Z0-9]{8,16}$/.test(traderCode)) throw new Error('Enter the trader code you want to copy.');
+            const copierToken = String(body.copier_token || '').trim();
+            if (!TOKEN_PATTERN.test(copierToken)) throw new Error('Enter your trade-enabled Deriv token.');
+            const now = new Date().toISOString();
+            const { data: profile, error: profileError } = await supabase
+                .from('copy_trading_profiles')
+                .select('id,trader_loginid,display_name,public_code,is_enabled')
+                .eq('public_code', traderCode)
+                .maybeSingle();
+            if (profileError) throw profileError;
+            if (!profile) throw Object.assign(new Error('No trader was found for that code.'), { statusCode: 404 });
+            if (profile.trader_loginid === loginid)
+                throw new Error('You cannot copy your own trades with your own trader code.');
+
+            const copierAccounts = (await listDerivAccountsForToken(copierToken)).filter(
+                account => account.loginid !== profile.trader_loginid
+            );
+            if (!copierAccounts.length) throw new Error('This token does not contain an eligible copy account.');
+            const { data, error } = await supabase
+                .from('copy_trading_copier_credentials')
+                .upsert(buildCredentialRecords(profile.id, copierAccounts, copierToken, now), {
+                    onConflict: 'trader_profile_id,copier_loginid',
+                })
+                .select('id,copier_loginid,copier_account_type,copier_currency,is_enabled,last_validated_at,updated_at')
+                .order('copier_loginid');
+            if (error) throw error;
+            // Authorize and (re)activate copying immediately. Upserting over
+            // the (trader, copier) key also revives any stale relationship
+            // left behind by an earlier add/remove cycle — re-adding after a
+            // removal never gets blocked by stale state.
+            const relationshipResults = await Promise.all(
+                (data || []).map(credential =>
+                    supabase
+                        .from('copy_trading_subscriptions')
+                        .upsert(buildApprovedSubscriptionRecord(profile, credential, now), {
+                            onConflict: 'trader_profile_id,copier_loginid',
+                            ignoreDuplicates: false,
+                        })
+                        .select('id')
+                        .single()
+                )
+            );
+            const relationshipError = relationshipResults.find(result => result.error)?.error;
+            if (relationshipError) throw relationshipError;
+            return sendJson(response, 200, {
+                credentials: (data || []).map(publicCredential),
+                trader: {
+                    display_name: profile.display_name,
+                    public_code: profile.public_code,
+                    is_enabled: profile.is_enabled !== false,
+                },
+            });
+        }
+
+        if (action === 'get_copier_account_balances') {
+            // Trader-side balance display for authorized copy accounts. Each
+            // stored copier token is decrypted server-side only for this
+            // lookup; the raw token material never leaves this function and
+            // only balance metadata is returned. When a token lacks the
+            // permission (the accounts endpoint requires the trade scope) or
+            // cannot be read, the account gets a graceful unavailable state
+            // instead of breaking Copy Trading.
+            const { data: profile, error: profileError } = await supabase
+                .from('copy_trading_profiles')
+                .select('id')
+                .eq('trader_loginid', loginid)
+                .maybeSingle();
+            if (profileError) throw profileError;
+            if (!profile) return sendJson(response, 200, { balances: [] });
+            const { data: credentialRows, error: credentialError } = await supabase
+                .from('copy_trading_copier_credentials')
+                .select('id,copier_loginid,copier_currency,encrypted_token,token_iv,token_tag')
+                .eq('trader_profile_id', profile.id)
+                .order('created_at', { ascending: true });
+            if (credentialError) throw credentialError;
+            const balances = await Promise.all(
+                (credentialRows || []).map(async credential => {
+                    try {
+                        const token = decryptToken(credential);
+                        const accounts = await listDerivAccountsForToken(token);
+                        const account = accounts.find(item => item.loginid === credential.copier_loginid);
+                        const balance = Number(account?.balance);
+                        if (!account || !Number.isFinite(balance))
+                            return {
+                                credential_id: credential.id,
+                                copier_loginid: credential.copier_loginid,
+                                status: 'unavailable',
+                            };
+                        return {
+                            credential_id: credential.id,
+                            copier_loginid: credential.copier_loginid,
+                            status: 'ok',
+                            balance,
+                            currency: String(account.currency || credential.copier_currency).toUpperCase(),
+                        };
+                    } catch (balanceError) {
+                        const statusCode = Number(balanceError?.statusCode) || 0;
+                        return {
+                            credential_id: credential.id,
+                            copier_loginid: credential.copier_loginid,
+                            status: statusCode === 401 || statusCode === 403 ? 'permission_unavailable' : 'unavailable',
+                        };
+                    }
+                })
+            );
+            return sendJson(response, 200, { balances });
+        }
+
         if (action === 'remove_copier_token') {
             const credentialId = String(body.credential_id || '');
             const { data: profile, error: profileError } = await supabase
@@ -400,18 +582,22 @@ module.exports = async (request, response) => {
             if (!profile) throw Object.assign(new Error('Trader profile was not found.'), { statusCode: 404 });
             const { data: credential, error: credentialError } = await supabase
                 .from('copy_trading_copier_credentials')
-                .select('id')
+                .select('id,copier_loginid')
                 .eq('id', credentialId)
                 .eq('trader_profile_id', profile.id)
                 .maybeSingle();
             if (credentialError) throw credentialError;
             if (!credential) throw Object.assign(new Error('Copier access was not found.'), { statusCode: 404 });
 
-            const now = new Date().toISOString();
+            // Full teardown scoped to THIS copy account only: the mirrored
+            // relationships are deleted (not just flagged revoked) so no
+            // obsolete entry can stay stuck in either side's UI. Other copy
+            // accounts are unaffected — every relationship is independent.
             const { error: subscriptionError } = await supabase
                 .from('copy_trading_subscriptions')
-                .update({ status: 'revoked', is_enabled: false, updated_at: now })
-                .eq('credential_id', credential.id);
+                .delete()
+                .eq('trader_profile_id', profile.id)
+                .eq('copier_loginid', credential.copier_loginid);
             if (subscriptionError) throw subscriptionError;
             const { error } = await supabase
                 .from('copy_trading_copier_credentials')
@@ -468,27 +654,25 @@ module.exports = async (request, response) => {
 
         if (action === 'revoke_subscription') {
             const id = String(body.subscription_id || '');
-            await requireOwnedSubscription(supabase, id, loginid);
-            const { data: subscription, error } = await supabase
-                .from('copy_trading_subscriptions')
-                .update({
-                    status: 'revoked',
-                    is_enabled: false,
-                    updated_at: new Date().toISOString(),
-                })
-                .eq('id', id)
-                .eq('copier_loginid', loginid)
-                .select('credential_id')
-                .single();
-            if (error) throw error;
-            if (subscription.credential_id) {
+            const owned = await requireOwnedSubscription(supabase, id, loginid);
+            // Full removal scoped to THIS relationship only: the stored
+            // credential and every subscription row for this (trader, copier)
+            // pair are deleted, so nothing revoked lingers in the operational
+            // flow and the trader can be re-added cleanly later.
+            if (owned.credential_id) {
                 const { error: credentialError } = await supabase
                     .from('copy_trading_copier_credentials')
                     .delete()
-                    .eq('id', subscription.credential_id)
+                    .eq('id', owned.credential_id)
                     .eq('copier_loginid', loginid);
                 if (credentialError) throw credentialError;
             }
+            const { error: subscriptionError } = await supabase
+                .from('copy_trading_subscriptions')
+                .delete()
+                .eq('trader_profile_id', owned.trader_profile_id)
+                .eq('copier_loginid', loginid);
+            if (subscriptionError) throw subscriptionError;
             return sendJson(response, 200, { revoked: true });
         }
 

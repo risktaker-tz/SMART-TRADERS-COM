@@ -185,6 +185,48 @@ describe('New Contract Live Chart card — official Deriv chart binding', () => 
     });
 });
 
+describe('Live Chart card — pre-existing families reuse it without the badge', () => {
+    it('renders the Rise/Fall Trend/Chart card collapsed by default, badge-free and without a side label', () => {
+        render(
+            <NewContractLiveChartCard
+                family='rise_fall'
+                contractLabel='Rise/Fall'
+                symbol='R_100'
+                symbolDisplayName='Random 100 Index'
+                showDevBadge={false}
+            />,
+        );
+
+        // Collapsed by default with its own persistence key (per family).
+        expect(screen.getByRole('button', { name: 'Expand Live Chart' })).toBeInTheDocument();
+        expect(screen.queryByTestId('smart-chart')).not.toBeInTheDocument();
+        expect(screen.queryByText('Under Development')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Expand Live Chart' }));
+        expect(screen.getByTestId('smart-chart')).toHaveAttribute('data-symbol', 'R_100');
+        expect(screen.getByText('Random 100 Index (R_100)')).toBeInTheDocument();
+        // The family name appears in the subtitle AND the Selected Contract
+        // row (no side label → just the family name there).
+        expect(screen.getAllByText('Rise/Fall')).toHaveLength(2);
+    });
+
+    it('keeps the pre-existing families out of the new families persistence state', () => {
+        render(
+            <NewContractLiveChartCard
+                family='high_low_tick'
+                contractLabel='High/Low Tick'
+                symbol='R_10'
+                symbolDisplayName='Random 10 Index'
+                showDevBadge={false}
+            />,
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'Expand Live Chart' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse Live Chart' }));
+        expect(window.localStorage.getItem('digit_trading_lab_live_chart_open.high_low_tick')).toBe('0');
+        expect(window.localStorage.getItem('digit_trading_lab_live_chart_open.multipliers')).toBeNull();
+    });
+});
+
 describe('Under Development badge — new contract families only', () => {
     it('renders the badge with the expected class and text', () => {
         render(<UnderDevelopmentBadge />);

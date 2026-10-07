@@ -209,6 +209,28 @@
         letter-spacing: 0;
     }
 
+    &__code-change {
+        border-top: 1px solid var(--general-section-3);
+        margin-top: 1.6rem;
+        padding-top: 1.6rem;
+        width: 100%;
+    }
+
+    // Stable short identifier chip for copy accounts / trader relationships —
+    // derived from the database id, so multiple accounts/tokens can never be
+    // confused regardless of list order.
+    &__account-tag {
+        background: var(--general-section-3);
+        border-radius: 0.4rem;
+        color: var(--text-less-prominent);
+        display: inline-block;
+        font-family: monospace;
+        font-size: 1rem;
+        letter-spacing: 0.04em;
+        margin-top: 0.4rem;
+        padding: 0.2rem 0.6rem;
+    }
+
     &__muted {
         color: var(--text-less-prominent);
         margin: 0.4rem 0 0;

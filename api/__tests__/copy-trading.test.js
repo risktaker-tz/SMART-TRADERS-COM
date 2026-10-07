@@ -212,4 +212,19 @@ describe('secure copy trading boundary', () => {
             )
         ).toEqual([{ token: 'safe-personal-access-token', account_id: 'VRTC1234' }]);
     });
+
+    it('skips a credential that can no longer be decrypted instead of failing the fan-out', () => {
+        const { __test } = require('../copy-trading');
+        const brokenCredential = {
+            id: 'credential-3',
+            copier_loginid: 'CR1234',
+            encrypted_token: 'corrupt-ciphertext',
+            token_iv: 'corrupt-iv',
+            token_tag: 'corrupt-tag',
+        };
+
+        expect(
+            __test.buildBulkAccounts([{ credential_id: 'credential-3', copier_loginid: 'CR1234' }], [brokenCredential])
+        ).toEqual([]);
+    });
 });

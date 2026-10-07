@@ -4,9 +4,12 @@ jest.mock('@/external/bot-skeleton/services/api/appId', () => ({
 }));
 
 import {
+    getCopierAccountBalances,
+    joinTraderByCode,
     notifyCopyTradingPurchase,
     registerCopierToken,
     setCopierCredentialEnabled,
+    updateTraderCode,
 } from '../copy-trading-service';
 
 const parameters = {
@@ -101,5 +104,70 @@ describe('copy trading enrollment flow', () => {
             enabled: false,
         });
         expect(body).not.toHaveProperty('copier_token');
+    });
+
+    it('sends the trader code plus the copier token through the join action', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                credentials: [{ id: 'credential-id' }],
+                trader: { display_name: 'Trader', public_code: 'ABC12345', is_enabled: true },
+            }),
+        });
+
+        await joinTraderByCode('abc12345', 'copier-trade-token');
+
+        // The service passes the code through verbatim — the copier UI and
+        // the API route both normalize it to uppercase.
+        const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+        expect(body).toEqual({
+            action: 'join_by_trader_code',
+            loginid: 'VRTC1234',
+            trader_code: 'abc12345',
+            copier_token: 'copier-trade-token',
+        });
+    });
+
+    it('sends an explicit or auto-generated code through the update action', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue({
+            ok: true,
+            json: async () => ({ profile: { id: 'profile-id', public_code: 'MYCODE99' } }),
+        });
+
+        await updateTraderCode('mycode99');
+
+        // Pass-through: the trader tab uppercases before calling; the API
+        // normalizes again server-side.
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)).toEqual({
+            action: 'update_trader_code',
+            loginid: 'VRTC1234',
+            code: 'mycode99',
+        });
+
+        await updateTraderCode();
+
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body)).toEqual({
+            action: 'update_trader_code',
+            loginid: 'VRTC1234',
+            code: '',
+        });
+    });
+
+    it('requests balances without sending or returning any token material', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                balances: [{ credential_id: 'credential-id', copier_loginid: 'VRTC1234', status: 'ok', balance: 10 }],
+            }),
+        });
+
+        const balances = await getCopierAccountBalances();
+
+        const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+        expect(body).toEqual(expect.objectContaining({ action: 'get_copier_account_balances' }));
+        expect(body).not.toHaveProperty('copier_token');
+        expect(balances).toEqual([
+            { credential_id: 'credential-id', copier_loginid: 'VRTC1234', status: 'ok', balance: 10 },
+        ]);
     });
 });

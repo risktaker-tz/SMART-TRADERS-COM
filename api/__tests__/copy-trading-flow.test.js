@@ -133,6 +133,26 @@ describe('copy trading endpoint flow', () => {
         expect(response.payload.copier_credentials[0]).not.toHaveProperty('encrypted_token');
     });
 
+    it('never returns revoked relationships in the active copier list', async () => {
+        const { response } = await invoke(
+            { action: 'overview' },
+            [
+                { data: null },
+                {
+                    data: [
+                        { id: 'sub-1', status: 'approved', copy_trading_profiles: { display_name: 'T', public_code: 'TRADER01', is_enabled: true } },
+                        { id: 'sub-2', status: 'revoked', copy_trading_profiles: { display_name: 'T', public_code: 'TRADER01', is_enabled: true } },
+                    ],
+                },
+            ]
+        );
+
+        expect(response.statusCode).toBe(200);
+        expect(response.payload.copying).toHaveLength(1);
+        expect(response.payload.copying[0].id).toBe('sub-1');
+        expect(response.payload.copying[0].trader_sharing_enabled).toBe(true);
+    });
+
     it('registers every eligible account returned by one copier token', async () => {
         mockListDerivAccountsForToken.mockResolvedValue([
             { loginid: 'VRTCFOLLOW', account_type: 'demo', currency: 'USD', is_virtual: 1 },
@@ -240,22 +260,149 @@ describe('copy trading endpoint flow', () => {
         expect(response.payload.error).toMatch(/unsupported copy trading action/i);
     });
 
-    it('revokes a copier relationship before deleting its stored credential', async () => {
+    it('authorizes a copier who joins with a valid trader code and their own trade token', async () => {
+        mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD' });
+        mockListDerivAccountsForToken.mockResolvedValue([
+            { loginid: 'VRTCCOPIER', account_type: 'demo', currency: 'USD', is_virtual: 1 },
+        ]);
+        const stored = [
+            { id: 'credential-1', copier_loginid: 'VRTCCOPIER', copier_account_type: 'demo', copier_currency: 'USD' },
+        ];
+        const { calls, response } = await invoke(
+            { action: 'join_by_trader_code', loginid: 'CRFOLLOW1', trader_code: 'abc12345', copier_token: 'copier-trade-token' },
+            [
+                { data: { id: 'profile-1', trader_loginid: 'CRTRADER1', display_name: 'Trader', public_code: 'ABC12345', is_enabled: true } },
+                { data: stored },
+                { data: { id: 'subscription-1' } },
+            ]
+        );
+
+        expect(response.statusCode).toBe(200);
+        const credentialUpsert = calls.find(call => call.table === 'copy_trading_copier_credentials');
+        expect(credentialUpsert.operation).toBe('upsert');
+        expect(credentialUpsert.payload.every(row => row.encrypted_token !== 'copier-trade-token')).toBe(true);
+        const subscriptionUpsert = calls.find(call => call.table === 'copy_trading_subscriptions');
+        expect(subscriptionUpsert.payload).toEqual(
+            expect.objectContaining({
+                trader_profile_id: 'profile-1',
+                credential_id: 'credential-1',
+                copier_loginid: 'VRTCCOPIER',
+                status: 'approved',
+                is_enabled: true,
+            })
+        );
+        expect(response.payload.trader).toEqual(
+            expect.objectContaining({ public_code: 'ABC12345', is_enabled: true })
+        );
+        expect(JSON.stringify(response.payload)).not.toContain('copier-trade-token');
+    });
+
+    it('rejects joining with an unknown trader code', async () => {
+        mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD' });
+        const { response } = await invoke(
+            { action: 'join_by_trader_code', loginid: 'CRFOLLOW1', trader_code: 'ZZZZ9999', copier_token: 'copier-trade-token' },
+            [{ data: null }]
+        );
+
+        expect(response.statusCode).toBe(404);
+        expect(response.payload.error).toMatch(/no trader was found/i);
+    });
+
+    it('lets the trader switch to a custom code and reports taken codes', async () => {
+        const { calls, response } = await invoke(
+            { action: 'update_trader_code', code: 'MYCODE99' },
+            [
+                { data: { id: 'profile-1', public_code: 'OLDCODE1' } },
+                { data: null },
+                { data: { id: 'profile-1', public_code: 'MYCODE99', display_name: 'Trader', is_enabled: true } },
+            ]
+        );
+
+        expect(response.statusCode).toBe(200);
+        const update = calls.find(call => call.table === 'copy_trading_profiles' && call.operation === 'update');
+        expect(update.payload.public_code).toBe('MYCODE99');
+        expect(response.payload.profile.public_code).toBe('MYCODE99');
+    });
+
+    it('rejects switching to a trader code another profile already owns', async () => {
+        const { response } = await invoke(
+            { action: 'update_trader_code', code: 'TAKEN123' },
+            [
+                { data: { id: 'profile-1', public_code: 'OLDCODE1' } },
+                { data: { id: 'profile-other' } },
+            ]
+        );
+
+        expect(response.statusCode).toBe(409);
+        expect(response.payload.error).toMatch(/already taken/i);
+    });
+
+    it('returns copy-account balances without exposing token material', async () => {
+        const encrypted = handler.__test.encryptToken('copier-trade-token');
+        mockListDerivAccountsForToken.mockResolvedValue([
+            { loginid: 'CRFOLLOW1', account_type: 'real', currency: 'usd', is_virtual: 0, balance: 1234.56 },
+        ]);
+        const { response } = await invoke(
+            { action: 'get_copier_account_balances' },
+            [
+                { data: { id: 'profile-1' } },
+                { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', copier_currency: 'USD', ...encrypted }] },
+            ]
+        );
+
+        expect(response.statusCode).toBe(200);
+        expect(response.payload.balances).toEqual([
+            { credential_id: 'credential-1', copier_loginid: 'CRFOLLOW1', status: 'ok', balance: 1234.56, currency: 'USD' },
+        ]);
+        expect(JSON.stringify(response.payload)).not.toContain('copier-trade-token');
+    });
+
+    it('reports a graceful permission state when a copier token cannot be authorized', async () => {
+        const encrypted = handler.__test.encryptToken('revoked-copier-token');
+        mockListDerivAccountsForToken.mockRejectedValue(
+            Object.assign(new Error('Deriv authorization failed'), { statusCode: 403 })
+        );
+        const { response } = await invoke(
+            { action: 'get_copier_account_balances' },
+            [
+                { data: { id: 'profile-1' } },
+                { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', copier_currency: 'USD', ...encrypted }] },
+            ]
+        );
+
+        expect(response.statusCode).toBe(200);
+        expect(response.payload.balances).toEqual([
+            { credential_id: 'credential-1', copier_loginid: 'CRFOLLOW1', status: 'permission_unavailable' },
+        ]);
+    });
+
+    it('removes a copier relationship and its stored credential completely', async () => {
         mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD' });
         const { calls, response } = await invoke(
             { action: 'revoke_subscription', loginid: 'CRFOLLOW1', subscription_id: 'subscription-1' },
             [
-                { data: { id: 'subscription-1' } },
-                { data: { credential_id: 'credential-1' } },
+                { data: { id: 'subscription-1', trader_profile_id: 'profile-1', credential_id: 'credential-1', copier_loginid: 'CRFOLLOW1' } },
+                { data: null },
                 { data: null },
             ]
         );
 
         expect(calls.map(call => [call.table, call.operation])).toEqual([
             ['copy_trading_subscriptions', 'select'],
-            ['copy_trading_subscriptions', 'update'],
             ['copy_trading_copier_credentials', 'delete'],
+            ['copy_trading_subscriptions', 'delete'],
         ]);
+        // The relationship delete is scoped to THIS trader + copier pair so
+        // nothing revoked is left behind and other relationships stay intact.
+        const relationshipDelete = calls.find(
+            call => call.table === 'copy_trading_subscriptions' && call.operation === 'delete'
+        );
+        expect(relationshipDelete.filters).toEqual(
+            expect.arrayContaining([
+                ['eq', 'trader_profile_id', 'profile-1'],
+                ['eq', 'copier_loginid', 'CRFOLLOW1'],
+            ])
+        );
         expect(response.payload).toEqual({ revoked: true });
     });
 
@@ -367,18 +514,32 @@ describe('copy trading endpoint flow', () => {
         expect(response.payload.profile.public_code).toBe('TRADER01');
     });
 
-    it('removes copier access only after revoking its linked relationship', async () => {
+    it('removes copier access together with every mirrored relationship', async () => {
         const { calls, response } = await invoke(
             { action: 'remove_copier_token', credential_id: 'credential-1' },
-            [{ data: { id: 'profile-1' } }, { data: { id: 'credential-1' } }, { data: null }, { data: null }]
+            [
+                { data: { id: 'profile-1' } },
+                { data: { id: 'credential-1', copier_loginid: 'CRFOLLOW1' } },
+                { data: null },
+                { data: null },
+            ]
         );
 
         expect(calls.map(call => [call.table, call.operation])).toEqual([
             ['copy_trading_profiles', 'select'],
             ['copy_trading_copier_credentials', 'select'],
-            ['copy_trading_subscriptions', 'update'],
+            ['copy_trading_subscriptions', 'delete'],
             ['copy_trading_copier_credentials', 'delete'],
         ]);
+        const relationshipDelete = calls.find(
+            call => call.table === 'copy_trading_subscriptions' && call.operation === 'delete'
+        );
+        expect(relationshipDelete.filters).toEqual(
+            expect.arrayContaining([
+                ['eq', 'trader_profile_id', 'profile-1'],
+                ['eq', 'copier_loginid', 'CRFOLLOW1'],
+            ])
+        );
         expect(response.payload).toEqual({ removed: true });
     });
 

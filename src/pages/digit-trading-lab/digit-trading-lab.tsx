@@ -10268,6 +10268,24 @@ const DigitTradingLabInner = () => {
                             renderSection='trading-card'
                         />
                         <RiseFallPanel quotes={quotes} tickCount={tickCount} />
+                        {/* Dedicated Trend/Chart card — the SAME official
+                            Deriv SmartCharts card the new contract families
+                            use (collapsed by default, no in-chart market
+                            selector, market follows the lab selection above;
+                            no Under Development badge on this pre-existing
+                            family). Placed directly below Rise/Fall Analysis
+                            and immediately above the Trend Identifier. */}
+                        <NewContractLiveChartCard
+                            family='rise_fall'
+                            contractLabel='Rise/Fall'
+                            showDevBadge={false}
+                            symbol={selectedMarketSymbol}
+                            symbolDisplayName={
+                                (api_base?.active_symbols as any[])?.find(
+                                    (market: any) => market.symbol === selectedMarketSymbol
+                                )?.display_name || selectedMarketSymbol
+                            }
+                        />
                         <RiseFallTrendIdentifier
                             config={configs.rise_fall}
                             onConfigChange={patch => updateConfig('rise_fall', patch)}
@@ -10381,6 +10399,25 @@ const DigitTradingLabInner = () => {
                 {contractType === 'only_ups_downs' && (
                     <>
                         <OnlyUpsDownsPanel quotes={quotes} tickCount={tickCount} />
+                        {/* Dedicated Trend/Chart card — the SAME official
+                            Deriv SmartCharts card the new contract families
+                            use (collapsed by default, no in-chart market
+                            selector, market follows the lab selection above;
+                            no Under Development badge on this pre-existing
+                            family). Placed directly below the Only Ups/Downs
+                            Analysis card and immediately above the Only
+                            Ups/Downs Trading card. */}
+                        <NewContractLiveChartCard
+                            family='only_ups_downs'
+                            contractLabel='Only Ups/Downs'
+                            showDevBadge={false}
+                            symbol={selectedMarketSymbol}
+                            symbolDisplayName={
+                                (api_base?.active_symbols as any[])?.find(
+                                    (market: any) => market.symbol === selectedMarketSymbol
+                                )?.display_name || selectedMarketSymbol
+                            }
+                        />
                         <TradingPanel
                             contractType='only_ups_downs'
                             config={configs.only_ups_downs}
@@ -10411,6 +10448,24 @@ const DigitTradingLabInner = () => {
                             startTrading={startTrading}
                             isWaitingForSettlement={sessions.high_low_tick.isWaitingForSettlement}
                             scannerResultRef={trendScannerResultRef}
+                        />
+                        {/* Dedicated Trend/Chart card — the SAME official
+                            Deriv SmartCharts card the new contract families
+                            use (collapsed by default, no in-chart market
+                            selector, market follows the lab selection above;
+                            no Under Development badge on this pre-existing
+                            family). Placed directly above the High/Low Tick
+                            Markets card. */}
+                        <NewContractLiveChartCard
+                            family='high_low_tick'
+                            contractLabel='High/Low Tick'
+                            showDevBadge={false}
+                            symbol={selectedMarketSymbol}
+                            symbolDisplayName={
+                                (api_base?.active_symbols as any[])?.find(
+                                    (market: any) => market.symbol === selectedMarketSymbol
+                                )?.display_name || selectedMarketSymbol
+                            }
                         />
                         <HighLowTickMarketsPanel
                             config={configs.high_low_tick}

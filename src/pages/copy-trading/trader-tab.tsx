@@ -5,17 +5,27 @@ import Button from '@/components/shared_ui/button';
 import Input from '@/components/shared_ui/input/input';
 import Text from '@/components/shared_ui/text';
 import {
+    type CopyTradingBalance,
     type CopyTradingOverview,
     createTraderProfile,
+    getCopierAccountBalances,
     getCopyTradingOverview,
     registerCopierToken,
     removeCopierToken,
     setCopierCredentialEnabled,
     setTraderSharingEnabled,
+    updateTraderCode,
 } from '@/services/copy-trading-service';
 import { LabelPairedCopySmRegularIcon } from '@deriv/quill-icons/LabelPaired';
 import { Localize, localize } from '@deriv-com/translations';
 import CopyTradingGuidance from './copy-trading-guidance';
+
+const TRADER_CODE_PATTERN = /^[A-Z0-9]{8,16}$/;
+
+/** Stable short identifier for a copy account — derived from its DB id so
+ * multiple accounts/tokens can never be confused, independent of list order. */
+const stableAccountTag = (prefix: string, id: string) =>
+    `${prefix}-${String(id || '').replace(/-/g, '').slice(0, 6).toUpperCase()}`;
 
 const TraderTab = observer(() => {
     const [overview, setOverview] = useState<CopyTradingOverview | null>(null);
@@ -25,11 +35,36 @@ const TraderTab = observer(() => {
     const [busyId, setBusyId] = useState('');
     const [error, setError] = useState('');
     const [copied, setCopied] = useState(false);
+    // Trader code show/hide + change controls (the code stays masked until
+    // the trader explicitly reveals it).
+    const [isCodeVisible, setIsCodeVisible] = useState(false);
+    const [isChangingCode, setIsChangingCode] = useState(false);
+    const [nextCode, setNextCode] = useState('');
+    // Balance metadata per credential id — fetched for authorized copy
+    // accounts whose token permits the balance read.
+    const [balances, setBalances] = useState<Record<string, CopyTradingBalance>>({});
 
     const refresh = useCallback(async () => {
         setError('');
         try {
-            setOverview(await getCopyTradingOverview());
+            const nextOverview = await getCopyTradingOverview();
+            setOverview(nextOverview);
+            // Balances load after the overview so they never block the UI;
+            // a failed balance read degrades to 'unavailable' per account.
+            if (nextOverview.copier_credentials.length) {
+                try {
+                    const nextBalances = await getCopierAccountBalances();
+                    const byId: Record<string, CopyTradingBalance> = {};
+                    nextBalances.forEach(item => {
+                        byId[item.credential_id] = item;
+                    });
+                    setBalances(byId);
+                } catch {
+                    setBalances({});
+                }
+            } else {
+                setBalances({});
+            }
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : localize('Copy trading could not be loaded.'));
         } finally {
@@ -118,6 +153,26 @@ const TraderTab = observer(() => {
         window.setTimeout(() => setCopied(false), 1600);
     };
 
+    const changeCode = async () => {
+        const requested = nextCode.trim().toUpperCase();
+        if (requested && !TRADER_CODE_PATTERN.test(requested)) {
+            setError(localize('Trader codes use 8 to 16 letters and numbers.'));
+            return;
+        }
+        setIsLoading(true);
+        setError('');
+        try {
+            await updateTraderCode(requested);
+            setNextCode('');
+            setIsChangingCode(false);
+            setIsCodeVisible(false);
+            await refresh();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('The trader code could not be changed.'));
+            setIsLoading(false);
+        }
+    };
+
     return (
         <div className='copy-trading__tab-content'>
             <CopyTradingGuidance
@@ -168,17 +223,27 @@ const TraderTab = observer(() => {
                             </Text>
                             <div className='copy-trading__code-row'>
                                 <Text as='strong' size='m' className='copy-trading__code'>
-                                    {overview.profile.public_code}
+                                    {isCodeVisible ? overview.profile.public_code : '\u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022'}
                                 </Text>
                                 <button
                                     className='copy-trading__copy-btn'
-                                    onClick={copyCode}
-                                    aria-label={localize('Copy trader code')}
-                                    title={localize('Copy trader code')}
+                                    onClick={() => setIsCodeVisible(visible => !visible)}
+                                    aria-label={isCodeVisible ? localize('Hide trader code') : localize('Show trader code')}
+                                    title={isCodeVisible ? localize('Hide trader code') : localize('Show trader code')}
                                 >
-                                    <LabelPairedCopySmRegularIcon fill='var(--text-general)' width={18} height={18} />
+                                    {isCodeVisible ? localize('Hide') : localize('Show')}
                                 </button>
-                                {copied && (
+                                {isCodeVisible && (
+                                    <button
+                                        className='copy-trading__copy-btn'
+                                        onClick={copyCode}
+                                        aria-label={localize('Copy trader code')}
+                                        title={localize('Copy trader code')}
+                                    >
+                                        <LabelPairedCopySmRegularIcon fill='var(--text-general)' width={18} height={18} />
+                                    </button>
+                                )}
+                                {isCodeVisible && copied && (
                                     <Text as='span' size='xs'>
                                         <Localize i18n_default_text='Copied' />
                                     </Text>
@@ -195,6 +260,12 @@ const TraderTab = observer(() => {
                                 {overview.profile.is_enabled ? localize('Sharing on') : localize('Paused')}
                             </span>
                             <Button
+                                text={localize('Change code')}
+                                onClick={() => setIsChangingCode(changing => !changing)}
+                                is_disabled={isLoading}
+                                secondary
+                            />
+                            <Button
                                 text={
                                     overview.profile.is_enabled ? localize('Pause sharing') : localize('Resume sharing')
                                 }
@@ -204,6 +275,44 @@ const TraderTab = observer(() => {
                                 primary={!overview.profile.is_enabled}
                             />
                         </div>
+                        {isChangingCode && (
+                            <div className='copy-trading__code-change'>
+                                <div className='copy-trading__form-row'>
+                                    <Input
+                                        type='text'
+                                        label={localize('New trader code (optional)')}
+                                        value={nextCode}
+                                        onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                                            setNextCode(event.target.value.toUpperCase())
+                                        }
+                                        placeholder={localize('Leave empty to auto-generate')}
+                                        maxLength={16}
+                                        className='copy-trading__input'
+                                    />
+                                    <Text as='p' size='xs' className='copy-trading__muted'>
+                                        <Localize i18n_default_text='The previous code stops working for new copiers immediately. Existing copy accounts are not affected.' />
+                                    </Text>
+                                </div>
+                                <div className='copy-trading__form-actions'>
+                                    <Button
+                                        text={nextCode.trim() ? localize('Save new code') : localize('Generate new code')}
+                                        onClick={changeCode}
+                                        is_loading={isLoading}
+                                        is_disabled={isLoading}
+                                        primary
+                                    />
+                                    <Button
+                                        text={localize('Cancel')}
+                                        onClick={() => {
+                                            setIsChangingCode(false);
+                                            setNextCode('');
+                                        }}
+                                        is_disabled={isLoading}
+                                        secondary
+                                    />
+                                </div>
+                            </div>
+                        )}
                     </div>
                 )}
             </section>
@@ -249,43 +358,68 @@ const TraderTab = observer(() => {
                         </div>
                     ) : (
                         <div className='copy-trading__relationship-list'>
-                            {overview.copier_credentials.map(credential => (
-                                <div className='copy-trading__relationship' key={credential.id}>
-                                    <div>
-                                        <Text as='strong' size='xs'>
-                                            {credential.copier_loginid}
-                                        </Text>
-                                        <Text as='p' size='xs' className='copy-trading__muted'>
-                                            {`${credential.copier_account_type.toUpperCase()} · ${credential.copier_currency}`}
-                                        </Text>
+                            {overview.copier_credentials.map((credential, index) => {
+                                const balance = balances[credential.id];
+                                return (
+                                    <div className='copy-trading__relationship' key={credential.id}>
+                                        <div>
+                                            <Text as='strong' size='xs'>
+                                                {localize('Copy account #{{number}}', { number: index + 1 })}
+                                                {' · '}
+                                                {credential.copier_loginid}
+                                            </Text>
+                                            <Text as='p' size='xs' className='copy-trading__muted'>
+                                                {`${credential.copier_account_type.toUpperCase()} · ${credential.copier_currency}`}
+                                            </Text>
+                                            <span className='copy-trading__account-tag' title={credential.id}>
+                                                {stableAccountTag('CA', credential.id)}
+                                            </span>
+                                            <div className='copy-trading__balance'>
+                                                <Text as='p' size='xs' className='copy-trading__balance-text'>
+                                                    {balance?.status === 'ok'
+                                                        ? localize('Balance: {{amount}} {{currency}}', {
+                                                              amount: Number(balance.balance ?? 0).toLocaleString(
+                                                                  undefined,
+                                                                  { maximumFractionDigits: 2 }
+                                                              ),
+                                                              currency: balance.currency,
+                                                          })
+                                                        : balance?.status === 'permission_unavailable'
+                                                          ? localize(
+                                                                'Balance unavailable — the account token has no balance permission.'
+                                                            )
+                                                          : localize('Balance unavailable.')}
+                                                </Text>
+                                            </div>
+                                        </div>
+                                        <div className='copy-trading__relationship-actions'>
+                                            <span
+                                                className={classNames('copy-trading__status-badge', {
+                                                    'copy-trading__status-badge--active': credential.is_enabled,
+                                                    'copy-trading__status-badge--inactive': !credential.is_enabled,
+                                                })}
+                                            >
+                                                {credential.is_enabled
+                                                    ? localize('Copying')
+                                                    : localize('Paused')}
+                                            </span>
+                                            <Button
+                                                text={credential.is_enabled ? localize('Pause') : localize('Resume')}
+                                                onClick={() => toggleCredential(credential.id, !credential.is_enabled)}
+                                                is_loading={busyId === credential.id}
+                                                secondary={credential.is_enabled}
+                                                primary={!credential.is_enabled}
+                                            />
+                                            <Button
+                                                text={localize('Remove')}
+                                                onClick={() => removeToken(credential.id)}
+                                                is_disabled={busyId === credential.id}
+                                                secondary
+                                            />
+                                        </div>
                                     </div>
-                                    <div className='copy-trading__relationship-actions'>
-                                        <span
-                                            className={classNames('copy-trading__status-badge', {
-                                                'copy-trading__status-badge--active': credential.is_enabled,
-                                                'copy-trading__status-badge--inactive': !credential.is_enabled,
-                                            })}
-                                        >
-                                            {credential.is_enabled
-                                                ? localize('Copying')
-                                                : localize('Paused')}
-                                        </span>
-                                        <Button
-                                            text={credential.is_enabled ? localize('Pause') : localize('Resume')}
-                                            onClick={() => toggleCredential(credential.id, !credential.is_enabled)}
-                                            is_loading={busyId === credential.id}
-                                            secondary={credential.is_enabled}
-                                            primary={!credential.is_enabled}
-                                        />
-                                        <Button
-                                            text={localize('Remove')}
-                                            onClick={() => removeToken(credential.id)}
-                                            is_disabled={busyId === credential.id}
-                                            secondary
-                                        />
-                                    </div>
-                                </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     )}
                 </section>

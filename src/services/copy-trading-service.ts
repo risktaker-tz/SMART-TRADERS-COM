@@ -24,12 +24,22 @@ export interface CopyTradingSubscription {
     trader_profile_id: string;
     trader_name: string;
     trader_code: string;
+    trader_sharing_enabled: boolean | null;
     copier_loginid: string;
     copier_account_type: 'demo' | 'real';
     copier_currency: string;
     status: CopyTradingStatus;
     is_enabled: boolean;
     updated_at: string;
+}
+
+export interface CopyTradingBalance {
+    credential_id: string;
+    copier_loginid: string;
+    /** 'ok' — the token allowed the balance read; otherwise a graceful state. */
+    status: 'ok' | 'unavailable' | 'permission_unavailable';
+    balance?: number;
+    currency?: string;
 }
 
 export interface CopyTradingOverview {
@@ -96,6 +106,31 @@ export const registerCopierToken = async (copierToken: string): Promise<CopyTrad
         copier_token: copierToken,
     });
     return credentials;
+};
+
+export const joinTraderByCode = async (
+    traderCode: string,
+    copierToken: string
+): Promise<{
+    credentials: CopyTradingCopierCredential[];
+    trader: { display_name: string; public_code: string; is_enabled: boolean };
+}> =>
+    request<{
+        credentials: CopyTradingCopierCredential[];
+        trader: { display_name: string; public_code: string; is_enabled: boolean };
+    }>('join_by_trader_code', {
+        trader_code: traderCode,
+        copier_token: copierToken,
+    });
+
+export const updateTraderCode = async (code = ''): Promise<CopyTradingProfile> => {
+    const { profile } = await request<{ profile: CopyTradingProfile | null }>('update_trader_code', { code });
+    return profile as CopyTradingProfile;
+};
+
+export const getCopierAccountBalances = async (): Promise<CopyTradingBalance[]> => {
+    const { balances } = await request<{ balances: CopyTradingBalance[] }>('get_copier_account_balances');
+    return balances || [];
 };
 
 export const removeCopierToken = async (credentialId: string) =>

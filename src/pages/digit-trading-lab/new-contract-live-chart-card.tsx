@@ -1,10 +1,9 @@
 // ═══════════════════════════════════════════════════════════════════
-// New Contract Family Live Chart card — official Deriv SmartCharts
+// Contract Family Live Chart card — official Deriv SmartCharts
 // ═══════════════════════════════════════════════════════════════════
-// A dedicated, COLLAPSED-BY-DEFAULT card for every NEW contract family
-// (the eight families in deriv-contract-catalog.ts) that embeds the
-// OFFICIAL Deriv chart library (@deriv-com/derivatives-charts — the
-// same SmartCharts the app's chart page uses; NOT TradingView).
+// A dedicated, COLLAPSED-BY-DEFAULT card that embeds the OFFICIAL Deriv
+// chart library (@deriv-com/derivatives-charts — the same SmartCharts the
+// app's chart page uses; NOT TradingView).
 //
 //   • The chart is bound to the lab's selected market — it follows the
 //     MarketSelector above the card and remounts whenever the market
@@ -16,10 +15,13 @@
 //   • It mounts ONLY when the user unfolds the card (collapsed by
 //     default, remembered per family) and is fully interactive:
 //     chart type, granularity, studies, views, draw tools, zoom/pan.
-//   • showLastDigitStats is hard-disabled — the new families carry no
-//     digit logic of any kind.
-//   • The card is rendered ONLY for the eight new families; the
-//     pre-existing contract types and tools are untouched.
+//   • showLastDigitStats is hard-disabled — no digit logic of any kind.
+//   • Used by the eight NEW contract families (whose subtitles carry the
+//     Under Development badge) AND — via the optional props — by the
+//     pre-existing Rise/Fall, Only Ups/Downs and High/Low Tick families,
+//     which render the same card without the badge and without a side
+//     label. The pre-existing families' own analysis/trading cards are
+//     untouched.
 //   • Tick subscriptions are cleaned up on collapse/unmount; a market
 //     that is closed resolves to an empty chart instead of an error.
 // ═══════════════════════════════════════════════════════════════════
@@ -37,16 +39,25 @@ import UnderDevelopmentBadge from './under-development-badge';
 import '@deriv-com/derivatives-charts/dist/smartcharts.css';
 
 interface NewContractLiveChartCardProps {
-    /** The new contract family — used for the persistence key + chart id. */
-    family: NewContractFamily;
+    /** The contract family — used for the persistence key + chart id. */
+    family: LiveChartFamily;
     /** User-facing family name (e.g. "Multipliers"). */
     contractLabel: string;
-    /** User-facing selected side (e.g. "Multiplier Up"). */
-    sideLabel: string;
+    /** User-facing selected side (e.g. "Multiplier Up"); omit for the
+     * pre-existing families, which have no fixed side selection. */
+    sideLabel?: string;
     /** The lab's selected market symbol. */
     symbol: string;
     symbolDisplayName: string;
+    /** Whether the "Under Development" badge shows in the subtitle — only
+     * the NEW contract families are under development; the pre-existing
+     * families pass false and keep their names badge-free. */
+    showDevBadge?: boolean;
 }
+
+/** The eight new contract families plus the three pre-existing families
+ * that reuse this Trend/Chart card. */
+export type LiveChartFamily = NewContractFamily | 'rise_fall' | 'only_ups_downs' | 'high_low_tick';
 
 type TApiError = {
     error?: {
@@ -61,6 +72,7 @@ const NewContractLiveChartCard: React.FC<NewContractLiveChartCardProps> = ({
     sideLabel,
     symbol,
     symbolDisplayName,
+    showDevBadge = true,
 }) => {
     const store = useStore();
     const isDarkMode = Boolean(store?.ui?.is_dark_mode_on);
@@ -133,7 +145,8 @@ const NewContractLiveChartCard: React.FC<NewContractLiveChartCardProps> = ({
             title='Live Chart'
             subtitle={
                 <>
-                    <span>{contractLabel}</span> <UnderDevelopmentBadge /> — official Deriv chart for the selected market
+                    <span>{contractLabel}</span>{' '}
+                    {showDevBadge && <UnderDevelopmentBadge />} — official Deriv chart for the selected market
                 </>
             }
             defaultOpen={false}
@@ -151,7 +164,7 @@ const NewContractLiveChartCard: React.FC<NewContractLiveChartCardProps> = ({
                     <div className='dtl__barrier-meta-row'>
                         <Text size='xxs' color='less-prominent'>Selected Contract</Text>
                         <Text size='xxs' weight='bold'>
-                            {contractLabel} · {sideLabel}
+                            {sideLabel ? `${contractLabel} · ${sideLabel}` : contractLabel}
                         </Text>
                     </div>
                 </div>

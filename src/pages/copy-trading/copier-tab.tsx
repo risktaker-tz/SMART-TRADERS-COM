@@ -2,21 +2,34 @@ import { useCallback, useEffect, useState } from 'react';
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import Button from '@/components/shared_ui/button';
+import Input from '@/components/shared_ui/input/input';
 import Text from '@/components/shared_ui/text';
 import {
     type CopyTradingOverview,
     getCopyTradingOverview,
+    joinTraderByCode,
     revokeCopySubscription,
     setCopySubscriptionEnabled,
 } from '@/services/copy-trading-service';
 import { Localize, localize } from '@deriv-com/translations';
 import CopyTradingGuidance from './copy-trading-guidance';
 
+/** Stable short identifier for a copy relationship — derived from its DB id
+ * so multiple traders/relationships can never be confused. */
+const stableRelationshipTag = (id: string) =>
+    `CP-${String(id || '').replace(/-/g, '').slice(0, 6).toUpperCase()}`;
+
 const CopierTab = observer(() => {
     const [overview, setOverview] = useState<CopyTradingOverview | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [busyId, setBusyId] = useState('');
     const [error, setError] = useState('');
+    // Add-a-trader form: the copier's dedicated Trader Code input plus their
+    // own trade-enabled Deriv token (validated + encrypted server-side).
+    const [traderCode, setTraderCode] = useState('');
+    const [joinToken, setJoinToken] = useState('');
+    const [isJoining, setIsJoining] = useState(false);
+    const [success, setSuccess] = useState('');
 
     const refresh = useCallback(async () => {
         setError('');
@@ -33,6 +46,35 @@ const CopierTab = observer(() => {
         void refresh();
     }, [refresh]);
 
+    const join = async () => {
+        if (!traderCode.trim()) {
+            setError(localize('Enter the trader code you want to copy.'));
+            return;
+        }
+        if (!joinToken.trim()) {
+            setError(localize('Enter your trade-enabled Deriv token.'));
+            return;
+        }
+        setIsJoining(true);
+        setError('');
+        setSuccess('');
+        try {
+            await joinTraderByCode(traderCode.trim().toUpperCase(), joinToken.trim());
+            setTraderCode('');
+            setJoinToken('');
+            setSuccess(
+                localize(
+                    'Trader added. Their accepted trades copy to your account automatically while their sharing stays on.'
+                )
+            );
+            await refresh();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('The trader could not be added.'));
+        } finally {
+            setIsJoining(false);
+        }
+    };
+
     const toggle = async (id: string, enabled: boolean) => {
         setBusyId(id);
         setError('');
@@ -47,6 +89,8 @@ const CopierTab = observer(() => {
     };
 
     const revoke = async (id: string) => {
+        if (!window.confirm(localize('Remove this trader? Copying stops and the connection is fully deleted.')))
+            return;
         setBusyId(id);
         setError('');
         try {
@@ -65,7 +109,7 @@ const CopierTab = observer(() => {
         <div className='copy-trading__tab-content'>
             <CopyTradingGuidance
                 title='How copying works'
-                body='Privately share a trade-enabled Deriv token for your account with the trader — only with a trader you trust. Once the trader registers it, every trade they accept while their sharing is on is copied to your account automatically. You can pause or remove the connection here at any time.'
+                body='Add a trader with their trader code and a trade-enabled Deriv token for your account — only a trader you trust. Once the code is authorized, every trade they accept while their sharing is on is copied to your account automatically. You can pause or remove each connection at any time; removal fully deletes it, so you can re-add the trader later without stale state.'
             />
 
             {error && (
@@ -73,6 +117,53 @@ const CopierTab = observer(() => {
                     {error}
                 </Text>
             )}
+
+            <section className='copy-trading__section'>
+                <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
+                    <Localize i18n_default_text='Add a trader' />
+                </Text>
+                <div className='copy-trading__form'>
+                    <div className='copy-trading__form-row'>
+                        <Input
+                            type='text'
+                            label={localize('Trader code')}
+                            value={traderCode}
+                            onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                                setTraderCode(event.target.value.toUpperCase())
+                            }
+                            placeholder={localize('The code the trader shared with you')}
+                            maxLength={16}
+                            className='copy-trading__input'
+                        />
+                        <Input
+                            type='password'
+                            autoComplete='new-password'
+                            label={localize('Your trade-enabled Deriv token')}
+                            value={joinToken}
+                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => setJoinToken(event.target.value)}
+                            placeholder={localize('Paste once — encrypted immediately')}
+                            className='copy-trading__input'
+                        />
+                        <Text as='p' size='xs' className='copy-trading__muted'>
+                            <Localize i18n_default_text='Your token authorizes copying into your account, is encrypted on the server, and is never shown again. Only copy a trader you trust.' />
+                        </Text>
+                    </div>
+                    <div className='copy-trading__form-actions'>
+                        <Button
+                            text={localize('Start copying this trader')}
+                            onClick={join}
+                            is_loading={isJoining}
+                            is_disabled={isJoining}
+                            primary
+                        />
+                    </div>
+                    {success && (
+                        <Text as='p' size='xs' className='copy-trading__success'>
+                            {success}
+                        </Text>
+                    )}
+                </div>
+            </section>
 
             <section className='copy-trading__section'>
                 <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
@@ -87,31 +178,46 @@ const CopierTab = observer(() => {
                 ) : subscriptions.length === 0 ? (
                     <div className='copy-trading__empty'>
                         <Text as='p' size='xs' className='copy-trading__empty-text'>
-                            <Localize i18n_default_text='You are not copying a trader yet. Share a trade-enabled Deriv token for your account with a trader to start copying them.' />
+                            <Localize i18n_default_text='You are not copying a trader yet. Add a trader above with their trader code and your trade-enabled Deriv token to start copying them.' />
                         </Text>
                     </div>
                 ) : (
                     <div className='copy-trading__relationship-list'>
-                        {subscriptions.map(subscription => {
+                        {subscriptions.map((subscription, index) => {
                             const active = subscription.status === 'approved' && subscription.is_enabled;
+                            // The trader has paused sharing — copying is set up
+                            // but nothing mirrors until they switch it back on.
+                            const traderPaused =
+                                active && subscription.trader_sharing_enabled === false;
                             return (
                                 <div className='copy-trading__relationship' key={subscription.id}>
                                     <div>
                                         <Text as='strong' size='xs'>
+                                            {localize('Trader #{{number}}', { number: index + 1 })}
+                                            {' · '}
                                             {subscription.trader_name || subscription.trader_code}
                                         </Text>
                                         <Text as='p' size='xs' className='copy-trading__muted'>
                                             {`${subscription.copier_account_type.toUpperCase()} · ${subscription.copier_currency}`}
                                         </Text>
+                                        <span className='copy-trading__account-tag' title={subscription.id}>
+                                            {stableRelationshipTag(subscription.id)}
+                                        </span>
                                     </div>
                                     <div className='copy-trading__relationship-actions'>
                                         <span
                                             className={classNames('copy-trading__status-badge', {
-                                                'copy-trading__status-badge--active': active,
-                                                'copy-trading__status-badge--inactive': !active,
+                                                'copy-trading__status-badge--active': active && !traderPaused,
+                                                'copy-trading__status-badge--inactive': !active || traderPaused,
                                             })}
                                         >
-                                            {active ? localize('Copying') : localize(subscription.status)}
+                                            {traderPaused
+                                                ? localize('Trader sharing paused')
+                                                : active
+                                                  ? localize('Copying')
+                                                  : subscription.status === 'approved'
+                                                    ? localize('Paused')
+                                                    : localize(subscription.status)}
                                         </span>
                                         {subscription.status === 'approved' && (
                                             <Button
@@ -122,14 +228,12 @@ const CopierTab = observer(() => {
                                                 primary={!subscription.is_enabled}
                                             />
                                         )}
-                                        {subscription.status !== 'revoked' && (
-                                            <Button
-                                                text={localize('Remove')}
-                                                onClick={() => revoke(subscription.id)}
-                                                is_disabled={busyId === subscription.id}
-                                                secondary
-                                            />
-                                        )}
+                                        <Button
+                                            text={localize('Remove')}
+                                            onClick={() => revoke(subscription.id)}
+                                            is_disabled={busyId === subscription.id}
+                                            secondary
+                                        />
                                     </div>
                                 </div>
                             );

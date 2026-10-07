@@ -4,19 +4,20 @@ Smart Traders copy trading uses Deriv's V2 Bulk Purchase API. The legacy browser
 
 ## User flow
 
-1. A trader enables sharing and receives a non-secret trader code.
-2. A copier creates a separate Deriv Personal Access Token with trade permission and gives it privately to the trader.
-3. The trader registers that token in Share My Trades. The server validates every Options account associated with the token and stores only AES-256-GCM encrypted token material in the trader's protected credential registry.
-4. The copier enters only the trader code while signed in to the same Deriv account. The server links the request to the matching credential already registered by that trader.
-5. The trader approves or rejects the linked request. Tokens are never returned by an API response or displayed after registration.
-6. Each accepted master purchase is offered once to the copy service. Only approved, enabled copiers with an active linked credential whose account type and currency match are included.
-7. Either party can revoke access. Revocation stops the relationship and deletes the encrypted credential.
+1. A trader enables sharing and receives a dynamically generated, non-secret trader code. The code is masked behind a Show/Hide control and can be changed (custom code or auto-generated) at any time — the previous code stops working for new copiers immediately, while existing copy relationships are unaffected.
+2. A copier creates a separate Deriv Personal Access Token with trade permission and gives it privately to the trader, **or** adds the trader themselves from the Copy Traders tab: the copier enters the trader's code plus their own trade-enabled token, and the server authorizes copying only after the trader code validates against an existing profile.
+3. When the trader registers a copier token (Share My Trades), the server validates every Options account associated with the token and stores only AES-256-GCM encrypted token material in the trader's protected credential registry.
+4. Joining by trader code re-authorizes (and revives) an existing relationship for the same trader/copier pair instead of leaving stale state behind, so re-adding a trader after a removal always works.
+5. Tokens are never returned by an API response or displayed after registration. Each copy account and trader relationship is independent — pausing, changing, or removing one never affects another.
+6. The trader sees each copy account numbered (`Copy account #1`, `#2`, …) with a stable short identifier derived from its database id, plus the account balance when the supplied token permits the balance read (the Deriv accounts endpoint requires the trade scope). If the permission is unavailable, the balance shows a clear unavailable state and Copy Trading keeps working.
+7. Each accepted master purchase is offered once to the copy service. Only approved, enabled copiers with an active linked credential whose account type and currency match are included. The copier also sees when the trader has paused sharing.
+8. Either party can pause or remove a connection. Removal fully deletes the relationship rows and the encrypted credential — revoked entries never linger in the active Copy Trading UI, and any legacy revoked rows are filtered out of the overview.
 
 ## Safety invariants
 
-- Copier tokens are accepted only in the trader's registration form, encrypted with AES-256-GCM before database storage, cleared from the form immediately, and never returned by an API response.
-- Copy requests contain only the trader code and are rejected unless the signed-in copier account matches a trader-registered credential.
-- The authenticated Deriv account must match every trader or copier action.
+- Copier tokens are accepted only in the trader's registration form or the copier's join-by-code form, encrypted with AES-256-GCM before database storage, cleared from the form immediately, and never returned by an API response.
+- Balance lookups decrypt tokens server-side only and return balance metadata exclusively — never token material.
+- The authenticated Deriv account must match every trader or copier action, and every mutation is scoped to one credential or relationship id.
 - Demo accounts copy demo trades and real accounts copy real trades. Account currencies must match.
 - A unique master transaction ID prevents duplicate fan-out.
 - Unknown contract fields are stripped before forwarding to Deriv.
@@ -31,6 +32,8 @@ Apply the copy-trading migrations through `026_remove_subscription_token_materia
 - `SUPABASE_SERVICE_ROLE_KEY`
 - `COPY_TRADING_ENCRYPTION_KEY`: 32 random bytes encoded as Base64, or 64 hexadecimal characters
 - `APP_ID`
+
+`SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` fall back to the project defaults baked into the API route (mirroring the browser client defaults), so copy trading keeps working before the dashboard variables are configured; explicit environment values always take precedence.
 
 Never expose the service role or encryption key to the browser. Generate the encryption key with a cryptographically secure tool and retain it; replacing it makes existing copier authorizations unreadable and requires fresh consent.
 
