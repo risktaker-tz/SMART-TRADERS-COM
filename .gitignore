@@ -55,3 +55,6 @@ upload/
 .vercel
 .env*
 playwright.config.ts
+
+# Private agent work notes — never part of the project
+worklog.md

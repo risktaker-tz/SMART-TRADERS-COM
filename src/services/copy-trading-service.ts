@@ -60,9 +60,10 @@ export interface CopyTradingOverview {
 const LEGACY_STORAGE_KEYS = ['copy_trading_tokens', 'copy_trading_enabled', 'trader_accounts_states'];
 const SHARING_STORAGE_PREFIX = 'copy_trading_sharing:';
 const notifiedTransactions = new Set<string>();
-/** A cached "sharing off" marker is re-checked at most once per interval so
+/** A cached "sharing off" marker suppresses dispatching only inside this
+ * window; once per interval a real execute goes out as the probe, so
  * re-enabling sharing (even from another device) starts mirroring without a
- * page reload, while fast tick trading never spams the overview endpoint. */
+ * page reload while fast tick trading never spams the execute endpoint. */
 const SHARING_RECHECK_INTERVAL_MS = 15_000;
 let lastSharingRecheckAt = 0;
 
@@ -319,6 +320,9 @@ interface CopyExecutionResult {
     remaining?: number;
     execution_id?: string;
     skipped?: boolean;
+    /** Set when `skipped` is true — `sharing_disabled` is the authoritative
+     * answer the dispatch learns its marker from. */
+    reason?: string;
 }
 
 /** One fire-and-forget mirror dispatch per accepted trade — the server does
@@ -337,27 +341,26 @@ export const notifyCopyTradingPurchase = async (
     try {
         const { loginid } = getAuth();
         const markerKey = `${SHARING_STORAGE_PREFIX}${loginid}`;
-        let sharingEnabled = sessionStorage.getItem(markerKey);
-        if (sharingEnabled === null) {
-            // Fresh browser session: seed the marker from the persisted one so
-            // the FIRST trade of a session never waits on an overview round
-            // trip before the fan-out starts. The server re-checks
-            // authorization on every execute — a stale marker can never copy
-            // anything, it can only trigger one harmless skipped request.
-            try {
-                sharingEnabled = localStorage.getItem(markerKey);
-                if (sharingEnabled !== null) sessionStorage.setItem(markerKey, sharingEnabled);
-            } catch {
-                sharingEnabled = null;
-            }
+        // Read the cached marker from BOTH stores. A cached 'false' marker
+        // only suppresses dispatching inside the recheck window: once per
+        // interval a real execute goes out as the probe, so re-enabled
+        // sharing starts mirroring without a reload.
+        let cached: string | null = null;
+        try {
+            cached = sessionStorage.getItem(markerKey) ?? localStorage.getItem(markerKey);
+        } catch {
+            cached = null;
         }
-        if (sharingEnabled !== 'true' && Date.now() - lastSharingRecheckAt >= SHARING_RECHECK_INTERVAL_MS) {
-            lastSharingRecheckAt = Date.now();
-            const overview = await request<CopyTradingOverview>('overview');
-            sharingEnabled = String(Boolean(overview.profile?.is_enabled));
-            sessionStorage.setItem(markerKey, sharingEnabled);
-        }
-        if (sharingEnabled !== 'true') return;
+        const recheckDue = Date.now() - lastSharingRecheckAt >= SHARING_RECHECK_INTERVAL_MS;
+        if (cached === 'false' && !recheckDue) return;
+        lastSharingRecheckAt = Date.now();
+        // The FIRST trade of a session dispatches IMMEDIATELY — the execute
+        // request itself is the probe. No overview round trip ever sits in
+        // front of the fan-out, so the copiers' bulk purchase races the
+        // trader's own tick window from the very first trade. The server
+        // re-checks authorization on every execute, so a stale marker can
+        // never copy anything; when sharing is genuinely off the response
+        // is one harmless `sharing_disabled` skip.
         // Exactly ONE execute call per accepted trade — never a retry loop.
         // The server drains the whole copy audience inside that single
         // invocation (official bulk-purchase, 100-account pages, exact keyset
@@ -369,7 +372,7 @@ export const notifyCopyTradingPurchase = async (
         // same trade a harmless `duplicate` no-op. The dispatch is keepalive
         // so closing or navigating the tab right after a purchase can never
         // silently drop the fan-out.
-        await request<CopyExecutionResult>(
+        const result = await request<CopyExecutionResult>(
             'execute',
             {
                 contract_parameters: contractParameters,
@@ -377,6 +380,17 @@ export const notifyCopyTradingPurchase = async (
             },
             { keepalive: true }
         );
+        // Learn the authoritative sharing state from the server's own
+        // response and persist it, so non-sharing traders stop asking and
+        // sharing traders never wait on a stale marker again.
+        const sharingDisabled = Boolean(result?.skipped && result?.reason === 'sharing_disabled');
+        try {
+            sessionStorage.setItem(markerKey, sharingDisabled ? 'false' : 'true');
+            localStorage.setItem(markerKey, sharingDisabled ? 'false' : 'true');
+        } catch {
+            // Storage can be unavailable (private mode) — the next dispatch
+            // simply probes again.
+        }
     } catch (error) {
         console.warn('Copy trading could not mirror this accepted trade.', error);
     }

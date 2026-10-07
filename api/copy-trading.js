@@ -11,7 +11,13 @@ const {
     readJsonBody,
     sendJson,
 } = require('./_security');
-const { reconcileJournal, shouldReconcile } = require('./_copy_journal');
+const {
+    isMissingSpotColumnError,
+    markSpotColumnsMissing,
+    reconcileJournal,
+    shouldReconcile,
+    spotColumnsUsable,
+} = require('./_copy_journal');
 
 /**
  * Deployment fallbacks — the two environment variables the Vercel project
@@ -39,8 +45,28 @@ const BULK_PAGE_SIZE = 100;
 // function invocation still complete without blocking the trader.
 const EXECUTION_TIME_BUDGET_MS = 45 * 1000;
 // Safe journal columns — never token material or credential secrets.
-const JOURNAL_ENTRY_COLUMNS =
-    'id,copier_loginid,copier_account_type,copier_currency,source_transaction_id,contract_type,symbol,stake,buy_price,currency,status,outcome,profit,payout,entry_spot,exit_spot,contract_id,transaction_id,error_code,error_message,settled_at,created_at';
+// entry_spot/exit_spot (migration 030) are display precision only: the
+// moment the database reports them missing, the read degrades to the
+// spotless column set (one retry, then cached for the process) so journal
+// RECORDS are always visible — with or without the tick spots.
+const JOURNAL_ENTRY_COLUMNS_BASE =
+    'id,copier_loginid,copier_account_type,copier_currency,source_transaction_id,contract_type,symbol,stake,buy_price,currency,status,outcome,profit,payout,contract_id,transaction_id,error_code,error_message,settled_at,created_at';
+const JOURNAL_ENTRY_COLUMNS_SPOTS = ',entry_spot,exit_spot';
+const journalEntryColumns = () =>
+    spotColumnsUsable() ? JOURNAL_ENTRY_COLUMNS_BASE + JOURNAL_ENTRY_COLUMNS_SPOTS : JOURNAL_ENTRY_COLUMNS_BASE;
+/** Runs a journal read with the spot columns when the database has them,
+ * transparently degrading to the spotless shape otherwise (rows are
+ * normalized so the client always sees entry_spot/exit_spot keys). */
+const runJournalSelect = async buildQuery => {
+    const first = await buildQuery(journalEntryColumns());
+    if (!first.error || !isMissingSpotColumnError(first.error)) return first;
+    markSpotColumnsMissing();
+    const retry = await buildQuery(JOURNAL_ENTRY_COLUMNS_BASE);
+    if (!retry.error && retry.data) {
+        retry.data = retry.data.map(row => ({ entry_spot: null, exit_spot: null, ...row }));
+    }
+    return retry;
+};
 // Export safety at platform scale: a download is a BOUNDED read (hard row
 // cap + window) behind its own rate-limit bucket, so even if every user on
 // the platform exports at once the database and the serverless function see
@@ -1742,16 +1768,18 @@ module.exports = async (request, response) => {
             if (!profile) return sendJson(response, 200, { entries: [] });
             const limit = Math.min(Math.max(Number(body.limit) || 20, 1), 100);
             const offset = Math.max(Number(body.offset) || 0, 0);
-            let query = supabase
-                .from('copy_trading_journal')
-                .select(JOURNAL_ENTRY_COLUMNS)
-                .eq('trader_profile_id', profile.id)
-                .order('created_at', { ascending: false })
-                .range(offset, offset + limit - 1);
-            if (body.copier_loginid) query = query.eq('copier_loginid', normalizeDerivLoginid(body.copier_loginid));
-            if (body.account_type === 'demo' || body.account_type === 'real')
-                query = query.eq('copier_account_type', body.account_type);
-            const { data, error } = await query;
+            const { data, error } = await runJournalSelect(columns => {
+                let query = supabase
+                    .from('copy_trading_journal')
+                    .select(columns)
+                    .eq('trader_profile_id', profile.id)
+                    .order('created_at', { ascending: false })
+                    .range(offset, offset + limit - 1);
+                if (body.copier_loginid) query = query.eq('copier_loginid', normalizeDerivLoginid(body.copier_loginid));
+                if (body.account_type === 'demo' || body.account_type === 'real')
+                    query = query.eq('copier_account_type', body.account_type);
+                return query;
+            });
             if (error) {
                 if (isJournalSchemaError(error))
                     return sendJson(response, 200, { entries: [], unavailable: true });
@@ -1788,17 +1816,19 @@ module.exports = async (request, response) => {
             if (!profile) return sendJson(response, 200, { entries: [], exported_at: new Date().toISOString() });
             const days = Math.min(Math.max(Number(body.days) || 90, 1), JOURNAL_EXPORT_MAX_DAYS);
             const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-            let query = supabase
-                .from('copy_trading_journal')
-                .select(JOURNAL_ENTRY_COLUMNS)
-                .eq('trader_profile_id', profile.id)
-                .gte('created_at', cutoff)
-                .order('created_at', { ascending: false })
-                .limit(JOURNAL_EXPORT_LIMIT);
-            if (body.copier_loginid) query = query.eq('copier_loginid', normalizeDerivLoginid(body.copier_loginid));
-            if (body.account_type === 'demo' || body.account_type === 'real')
-                query = query.eq('copier_account_type', body.account_type);
-            const { data, error } = await query;
+            const { data, error } = await runJournalSelect(columns => {
+                let query = supabase
+                    .from('copy_trading_journal')
+                    .select(columns)
+                    .eq('trader_profile_id', profile.id)
+                    .gte('created_at', cutoff)
+                    .order('created_at', { ascending: false })
+                    .limit(JOURNAL_EXPORT_LIMIT);
+                if (body.copier_loginid) query = query.eq('copier_loginid', normalizeDerivLoginid(body.copier_loginid));
+                if (body.account_type === 'demo' || body.account_type === 'real')
+                    query = query.eq('copier_account_type', body.account_type);
+                return query;
+            });
             if (error) {
                 if (isJournalSchemaError(error))
                     return sendJson(response, 200, {
@@ -1985,16 +2015,18 @@ module.exports = async (request, response) => {
             // One page of the copier's own journal rows (most recent first).
             const limit = Math.min(Math.max(Number(body.limit) || 20, 1), 100);
             const offset = Math.max(Number(body.offset) || 0, 0);
-            let query = supabase
-                .from('copy_trading_journal')
-                .select(JOURNAL_ENTRY_COLUMNS)
-                .eq('copier_loginid', loginid)
-                .order('created_at', { ascending: false })
-                .range(offset, offset + limit - 1);
-            if (body.account_type === 'demo' || body.account_type === 'real')
-                query = query.eq('copier_account_type', body.account_type);
-            if (body.trader_profile_id) query = query.eq('trader_profile_id', String(body.trader_profile_id));
-            const { data, error } = await query;
+            const { data, error } = await runJournalSelect(columns => {
+                let query = supabase
+                    .from('copy_trading_journal')
+                    .select(columns)
+                    .eq('copier_loginid', loginid)
+                    .order('created_at', { ascending: false })
+                    .range(offset, offset + limit - 1);
+                if (body.account_type === 'demo' || body.account_type === 'real')
+                    query = query.eq('copier_account_type', body.account_type);
+                if (body.trader_profile_id) query = query.eq('trader_profile_id', String(body.trader_profile_id));
+                return query;
+            });
             if (error) {
                 if (isJournalSchemaError(error)) return sendJson(response, 200, { entries: [], unavailable: true });
                 throw error;
@@ -2019,17 +2051,19 @@ module.exports = async (request, response) => {
             }
             const days = Math.min(Math.max(Number(body.days) || 90, 1), JOURNAL_EXPORT_MAX_DAYS);
             const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-            let query = supabase
-                .from('copy_trading_journal')
-                .select(JOURNAL_ENTRY_COLUMNS)
-                .eq('copier_loginid', loginid)
-                .gte('created_at', cutoff)
-                .order('created_at', { ascending: false })
-                .limit(JOURNAL_EXPORT_LIMIT);
-            if (body.account_type === 'demo' || body.account_type === 'real')
-                query = query.eq('copier_account_type', body.account_type);
-            if (body.trader_profile_id) query = query.eq('trader_profile_id', String(body.trader_profile_id));
-            const { data, error } = await query;
+            const { data, error } = await runJournalSelect(columns => {
+                let query = supabase
+                    .from('copy_trading_journal')
+                    .select(columns)
+                    .eq('copier_loginid', loginid)
+                    .gte('created_at', cutoff)
+                    .order('created_at', { ascending: false })
+                    .limit(JOURNAL_EXPORT_LIMIT);
+                if (body.account_type === 'demo' || body.account_type === 'real')
+                    query = query.eq('copier_account_type', body.account_type);
+                if (body.trader_profile_id) query = query.eq('trader_profile_id', String(body.trader_profile_id));
+                return query;
+            });
             if (error) {
                 if (isJournalSchemaError(error))
                     return sendJson(response, 200, {

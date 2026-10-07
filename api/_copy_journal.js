@@ -26,6 +26,26 @@ const RECONCILE_SPOT_BACKFILL_DAYS = 7;
 const RECONCILE_MAX_ACCOUNTS = 8;
 const RECONCILE_MAX_ROW_UPDATES = 240;
 const RECONCILE_MAX_CONTRACT_LOOKUPS = 60;
+
+// ───────────── Optional tick-spot column support ─────────────
+// entry_spot/exit_spot (migration 030) are DISPLAY precision, never
+// replication state: settlement itself (outcome/profit/payout/settled_at)
+// must always land, with or without them. The database may briefly sit
+// between versions (the migration is one manual paste in Supabase), so every
+// spot write/read degrades to the spotless shape on the exact
+// "column does not exist" error — once per process, then cached. Wins and
+// losses NEVER wait on a schema update.
+let spotColumnsMissing = false;
+const SPOT_COLUMN_ERROR_CODES = new Set(['42703', 'PGRST204']);
+const isMissingSpotColumnError = error => {
+    if (!error || !SPOT_COLUMN_ERROR_CODES.has(String(error.code || ''))) return false;
+    const message = String(error.message || '');
+    return message.includes('entry_spot') || message.includes('exit_spot');
+};
+const markSpotColumnsMissing = () => {
+    spotColumnsMissing = true;
+};
+const spotColumnsUsable = () => !spotColumnsMissing;
 const PROFIT_TABLE_LIMIT = 250;
 const OTP_TIMEOUT_MS = 8000;
 const SOCKET_TIMEOUT_MS = 12000;
@@ -327,19 +347,35 @@ const hasFiniteSpot = value => {
 const applySettlements = async (supabase, settlements, now) => {
     let settled = 0;
     for (const settlement of settlements) {
-        const { error } = await supabase
-            .from('copy_trading_journal')
-            .update({
-                outcome: settlement.outcome,
-                profit: settlement.profit,
-                payout: settlement.payout,
-                settled_at: settlement.settled_at,
-                ...(hasFiniteSpot(settlement.entry_spot) ? { entry_spot: settlement.entry_spot } : {}),
-                ...(hasFiniteSpot(settlement.exit_spot) ? { exit_spot: settlement.exit_spot } : {}),
-                updated_at: new Date(now).toISOString(),
-            })
-            .eq('id', settlement.id)
-            .eq('outcome', 'open');
+        const buildUpdate = includeSpots => ({
+            outcome: settlement.outcome,
+            profit: settlement.profit,
+            payout: settlement.payout,
+            settled_at: settlement.settled_at,
+            ...(includeSpots && hasFiniteSpot(settlement.entry_spot)
+                ? { entry_spot: settlement.entry_spot }
+                : {}),
+            ...(includeSpots && hasFiniteSpot(settlement.exit_spot)
+                ? { exit_spot: settlement.exit_spot }
+                : {}),
+            updated_at: new Date(now).toISOString(),
+        });
+        const runUpdate = payload =>
+            supabase
+                .from('copy_trading_journal')
+                .update(payload)
+                .eq('id', settlement.id)
+                .eq('outcome', 'open');
+        let { error } = await runUpdate(buildUpdate(spotColumnsUsable()));
+        if (error && isMissingSpotColumnError(error)) {
+            // The spot columns are not in the database yet — settle the row
+            // WITHOUT them (the update itself touched nothing: a failed
+            // update writes no data, so this retry is safe and at-most-once
+            // for the row's outcome transition), and remember the state so
+            // the remaining rows in this pass skip the spot fields outright.
+            markSpotColumnsMissing();
+            ({ error } = await runUpdate(buildUpdate(false)));
+        }
         if (!error) settled += 1;
     }
     return settled;
@@ -350,6 +386,7 @@ const applySettlements = async (supabase, settlements, now) => {
  * becomes tick-comparable too. Best-effort; never throws. */
 const backfillSettledSpots = async (supabase, decryptToken, profileId, { now = Date.now(), copierLoginid } = {}) => {
     try {
+        if (!spotColumnsUsable()) return 0; // backfill filters ON entry_spot
         const cutoff = new Date(now - RECONCILE_SPOT_BACKFILL_DAYS * 24 * 60 * 60 * 1000).toISOString();
         const query = supabase
             .from('copy_trading_journal')
@@ -572,8 +609,14 @@ module.exports = {
     RECONCILE_WINDOW_DAYS,
     fetchOpenContracts,
     fetchProfitTable,
+    isMissingSpotColumnError,
+    markSpotColumnsMissing,
     reconcileJournal,
     settleRowsFromOpenContracts,
     settleRowsFromProfitTable,
     shouldReconcile,
+    spotColumnsUsable,
+    __resetSpotColumnsForTest: () => {
+        spotColumnsMissing = false;
+    },
 };

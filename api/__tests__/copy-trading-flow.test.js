@@ -4,12 +4,25 @@ const mockAuthorizeDerivToken = jest.fn();
 const mockListDerivAccountsForToken = jest.fn();
 const mockShouldReconcile = jest.fn();
 const mockReconcileJournal = jest.fn();
+const mockSpotState = { missing: false };
 let mockBody = {};
 
 jest.mock('@supabase/supabase-js', () => ({ createClient: (...args) => mockCreateClient(...args) }));
 jest.mock('../_copy_journal', () => ({
     shouldReconcile: (...args) => mockShouldReconcile(...args),
     reconcileJournal: (...args) => mockReconcileJournal(...args),
+    // Mirror of the real optional-column helpers (same detection semantics).
+    isMissingSpotColumnError: error =>
+        Boolean(
+            error
+                && ['42703', 'PGRST204'].includes(String(error.code || ''))
+                && (String(error.message || '').includes('entry_spot')
+                    || String(error.message || '').includes('exit_spot'))
+        ),
+    markSpotColumnsMissing: () => {
+        mockSpotState.missing = true;
+    },
+    spotColumnsUsable: () => !mockSpotState.missing,
 }));
 jest.mock('../_security', () => ({
     authorizeDerivToken: (...args) => mockAuthorizeDerivToken(...args),
@@ -117,6 +130,7 @@ describe('copy trading endpoint flow', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+        mockSpotState.missing = false;
         global.fetch = jest.fn();
         handler.__test.__resetExecuteAuthCacheForTest();
         mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRTRADER1', account_type: 'real', currency: 'USD' });
@@ -1524,6 +1538,7 @@ describe('copy trading endpoint flow', () => {
             call => call.table === 'copy_trading_journal' && call.operation === 'select'
         );
         expect(selectCall.columns).not.toContain('encrypted_token');
+        expect(selectCall.columns).toContain('entry_spot');
         expect(selectCall.filters).toEqual(
             expect.arrayContaining([
                 ['eq', 'copier_loginid', 'CRFOLLOW1'],
@@ -1534,6 +1549,48 @@ describe('copy trading endpoint flow', () => {
         expect(response.payload.entries[0]).toEqual(
             expect.objectContaining({ id: 'journal-1', status: 'copied', outcome: 'won' })
         );
+    });
+
+    it('degrades journal reads to the spotless shape when the spot columns are missing', async () => {
+        const missingSpotError = {
+            code: '42703',
+            message: 'column copy_trading_journal.entry_spot does not exist',
+        };
+        const { calls, response } = await invoke({ action: 'journal_entries', limit: 10 }, [
+            { data: { id: 'profile-1' } },
+            { data: null, error: missingSpotError }, // first read: spots missing
+            {
+                data: [{ id: 'journal-1', status: 'copied', outcome: 'open' }],
+            }, // retry without the spot columns
+        ]);
+
+        expect(response.payload).toEqual({
+            entries: [
+                expect.objectContaining({
+                    id: 'journal-1',
+                    entry_spot: null,
+                    exit_spot: null,
+                }),
+            ],
+        });
+        const selectCalls = calls.filter(
+            call => call.table === 'copy_trading_journal' && call.operation === 'select'
+        );
+        expect(selectCalls).toHaveLength(2);
+        expect(selectCalls[0].columns).toContain('entry_spot');
+        expect(selectCalls[1].columns).not.toContain('entry_spot');
+
+        // The state is cached for the process: the NEXT read goes straight to
+        // the spotless columns — no wasted first attempt.
+        const { calls: secondCalls } = await invoke({ action: 'journal_entries', limit: 10 }, [
+            { data: { id: 'profile-1' } },
+            { data: [{ id: 'journal-2', status: 'copied', outcome: 'won' }], error: null },
+        ]);
+        const secondSelects = secondCalls.filter(
+            call => call.table === 'copy_trading_journal' && call.operation === 'select'
+        );
+        expect(secondSelects).toHaveLength(1);
+        expect(secondSelects[0].columns).not.toContain('entry_spot');
     });
 
     it('exports the journal through one bounded read without exposing credentials', async () => {

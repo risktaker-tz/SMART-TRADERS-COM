@@ -42,7 +42,15 @@ jest.mock('ws', () => MockWebSocket);
 
 jest.mock('../_security', () => ({}));
 
-const { fetchOpenContracts, fetchProfitTable, reconcileJournal, settleRowsFromOpenContracts, settleRowsFromProfitTable, shouldReconcile } = require('../_copy_journal');
+const {
+    fetchOpenContracts,
+    fetchProfitTable,
+    reconcileJournal,
+    settleRowsFromOpenContracts,
+    settleRowsFromProfitTable,
+    shouldReconcile,
+    __resetSpotColumnsForTest,
+} = require('../_copy_journal');
 
 const createSupabase = results => {
     const calls = [];
@@ -108,6 +116,7 @@ describe('copy trading journal reconciliation', () => {
     beforeEach(() => {
         socketInstances.length = 0;
         socketHandler = null;
+        __resetSpotColumnsForTest();
         global.fetch = jest.fn();
     });
 
@@ -357,6 +366,62 @@ describe('copy trading journal reconciliation', () => {
                 call => call.table === 'copy_trading_profiles' && call.operation === 'update'
             );
             expect(profileUpdate).toBeDefined();
+        });
+
+        it('still settles rows when the spot columns are missing in the database', async () => {
+            global.fetch.mockResolvedValue({
+                ok: true,
+                json: async () => ({ data: { url: 'wss://gateway/ws/demo?otp=abc' } }),
+            });
+            socketHandler = socket => {
+                setTimeout(() => {
+                    socket.emit('open');
+                    socket.receive({
+                        proposal_open_contract: {
+                            contract_id: 4867502908,
+                            is_sold: 1,
+                            status: 'won',
+                            profit: 2.5,
+                            payout: 4,
+                            buy_price: 2,
+                            sell_price: 4.5,
+                            entry_spot: 1050.5,
+                            exit_spot: 1051.24,
+                            exit_tick_time: 1700000000,
+                        },
+                    });
+                }, 0);
+            };
+            const supabase = createSupabase([
+                { data: [openRow], error: null },
+                { data: credentialRow, error: null },
+                { data: [], error: null }, // spot backfill: nothing settled-and-empty
+                // First update attempt carries the spot fields and fails on
+                // the missing column — migration 030 not applied yet.
+                {
+                    data: null,
+                    error: { code: '42703', message: 'column copy_trading_journal.entry_spot does not exist' },
+                },
+                // The retry settles the row WITHOUT any spot field.
+                { data: null, error: null },
+                { count: 0 },
+                { data: null, error: null },
+            ]);
+
+            const result = await reconcileJournal(supabase.client, jest.fn(() => 'copier-token'), 'profile-1');
+
+            // The win lands even though the tick spots could not be stored.
+            expect(result).toEqual({ settled: 1, pending: 0, backfilled: 0 });
+            const updateCalls = supabase.calls.filter(
+                call => call.table === 'copy_trading_journal' && call.operation === 'update'
+            );
+            expect(updateCalls).toHaveLength(2);
+            expect(updateCalls[0].payload).toEqual(expect.objectContaining({ entry_spot: 1050.5 }));
+            expect(updateCalls[1].payload).toEqual(
+                expect.objectContaining({ outcome: 'won', profit: 2.5 })
+            );
+            expect(updateCalls[1].payload.entry_spot).toBeUndefined();
+            expect(updateCalls[1].payload.exit_spot).toBeUndefined();
         });
 
         it('falls back to the profit table when contract lookups cannot run', async () => {

@@ -6,10 +6,10 @@ jest.mock('@/external/bot-skeleton/services/api/appId', () => ({
 import {
     __resetSharingRecheckForTest,
     abortCopyTradingExecution,
-    deleteCopyTradingJournal,
-    deleteCopyTradingJournalRecords,
     deleteCopierJournal,
     deleteCopierJournalRecords,
+    deleteCopyTradingJournal,
+    deleteCopyTradingJournalRecords,
     exportCopyTradingJournal,
     getCopierAccountBalances,
     getCopierJournalSummary,
@@ -43,48 +43,50 @@ describe('copy trading purchase notification', () => {
         global.fetch = jest.fn();
     });
 
-    it('does no copy work after the server reports sharing disabled', async () => {
+    it('dispatches the first trade immediately and learns sharing is off from the execute response', async () => {
         (global.fetch as jest.Mock).mockResolvedValue({
             ok: true,
-            json: async () => ({ account: { loginid: 'VRTC1234', account_type: 'demo' }, profile: null }),
+            json: async () => ({ copied: 0, skipped: true, reason: 'sharing_disabled' }),
         });
 
         __resetSharingRecheckForTest();
+        // Fresh session, no marker anywhere: the FIRST trade must fire the
+        // real execute dispatch instantly — the execute itself is the probe,
+        // and no overview round trip may ever sit in front of the fan-out.
         await notifyCopyTradingPurchase(parameters, 101);
-        await notifyCopyTradingPurchase(parameters, 102);
-
         expect(global.fetch).toHaveBeenCalledTimes(1);
         expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)).toEqual(
-            expect.objectContaining({ action: 'overview', loginid: 'VRTC1234' })
+            expect.objectContaining({ action: 'execute', loginid: 'VRTC1234' })
         );
+        // The server's own answer is authoritative: the off state persists
+        // across stores so future sessions skip the probe instantly.
+        expect(sessionStorage.getItem('copy_trading_sharing:VRTC1234')).toBe('false');
+        expect(localStorage.getItem('copy_trading_sharing:VRTC1234')).toBe('false');
+
+        // Inside the recheck window the cached-off marker stays silent.
+        await notifyCopyTradingPurchase(parameters, 102);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
     });
 
-    it('re-checks a cached off marker so re-enabled sharing starts mirroring without a reload', async () => {
-        (global.fetch as jest.Mock).mockResolvedValue({
-            ok: true,
-            json: async () => ({
-                account: { loginid: 'VRTC1234', account_type: 'demo' },
-                profile: { id: 'profile-1', public_code: 'TRADER01', display_name: 'T', is_enabled: true },
-            }),
-        });
+    it('probes once per interval so re-enabled sharing starts mirroring without a reload', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({ copied: 1 }) });
 
         __resetSharingRecheckForTest();
         // Cached 'false' marker (e.g. sharing was paused in this tab) — the
-        // recheck fetches the overview once and updates the marker to 'true',
-        // then the same accepted trade is dispatched for execution.
+        // interval-elapsed probe is a REAL execute of the accepted trade, and
+        // the copied response flips the marker to 'true' on the spot.
         sessionStorage.setItem('copy_trading_sharing:VRTC1234', 'false');
         await notifyCopyTradingPurchase(parameters, 401);
 
-        expect(global.fetch).toHaveBeenCalledTimes(2);
-        const secondAction = JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body).action;
-        expect(secondAction).toBe('execute');
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        const firstAction = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body).action;
+        expect(firstAction).toBe('execute');
         expect(sessionStorage.getItem('copy_trading_sharing:VRTC1234')).toBe('true');
 
-        // The throttle prevents another overview fetch on the very next trade.
-        (global.fetch as jest.Mock).mockClear();
-        (global.fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({ copied: 1 }) });
+        // Sharing is on: the very next trade dispatches immediately too.
         await notifyCopyTradingPurchase(parameters, 402);
-        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body).action).toBe('execute');
     });
 
     it('dispatches the accepted transaction once sharing is active', async () => {
