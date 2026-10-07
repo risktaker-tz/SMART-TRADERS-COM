@@ -31,6 +31,7 @@ const parameters = {
 describe('copy trading purchase notification', () => {
     beforeEach(() => {
         sessionStorage.clear();
+        localStorage.clear();
         global.fetch = jest.fn();
     });
 
@@ -91,6 +92,24 @@ describe('copy trading purchase notification', () => {
             contract_parameters: parameters,
             source_transaction_id: '202',
         });
+        // The dispatch is keepalive so closing or navigating the tab right
+        // after a purchase can never silently drop the replication fan-out.
+        expect((global.fetch as jest.Mock).mock.calls[0][1].keepalive).toBe(true);
+    });
+
+    it('seeds the sharing marker across sessions so the first trade skips the overview wait', async () => {
+        // A previous session persisted the marker; the fresh session has an
+        // empty sessionStorage. The first accepted trade must dispatch
+        // IMMEDIATELY — no overview round trip in front of the fan-out.
+        localStorage.setItem('copy_trading_sharing:VRTC1234', 'true');
+        (global.fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({ copied: 1 }) });
+
+        await notifyCopyTradingPurchase(parameters, 909);
+
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body).action).toBe('execute');
+        expect((global.fetch as jest.Mock).mock.calls[0][1].keepalive).toBe(true);
+        expect(sessionStorage.getItem('copy_trading_sharing:VRTC1234')).toBe('true');
     });
 
     it('does not dispatch the same accepted transaction twice', async () => {

@@ -238,8 +238,17 @@ const buildCredentialRecords = (profileId, accounts, token, now) =>
         updated_at: now,
     }));
 
+/**
+ * Build the Deriv bulk-purchase `accounts` payload from an eligible page and
+ * the execution's credential snapshot (a Map, or an array of rows for older
+ * callers). A credential that no longer matches its relationship, or can no
+ * longer be decrypted, is skipped instead of failing the whole fan-out.
+ */
 const buildBulkAccounts = (eligible, credentialRows) => {
-    const credentialsById = new Map((credentialRows || []).map(item => [item.id, item]));
+    const credentialsById =
+        credentialRows instanceof Map
+            ? credentialRows
+            : new Map((credentialRows || []).map(item => [item.id, item]));
     const accounts = [];
     const seenAccountIds = new Set();
     for (const item of eligible) {
@@ -352,6 +361,42 @@ const insertJournalRows = async (supabase, rows) => {
     }
 };
 
+/**
+ * One page of approved, enabled copier subscriptions in stable copier_loginid
+ * order — KEYSET-based (strictly greater than the last processed loginid), so
+ * the cursor position is stable by construction: every execution and every
+ * resume walks the audience identically and nothing is skipped or served twice.
+ */
+const fetchSubscriptionsPage = (supabase, profileId, accountType, currency, excludeLoginid, afterLoginid) => {
+    let query = supabase
+        .from('copy_trading_subscriptions')
+        .select('id,credential_id,copier_loginid,copier_account_type,copier_currency')
+        .eq('trader_profile_id', profileId)
+        .eq('status', 'approved')
+        .eq('is_enabled', true)
+        .eq('copier_account_type', accountType)
+        .eq('copier_currency', currency)
+        .neq('copier_loginid', excludeLoginid);
+    if (afterLoginid) query = query.gt('copier_loginid', afterLoginid);
+    return query.order('copier_loginid', { ascending: true }).limit(BULK_PAGE_SIZE);
+};
+
+/**
+ * Every enabled credential for this trader, loaded ONCE per execution: one
+ * query instead of one per page, and ONE consistent audience snapshot for
+ * the whole fan-out — every page is served from the same credential set, so
+ * the replicated audience cannot drift mid-execution.
+ */
+const loadFanOutCredentials = async (supabase, profileId) => {
+    const { data, error } = await supabase
+        .from('copy_trading_copier_credentials')
+        .select('id,copier_loginid,encrypted_token,token_iv,token_tag')
+        .eq('trader_profile_id', profileId)
+        .eq('is_enabled', true);
+    if (error) throw error;
+    return new Map((data || []).map(item => [item.id, item]));
+};
+
 const countMatchingCopiers = async (supabase, profileId, accountType, currency, excludeLoginid, afterLoginid = '') => {
     let query = supabase
         .from('copy_trading_subscriptions')
@@ -383,8 +428,13 @@ const countMatchingCopiers = async (supabase, profileId, accountType, currency, 
  * budget tail resumes at the EXACT same position (resume_execution_id) and
  * already-served copiers are never purchased twice — there are no retries,
  * only this exact continuation.
+ *
+ * `preload` carries the FIRST subscriptions page and the credential snapshot
+ * that a fresh execution loaded in parallel with its idempotency insert —
+ * the first bulk purchase then races the provider's tick window with the
+ * fewest possible database round trips in front of it.
  */
-const executeCopyFanOut = async ({ supabase, execution, parameters, accountType, loginid, profile }) => {
+const executeCopyFanOut = async ({ supabase, execution, parameters, accountType, loginid, profile, preload }) => {
     const deadline = Date.now() + EXECUTION_TIME_BUDGET_MS;
     const prior = execution.result_summary || {};
     const summary = {
@@ -414,6 +464,9 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
         return { summary: resultSummary, statusCode: 502 };
     }
 
+    // One credential snapshot per execution — a resume loads its own snapshot
+    // here; a fresh execution receives the one preloaded beside the insert.
+    const credentialsMap = preload?.credentials || (await loadFanOutCredentials(supabase, profile.id));
     try {
         await runFanOutLoop();
     } catch (error) {
@@ -426,41 +479,38 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
     }
 
     async function runFanOutLoop() {
+        let firstPage = preload?.subscriptions || null;
         for (;;) {
             if (Date.now() >= deadline) {
                 exhausted = true;
                 break;
             }
-            let subscriptionsQuery = supabase
-                .from('copy_trading_subscriptions')
-                .select('id,credential_id,copier_loginid,copier_account_type,copier_currency')
-                .eq('trader_profile_id', profile.id)
-                .eq('status', 'approved')
-                .eq('is_enabled', true)
-                .eq('copier_account_type', accountType)
-                .eq('copier_currency', parameters.currency)
-                .neq('copier_loginid', loginid);
-            if (summary.last_copier_loginid)
-                subscriptionsQuery = subscriptionsQuery.gt('copier_loginid', summary.last_copier_loginid);
-            const { data: subscriptions, error: subscriptionsError } = await subscriptionsQuery
-                .order('copier_loginid', { ascending: true })
-                .limit(BULK_PAGE_SIZE);
-            if (subscriptionsError) throw subscriptionsError;
-            const page = subscriptions || [];
+            let page;
+            if (firstPage) {
+                // Preloaded in parallel with the idempotency insert — the
+                // first bulk purchase gets to Deriv with the fewest
+                // database round trips in front of it.
+                page = firstPage;
+                firstPage = null;
+            } else {
+                const { data: subscriptions, error: subscriptionsError } = await fetchSubscriptionsPage(
+                    supabase,
+                    profile.id,
+                    accountType,
+                    parameters.currency,
+                    loginid,
+                    summary.last_copier_loginid
+                );
+                if (subscriptionsError) throw subscriptionsError;
+                page = subscriptions || [];
+            }
             if (!page.length) break;
             summary.last_copier_loginid = String(page[page.length - 1].copier_loginid || summary.last_copier_loginid);
             summary.processed += page.length;
             const eligible = page.filter(item => item.credential_id);
             if (!eligible.length) continue;
 
-            const credentialIds = eligible.map(item => item.credential_id).filter(Boolean);
-            const { data: credentialRows, error: credentialError } = await supabase
-                .from('copy_trading_copier_credentials')
-                .select('id,copier_loginid,encrypted_token,token_iv,token_tag')
-                .in('id', credentialIds)
-                .eq('is_enabled', true);
-            if (credentialError) throw credentialError;
-            const accounts = buildBulkAccounts(eligible, credentialRows);
+            const accounts = buildBulkAccounts(eligible, credentialsMap);
 
             if (!accounts.length) {
                 // Every stored credential on this page is unusable — record the
@@ -1144,6 +1194,7 @@ module.exports = async (request, response) => {
 
             let execution;
             let parameters;
+            let preload;
             const resumeExecutionId = String(body.resume_execution_id || '').trim();
             if (resumeExecutionId) {
                 // Continuation of a fan-out that exceeded its processing
@@ -1176,21 +1227,40 @@ module.exports = async (request, response) => {
                 if (!SOURCE_ID_PATTERN.test(sourceTransactionId))
                     throw new Error('A valid source transaction is required.');
                 parameters = validateContractParameters(body.contract_parameters);
-                const { data: inserted, error: insertError } = await supabase
-                    .from('copy_trading_executions')
-                    .insert({
-                        trader_profile_id: profile.id,
-                        master_loginid: loginid,
-                        source_transaction_id: sourceTransactionId,
-                        contract_parameters: parameters,
-                        status: 'processing',
-                    })
-                    .select('id')
-                    .maybeSingle();
+                // Uniformity-critical latency: the first bulk purchase races
+                // the provider's tick window, so the audience load (credential
+                // snapshot + first page) runs IN PARALLEL with the idempotency
+                // insert — never three sequential database round trips before
+                // Deriv is called. A duplicate insert simply discards the
+                // preloaded reads; a failed audience load fails the execution
+                // BEFORE anything is purchased (safe to resume).
+                const audiencePromise = Promise.all([
+                    loadFanOutCredentials(supabase, profile.id),
+                    fetchSubscriptionsPage(supabase, profile.id, accountType, parameters.currency, loginid, ''),
+                ]);
+                const [insertResult, audience] = await Promise.all([
+                    supabase
+                        .from('copy_trading_executions')
+                        .insert({
+                            trader_profile_id: profile.id,
+                            master_loginid: loginid,
+                            source_transaction_id: sourceTransactionId,
+                            contract_parameters: parameters,
+                            status: 'processing',
+                        })
+                        .select('id')
+                        .maybeSingle(),
+                    audiencePromise.catch(error => ({ __audienceError: error })),
+                ]);
+                const { data: inserted, error: insertError } = insertResult;
                 if (insertError?.code === '23505')
                     return sendJson(response, 200, { copied: 0, skipped: true, reason: 'duplicate' });
                 if (insertError) throw insertError;
+                if (audience.__audienceError) throw audience.__audienceError;
+                const subscriptionsResult = audience[1] || {};
+                if (subscriptionsResult.error) throw subscriptionsResult.error;
                 execution = { id: inserted.id, source_transaction_id: sourceTransactionId, result_summary: {} };
+                preload = { credentials: audience[0], subscriptions: subscriptionsResult.data || [] };
             }
 
             try {
@@ -1201,6 +1271,7 @@ module.exports = async (request, response) => {
                     accountType,
                     loginid,
                     profile,
+                    preload,
                 });
                 return sendJson(response, statusCode, summary);
             } catch (executionError) {

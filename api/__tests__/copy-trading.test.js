@@ -213,6 +213,21 @@ describe('secure copy trading boundary', () => {
         ).toEqual([{ token: 'safe-personal-access-token', account_id: 'VRTC1234' }]);
     });
 
+    it('fans out through a credential Map snapshot the same as through row arrays', () => {
+        const { __test } = require('../copy-trading');
+        const credential = {
+            id: 'credential-1',
+            copier_loginid: 'VRTC1234',
+            ...__test.encryptToken('snapshot-token'),
+        };
+
+        expect(
+            __test.buildBulkAccounts([{ credential_id: 'credential-1', copier_loginid: 'VRTC1234' }], new Map([
+                [credential.id, credential],
+            ]))
+        ).toEqual([{ token: 'snapshot-token', account_id: 'VRTC1234' }]);
+    });
+
     it('skips a credential that can no longer be decrypted instead of failing the fan-out', () => {
         const { __test } = require('../copy-trading');
         const brokenCredential = {

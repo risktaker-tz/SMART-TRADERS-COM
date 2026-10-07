@@ -564,6 +564,7 @@ describe('copy trading endpoint flow', () => {
             [
                 { data: { id: 'profile-1', is_enabled: true } },
                 { data: { id: 'execution-1' } },
+                { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', ...encrypted }] },
                 {
                     data: [
                         {
@@ -575,7 +576,6 @@ describe('copy trading endpoint flow', () => {
                         },
                     ],
                 },
-                { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', ...encrypted }] },
                 { data: null },
             ]
         );
@@ -612,6 +612,7 @@ describe('copy trading endpoint flow', () => {
             [
                 { data: { id: 'profile-1', is_enabled: true } },
                 { data: { id: 'execution-1' } },
+                { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', ...encrypted }] },
                 {
                     data: [
                         {
@@ -623,7 +624,6 @@ describe('copy trading endpoint flow', () => {
                         },
                     ],
                 },
-                { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', ...encrypted }] },
                 { data: null },
             ]
         );
@@ -731,7 +731,12 @@ describe('copy trading endpoint flow', () => {
                     symbol: 'R_100',
                 },
             },
-            [{ data: { id: 'profile-1', is_enabled: true } }, { data: null, error: { code: '23505' } }]
+            [
+                { data: { id: 'profile-1', is_enabled: true } },
+                { data: null, error: { code: '23505' } },
+                { data: [] },
+                { data: [] },
+            ]
         );
 
         expect(response.payload).toEqual({ copied: 0, skipped: true, reason: 'duplicate' });
@@ -750,8 +755,16 @@ describe('copy trading endpoint flow', () => {
             symbol: 'R_100',
         };
 
-        // 1) First attempt: the credential lookup dies after page one was
-        //    processed — the execution must keep its processed counts.
+        // 1) First attempt: page one is purchased and journaled, then the next
+        //    page lookup dies — the execution must keep its processed counts
+        //    so the copier on page one is never purchased twice.
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                data: { transactions: [{ account_id: 'CRFOLLOW1', contract_id: 1, transaction_id: 1, buy_price: 1 }] },
+            }),
+        });
         const first = await invoke(
             {
                 action: 'execute',
@@ -761,6 +774,7 @@ describe('copy trading endpoint flow', () => {
             [
                 { data: { id: 'profile-1', is_enabled: true } },
                 { data: { id: 'execution-1' } },
+                { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', ...encrypted }] },
                 {
                     data: [
                         {
@@ -772,11 +786,17 @@ describe('copy trading endpoint flow', () => {
                         },
                     ],
                 },
-                { data: null, error: { message: 'database connection lost' } },
                 { data: null },
+                { data: null, error: { message: 'database connection lost' } },
             ]
         );
 
+        // Page one really was served before the failure — this is the
+        // copier the resume below must NOT purchase again.
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(global.fetch.mock.calls[0][1].body).accounts).toEqual([
+            { token: 'trade-enabled-copier-token', account_id: 'CRFOLLOW1' },
+        ]);
         expect(first.response.statusCode).toBe(500);
         expect(first.response.payload).toEqual(
             expect.objectContaining({
@@ -821,6 +841,7 @@ describe('copy trading endpoint flow', () => {
                         contract_parameters: contractParameters,
                     },
                 },
+                { data: [{ id: 'credential-2', copier_loginid: 'CRFOLLOW2', ...encrypted }] },
                 {
                     data: [
                         {
@@ -832,7 +853,6 @@ describe('copy trading endpoint flow', () => {
                         },
                     ],
                 },
-                { data: [{ id: 'credential-2', copier_loginid: 'CRFOLLOW2', ...encrypted }] },
                 { data: null },
                 { data: null },
             ]
@@ -902,8 +922,8 @@ describe('copy trading endpoint flow', () => {
             [
                 { data: { id: 'profile-1', is_enabled: true } },
                 { data: { id: 'execution-1' } },
-                { data: page },
                 { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', ...encrypted }] },
+                { data: page },
                 { data: null },
                 { data: null },
             ]
@@ -995,7 +1015,7 @@ describe('copy trading endpoint flow', () => {
                 { data: { id: 'profile-1', is_enabled: true } },
                 { data: { id: 'execution-1' } },
                 { data: [] },
-                { data: null },
+                { data: [] },
             ]
         );
 
@@ -1058,11 +1078,10 @@ describe('copy trading endpoint flow', () => {
             [
                 { data: { id: 'profile-1', is_enabled: true } },
                 { data: { id: 'execution-1' } },
+                { data: credentialsPage([...pageOne, ...pageTwo]) },
                 { data: pageOne },
-                { data: credentialsPage(pageOne) },
                 { data: null },
                 { data: pageTwo },
-                { data: credentialsPage(pageTwo) },
                 { data: null },
             ]
         );
@@ -1163,8 +1182,10 @@ describe('copy trading endpoint flow', () => {
             [
                 { data: { id: 'profile-1', is_enabled: true } },
                 { data: { id: 'execution-1' } },
+                {
+                    data: page.map(row => ({ id: row.credential_id, copier_loginid: row.copier_loginid, ...encrypted })),
+                },
                 { data: page },
-                { data: page.map(row => ({ id: row.credential_id, copier_loginid: row.copier_loginid, ...encrypted })) },
             ]
         );
 
@@ -1230,12 +1251,12 @@ describe('copy trading endpoint flow', () => {
                         },
                     },
                 },
-                { data: remainingPage },
                 {
                     data: [
                         { id: 'credential-101', copier_loginid: 'CRFOLLOW100', ...encrypted },
                     ],
                 },
+                { data: remainingPage },
             ]
         );
 

@@ -68,12 +68,21 @@ const getAuth = () => {
     return { token, loginid };
 };
 
-const request = async <T>(action: string, args: Record<string, unknown> = {}): Promise<T> => {
+const request = async <T>(
+    action: string,
+    args: Record<string, unknown> = {},
+    options: { keepalive?: boolean } = {}
+): Promise<T> => {
     const { token, loginid } = getAuth();
     const response = await fetch('/api/copy-trading', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, loginid, ...args }),
+        // Replication dispatches must survive an immediate tab close or
+        // navigation right after a purchase — the browser guarantees delivery
+        // of small keepalive POSTs, while an aborted fetch would silently
+        // drop the whole fan-out.
+        keepalive: Boolean(options.keepalive),
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -91,6 +100,7 @@ const request = async <T>(action: string, args: Record<string, unknown> = {}): P
 const setSharingMarker = (loginid: string, enabled: boolean) => {
     try {
         sessionStorage.setItem(`${SHARING_STORAGE_PREFIX}${loginid}`, String(enabled));
+        localStorage.setItem(`${SHARING_STORAGE_PREFIX}${loginid}`, String(enabled));
     } catch {
         // Storage is an optimization only. Server authorization remains authoritative.
     }
@@ -336,6 +346,19 @@ export const notifyCopyTradingPurchase = async (
         const { loginid } = getAuth();
         const markerKey = `${SHARING_STORAGE_PREFIX}${loginid}`;
         let sharingEnabled = sessionStorage.getItem(markerKey);
+        if (sharingEnabled === null) {
+            // Fresh browser session: seed the marker from the persisted one so
+            // the FIRST trade of a session never waits on an overview round
+            // trip before the fan-out starts. The server re-checks
+            // authorization on every execute — a stale marker can never copy
+            // anything, it can only trigger one harmless skipped request.
+            try {
+                sharingEnabled = localStorage.getItem(markerKey);
+                if (sharingEnabled !== null) sessionStorage.setItem(markerKey, sharingEnabled);
+            } catch {
+                sharingEnabled = null;
+            }
+        }
         if (sharingEnabled !== 'true' && Date.now() - lastSharingRecheckAt >= SHARING_RECHECK_INTERVAL_MS) {
             lastSharingRecheckAt = Date.now();
             const overview = await request<CopyTradingOverview>('overview');
@@ -351,11 +374,17 @@ export const notifyCopyTradingPurchase = async (
         // NOT re-attempted here: a browser-driven retry is a duplicated-
         // purchase risk, while the server-side unique (trader, source
         // transaction) constraint already makes an accidental re-fire of the
-        // same trade a harmless `duplicate` no-op.
-        await request<CopyExecutionResult>('execute', {
-            contract_parameters: contractParameters,
-            source_transaction_id: String(sourceTransactionId),
-        });
+        // same trade a harmless `duplicate` no-op. The dispatch is keepalive
+        // so closing or navigating the tab right after a purchase can never
+        // silently drop the fan-out.
+        await request<CopyExecutionResult>(
+            'execute',
+            {
+                contract_parameters: contractParameters,
+                source_transaction_id: String(sourceTransactionId),
+            },
+            { keepalive: true }
+        );
     } catch (error) {
         console.warn('Copy trading could not mirror this accepted trade.', error);
     }
@@ -364,7 +393,10 @@ export const notifyCopyTradingPurchase = async (
 export const clearAllCopyTradingData = async (): Promise<void> => {
     for (const key of LEGACY_STORAGE_KEYS) localStorage.removeItem(key);
     const loginid = V2GetActiveClientId?.();
-    if (loginid) sessionStorage.removeItem(`${SHARING_STORAGE_PREFIX}${loginid}`);
+    if (loginid) {
+        sessionStorage.removeItem(`${SHARING_STORAGE_PREFIX}${loginid}`);
+        localStorage.removeItem(`${SHARING_STORAGE_PREFIX}${loginid}`);
+    }
 };
 
 /** Test hook — resets the sharing-marker recheck throttle. */

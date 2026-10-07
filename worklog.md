@@ -360,3 +360,20 @@ Work Log:
 
 Stage Summary:
 - Signal providers now get a full per-copy-trader activity journal (isolated per account, demo/real separated, per contract type) plus an aggregate view, with lazy cooldown-gated settlement reconciliation against Deriv's official profit_table — lightweight by design. Export and deletion are history-only and safe. Trader Name is optional, editable, and fully isolated. The fan-out now pages through the official 100-accounts-per-request limit with resumable background continuation, so copy audiences beyond 100 (thousands, with the client draining continuations) are supported without per-trader connections or polling. Migration 027 must be applied to Supabase (journal table + RPC + new columns); everything degrades gracefully before it lands except the journal actions themselves.
+
+---
+Task ID: 3
+Agent: Super Z (main agent)
+Task: Migration 027 paste failure in Supabase SQL Editor + "copier gets different results — entry/exit spots must be uniform"
+
+Work Log:
+- Migration 027 file verified clean (pure transaction-safe DDL); the user's paste began with the file PATH line (`supabase/migrations/027_...sql`), which is not SQL — 42601 at LINE 1. Live DB re-check confirms 027 still not applied (journal_synced_at missing).
+- ROOT CAUSE of differing results proven with live data: parameters are byte-identical (DIGITUNDER amount/barrier/duration stored verbatim), but the provider trades 1-TICK contracts on 1HZ10V (1s ticks) while the fan-out took ~1.45–1.57s (created→completed) — the copier's contract settles on a different tick. Latency is the divergence.
+- Server (api/copy-trading.js): credential snapshot loaded ONCE per execution (one audience, no per-page credential queries); first subscriptions page + credentials load IN PARALLEL with the idempotency insert (pre-derivative DB round trips cut from 3 sequential to 1); fan-out consumes the preloaded page first; audience load failure fails the execution BEFORE any purchase (safe to resume); buildBulkAccounts accepts Map snapshots (arrays still supported).
+- Client (copy-trading-service.ts): sharing marker persisted to localStorage and seeded into fresh sessions (first trade of a session no longer waits on an overview round trip); execute/resume dispatches use fetch keepalive (tab close/navigation can no longer silently drop a fan-out); server authorization remains authoritative (stale marker = one harmless skipped request, never a purchase).
+- vercel.json: regions ["fra1"] — serverless co-located with Supabase aws-1-eu-central-1 (and near Deriv EU); cuts every DB round trip in the execution window.
+- Tests: flow-test queues reordered to the real consumption order (insert sync via maybeSingle, audience via microtasks — verified with an isolated repro); new Map-snapshot test; client spec gains cross-session seeding + keepalive assertions. Gates: tsc clean, eslint 0 errors, 89 suites / 1265 tests green, production build OK.
+- docs/COPY_TRADING_IMPLEMENTATION.md: new "Uniform execution window" section documenting the same-parameter guarantee and the tick-window reality.
+
+Stage Summary:
+- Copy dispatch now survives tab closes, skips session warm-up delays, and reaches Deriv with the fewest possible round trips; remaining latency is Deriv's own bulk-purchase processing, which no official mechanism can bypass. Journal (027) still requires the user to paste the SQL — copy provided at download/027_copy_trading_activity_journal.sql and inline in chat.
