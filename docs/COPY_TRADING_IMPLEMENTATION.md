@@ -26,14 +26,18 @@ Smart Traders copy trading uses Deriv's V2 Bulk Purchase API. The legacy browser
 - Balance lookups decrypt tokens server-side only and return balance metadata exclusively — never token material.
 - The authenticated Deriv account must match every trader or copier action, and every mutation is scoped to one credential or relationship id.
 - Demo accounts copy demo trades and real accounts copy real trades. Account currencies must match.
-- A unique master transaction ID prevents duplicate fan-out. A fan-out interrupted by a transient failure preserves its processed counts and resumes the SAME execution from the same offset, so copiers already served are never purchased twice.
-- Unknown contract fields are stripped before forwarding to Deriv.
+- **Uniform execution, no retries.** One `execute` dispatch per accepted trade; the server drains the whole copy audience inside that single invocation through the official bulk-purchase endpoint. The browser never loops or re-fires — a client-driven retry can only risk duplicated purchases. The only re-issue that exists is a single bounded 429 Retry-After honour, which by definition was rejected BEFORE executing anything and therefore cannot double-purchase; every other failure is terminal for that page.
+- **Keyset pagination.** The fan-out pages eligible copiers by `copier_loginid` strictly greater than the last processed loginid (persisted as `last_copier_loginid` in the execution summary) — never a numeric offset. Copiers joining or leaving mid-fan-out can shift an offset window and make the same page re-purchase or skip accounts; a keyset position is stable by construction, so a budget-tail resume (`resume_execution_id`) continues at the exact same position and never re-purchases. Executions created before keyset positioning carry no position key and are closed as `legacy_execution_not_resumable` instead of ever risking duplication.
+- **No duplicate bulk pairs.** The official bulk endpoint honours duplicate (account_id, token) pairs as repeated purchases, so the accounts list is deduplicated per request by construction.
+- A unique (trader, source transaction) master transaction ID prevents duplicate fan-out: an accidental re-fire of the same trade is a harmless `duplicate` no-op.
+- **Parameter fidelity.** The parameter whitelist carries every field documented for the official buy `parameters` object (including `growth_rate` and `payout_per_point`), so a copied contract is the provider's accepted trade for every contract family — a dropped field would silently create a different contract on the copier's account. Unknown fields are still stripped; the bulk endpoint validates upstream.
+- **Honest journaling.** Per-account journal rows record exactly what Deriv returned (per-account contract/transaction ids or the precise error). If the journal cannot be written (e.g. migration 027 not yet applied), the execution summary counts `journal_write_failed` — nothing is invented or fabricated to look uniform. Journal reads degrade to an explicit `unavailable: true` state (HTTP 200) while the schema update is pending instead of erroring.
 - Copier failures never delay, retry, or alter the trader's accepted trade.
 - Copy trading performs no polling or background work while sharing is disabled.
 
 ## Deployment
 
-Apply the copy-trading migrations through `027_copy_trading_activity_journal.sql` (the activity journal table, the `journal_synced_at` / `copier_trader_name` columns, and the journal summary RPC are required — replication results and the trader-name label cannot be recorded without them). Configure these server-only Vercel variables:
+Apply the copy-trading migrations through `027_copy_trading_activity_journal.sql` (the activity journal table, the `journal_synced_at` / `copier_trader_name` columns, and the journal summary RPC are required — replication results and the trader-name label cannot be recorded without them). Until it is applied, replication itself keeps working end-to-end; the journal actions report `unavailable: true` and the journal view shows a pending-schema notice instead of errors. Configure these server-only Vercel variables:
 
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`

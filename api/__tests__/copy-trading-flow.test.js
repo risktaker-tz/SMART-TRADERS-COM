@@ -72,6 +72,10 @@ const createSupabase = results => {
                 state.filters.push(['neq', column, value]);
                 return builder;
             },
+            gt: (column, value) => {
+                state.filters.push(['gt', column, value]);
+                return builder;
+            },
             gte: (column, value) => {
                 state.filters.push(['gte', column, value]);
                 return builder;
@@ -806,7 +810,14 @@ describe('copy trading endpoint flow', () => {
                         master_loginid: 'CRTRADER1',
                         source_transaction_id: 'tx-transient',
                         status: 'failed',
-                        result_summary: { requested: 0, copied: 0, failed: 0, batches: 0, processed: 1 },
+                        result_summary: {
+                            requested: 0,
+                            copied: 0,
+                            failed: 0,
+                            batches: 0,
+                            processed: 1,
+                            last_copier_loginid: 'CRFOLLOW1',
+                        },
                         contract_parameters: contractParameters,
                     },
                 },
@@ -834,6 +845,136 @@ describe('copy trading endpoint flow', () => {
         expect(second.response.payload).toEqual(
             expect.objectContaining({ requested: 1, copied: 1, failed: 0, remaining: 0, execution_id: 'execution-1' })
         );
+    });
+
+    it('re-issues a rate-limited bulk request exactly once — the only re-issue that cannot double-purchase', async () => {
+        const encrypted = handler.__test.encryptToken('trade-enabled-copier-token');
+        const page = [
+            {
+                id: 'subscription-1',
+                credential_id: 'credential-1',
+                copier_loginid: 'CRFOLLOW1',
+                copier_account_type: 'real',
+                copier_currency: 'USD',
+            },
+        ];
+        let bulkCalls = 0;
+        global.fetch = jest.fn().mockImplementation(async (_url, options) => {
+            bulkCalls += 1;
+            if (bulkCalls === 1)
+                return {
+                    ok: false,
+                    status: 429,
+                    headers: { get: () => '0.001' },
+                    json: async () => ({ errors: [{ code: 'RateLimit', message: 'Too many requests' }] }),
+                };
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    data: {
+                        transactions: [
+                            {
+                                account_id: JSON.parse(options.body).accounts[0].account_id,
+                                contract_id: 42,
+                                transaction_id: 7,
+                                buy_price: 1,
+                            },
+                        ],
+                    },
+                }),
+            };
+        });
+        const { response } = await invoke(
+            {
+                action: 'execute',
+                source_transaction_id: 'tx-rate-limited',
+                contract_parameters: {
+                    amount: 1,
+                    basis: 'stake',
+                    contract_type: 'CALL',
+                    currency: 'USD',
+                    duration: 1,
+                    duration_unit: 't',
+                    symbol: 'R_100',
+                },
+            },
+            [
+                { data: { id: 'profile-1', is_enabled: true } },
+                { data: { id: 'execution-1' } },
+                { data: page },
+                { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', ...encrypted }] },
+                { data: null },
+                { data: null },
+            ]
+        );
+
+        // A 429 is rejected BEFORE executing anything, so the single bounded
+        // re-issue of the IDENTICAL page cannot double-purchase — and no other
+        // retry path exists.
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(global.fetch.mock.calls[0][1].body).accounts).toEqual(
+            JSON.parse(global.fetch.mock.calls[1][1].body).accounts
+        );
+        expect(response.payload).toEqual(expect.objectContaining({ requested: 1, copied: 1, failed: 0, batches: 1 }));
+    });
+
+    it('never resumes a pre-keyset execution that has no recorded position key', async () => {
+        const { response } = await invoke(
+            { action: 'execute', resume_execution_id: 'execution-legacy' },
+            [
+                { data: { id: 'profile-1', is_enabled: true } },
+                {
+                    data: {
+                        id: 'execution-legacy',
+                        trader_profile_id: 'profile-1',
+                        master_loginid: 'CRTRADER1',
+                        source_transaction_id: 'tx-legacy',
+                        status: 'partial',
+                        result_summary: { requested: 40, copied: 40, failed: 0, batches: 1, processed: 40 },
+                        contract_parameters: {
+                            amount: 1,
+                            basis: 'stake',
+                            contract_type: 'CALL',
+                            currency: 'USD',
+                            duration: 1,
+                            duration_unit: 't',
+                            symbol: 'R_100',
+                        },
+                    },
+                },
+                { data: null },
+            ]
+        );
+
+        // Without a keyset position there is no way to continue that cannot
+        // re-purchase served copiers — the execution is closed as failed
+        // instead of ever risking a duplicated trade.
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(response.statusCode).toBe(502);
+        expect(response.payload).toEqual(
+            expect.objectContaining({ reason: 'legacy_execution_not_resumable', remaining: 0 })
+        );
+    });
+
+    it('degrades journal aggregates to an honest unavailable state while migration 027 is not applied', async () => {
+        const { response } = await invoke({ action: 'journal_summary', days: 30 }, [
+            { data: { id: 'profile-1', journal_synced_at: null } },
+            {
+                data: null,
+                error: { code: 'PGRST202', message: 'function copy_trading_journal_summary does not exist' },
+            },
+        ]);
+
+        expect(response.statusCode).toBe(200);
+        expect(response.payload).toEqual({
+            summary: { overall: [], by_account: [], by_contract_type: [] },
+            synced_at: null,
+            settled: 0,
+            pending: 0,
+            days: 30,
+            unavailable: true,
+        });
     });
 
     it('records a skipped execution when there are no eligible approved copiers', async () => {
@@ -934,6 +1075,18 @@ describe('copy trading endpoint flow', () => {
         expect(response.payload).toEqual(
             expect.objectContaining({ requested: 101, copied: 101, failed: 0, remaining: 0 })
         );
+
+        // Paging is keyset-based: each subsequent page query is positioned
+        // strictly after the last copier of the previous page, so copiers
+        // joining or leaving mid-fan-out can never shift the window and
+        // re-purchase or skip accounts.
+        const subscriptionQueries = calls.filter(
+            call => call.table === 'copy_trading_subscriptions' && call.operation === 'select'
+        );
+        expect(subscriptionQueries).toHaveLength(3); // page 1, page 2, terminator
+        expect(subscriptionQueries[0].filters).not.toContainEqual(['gt', 'copier_loginid', 'CRFOLLOW99']);
+        expect(subscriptionQueries[1].filters).toContainEqual(['gt', 'copier_loginid', 'CRFOLLOW99']);
+        expect(subscriptionQueries[2].filters).toContainEqual(['gt', 'copier_loginid', 'CRFOLLOW100']);
 
         const journalInserts = calls.filter(
             call => call.table === 'copy_trading_journal' && call.operation === 'insert'
@@ -1058,7 +1211,14 @@ describe('copy trading endpoint flow', () => {
                         master_loginid: 'CRTRADER1',
                         source_transaction_id: 'tx-page',
                         status: 'partial',
-                        result_summary: { requested: 100, copied: 100, failed: 0, batches: 1, processed: 100 },
+                        result_summary: {
+                            requested: 100,
+                            copied: 100,
+                            failed: 0,
+                            batches: 1,
+                            processed: 100,
+                            last_copier_loginid: 'CRFOLLOW99',
+                        },
                         contract_parameters: {
                             amount: 1,
                             basis: 'stake',

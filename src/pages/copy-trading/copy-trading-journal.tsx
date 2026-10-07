@@ -151,6 +151,7 @@ const CopyTradingJournal = ({ credentials }: CopyTradingJournalProps) => {
     const [isLoading, setIsLoading] = useState(true);
     const [isBusy, setIsBusy] = useState(false);
     const [error, setError] = useState('');
+    const [schemaPending, setSchemaPending] = useState(false);
 
     const resyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const scopeRef = useRef({ filter, selectedLoginid });
@@ -168,6 +169,7 @@ const CopyTradingJournal = ({ credentials }: CopyTradingJournalProps) => {
             });
             setSummary(response.summary);
             setSyncedAt(response.synced_at);
+            setSchemaPending(response.unavailable === true);
             return response;
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : localize('The activity journal could not be loaded.'));
@@ -198,6 +200,7 @@ const CopyTradingJournal = ({ credentials }: CopyTradingJournalProps) => {
 
     const refresh = useCallback(async () => {
         setError('');
+        setSchemaPending(false);
         setIsLoading(true);
         const [response] = await Promise.all([loadSummary(), loadEntries(0, false)]);
         setIsLoading(false);
@@ -398,6 +401,12 @@ const CopyTradingJournal = ({ credentials }: CopyTradingJournalProps) => {
                     <Localize i18n_default_text='Replicated trades, wins, losses, and P/L per copy account and per contract type — demo and real activity tracked separately. Open an account to view its own journal.' />
                 )}
             </Text>
+
+            {schemaPending && !error && (
+                <Text as='p' size='xs' className='copy-trading__muted'>
+                    <Localize i18n_default_text='The activity journal is waiting for its database update (migration 027). Replication itself keeps running — run the migration in the Supabase SQL editor to enable this journal.' />
+                </Text>
+            )}
 
             {error && (
                 <Text as='p' size='xs' className='copy-trading__error'>

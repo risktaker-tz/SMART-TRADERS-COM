@@ -248,6 +248,9 @@ export interface CopyTradingJournalSummaryResponse {
     settled: number;
     pending: number;
     days?: number;
+    /** True only while the journal schema update (migration 027) has not
+     * been applied to the database yet — replication itself is unaffected. */
+    unavailable?: boolean;
 }
 
 export interface CopyTradingJournalScope {
@@ -302,8 +305,11 @@ export const shouldNotifyCopyTrading = (): boolean => {
     }
 };
 
-/** Fan-out result — `remaining > 0` means the audience was larger than one
- * invocation budget and the server will resume where it stopped. */
+/** Fan-out result — informational only. `remaining > 0` means the audience
+ * exceeded the single-invocation processing budget; the server-side resume
+ * endpoint (resume_execution_id, exact keyset continuation) is the ONLY way
+ * that tail completes, and this client never re-fires it: a browser-driven
+ * retry loop can only ever risk duplicated copier purchases. */
 interface CopyExecutionResult {
     copied?: number;
     requested?: number;
@@ -313,11 +319,8 @@ interface CopyExecutionResult {
     skipped?: boolean;
 }
 
-/** Upper bound for continuation round-trips — far beyond thousands of
- * copy accounts, and only ever runs while the trader's session is open. */
-const EXECUTE_CONTINUATION_LIMIT = 60;
-const EXECUTE_CONTINUATION_DELAY_MS = 400;
-
+/** One fire-and-forget mirror dispatch per accepted trade — the server does
+ * the whole replication; this client never retries it. */
 export const notifyCopyTradingPurchase = async (
     contractParameters: Record<string, unknown>,
     sourceTransactionId: string | number
@@ -340,36 +343,19 @@ export const notifyCopyTradingPurchase = async (
             sessionStorage.setItem(markerKey, sharingEnabled);
         }
         if (sharingEnabled !== 'true') return;
-        let result: CopyExecutionResult;
-        try {
-            result = await request<CopyExecutionResult>('execute', {
-                contract_parameters: contractParameters,
-                source_transaction_id: String(sourceTransactionId),
-            });
-        } catch (error) {
-            // A transient failure that interrupted the fan-out keeps the
-            // execution (and its processed counts) server-side — resuming the
-            // SAME execution continues from the same offset, so copiers already
-            // served are never purchased twice.
-            const payload = (error as Error & { payload?: CopyExecutionResult })?.payload;
-            if (!payload?.execution_id) throw error;
-            result = { ...payload, remaining: 1 };
-        }
-        // Drain audiences that exceed a single server-side processing budget.
-        // Still strictly fire-and-forget for trading: this loop lives inside
-        // the same background promise and can never delay a purchase.
-        let continuations = 0;
-        while (
-            Number(result?.remaining) > 0 &&
-            result?.execution_id &&
-            continuations < EXECUTE_CONTINUATION_LIMIT
-        ) {
-            continuations += 1;
-            await new Promise(resolve => setTimeout(resolve, EXECUTE_CONTINUATION_DELAY_MS));
-            result = await request<CopyExecutionResult>('execute', {
-                resume_execution_id: result.execution_id,
-            });
-        }
+        // Exactly ONE execute call per accepted trade — never a retry loop.
+        // The server drains the whole copy audience inside that single
+        // invocation (official bulk-purchase, 100-account pages, exact keyset
+        // continuation), so the trade mirrors uniformly from the trader's one
+        // dispatch. If this request itself fails, the mirror is intentionally
+        // NOT re-attempted here: a browser-driven retry is a duplicated-
+        // purchase risk, while the server-side unique (trader, source
+        // transaction) constraint already makes an accidental re-fire of the
+        // same trade a harmless `duplicate` no-op.
+        await request<CopyExecutionResult>('execute', {
+            contract_parameters: contractParameters,
+            source_transaction_id: String(sourceTransactionId),
+        });
     } catch (error) {
         console.warn('Copy trading could not mirror this accepted trade.', error);
     }

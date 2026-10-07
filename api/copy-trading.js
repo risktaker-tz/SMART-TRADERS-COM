@@ -43,6 +43,12 @@ const JOURNAL_ENTRY_COLUMNS =
     'id,copier_loginid,copier_account_type,copier_currency,source_transaction_id,contract_type,symbol,stake,buy_price,currency,status,outcome,profit,payout,contract_id,transaction_id,error_code,error_message,settled_at,created_at';
 const JOURNAL_EXPORT_LIMIT = 5000;
 const JOURNAL_EXPORT_MAX_DAYS = 365;
+// The whitelist carries every parameter documented for the official buy
+// `parameters` object (developers.deriv.com/llms/buy.md) so a copied contract
+// is byte-for-byte the provider's accepted trade for EVERY contract family —
+// dropping a field (e.g. an accumulator's growth_rate) would silently create
+// a DIFFERENT contract on the copier's account. Unknown fields are still
+// stripped here; the bulk endpoint validates the payload upstream anyway.
 const ALLOWED_PARAMETER_KEYS = new Set([
     'amount',
     'app_markup_percentage',
@@ -57,13 +63,24 @@ const ALLOWED_PARAMETER_KEYS = new Set([
     'date_start',
     'duration',
     'duration_unit',
+    'growth_rate',
     'limit_order',
     'multiplier',
+    'payout_per_point',
     'product_type',
     'selected_tick',
     'symbol',
     'underlying_symbol',
 ]);
+
+/** PostgREST/Postgres error codes meaning "the journal schema update
+ * (migration 027) has not been applied yet": undefined table (42P01),
+ * undefined column (42703), missing function (PGRST202), and the schema-cache
+ * variants PGRST204/PGRST205. Replication never depends on the journal; these
+ * are surfaced honestly (unavailable) instead of as hard failures. */
+const JOURNAL_SCHEMA_ERROR_CODES = new Set(['42P01', '42703', 'PGRST202', 'PGRST204', 'PGRST205']);
+const isJournalSchemaError = error =>
+    Boolean(error && JOURNAL_SCHEMA_ERROR_CODES.has(String(error.code || '')));
 
 const getEncryptionKey = () => {
     const raw = String(process.env.COPY_TRADING_ENCRYPTION_KEY || '').trim();
@@ -223,25 +240,33 @@ const buildCredentialRecords = (profileId, accounts, token, now) =>
 
 const buildBulkAccounts = (eligible, credentialRows) => {
     const credentialsById = new Map((credentialRows || []).map(item => [item.id, item]));
-    return eligible
-        .map(item => {
-            const credential = credentialsById.get(item.credential_id);
-            if (!credential || credential.copier_loginid !== item.copier_loginid) return null;
-            try {
-                return { token: decryptToken(credential), account_id: item.copier_loginid };
-            } catch {
-                // A credential that can no longer be decrypted (e.g. the server
-                // encryption key was rotated) must never fail the whole fan-out.
-                return null;
-            }
-        })
-        .filter(Boolean);
+    const accounts = [];
+    const seenAccountIds = new Set();
+    for (const item of eligible) {
+        const credential = credentialsById.get(item.credential_id);
+        if (!credential || credential.copier_loginid !== item.copier_loginid) continue;
+        // The official bulk endpoint HONOURS duplicate (account_id, token)
+        // pairs as repeated purchases. Subscriptions are unique per copier,
+        // so a duplicate here would mean a doubled stake — never send one.
+        const accountId = String(item.copier_loginid);
+        if (seenAccountIds.has(accountId)) continue;
+        try {
+            accounts.push({ token: decryptToken(credential), account_id: accountId });
+            seenAccountIds.add(accountId);
+        } catch {
+            // A credential that can no longer be decrypted (e.g. the server
+            // encryption key was rotated) must never fail the whole fan-out.
+        }
+    }
+    return accounts;
 };
 
 /**
  * One bulk-purchase request — at most BULK_PAGE_SIZE accounts (the official
  * per-request maximum). Used as-is for the first attempt and for the bounded
- * 429 retry inside the fan-out loop.
+ * 429 re-issue inside the fan-out loop: a 429 means Deriv rejected the request
+ * BEFORE executing anything, so this is the only re-issue that can never
+ * double-purchase an account. Every other failure is terminal for that page.
  */
 const callBulkPurchase = (accountType, parameters, accounts) =>
     fetch(`${DERIV_REST_BASE_URL}/trading/v1/options/contracts/bulk-purchase/${accountType}`, {
@@ -310,20 +335,25 @@ const buildJournalRowsForBatch = (batch, results, { ok = true, upstreamStatus = 
     });
 };
 
-/** Journal inserts must never break a completed replication — absorb errors. */
+/** Journal inserts must never break a completed replication — absorb errors
+ * but COUNT them: `journal_write_failed` in the execution summary is the
+ * honest record that replication ran while the journal could not record it
+ * (e.g. migration 027 not yet applied). No data is ever invented. */
 const insertJournalRows = async (supabase, rows) => {
-    if (!rows || !rows.length) return;
+    if (!rows || !rows.length) return true;
     try {
         const { error } = await supabase.from('copy_trading_journal').insert(rows);
         if (error) throw error;
+        return true;
     } catch {
         // Replication already succeeded upstream; a journal write failure
         // (e.g. a transient constraint issue) must not fail the fan-out.
+        return false;
     }
 };
 
-const countMatchingCopiers = async (supabase, profileId, accountType, currency, excludeLoginid) => {
-    const { count, error } = await supabase
+const countMatchingCopiers = async (supabase, profileId, accountType, currency, excludeLoginid, afterLoginid = '') => {
+    let query = supabase
         .from('copy_trading_subscriptions')
         .select('id', { count: 'exact', head: true })
         .eq('trader_profile_id', profileId)
@@ -332,6 +362,8 @@ const countMatchingCopiers = async (supabase, profileId, accountType, currency, 
         .eq('copier_account_type', accountType)
         .eq('copier_currency', currency)
         .neq('copier_loginid', excludeLoginid);
+    if (afterLoginid) query = query.gt('copier_loginid', afterLoginid);
+    const { count, error } = await query;
     if (error) throw error;
     return Number(count) || 0;
 };
@@ -341,10 +373,16 @@ const countMatchingCopiers = async (supabase, profileId, accountType, currency, 
  * bulk-purchase endpoint, one page (max 100 accounts) per request, journaling
  * every per-account result. Demo trades only reach demo accounts and real
  * trades only reach real accounts (matching account type + currency), exactly
- * as before. When the soft time budget runs out, the execution stays
- * resumable: the summary records how many copiers were processed and how many
- * remain, and a follow-up call with resume_execution_id continues the fan-out
- * from the same stable ordering without re-purchasing anything.
+ * as before.
+ *
+ * Paging is KEYSET-based (`copier_loginid` strictly greater than the last
+ * processed loginid), never a numeric offset: copiers joining or leaving
+ * mid-fan-out can shift an offset window and make the same page re-purchase
+ * or skip accounts, while a keyset position is stable by construction. The
+ * last processed loginid is persisted with the execution, so the soft-time-
+ * budget tail resumes at the EXACT same position (resume_execution_id) and
+ * already-served copiers are never purchased twice — there are no retries,
+ * only this exact continuation.
  */
 const executeCopyFanOut = async ({ supabase, execution, parameters, accountType, loginid, profile }) => {
     const deadline = Date.now() + EXECUTION_TIME_BUDGET_MS;
@@ -355,6 +393,8 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
         failed: Number(prior.failed) || 0,
         batches: Number(prior.batches) || 0,
         processed: Number(prior.processed) || 0,
+        journal_write_failed: Number(prior.journal_write_failed) || 0,
+        last_copier_loginid: String(prior.last_copier_loginid || ''),
         upstream_status: null,
         errors: Array.isArray(prior.errors) ? prior.errors.slice(0, 100) : [],
     };
@@ -362,14 +402,25 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
     let anyBatchOk = false;
     let onlyCredentialFailures = summary.requested === 0 || Boolean(prior.reason === 'no_active_credentials');
 
-    let offset = summary.processed;
+    // A pre-keyset execution processed copiers but recorded no position key:
+    // its offset cursor cannot be translated without re-reading (and possibly
+    // re-purchasing) served copiers. It is closed as failed, never resumed.
+    if (summary.processed > 0 && !summary.last_copier_loginid) {
+        const resultSummary = { ...summary, reason: 'legacy_execution_not_resumable', remaining: 0 };
+        await supabase
+            .from('copy_trading_executions')
+            .update({ status: 'failed', completed_at: new Date().toISOString(), result_summary: resultSummary })
+            .eq('id', execution.id);
+        return { summary: resultSummary, statusCode: 502 };
+    }
+
     try {
         await runFanOutLoop();
     } catch (error) {
         // A fan-out that dies mid-way (transient database or network failure)
-        // keeps the counts accumulated so far, so resuming the same execution
-        // continues from the same offset and already-served copiers are never
-        // purchased twice.
+        // keeps the counts and the last processed loginid accumulated so far,
+        // so resuming the same execution continues from the exact keyset
+        // position and already-served copiers are never purchased twice.
         execution.result_summary = { ...summary, reason: 'execution_error' };
         throw error;
     }
@@ -380,7 +431,7 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
                 exhausted = true;
                 break;
             }
-            const { data: subscriptions, error: subscriptionsError } = await supabase
+            let subscriptionsQuery = supabase
                 .from('copy_trading_subscriptions')
                 .select('id,credential_id,copier_loginid,copier_account_type,copier_currency')
                 .eq('trader_profile_id', profile.id)
@@ -388,14 +439,18 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
                 .eq('is_enabled', true)
                 .eq('copier_account_type', accountType)
                 .eq('copier_currency', parameters.currency)
+                .neq('copier_loginid', loginid);
+            if (summary.last_copier_loginid)
+                subscriptionsQuery = subscriptionsQuery.gt('copier_loginid', summary.last_copier_loginid);
+            const { data: subscriptions, error: subscriptionsError } = await subscriptionsQuery
                 .order('copier_loginid', { ascending: true })
-                .range(offset, offset + BULK_PAGE_SIZE - 1);
+                .limit(BULK_PAGE_SIZE);
             if (subscriptionsError) throw subscriptionsError;
             const page = subscriptions || [];
             if (!page.length) break;
-            offset += page.length;
+            summary.last_copier_loginid = String(page[page.length - 1].copier_loginid || summary.last_copier_loginid);
             summary.processed += page.length;
-            const eligible = page.filter(item => item.credential_id && item.copier_loginid !== loginid);
+            const eligible = page.filter(item => item.credential_id);
             if (!eligible.length) continue;
 
             const credentialIds = eligible.map(item => item.credential_id).filter(Boolean);
@@ -412,7 +467,7 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
                 // precise reason per account and move on; other pages proceed.
                 summary.requested += eligible.length;
                 summary.failed += eligible.length;
-                await insertJournalRows(
+                const journaled = await insertJournalRows(
                     supabase,
                     buildJournalRowsForBatch(eligible, [], {
                         ok: true,
@@ -426,12 +481,16 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
                         },
                     })
                 );
+                if (!journaled) summary.journal_write_failed += eligible.length;
                 continue;
             }
             onlyCredentialFailures = false;
 
             let derivResponse = await callBulkPurchase(accountType, parameters, accounts);
-            // Bounded rate-limit handling: honour Retry-After once, then continue.
+            // Bounded rate-limit handling: honour Retry-After once. A 429 is
+            // rejected BEFORE any execution, so this single re-issue cannot
+            // double-purchase — and every other failure is terminal for the
+            // page (no blind retries, ever).
             if (derivResponse.status === 429) {
                 const retryAfterSeconds = Number(derivResponse.headers?.get?.('retry-after')) || 2;
                 await new Promise(resolve => setTimeout(resolve, Math.min(retryAfterSeconds, 5) * 1000));
@@ -455,7 +514,7 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
                 .map(item => ({ account_id: item.account_id, code: item.error.code, message: item.error.message }));
             if (batchErrors.length) summary.errors = [...summary.errors, ...batchErrors].slice(0, 100);
 
-            await insertJournalRows(
+            const journaled = await insertJournalRows(
                 supabase,
                 buildJournalRowsForBatch(eligible, results, {
                     ok: derivResponse.ok,
@@ -466,6 +525,7 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
                     parameters,
                 })
             );
+            if (!journaled) summary.journal_write_failed += eligible.length;
 
             // A wholesale rejection (bad parameters, upstream outage) would fail
             // every following page identically — stop instead of burning budget.
@@ -478,10 +538,15 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
 
     let remaining = 0;
     if (exhausted && Date.now() >= deadline) {
-        remaining = Math.max(
-            0,
-            (await countMatchingCopiers(supabase, profile.id, accountType, parameters.currency, loginid)) -
-                summary.processed
+        // Keyset-aware tail count: exactly the approved copiers positioned
+        // AFTER the last processed loginid — the set a resume would serve.
+        remaining = await countMatchingCopiers(
+            supabase,
+            profile.id,
+            accountType,
+            parameters.currency,
+            loginid,
+            summary.last_copier_loginid
         );
     } else if (exhausted && !anyBatchOk && summary.copied === 0) {
         remaining = 0; // systematic failure — resuming identical requests is pointless
@@ -1162,11 +1227,23 @@ module.exports = async (request, response) => {
             // does the GROUP BY server-side, so no large client-side dataset
             // is ever built and no derived state can drift. Settlement of open
             // rows runs lazily here (cooldown-gated) — never as a poll loop.
-            const { data: profile, error: profileError } = await supabase
+            // While migration 027 is not applied yet the whole action degrades
+            // to an honest empty summary (unavailable) instead of an error.
+            let { data: profile, error: profileError } = await supabase
                 .from('copy_trading_profiles')
                 .select('id,journal_synced_at')
                 .eq('trader_loginid', loginid)
                 .maybeSingle();
+            if (profileError && profileError.code === '42703') {
+                // journal_synced_at does not exist yet — retry without it.
+                const retry = await supabase
+                    .from('copy_trading_profiles')
+                    .select('id')
+                    .eq('trader_loginid', loginid)
+                    .maybeSingle();
+                profile = retry.data;
+                profileError = retry.error;
+            }
             if (profileError) throw profileError;
             const emptySummary = { overall: [], by_account: [], by_contract_type: [] };
             if (!profile)
@@ -1179,7 +1256,7 @@ module.exports = async (request, response) => {
             let syncedAt = profile.journal_synced_at || null;
             let settled = 0;
             let pending = 0;
-            if (shouldReconcile(profile)) {
+            if (profile.journal_synced_at !== undefined && shouldReconcile(profile)) {
                 try {
                     const reconciliation = await reconcileJournal(supabase, decryptToken, profile.id);
                     settled = reconciliation.settled;
@@ -1195,7 +1272,18 @@ module.exports = async (request, response) => {
                 p_trader_profile_id: profile.id,
                 p_days: days,
             });
-            if (summaryError) throw summaryError;
+            if (summaryError) {
+                if (isJournalSchemaError(summaryError))
+                    return sendJson(response, 200, {
+                        summary: emptySummary,
+                        synced_at: null,
+                        settled: 0,
+                        pending: 0,
+                        days,
+                        unavailable: true,
+                    });
+                throw summaryError;
+            }
             return sendJson(response, 200, {
                 summary: summary || emptySummary,
                 synced_at: syncedAt,
@@ -1226,7 +1314,11 @@ module.exports = async (request, response) => {
             if (body.account_type === 'demo' || body.account_type === 'real')
                 query = query.eq('copier_account_type', body.account_type);
             const { data, error } = await query;
-            if (error) throw error;
+            if (error) {
+                if (isJournalSchemaError(error))
+                    return sendJson(response, 200, { entries: [], unavailable: true });
+                throw error;
+            }
             return sendJson(response, 200, { entries: data || [] });
         }
 
@@ -1253,7 +1345,16 @@ module.exports = async (request, response) => {
             if (body.account_type === 'demo' || body.account_type === 'real')
                 query = query.eq('copier_account_type', body.account_type);
             const { data, error } = await query;
-            if (error) throw error;
+            if (error) {
+                if (isJournalSchemaError(error))
+                    return sendJson(response, 200, {
+                        entries: [],
+                        exported_at: new Date().toISOString(),
+                        days,
+                        unavailable: true,
+                    });
+                throw error;
+            }
             return sendJson(response, 200, { entries: data || [], exported_at: new Date().toISOString(), days });
         }
 
@@ -1281,7 +1382,11 @@ module.exports = async (request, response) => {
                     .delete()
                     .in('id', ids)
                     .eq('trader_profile_id', profile.id);
-                if (error) throw error;
+                if (error) {
+                    if (isJournalSchemaError(error))
+                        return sendJson(response, 200, { deleted: false, unavailable: true });
+                    throw error;
+                }
                 return sendJson(response, 200, { deleted: true, count: ids.length });
             }
             if (scope === 'copy_account') {
@@ -1292,7 +1397,11 @@ module.exports = async (request, response) => {
                     .delete()
                     .eq('trader_profile_id', profile.id)
                     .eq('copier_loginid', loginidScope);
-                if (error) throw error;
+                if (error) {
+                    if (isJournalSchemaError(error))
+                        return sendJson(response, 200, { deleted: false, unavailable: true });
+                    throw error;
+                }
                 return sendJson(response, 200, { deleted: true });
             }
             if (scope === 'all') {
@@ -1300,7 +1409,11 @@ module.exports = async (request, response) => {
                     .from('copy_trading_journal')
                     .delete()
                     .eq('trader_profile_id', profile.id);
-                if (journalError) throw journalError;
+                if (journalError) {
+                    if (isJournalSchemaError(journalError))
+                        return sendJson(response, 200, { deleted: false, unavailable: true });
+                    throw journalError;
+                }
                 // Execution attempt records are activity history too; removing
                 // them alongside the journal never affects the dedupe of FUTURE
                 // trades (their source transaction ids are new) and never
@@ -1328,7 +1441,14 @@ module.exports = async (request, response) => {
                 .eq('trader_profile_id', owned.trader_profile_id)
                 .eq('copier_loginid', loginid)
                 .select('*,copy_trading_profiles(display_name,public_code,is_enabled)');
-            if (error) throw error;
+            if (error) {
+                if (error.code === '42703')
+                    throw Object.assign(
+                        new Error('Trader name editing needs the journal database update (migration 027) first.'),
+                        { statusCode: 400 }
+                    );
+                throw error;
+            }
             return sendJson(response, 200, { subscriptions: (data || []).map(publicSubscription) });
         }
 

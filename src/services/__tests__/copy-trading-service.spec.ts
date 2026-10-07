@@ -302,64 +302,50 @@ describe('copy trading activity journal', () => {
         });
     });
 
-    it('resumes a fan-out the server could not finish inside one budget', async () => {
+    it('dispatches exactly ONE execute call even when the server reports a remaining tail', async () => {
         sessionStorage.setItem('copy_trading_sharing:VRTC1234', 'true');
-        (global.fetch as jest.Mock)
-            .mockResolvedValueOnce({
-                ok: true,
-                json: async () => ({ copied: 40, requested: 40, failed: 0, remaining: 61, execution_id: 'execution-1' }),
-            })
-            .mockResolvedValueOnce({
-                ok: true,
-                json: async () => ({ copied: 101, requested: 101, failed: 0, remaining: 0, execution_id: 'execution-1' }),
-            });
+        (global.fetch as jest.Mock).mockResolvedValue({
+            ok: true,
+            json: async () => ({ copied: 40, requested: 40, failed: 0, remaining: 61, execution_id: 'execution-1' }),
+        });
 
         await notifyCopyTradingPurchase(parameters, 505);
 
-        expect(global.fetch).toHaveBeenCalledTimes(2);
-        const firstBody = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
-        expect(firstBody.action).toBe('execute');
-        expect(firstBody).not.toHaveProperty('resume_execution_id');
-        const resumeBody = JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body);
-        expect(resumeBody).toEqual({
-            action: 'execute',
-            loginid: 'VRTC1234',
-            resume_execution_id: 'execution-1',
-        });
+        // The server drains the audience inside the single invocation (and its
+        // own exact keyset continuation owns any budget tail). The browser
+        // NEVER loops or re-fires: a client-driven retry is a duplicated-
+        // purchase risk.
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+        expect(body.action).toBe('execute');
+        expect(body.source_transaction_id).toBe('505');
+        expect(body).not.toHaveProperty('resume_execution_id');
     });
 
-    it('resumes the same execution after a transient execute failure instead of losing copiers', async () => {
+    it('never re-fires or resumes after a failed execute — no browser-side retries', async () => {
         sessionStorage.setItem('copy_trading_sharing:VRTC1234', 'true');
-        (global.fetch as jest.Mock)
-            .mockResolvedValueOnce({
-                // The fan-out died mid-way — the server preserves the execution
-                // and reports its id so the SAME execution can be resumed.
-                ok: false,
-                status: 500,
-                json: async () => ({
-                    error: 'Copy trading request failed.',
-                    execution_id: 'execution-9',
-                    summary: { requested: 40, copied: 40, failed: 0, processed: 40 },
-                }),
-            })
-            .mockResolvedValueOnce({
-                // The resume continues past the processed copiers and finishes.
-                ok: true,
-                json: async () => ({ copied: 101, requested: 101, failed: 0, remaining: 0, execution_id: 'execution-9' }),
-            });
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            // The fan-out died mid-way — the server preserves the execution and
+            // reports its id, but the client must NOT retry: only the
+            // server-side exact continuation may ever finish that tail.
+            ok: false,
+            status: 500,
+            json: async () => ({
+                error: 'Copy trading request failed.',
+                execution_id: 'execution-9',
+                summary: { requested: 40, copied: 40, failed: 0, processed: 40 },
+            }),
+        });
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
         await notifyCopyTradingPurchase(parameters, 606);
 
-        expect(global.fetch).toHaveBeenCalledTimes(2);
-        const firstBody = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
-        expect(firstBody.action).toBe('execute');
-        expect(firstBody.source_transaction_id).toBe('606');
-        const resumeBody = JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body);
-        expect(resumeBody).toEqual({
-            action: 'execute',
-            loginid: 'VRTC1234',
-            resume_execution_id: 'execution-9',
-        });
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+        expect(body.action).toBe('execute');
+        expect(body.source_transaction_id).toBe('606');
+        expect(warn).toHaveBeenCalled();
+        warn.mockRestore();
     });
 
     it('gives up without resuming when a failure carries no execution id', async () => {
