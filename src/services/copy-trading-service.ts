@@ -44,19 +44,10 @@ export interface CopyTradingBalance {
     currency?: string;
 }
 
-/** The provider's own registered execution token — safe metadata only; the
- * token material itself never leaves the server. Present only after the
- * one-time registration that lets the trader's own contract execute inside
- * the SAME official bulk-purchase request as their copiers. */
-export interface CopyTradingExecutionToken {
-    id: string;
-    loginid: string;
-    account_type: 'demo' | 'real';
-    currency: string;
-    is_enabled: boolean;
-    last_validated_at: string;
-    updated_at: string;
-}
+/** The provider's own registered execution token — REMOVED: the trader never
+ * registers a Deriv token for copy trading. The trader's own purchase always
+ * executes through their normal instant WebSocket buy, and the mirror
+ * dispatch runs in parallel. Kept as a comment anchor only. */
 
 export interface CopyTradingOverview {
     account: { loginid: string; account_type: 'demo' | 'real' };
@@ -64,143 +55,16 @@ export interface CopyTradingOverview {
     copier_credentials: CopyTradingCopierCredential[];
     followers: CopyTradingSubscription[];
     copying: CopyTradingSubscription[];
-    execution_token?: CopyTradingExecutionToken | null;
 }
 
 const LEGACY_STORAGE_KEYS = ['copy_trading_tokens', 'copy_trading_enabled', 'trader_accounts_states'];
 const SHARING_STORAGE_PREFIX = 'copy_trading_sharing:';
-/** Provider dispatch marker: whether this account is ACTIVELY copying others
- * (sharing on AND at least one approved+enabled copier on the current
- * account type). Decides — before any purchase — whether the trader's own
- * buy is routed through the unified same-request execution. Stored in
- * session + local storage exactly like the sharing marker, so returning
- * sessions are accurate from the very first trade. */
-const PROVIDER_MARKER_PREFIX = 'copy_trading_provider:';
-const PROVIDER_RECHECK_INTERVAL_MS = 15_000;
 const notifiedTransactions = new Set<string>();
 /** A cached "sharing off" marker is re-checked at most once per interval so
  * re-enabling sharing (even from another device) starts mirroring without a
  * page reload, while fast tick trading never spams the overview endpoint. */
 const SHARING_RECHECK_INTERVAL_MS = 15_000;
 let lastSharingRecheckAt = 0;
-let lastProviderRecheckAt = 0;
-let providerRecheckInFlight: Promise<ProviderDispatchHint | null> | null = null;
-
-export interface ProviderDispatchHint {
-    sharingEnabled: boolean;
-    /** Approved + enabled copiers matching the CURRENT account type. */
-    activeCopiers: number;
-    /** Whether the provider has registered their one-time trade-scoped
-     * execution token — required for the unified same-request path (the
-     * official bulk-purchase endpoint needs a per-account PAT for the
-     * trader's own leg; OAuth tokens are not accepted there). */
-    hasExecutionToken: boolean;
-    updatedAt: number;
-}
-
-const writeProviderMarker = (loginid: string, hint: ProviderDispatchHint) => {
-    try {
-        const serialized = JSON.stringify(hint);
-        sessionStorage.setItem(`${PROVIDER_MARKER_PREFIX}${loginid}`, serialized);
-        localStorage.setItem(`${PROVIDER_MARKER_PREFIX}${loginid}`, serialized);
-    } catch {
-        // Storage is an optimization only. Server authorization remains authoritative.
-    }
-};
-
-const readProviderMarker = (loginid: string): ProviderDispatchHint | null => {
-    try {
-        const raw = sessionStorage.getItem(`${PROVIDER_MARKER_PREFIX}${loginid}`);
-        const persisted = raw === null ? localStorage.getItem(`${PROVIDER_MARKER_PREFIX}${loginid}`) : raw;
-        if (!persisted) return null;
-        const parsed = JSON.parse(persisted) as ProviderDispatchHint;
-        if (!parsed || typeof parsed !== 'object') return null;
-        return {
-            sharingEnabled: parsed.sharingEnabled === true,
-            activeCopiers: Number(parsed.activeCopiers) || 0,
-            // Markers written before execution tokens existed never claim one.
-            hasExecutionToken: parsed.hasExecutionToken === true,
-            updatedAt: Number(parsed.updatedAt) || 0,
-        };
-    } catch {
-        return null;
-    }
-};
-
-/** Derive the provider dispatch hint from an overview payload. Only copiers
- * on the SAME account type as the active account can ever receive its
- * trades (demo→demo, real→real), so they are the only ones counted. */
-const providerHintFromOverview = (overview: CopyTradingOverview): ProviderDispatchHint => ({
-    sharingEnabled: Boolean(overview.profile?.is_enabled),
-    activeCopiers: (overview.followers || []).filter(
-        follower =>
-            follower.status === 'approved' &&
-            follower.is_enabled &&
-            follower.copier_account_type === overview.account.account_type
-    ).length,
-    hasExecutionToken: Boolean(overview.execution_token && overview.execution_token.is_enabled),
-    updatedAt: Date.now(),
-});
-
-/** Persist the dispatch hint alongside the sharing marker after an overview. */
-const storeOverviewMarkers = (overview: CopyTradingOverview) => {
-    setSharingMarker(overview.account.loginid, Boolean(overview.profile?.is_enabled));
-    writeProviderMarker(overview.account.loginid, providerHintFromOverview(overview));
-};
-
-const fetchProviderHint = async (): Promise<ProviderDispatchHint | null> => {
-    const overview = await request<CopyTradingOverview>('overview');
-    storeOverviewMarkers(overview);
-    return providerHintFromOverview(overview);
-};
-
-/** Refresh the provider dispatch hint (throttled; safe to call often). */
-export const refreshProviderDispatchHint = async (force = false): Promise<ProviderDispatchHint | null> => {
-    if (providerRecheckInFlight) return providerRecheckInFlight;
-    if (!force && Date.now() - lastProviderRecheckAt < PROVIDER_RECHECK_INTERVAL_MS) return null;
-    lastProviderRecheckAt = Date.now();
-    providerRecheckInFlight = fetchProviderHint()
-        .catch(() => null)
-        .finally(() => {
-            providerRecheckInFlight = null;
-        });
-    return providerRecheckInFlight;
-};
-
-/** Warm the dispatch hint in the background (e.g. when a purchase flow
- * starts) so the routing decision right before the buy is fresh. */
-export const warmProviderDispatchHint = (): void => {
-    void refreshProviderDispatchHint();
-};
-
-/** Resolve the routing hint for a purchase: last-known marker immediately,
- * with an OPTIONAL bounded wait while a refresh is in flight or the marker
- * is missing/stale. Never blocks a purchase for long — a stale hint only
- * means the trade mirrors through the legacy notify path (or executes solo
- * through the unified endpoint with zero copiers), both of which are safe. */
-export const resolveProviderDispatchHint = async (waitMs = 0): Promise<ProviderDispatchHint | null> => {
-    const loginid = V2GetActiveClientId?.() || '';
-    const marker = loginid ? readProviderMarker(loginid) : null;
-    const fresh = marker && Date.now() - marker.updatedAt < PROVIDER_RECHECK_INTERVAL_MS;
-    if (fresh) return marker;
-    const refresh = refreshProviderDispatchHint();
-    if (waitMs > 0) {
-        await Promise.race([refresh, new Promise(resolve => setTimeout(resolve, waitMs))]);
-        const updated = loginid ? readProviderMarker(loginid) : null;
-        if (updated && Date.now() - updated.updatedAt < PROVIDER_RECHECK_INTERVAL_MS) return updated;
-    }
-    return marker ||
-        (loginid ? { sharingEnabled: shouldNotifySync(), activeCopiers: 0, hasExecutionToken: false, updatedAt: 0 } : null);
-};
-
-const shouldNotifySync = (): boolean => {
-    try {
-        const loginid = V2GetActiveClientId?.();
-        return Boolean(loginid && sessionStorage.getItem(`${SHARING_STORAGE_PREFIX}${loginid}`) === 'true');
-    } catch {
-        return false;
-    }
-};
 
 const getAuth = () => {
     const token = V2GetActiveToken?.();
@@ -249,7 +113,7 @@ const setSharingMarker = (loginid: string, enabled: boolean) => {
 
 export const getCopyTradingOverview = async (): Promise<CopyTradingOverview> => {
     const overview = await request<CopyTradingOverview>('overview');
-    storeOverviewMarkers(overview);
+    setSharingMarker(overview.account.loginid, Boolean(overview.profile?.is_enabled));
     return overview;
 };
 
@@ -325,28 +189,6 @@ export const setCopierTraderName = async (subscriptionId: string, traderName: st
         subscription_id: subscriptionId,
         trader_name: traderName,
     });
-
-/** Registers the provider's OWN trade-scoped execution token (one-time,
- * encrypted server-side, never displayed again). This is what enables the
- * unified same-request execution: identical entry/exit for the trader and
- * every copier. */
-export const registerTraderToken = async (executionToken: string): Promise<CopyTradingExecutionToken> => {
-    const { execution_token: token } = await request<{ execution_token: CopyTradingExecutionToken }>(
-        'register_trader_token',
-        { execution_token: executionToken }
-    );
-    // Refresh the dispatch hint so the very next purchase routes through the
-    // unified path without waiting for the next throttled overview.
-    await refreshProviderDispatchHint(true).catch(() => null);
-    return token;
-};
-
-/** Removes ONLY the provider's execution token — purchases revert to the
- * direct path and mirror via the legacy notify fan-out. */
-export const removeTraderToken = async (): Promise<void> => {
-    await request<{ removed: boolean }>('remove_trader_token');
-    await refreshProviderDispatchHint(true).catch(() => null);
-};
 
 // ───────────── Activity journal (signal provider) ─────────────
 
@@ -537,135 +379,62 @@ export const clearAllCopyTradingData = async (): Promise<void> => {
     if (loginid) {
         sessionStorage.removeItem(`${SHARING_STORAGE_PREFIX}${loginid}`);
         localStorage.removeItem(`${SHARING_STORAGE_PREFIX}${loginid}`);
-        sessionStorage.removeItem(`${PROVIDER_MARKER_PREFIX}${loginid}`);
-        localStorage.removeItem(`${PROVIDER_MARKER_PREFIX}${loginid}`);
+        // Legacy provider dispatch markers (pre-parallel-dispatch routing)
+        // are cleared alongside the sharing marker.
+        sessionStorage.removeItem('copy_trading_provider:' + loginid);
+        localStorage.removeItem('copy_trading_provider:' + loginid);
     }
 };
 
-/** Test hook — resets the sharing/provider recheck throttles. */
+/** Test hook — resets the sharing recheck throttle. */
 export const __resetSharingRecheckForTest = (): void => {
     lastSharingRecheckAt = 0;
-    lastProviderRecheckAt = 0;
-    providerRecheckInFlight = null;
 };
 
-// ───────────── Unified same-request execution ─────────────
+// ───────────── Parallel mirror dispatch ─────────────
 
-export interface UnifiedTraderBuy {
-    contract_id: string;
-    transaction_id: string;
-    buy_price: number | null;
-}
-
-export interface UnifiedPurchaseExecuted {
-    status: 'executed';
-    traderBuy: UnifiedTraderBuy;
-    copied: number;
-    requested: number;
-    failed: number;
-    remaining?: number;
-    partial?: boolean;
-    executionId: string;
-}
-
-export interface UnifiedPurchaseNotExecuted {
-    status: 'not-executed';
-    /** true — the server DEFINITIVELY bought nothing; the caller may run its
-     * normal direct purchase instead. false — outcome ambiguous or already
-     * dispatched: a second attempt is FORBIDDEN (at-most-once). */
-    fallbackAllowed: boolean;
-    reason: string;
-    error?: string;
-}
-
-export type UnifiedPurchaseResult = UnifiedPurchaseExecuted | UnifiedPurchaseNotExecuted;
-
-const makeUnifiedSourceTransactionId = (): string => {
+/** Stable per-trade correlation id for the mirror dispatch. Generated
+ * BEFORE the trader's own purchase so the dispatch and (if needed) the
+ * abort reference the same execution without waiting for any response. */
+export const makeCopySourceTransactionId = (): string => {
     try {
         if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
             return crypto.randomUUID();
     } catch {
         // fall through to the manual generator
     }
-    return `u-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    return `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 };
 
-/**
- * Route the trader's OWN purchase through the unified execution: the server
- * buys the trader's account and every eligible copier's account inside the
- * SAME official bulk-purchase request — one processing window at Deriv, so
- * every entry (and every exit) lands on the same ticks.
+export interface CopyDispatchResult {
+    copied?: number;
+    requested?: number;
+    failed?: number;
+    remaining?: number;
+    execution_id?: string;
+    skipped?: boolean;
+    reason?: string;
+}
+
+/** Records the trader's intent to abort a mirror dispatch whose own purchase
+ * did NOT execute (the buy failed after the parallel dispatch was fired).
  *
- * Exactly ONE request is sent per intended trade. The response decides:
- *  - executed        → the trader's contract exists; its identifiers come
- *                      back in traderBuy. NEVER buy again locally.
- *  - not-executed
- *    + fallbackAllowed:true  → the server definitively bought nothing
- *      (validation, sharing off, audience unavailable…) — the caller may
- *      run its normal direct purchase (which then mirrors via notify).
- *    + fallbackAllowed:false → the outcome is unknown or already dispatched
- *      (timeout, 5xx, duplicate…) — a second attempt is FORBIDDEN; the
- *      caller surfaces the error and the trader decides what to do next.
- * No timeout-retry, no automatic re-dispatch, ever.
- */
-export const requestUnifiedCopyPurchase = async (
-    contractParameters: Record<string, unknown>
-): Promise<UnifiedPurchaseResult | null> => {
-    if (!contractParameters || !Object.keys(contractParameters).length) return null;
-    let payload: Record<string, unknown>;
+ * Fire-and-forget and idempotent: it never buys anything and never retries
+ * the purchase. Pages the fan-out already executed at Deriv cannot be
+ * reversed — the server reports that honestly (already_dispatched) and the
+ * execution history explains the divergence. */
+export const abortCopyTradingExecution = async (sourceTransactionId: string): Promise<void> => {
+    if (!sourceTransactionId) return;
     try {
-        payload = await request<Record<string, unknown>>(
-            'unified_purchase',
-            {
-                contract_parameters: contractParameters,
-                source_transaction_id: makeUnifiedSourceTransactionId(),
-            },
+        await request<{ aborted: boolean; reason?: string }>(
+            'abort_copy_execution',
+            { source_transaction_id: String(sourceTransactionId) },
             { keepalive: true }
         );
-    } catch (reason) {
-        // HTTP 5xx / transport failure: the request may or may not have been
-        // processed by Deriv. That ambiguity must NEVER allow a second
-        // attempt — the caller surfaces the outcome and the trader decides.
-        return {
-            status: 'not-executed',
-            fallbackAllowed: false,
-            reason: 'unconfirmed_response',
-            ...(reason instanceof Error && reason.message ? { error: reason.message } : {}),
-        };
+    } catch {
+        // The abort is best-effort: a failed abort never blocks or retries
+        // anything, and the execution history stays the source of truth.
     }
-    if (payload?.executed === true) {
-        const traderBuy = (payload.trader_buy || {}) as Record<string, unknown>;
-        return {
-            status: 'executed',
-            traderBuy: {
-                contract_id: String(traderBuy.contract_id || ''),
-                transaction_id: String(traderBuy.transaction_id || ''),
-                buy_price: traderBuy.buy_price === null || traderBuy.buy_price === undefined ? null : Number(traderBuy.buy_price),
-            },
-            copied: Number(payload.copied) || 0,
-            requested: Number(payload.requested) || 0,
-            failed: Number(payload.failed) || 0,
-            ...(payload.remaining ? { remaining: Number(payload.remaining) } : {}),
-            ...(payload.partial === true ? { partial: true } : {}),
-            executionId: String(payload.execution_id || ''),
-        };
-    }
-    if (payload?.executed === false) {
-        return {
-            status: 'not-executed',
-            fallbackAllowed: payload.fallback_allowed === true,
-            reason: String(payload.reason || 'not_executed'),
-            ...(payload.error ? { error: String(payload.error) } : {}),
-        };
-    }
-    // A 4xx/5xx response with no `executed` field or an unparseable body is
-    // treated exactly like an ambiguous outcome: no fallback, no re-dispatch.
-    return {
-        status: 'not-executed',
-        fallbackAllowed: false,
-        reason: 'unconfirmed_response',
-        error: 'The unified purchase response could not be confirmed.',
-    };
 };
 
 // ───────────── Copier-side activity journal ─────────────

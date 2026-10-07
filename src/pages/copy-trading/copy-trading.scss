@@ -216,8 +216,8 @@
         width: 100%;
     }
 
-    // The trader's own one-time trade execution token (unified same-request
-    // execution) — a compact sub-panel inside the sharing section.
+    // Legacy execution-token sub-panel styles (panel removed with the
+    // copier-token-only model) — kept for any future compact sub-panel.
     &__execution-token {
         align-items: flex-start;
         border-top: 1px solid var(--general-section-3);

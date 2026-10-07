@@ -93,20 +93,19 @@ const isJournalSchemaError = error =>
     Boolean(error && JOURNAL_SCHEMA_ERROR_CODES.has(String(error.code || '')));
 
 /**
- * Purchase-path authorization micro-cache (execute + unified_purchase).
+ * Purchase-path authorization micro-cache (execute).
  *
- * The execute notification arrives SECONDS after Deriv itself accepted the
- * trader's purchase with the very same bearer token — the token's liveness
- * and account ownership were freshly proven by the trade itself. Re-proving
- * it with a full Deriv round trip before every fan-out costs 350-640ms of
- * the trader-entry → copier-entry window, which is exactly the window that
- * decides whether copiers enter on the trader's tick. For a short, bounded
- * window the purchase actions may reuse a (token, loginid) authorization
- * that Deriv verified moments ago (the previous purchase of a burst): the
- * SAME bearer token must still be presented, no capability is added, and
- * every other action and every other route keeps its per-request
- * authorization. A cache miss, an empty loginid, or a different
- * token/loginid pair always performs the full authorization.
+ * The mirror dispatch fires IN PARALLEL with the trader's own purchase using
+ * the very same bearer token, and strategy bursts dispatch repeated trades
+ * seconds apart. Re-proving the token with a full Deriv round trip before
+ * every fan-out costs 350-640ms of the trader-entry → copier-entry window,
+ * which is exactly the window that decides whether copiers enter on the
+ * trader's tick. For a short, bounded window the execute action may reuse a
+ * (token, loginid) authorization that Deriv verified moments ago (the
+ * previous purchase of a burst): the SAME bearer token must still be
+ * presented, no capability is added, and every other action and every other
+ * route keeps its per-request authorization. A cache miss, an empty loginid,
+ * or a different token/loginid pair always performs the full authorization.
  * Failures are never cached. Only the authorization RESULT is cached —
  * never tokens, never credentials, never copier material.
  */
@@ -517,15 +516,12 @@ const countMatchingCopiers = async (supabase, profileId, accountType, currency, 
  * trades only reach real accounts (matching account type + currency), exactly
  * as before.
  *
- * UNIFIED EXECUTION (`traderLeg` present): the trader's OWN account is
- * purchased INSIDE the same official bulk-purchase request as the copiers —
- * always the first entry of the first page. One HTTP request means one
- * processing window at Deriv, so the trader and every copier on that page
- * enter on the SAME tick and, with identical contract parameters and
- * duration, exit on the same tick too. The trader's own result is reported
- * in summary.trader_result (never inside copier counts or copier journal
- * rows), and a resume continuation NEVER re-buys the trader leg — it
- * continues the copier keyset exactly where the first invocation stopped.
+ * The TRADER'S OWN purchase is NEVER part of this fan-out: it always executes
+ * through the trader's own instant WebSocket buy exactly as it would with
+ * copy trading switched off, so the copy pipeline can never delay, block, or
+ * fail a provider's trade (zero-latency guarantee). The fan-out mirrors the
+ * accepted trade to every eligible copier, fired IN PARALLEL with the
+ * trader's own purchase so both land inside the same tick window.
  *
  * Paging is KEYSET-based (`copier_loginid` strictly greater than the last
  * processed loginid), never a numeric offset: copiers joining or leaving
@@ -541,11 +537,10 @@ const countMatchingCopiers = async (supabase, profileId, accountType, currency, 
  * the first bulk purchase then races the provider's tick window with the
  * fewest possible database round trips in front of it.
  */
-const executeCopyFanOut = async ({ supabase, execution, parameters, accountType, loginid, profile, preload, timings = {}, traderLeg = null }) => {
+const executeCopyFanOut = async ({ supabase, execution, parameters, accountType, loginid, profile, preload, timings = {} }) => {
     const fanOutStartedAt = Date.now();
     const deadline = fanOutStartedAt + EXECUTION_TIME_BUDGET_MS;
     const prior = execution.result_summary || {};
-    const isUnifiedExecution = Boolean(traderLeg) || Boolean(prior.unified);
     const summary = {
         requested: Number(prior.requested) || 0,
         copied: Number(prior.copied) || 0,
@@ -556,10 +551,6 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
         last_copier_loginid: String(prior.last_copier_loginid || ''),
         upstream_status: null,
         errors: Array.isArray(prior.errors) ? prior.errors.slice(0, 100) : [],
-        // The trader's own purchase result (unified executions only) — kept
-        // separate from copier counts so the journal semantics stay identical.
-        trader_result: traderLeg ? null : prior.trader_result || null,
-        unified: isUnifiedExecution,
     };
     let exhausted = false;
     let anyBatchOk = false;
@@ -581,8 +572,22 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
     // One credential snapshot per execution — a resume loads its own snapshot
     // here; a fresh execution receives the one preloaded beside the insert.
     const credentialsMap = preload?.credentials || (await loadFanOutCredentials(supabase, profile.id));
+    // The mirror dispatch races the trader's own purchase, so the trader's
+    // buy may fail WHILE this fan-out is preparing. One indexed primary-key
+    // read before the first page observes an abort that landed during that
+    // preparation (~10ms against a ~400ms bulk round trip) — a trade that
+    // never happened must never be mirrored.
+    let abortSeen = prior.abort_requested === true;
+    if (!abortSeen) {
+        const { data: liveRow } = await supabase
+            .from('copy_trading_executions')
+            .select('result_summary')
+            .eq('id', execution.id)
+            .maybeSingle();
+        abortSeen = liveRow?.result_summary?.abort_requested === true;
+    }
     try {
-        await runFanOutLoop();
+        if (!abortSeen) await runFanOutLoop();
     } catch (error) {
         // A fan-out that dies mid-way (transient database or network failure)
         // keeps the counts and the last processed loginid accumulated so far,
@@ -592,9 +597,36 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
         throw error;
     }
 
+    // Aborted before any page was dispatched: nothing was purchased for
+    // anyone — record the honest reason instead of a misleading copier count.
+    if (abortSeen && summary.requested === 0 && summary.copied === 0) {
+        const resultSummary = {
+            ...summary,
+            abort_requested: true,
+            abort_reason: 'trader_purchase_not_confirmed',
+            reason: 'trader_purchase_not_confirmed',
+        };
+        await supabase
+            .from('copy_trading_executions')
+            .update({
+                status: 'skipped',
+                completed_at: new Date().toISOString(),
+                result_summary: resultSummary,
+            })
+            .eq('id', execution.id);
+        return {
+            summary: { copied: 0, skipped: true, reason: 'trader_purchase_not_confirmed', execution_id: execution.id },
+            statusCode: 200,
+            skippedReason: 'trader_purchase_not_confirmed',
+        };
+    }
+
     async function runFanOutLoop() {
         let firstPage = preload?.subscriptions || null;
-        let traderLegSent = false;
+        // Whether a bulk page has already been dispatched (by this invocation
+        // or by the invocation a resume continues from). Once true, every
+        // following live-fetched page re-reads the abort signal first.
+        let dispatchedAny = Number(prior.batches) > 0;
         for (;;) {
             if (Date.now() >= deadline) {
                 exhausted = true;
@@ -608,6 +640,24 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
                 page = firstPage;
                 firstPage = null;
             } else {
+                if (dispatchedAny) {
+                    // Pages following an already-dispatched page re-read the
+                    // live abort signal: the trader's own purchase may have
+                    // failed while an earlier page was in flight, and any
+                    // page that has not been dispatched yet must not be
+                    // served for a trade that never happened. One indexed
+                    // primary-key read per page — negligible next to the
+                    // page's bulk round trip.
+                    const { data: liveRow } = await supabase
+                        .from('copy_trading_executions')
+                        .select('result_summary')
+                        .eq('id', execution.id)
+                        .maybeSingle();
+                    if (liveRow?.result_summary?.abort_requested === true) {
+                        summary.aborted_after_dispatch = true;
+                        break;
+                    }
+                }
                 const { data: subscriptions, error: subscriptionsError } = await fetchSubscriptionsPage(
                     supabase,
                     profile.id,
@@ -619,27 +669,15 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
                 if (subscriptionsError) throw subscriptionsError;
                 page = subscriptions || [];
             }
-            if (!page.length && !(traderLeg && !traderLegSent)) break;
+            if (!page.length) break;
             if (page.length) {
                 summary.last_copier_loginid = String(page[page.length - 1].copier_loginid || summary.last_copier_loginid);
                 summary.processed += page.length;
             }
             const eligible = page.filter(item => item.credential_id);
-            if (!eligible.length && !(traderLeg && !traderLegSent)) continue;
+            if (!eligible.length) continue;
 
             const accounts = buildBulkAccounts(eligible, credentialsMap);
-
-            // Unified execution: the trader's own (token, account) pair leads
-            // the FIRST bulk request — purchases inside one request are
-            // processed in the same window, which is what pins every entry
-            // tick together. Subscriptions never contain the trader's own
-            // loginid, so this can never duplicate a pair (the official
-            // endpoint honours duplicates as repeated purchases).
-            const isTraderLegPage = Boolean(traderLeg && !traderLegSent);
-            if (isTraderLegPage) {
-                accounts.unshift({ token: traderLeg.token, account_id: traderLeg.account_id });
-                traderLegSent = true;
-            }
 
             if (!accounts.length) {
                 // Every stored credential on this page is unusable — record the
@@ -680,26 +718,17 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
                 derivResponse = await callBulkPurchase(accountType, parameters, accounts);
             }
             const payload = await derivResponse.json().catch(() => ({}));
-            const allResults = Array.isArray(payload?.data?.transactions)
+            const results = Array.isArray(payload?.data?.transactions)
                 ? payload.data.transactions
                 : Array.isArray(payload?.results)
                   ? payload.results
                   : [];
-            // On the trader-leg page the trader's own result belongs to
-            // summary.trader_result — it must never inflate copier counts or
-            // leak into copier journal rows.
-            let results = allResults;
-            if (isTraderLegPage) {
-                const traderResult =
-                    allResults.find(item => String(item?.account_id || '') === String(traderLeg.account_id)) || null;
-                summary.trader_result = mapTraderPurchaseResult(traderResult);
-                results = allResults.filter(item => String(item?.account_id || '') !== String(traderLeg.account_id));
-            }
             const copiedInBatch = results.filter(isCopiedResult).length;
             summary.requested += eligible.length;
             summary.copied += copiedInBatch;
             summary.failed += Math.max(0, eligible.length - copiedInBatch);
             summary.batches += 1;
+            dispatchedAny = true;
             summary.upstream_status = derivResponse.status;
             if (derivResponse.ok && copiedInBatch > 0) anyBatchOk = true;
             const batchErrors = results
@@ -741,7 +770,7 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
             loginid,
             summary.last_copier_loginid
         );
-    } else if (exhausted && !anyBatchOk && summary.copied === 0 && !(isUnifiedExecution && isTraderLegResultCopied(summary))) {
+    } else if (exhausted && !anyBatchOk && summary.copied === 0) {
         remaining = 0; // systematic failure — resuming identical requests is pointless
     }
     summary.remaining = remaining;
@@ -752,28 +781,19 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
         fanout_ms: Date.now() - fanOutStartedAt,
     };
 
-    const traderExecuted = isUnifiedExecution ? isTraderLegResultCopied(summary) : true;
     const skippedReason =
         summary.requested === 0
-            ? isUnifiedExecution && traderExecuted
-                ? null // the trader's own purchase DID execute — zero eligible copiers is not a skip
-                : 'no_eligible_copiers'
-            : summary.copied === 0 && onlyCredentialFailures && !(isUnifiedExecution && traderExecuted)
+            ? 'no_eligible_copiers'
+            : summary.copied === 0 && onlyCredentialFailures
               ? 'no_active_credentials'
               : null;
     const status = skippedReason
         ? 'skipped'
-        : isUnifiedExecution && !traderExecuted
+        : summary.copied === 0
           ? 'failed'
-          : summary.copied === 0
-            ? isUnifiedExecution
-                ? summary.requested > 0
-                    ? 'partial'
-                    : 'completed'
-                : 'failed'
-            : summary.failed > 0 || remaining > 0
-              ? 'partial'
-              : 'completed';
+          : summary.failed > 0 || remaining > 0
+            ? 'partial'
+            : 'completed';
     const resultSummary = skippedReason ? { reason: skippedReason } : summary;
     await supabase
         .from('copy_trading_executions')
@@ -787,34 +807,10 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
     const payload = skippedReason
         ? { copied: 0, skipped: true, reason: skippedReason, execution_id: execution.id }
         : { ...summary, execution_id: execution.id };
-    // Legacy copy-only execution: wholesale failure is a 502. A unified
-    // execution ALWAYS answers 200 — the action handler converts
-    // trader_result into the executed/fallback envelope the client needs.
-    const statusCode = !isUnifiedExecution && !skippedReason && summary.requested > 0 && summary.copied === 0 ? 502 : 200;
+    // Wholesale failure with a served audience is a 502 so the dispatch
+    // caller surfaces an honest error; skips and successes answer 200.
+    const statusCode = !skippedReason && summary.requested > 0 && summary.copied === 0 ? 502 : 200;
     return { summary: payload, statusCode, skippedReason };
-};
-
-/** Whether the trader's own unified purchase is recorded as executed. */
-const isTraderLegResultCopied = summary => summary?.trader_result?.status === 'copied';
-
-/** Map the trader's own per-account bulk result into the honest
- * trader_result record stored with the execution. */
-const mapTraderPurchaseResult = result => {
-    if (isCopiedResult(result)) {
-        return {
-            status: 'copied',
-            contract_id: String(result.contract_id ?? result?.buy?.contract_id ?? ''),
-            transaction_id: String(result.transaction_id ?? result?.buy?.transaction_id ?? ''),
-            buy_price: Number(result.buy_price) || null,
-        };
-    }
-    return {
-        status: 'failed',
-        error_code: String(result?.error?.code || (result ? 'trader_purchase_failed' : 'missing_result')),
-        error_message: String(
-            result?.error?.message || 'The bulk purchase did not report the trader account.'
-        ).slice(0, 300),
-    };
 };
 
 /**
@@ -901,7 +897,7 @@ module.exports = async (request, response) => {
         // while authorization is still in flight, and nothing is consumed
         // unless execute actually reaches the branch.
         const profilePrefetch =
-            (action === 'execute' || action === 'unified_purchase') && expectedLoginid
+            action === 'execute' && expectedLoginid
                 ? new Promise(resolve => {
                       supabase
                           .from('copy_trading_profiles')
@@ -914,7 +910,7 @@ module.exports = async (request, response) => {
                 : null;
         const requestStartedAt = Date.now();
         const activeAccount =
-            action === 'execute' || action === 'unified_purchase'
+            action === 'execute'
                 ? await resolveExecuteAuthorization(bearerToken, expectedLoginid)
                 : await authorizeDerivToken(bearerToken, expectedLoginid);
         const loginid = activeAccount.loginid;
@@ -931,12 +927,10 @@ module.exports = async (request, response) => {
             if (profileError || copyingError) throw profileError || copyingError;
             let followers = [];
             let copierCredentials = [];
-            let executionToken = null;
             if (profile) {
                 const [
                     { data: followerRows, error: followerError },
                     { data: credentialRows, error: credentialError },
-                    { data: traderCredentialRow, error: traderCredentialError },
                 ] = await Promise.all([
                     supabase
                         .from('copy_trading_subscriptions')
@@ -950,27 +944,16 @@ module.exports = async (request, response) => {
                         )
                         .eq('trader_profile_id', profile.id)
                         .order('created_at', { ascending: true }),
-                    // Safe columns only — encrypted token material never leaves
-                    // the server. Absent (null) simply means the provider has
-                    // not registered their one-time execution token yet.
-                    supabase
-                        .from('copy_trading_trader_credentials')
-                        .select('id,loginid,account_type,currency,is_enabled,last_validated_at,updated_at')
-                        .eq('trader_profile_id', profile.id)
-                        .maybeSingle(),
                 ]);
-                if (followerError || credentialError || traderCredentialError)
-                    throw followerError || credentialError || traderCredentialError;
+                if (followerError || credentialError) throw followerError || credentialError;
                 followers = (followerRows || []).filter(row => row.status !== 'revoked').map(publicSubscription);
                 copierCredentials = (credentialRows || []).map(publicCredential);
-                executionToken = traderCredentialRow;
             }
             return sendJson(response, 200, {
                 account: { loginid, account_type: activeAccount.is_virtual ? 'demo' : 'real' },
                 profile: publicProfile(profile),
                 copier_credentials: copierCredentials,
                 followers,
-                execution_token: executionToken,
                 // Revoked relationships are obsolete records — they never
                 // belong in the active Copy Trading UI. Removal deletes the
                 // row entirely, and any legacy revoked rows are filtered here.
@@ -1140,87 +1123,6 @@ module.exports = async (request, response) => {
             return sendJson(response, 200, { credentials: (data || []).map(publicCredential) });
         }
 
-        if (action === 'register_trader_token') {
-            // The trader's OWN execution token: a trade-scoped PAT that owns
-            // the SIGNED-IN account. The official bulk-purchase endpoint
-            // authorizes every accounts[] entry — the trader's own leg
-            // included — with its own per-account PAT (OAuth tokens are not
-            // accepted there), so this ONE-TIME registration is what lets the
-            // trader's contract execute inside the SAME request as their
-            // copiers (identical entry/exit). The token is validated against
-            // Deriv, stored encrypted, and never displayed or returned again.
-            const executionToken = String(body.execution_token || '').trim();
-            if (!TOKEN_PATTERN.test(executionToken)) throw new Error('Enter a valid Deriv trade token.');
-            const now = new Date().toISOString();
-            let { data: profile, error: profileError } = await supabase
-                .from('copy_trading_profiles')
-                .select('id')
-                .eq('trader_loginid', loginid)
-                .maybeSingle();
-            if (profileError) throw profileError;
-            if (!profile) {
-                const created = { trader_loginid: loginid, public_code: makePublicCode(), display_name: `Trader ${loginid.slice(-4)}`, is_enabled: true, updated_at: now };
-                const { data: upserted, error: upsertError } = await supabase
-                    .from('copy_trading_profiles')
-                    .upsert(created, { onConflict: 'trader_loginid', ignoreDuplicates: false })
-                    .select('id')
-                    .single();
-                if (upsertError) throw upsertError;
-                profile = upserted;
-            }
-            const ownedAccounts = (await listDerivAccountsForToken(executionToken)).filter(
-                account => account.loginid === loginid
-            );
-            const tradableAccounts = await filterTradableAccounts(executionToken, ownedAccounts);
-            if (!tradableAccounts.length)
-                throw Object.assign(
-                    new Error(
-                        'This token cannot place trades for the signed-in account. Create a trade-enabled token for THIS account (trade scope) and try again.'
-                    ),
-                    { statusCode: 400 }
-                );
-            const account = tradableAccounts[0];
-            const { data, error } = await supabase
-                .from('copy_trading_trader_credentials')
-                .upsert(
-                    {
-                        trader_profile_id: profile.id,
-                        loginid,
-                        account_type: account.is_virtual ? 'demo' : 'real',
-                        currency: String(account.currency || '').toUpperCase(),
-                        ...encryptToken(executionToken),
-                        is_enabled: true,
-                        last_validated_at: now,
-                        updated_at: now,
-                    },
-                    { onConflict: 'trader_profile_id' }
-                )
-                .select('id,loginid,account_type,currency,is_enabled,last_validated_at,updated_at')
-                .single();
-            if (error) throw error;
-            return sendJson(response, 200, { execution_token: data });
-        }
-
-        if (action === 'remove_trader_token') {
-            // Removes ONLY the trader's own execution token — never the
-            // profile, code, copier credentials, or relationships. Without it
-            // the trader's purchases simply take the direct path again and
-            // mirror via the legacy notify fan-out.
-            const { data: profile, error: profileError } = await supabase
-                .from('copy_trading_profiles')
-                .select('id')
-                .eq('trader_loginid', loginid)
-                .maybeSingle();
-            if (profileError) throw profileError;
-            if (!profile) return sendJson(response, 200, { removed: false });
-            const { error } = await supabase
-                .from('copy_trading_trader_credentials')
-                .delete()
-                .eq('trader_profile_id', profile.id)
-                .eq('loginid', loginid);
-            if (error) throw error;
-            return sendJson(response, 200, { removed: true });
-        }
 
         if (action === 'join_by_trader_code') {
             // Copier-side self-service: the copier enters the trader's code
@@ -1622,283 +1524,77 @@ module.exports = async (request, response) => {
             }
         }
 
-        if (action === 'unified_purchase') {
-            // ── UNIFORM EXECUTION ENTRY POINT ──
-            // The trader's own purchase and every eligible copier's purchase
-            // run INSIDE the same official bulk-purchase request (the trader
-            // is the first account of the first page), so they share one
-            // processing window at Deriv: the same entry tick, and with
-            // byte-identical contract parameters the same exit tick.
-            //
-            // Every response answers `executed` (did the trader's own leg
-            // purchase?) and `fallback_allowed` (may the client run its
-            // normal direct purchase instead?). fallback_allowed:true is
-            // returned ONLY for definitive pre-execution outcomes where
-            // nothing was bought for anyone; ambiguous outcomes never allow
-            // a second attempt — at-most-once, no blind retries, ever.
-            const accountType = activeAccount.is_virtual ? 'demo' : 'real';
-            let profile;
-            if (profilePrefetch) {
-                const settled = await profilePrefetch;
-                if (settled.error) throw settled.error;
-                if (settled.result.error) throw settled.result.error;
-                profile = settled.result.data;
-            } else {
-                const { data, error } = await supabase
-                    .from('copy_trading_profiles')
-                    .select('*')
-                    .eq('trader_loginid', loginid)
-                    .eq('is_enabled', true)
-                    .maybeSingle();
-                if (error) throw error;
-                profile = data;
-            }
-            if (!profile)
-                return sendJson(response, 200, {
-                    executed: false,
-                    fallback_allowed: true,
-                    reason: 'sharing_disabled',
-                });
-
+        if (action === 'abort_copy_execution') {
+            // The mirror dispatch is fired IN PARALLEL with the trader's own
+            // purchase so copiers enter inside the same tick window. When the
+            // trader's own purchase then FAILS (nothing was bought for the
+            // trader), this action records the abort so any fan-out page that
+            // has not been dispatched yet stops instead of mirroring a trade
+            // that never existed. It is idempotent, never buys anything, and
+            // NEVER reverses pages that already executed at Deriv — those are
+            // reported honestly as already-dispatched.
             const sourceTransactionId = String(body.source_transaction_id || '').trim();
             if (!SOURCE_ID_PATTERN.test(sourceTransactionId))
                 throw new Error('A valid source transaction is required.');
-            const parameters = validateContractParameters(body.contract_parameters);
-
-            const insertStartedAt = Date.now();
-            // Loaded IN PARALLEL with the audience: the trader's own execution
-            // token (a trade-scoped PAT that owns THIS account). The official
-            // bulk-purchase endpoint authorizes every accounts[] entry — the
-            // trader's own leg included — with its own per-account PAT
-            // ("never Bearer"): OAuth access tokens are silently dropped, so
-            // the trader leg must come from this stored credential.
-            const traderCredentialPromise = supabase
-                .from('copy_trading_trader_credentials')
-                .select('*')
-                .eq('trader_profile_id', profile.id)
-                .eq('loginid', loginid)
-                .eq('is_enabled', true)
+            const { data: profile, error: profileError } = await supabase
+                .from('copy_trading_profiles')
+                .select('id')
+                .eq('trader_loginid', loginid)
                 .maybeSingle();
-            const audiencePromise = Promise.all([
-                loadFanOutCredentials(supabase, profile.id),
-                fetchSubscriptionsPage(supabase, profile.id, accountType, parameters.currency, loginid, ''),
-            ]);
-            const [insertResult, audience, traderCredentialSettled] = await Promise.all([
-                supabase
-                    .from('copy_trading_executions')
-                    .insert({
-                        trader_profile_id: profile.id,
-                        master_loginid: loginid,
-                        source_transaction_id: sourceTransactionId,
-                        contract_parameters: parameters,
-                        status: 'processing',
-                    })
-                    .select('id')
-                    .maybeSingle(),
-                audiencePromise.catch(error => ({ __audienceError: error })),
-                traderCredentialPromise.catch(error => ({ __traderCredentialError: error })),
-            ]);
-            const { data: inserted, error: insertError } = insertResult;
-            if (insertError?.code === '23505')
-                // The same source transaction was already dispatched — the
-                // earlier attempt may have executed, so a direct fallback
-                // purchase is never allowed.
-                return sendJson(response, 200, { executed: false, fallback_allowed: false, reason: 'duplicate' });
-            if (insertError) throw insertError;
-            const execution = { id: inserted.id, source_transaction_id: sourceTransactionId, result_summary: {} };
-
-            // Definitive PRE-EXECUTION outcome: without a usable stored
-            // execution token the trader's own leg cannot be included in the
-            // official bulk request AT ALL, and nothing has been purchased for
-            // anyone — the client is told to run its normal direct purchase
-            // (which then mirrors via the legacy notify fan-out). This keeps
-            // copy trading working end-to-end for every provider, with the
-            // one-time token registration upgrading the path to same-request
-            // precision. The execution row records the honest reason.
-            const respondTokenMissing = reason =>
-                supabase
-                    .from('copy_trading_executions')
-                    .update({
-                        status: 'failed',
-                        completed_at: new Date().toISOString(),
-                        result_summary: { unified: true, reason, trader_result: { status: 'failed', error_code: reason, error_message: 'No usable trade-scoped execution token is registered for this account.' } },
-                    })
-                    .eq('id', execution.id)
-                    .then(() =>
-                        sendJson(response, 200, {
-                            executed: false,
-                            fallback_allowed: true,
-                            reason,
-                            execution_id: execution.id,
-                        })
-                    );
-            if (traderCredentialSettled?.__traderCredentialError) {
-                // The credential read itself failed before anything was
-                // purchased — definitively safe to fall back.
-                await respondTokenMissing('trader_token_unavailable');
-                return;
-            }
-            const traderCredentialRow = traderCredentialSettled?.data;
-            if (!traderCredentialRow) {
-                await respondTokenMissing('trader_token_missing');
-                return;
-            }
-            let traderLegToken;
-            try {
-                traderLegToken = decryptToken(traderCredentialRow);
-            } catch {
-                await respondTokenMissing('trader_token_unusable');
-                return;
-            }
-            if (audience.__audienceError) {
-                // The audience could not be loaded BEFORE anything was
-                // purchased — definitive not-executed; the client may buy
-                // directly and the normal notify fan-out mirrors it later.
+            if (profileError) throw profileError;
+            if (!profile) return sendJson(response, 200, { aborted: false, reason: 'unknown_execution' });
+            const { data: execution, error: executionError } = await supabase
+                .from('copy_trading_executions')
+                .select('id,status,result_summary')
+                .eq('trader_profile_id', profile.id)
+                .eq('master_loginid', loginid)
+                .eq('source_transaction_id', sourceTransactionId)
+                .maybeSingle();
+            if (executionError) throw executionError;
+            if (!execution) return sendJson(response, 200, { aborted: false, reason: 'unknown_execution' });
+            const summary = execution.result_summary || {};
+            const alreadyDispatched =
+                execution.status === 'completed' ||
+                execution.status === 'partial' ||
+                Number(summary.batches) > 0 ||
+                Number(summary.copied) > 0;
+            if (alreadyDispatched) {
+                // Pages already executed upstream — record the intent honestly
+                // so the execution history explains the divergence.
                 await supabase
                     .from('copy_trading_executions')
                     .update({
-                        status: 'failed',
-                        completed_at: new Date().toISOString(),
                         result_summary: {
-                            unified: true,
-                            reason: 'audience_unavailable',
-                            trader_result: {
-                                status: 'failed',
-                                error_code: 'audience_unavailable',
-                                error_message: 'The copy audience could not be loaded before the purchase.',
-                            },
+                            ...summary,
+                            abort_requested: true,
+                            abort_outcome: 'after_dispatch',
+                            abort_reason: 'trader_purchase_not_confirmed',
                         },
                     })
                     .eq('id', execution.id);
-                return sendJson(response, 200, {
-                    executed: false,
-                    fallback_allowed: true,
-                    reason: 'audience_unavailable',
-                    execution_id: execution.id,
-                });
+                return sendJson(response, 200, { aborted: false, reason: 'already_dispatched' });
             }
-            const subscriptionsResult = audience[1] || {};
-            if (subscriptionsResult.error) {
-                await supabase
-                    .from('copy_trading_executions')
-                    .update({
-                        status: 'failed',
-                        completed_at: new Date().toISOString(),
-                        result_summary: {
-                            unified: true,
-                            reason: 'audience_unavailable',
-                            trader_result: {
-                                status: 'failed',
-                                error_code: 'audience_unavailable',
-                                error_message: 'The copy audience could not be loaded before the purchase.',
-                            },
-                        },
-                    })
-                    .eq('id', execution.id);
-                return sendJson(response, 200, {
-                    executed: false,
-                    fallback_allowed: true,
-                    reason: 'audience_unavailable',
-                    execution_id: execution.id,
-                });
+            if (['failed', 'skipped', 'aborted'].includes(execution.status)) {
+                return sendJson(response, 200, { aborted: true, reason: execution.status });
             }
-            const preload = { credentials: audience[0], subscriptions: subscriptionsResult.data || [] };
-            const timings = {
-                auth_profile_ms: Date.now() - requestStartedAt,
-                insert_audience_ms: Date.now() - insertStartedAt,
-            };
-
-            // The trader's own (token, account) pair — first entry of the
-            // first bulk request, authorized by its OWN trade-scoped PAT (the
-            // registered execution token that owns this account), exactly as
-            // the official endpoint requires for every accounts[] entry.
-            const traderLeg = { account_id: loginid, token: traderLegToken };
-            const respondExecuted = (summary, extra = {}) =>
-                sendJson(response, 200, {
-                    executed: true,
-                    fallback_allowed: false,
-                    trader_buy: {
-                        contract_id: String(summary.trader_result?.contract_id || ''),
-                        transaction_id: String(summary.trader_result?.transaction_id || ''),
-                        buy_price: summary.trader_result?.buy_price ?? null,
+            // Still processing (or a resumable tail) and nothing dispatched
+            // yet: mark the abort so the live fan-out (next-page check) and
+            // any resume see it before serving further copiers.
+            await supabase
+                .from('copy_trading_executions')
+                .update({
+                    status: 'skipped',
+                    completed_at: new Date().toISOString(),
+                    result_summary: {
+                        ...summary,
+                        abort_requested: true,
+                        abort_outcome: 'before_dispatch',
+                        abort_reason: 'trader_purchase_not_confirmed',
+                        reason: 'trader_purchase_not_confirmed',
                     },
-                    copied: Number(summary.copied) || 0,
-                    requested: Number(summary.requested) || 0,
-                    failed: Number(summary.failed) || 0,
-                    ...(summary.remaining ? { remaining: summary.remaining } : {}),
-                    execution_id: execution.id,
-                    ...extra,
-                });
-
-            try {
-                const { summary } = await executeCopyFanOut({
-                    supabase,
-                    execution,
-                    parameters,
-                    accountType,
-                    loginid,
-                    profile,
-                    preload,
-                    timings,
-                    traderLeg,
-                });
-                if (isTraderLegResultCopied(summary)) return respondExecuted(summary);
-                // Definitive not-executed outcomes for the TRADER. A direct
-                // fallback purchase (which would later mirror via notify) is
-                // only allowed when NOTHING was bought for ANYONE in this
-                // request — otherwise already-served copiers would be
-                // purchased a second time by the fallback fan-out.
-                const upstreamStatus = Number(summary.upstream_status) || 0;
-                const ambiguousUpstream = !upstreamStatus || upstreamStatus >= 500;
-                const copiersAlreadyBought = Number(summary.copied) || 0;
-                const fallbackAllowed = !ambiguousUpstream && copiersAlreadyBought === 0;
-                return sendJson(response, 200, {
-                    executed: false,
-                    fallback_allowed: fallbackAllowed,
-                    reason: ambiguousUpstream ? 'upstream_unavailable' : 'trader_purchase_failed',
-                    error:
-                        summary.trader_result?.error_message ||
-                        'The unified purchase did not execute for the trader account.',
-                    copied: Number(summary.copied) || 0,
-                    requested: Number(summary.requested) || 0,
-                    execution_id: execution.id,
-                });
-            } catch (executionError) {
-                // Mid-fan-out failure: the first page may have completed, so
-                // the trader's leg may already exist. The recorded summary
-                // tells the truth; a second attempt (fallback OR re-dispatch)
-                // is only allowed when NOTHING could have been purchased.
-                const preserved = execution.result_summary || {};
-                const traderCopied = isTraderLegResultCopied(preserved);
-                await supabase
-                    .from('copy_trading_executions')
-                    .update({
-                        status: traderCopied ? 'partial' : 'failed',
-                        completed_at: traderCopied ? null : new Date().toISOString(),
-                        result_summary: preserved,
-                    })
-                    .eq('id', execution.id);
-                if (traderCopied) {
-                    return respondExecuted(preserved, { partial: true });
-                }
-                // A fallback is only allowed when a completed bulk response
-                // PROVED nothing was purchased: page 1 parsed (batches > 0)
-                // with zero copied results. A request that never completed
-                // (batches === 0) may still have been processed upstream —
-                // that ambiguity must never trigger a second attempt.
-                const pageOneCompleted = Number(preserved.batches) > 0;
-                const nothingBought = pageOneCompleted && Number(preserved.copied) === 0;
-                return sendJson(response, 200, {
-                    executed: false,
-                    fallback_allowed: nothingBought,
-                    reason: nothingBought ? 'dispatch_failed' : 'execution_unconfirmed',
-                    error:
-                        executionError instanceof Error
-                            ? executionError.message
-                            : 'The unified purchase could not be confirmed.',
-                    execution_id: execution.id,
-                });
-            }
+                })
+                .eq('id', execution.id);
+            return sendJson(response, 200, { aborted: true, reason: 'before_dispatch' });
         }
 
         if (action === 'journal_summary') {
@@ -2268,7 +1964,6 @@ module.exports.__test = {
     decryptToken,
     encryptToken,
     isCopiedResult,
-    mapTraderPurchaseResult,
     publicCredential,
     publicSubscription,
     summarizeCopierJournalRows,

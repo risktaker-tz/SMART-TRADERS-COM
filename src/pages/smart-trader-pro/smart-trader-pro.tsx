@@ -7,6 +7,7 @@ import { Text } from '@/components/shared_ui';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { api_base } from '@/external/bot-skeleton';
 import { V2GetActiveToken } from '@/external/bot-skeleton/services/api/appId';
+import { makeCopySourceTransactionId } from '@/services/copy-trading-service';
 import { observer as globalObserver } from '@/external/bot-skeleton/utils/observer';
 import { useDigitStream } from '@/hooks/useDigitStream';
 import { useStore } from '@/hooks/useStore';
@@ -33,6 +34,47 @@ type TProposal = {
     maxPayout: number;
     minStake: number;
     payout: number;
+    /** Exact proposal-request shape (without the envelope keys) used to
+     * mirror this contract to copy trading — attached where the payload is
+     * built so the mirror is byte-identical to the accepted request. */
+    copyParameters?: Record<string, unknown>;
+};
+
+/** Exact proposal-request shape (without the envelope keys) — the mirror
+ * must replicate the accepted request byte-for-byte. */
+const toCopyTradingParameters = (payload: Record<string, unknown>): Record<string, unknown> => {
+    const { proposal: _proposal, subscribe: _subscribe, ...parameters } = payload;
+    return parameters;
+};
+
+/** Fire-and-forget mirror dispatch — fired in the SAME instant as the buy
+ * message so the copier bulk purchase and the trader's contract start
+ * inside the same tick window. It can never delay, block, or fail the buy. */
+const dispatchCopyTradeMirroring = (
+    contractParameters: Record<string, unknown> | undefined,
+    sourceTransactionId: string
+): void => {
+    try {
+        if (!contractParameters || !Object.keys(contractParameters).length || !sourceTransactionId) return;
+        void import('@/services/copy-trading-service')
+            .then(({ notifyCopyTradingPurchase }) => notifyCopyTradingPurchase(contractParameters, sourceTransactionId))
+            .catch(() => undefined);
+    } catch {
+        // Copy mirroring must never disturb trade execution.
+    }
+};
+
+/** Fire-and-forget abort of a mirror dispatch whose own purchase did NOT
+ * execute. Idempotent, never re-buys, never disturbs error handling. */
+const abortCopyTradeMirroring = (sourceTransactionId: string): void => {
+    try {
+        if (!sourceTransactionId) return;
+        void import('@/services/copy-trading-service')
+            .then(({ abortCopyTradingExecution }) => abortCopyTradingExecution(sourceTransactionId))
+            .catch(() => undefined);
+    } catch {
+        // The abort is best-effort only.
+    }
 };
 
 type TTradeLog = {
@@ -629,6 +671,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
             maxPayout: Number(rawProposal.validation_params?.payout?.max || 0),
             minStake: Number(rawProposal.validation_params?.stake?.min || 0),
             payout: Number(rawProposal.payout || 0),
+            copyParameters: toCopyTradingParameters(payload),
         };
     }, [contractMode, currency, durationNumber, ensureApiReady, selectedDigit, stakeNumber, symbol]);
 
@@ -667,6 +710,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                 maxPayout: Number(rawProposal.validation_params?.payout?.max || 0),
                 minStake: Number(rawProposal.validation_params?.stake?.min || 0),
                 payout: Number(rawProposal.payout || 0),
+                copyParameters: toCopyTradingParameters(payload),
             };
         },
         [currency, durationNumber, ensureApiReady, selectedDigit, stakeNumber, symbol]
@@ -927,6 +971,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
         setBuyError(null);
         setIsProposalLoading(true);
 
+        let copySourceId = '';
         try {
             const api = await ensureApiReady();
             const freshProposal = await withTimeout(
@@ -941,6 +986,11 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
             setProposal(freshProposal);
             setIsProposalLoading(false);
+
+            // Mirror dispatch fired in the SAME instant as the buy message —
+            // never ahead of it, never awaited, never able to delay the buy.
+            copySourceId = makeCopySourceTransactionId();
+            dispatchCopyTradeMirroring(freshProposal.copyParameters, copySourceId);
 
             const response = await withTimeout(
                 api.send({ buy: freshProposal.id, price: String(freshProposal.askPrice) }),
@@ -980,6 +1030,9 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
             );
         } catch (buyException: any) {
             const message = buyException?.message || 'Purchase failed.';
+            // The trader's own purchase did not execute — stop any mirror
+            // page that has not been dispatched yet (idempotent, at-most-once).
+            if (copySourceId) abortCopyTradeMirroring(copySourceId);
             setProposal(null);
             setBuyError(message);
             addLog(message, 'danger');
@@ -999,38 +1052,51 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const buyPreparedProposal = useCallback(
         async (proposalToBuy: TProposal, label: string) => {
             const api = await ensureApiReady();
-            const response = await withTimeout(
-                api.send({ buy: proposalToBuy.id, price: String(proposalToBuy.askPrice) }),
-                BUY_TIMEOUT_MS,
-                'Purchase confirmation took too long. Please check your Deriv account history before retrying.'
-            );
+            // Mirror dispatch fired in the SAME instant as the buy message —
+            // never ahead of it, never awaited, never able to delay the buy.
+            const copySourceId = makeCopySourceTransactionId();
+            dispatchCopyTradeMirroring(proposalToBuy.copyParameters, copySourceId);
+            let accepted = false;
+            try {
+                const response = await withTimeout(
+                    api.send({ buy: proposalToBuy.id, price: String(proposalToBuy.askPrice) }),
+                    BUY_TIMEOUT_MS,
+                    'Purchase confirmation took too long. Please check your Deriv account history before retrying.'
+                );
 
-            if ((response as any)?.error) {
-                throw new Error((response as any).error.message || `${label} purchase failed.`);
+                if ((response as any)?.error) {
+                    throw new Error((response as any).error.message || `${label} purchase failed.`);
+                }
+                accepted = true;
+
+                const buy = (response as any)?.buy;
+                const contractId = Number(buy?.contract_id);
+                const buyPrice = Number(buy?.buy_price || proposalToBuy.askPrice);
+                const payout = Number(buy?.payout || proposalToBuy.payout);
+                const balanceAfter = Number(buy?.balance_after || 0);
+
+                if (contractId) {
+                    activeContractIdsRef.current.add(contractId);
+                    globalObserver.emit('bot.contract', {
+                        accountID: accountInfo?.loginid || '',
+                        buy_price: buyPrice,
+                        contract_id: contractId,
+                        longcode: buy?.longcode || proposalToBuy.longcode || '',
+                    });
+
+                    api_base.api
+                        ?.send({ proposal_open_contract: 1, contract_id: contractId, subscribe: 1 })
+                        .catch(() => undefined);
+                }
+
+                addLog(`${label} purchased at ${buyPrice.toFixed(2)} ${currency}. Payout ${payout.toFixed(2)} ${currency}.`, 'success');
+                return { balanceAfter, buyPrice, contractId, payout };
+            } catch (purchaseError: unknown) {
+                // The leg's own purchase did not execute — stop any mirror
+                // page that has not been dispatched yet (idempotent, at-most-once).
+                if (!accepted) abortCopyTradeMirroring(copySourceId);
+                throw purchaseError;
             }
-
-            const buy = (response as any)?.buy;
-            const contractId = Number(buy?.contract_id);
-            const buyPrice = Number(buy?.buy_price || proposalToBuy.askPrice);
-            const payout = Number(buy?.payout || proposalToBuy.payout);
-            const balanceAfter = Number(buy?.balance_after || 0);
-
-            if (contractId) {
-                activeContractIdsRef.current.add(contractId);
-                globalObserver.emit('bot.contract', {
-                    accountID: accountInfo?.loginid || '',
-                    buy_price: buyPrice,
-                    contract_id: contractId,
-                    longcode: buy?.longcode || proposalToBuy.longcode || '',
-                });
-
-                api_base.api
-                    ?.send({ proposal_open_contract: 1, contract_id: contractId, subscribe: 1 })
-                    .catch(() => undefined);
-            }
-
-            addLog(`${label} purchased at ${buyPrice.toFixed(2)} ${currency}. Payout ${payout.toFixed(2)} ${currency}.`, 'success');
-            return { balanceAfter, buyPrice, contractId, payout };
         },
         [accountInfo?.loginid, addLog, currency, ensureApiReady]
     );

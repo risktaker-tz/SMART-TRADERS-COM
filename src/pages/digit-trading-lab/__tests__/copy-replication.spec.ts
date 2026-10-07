@@ -1,20 +1,24 @@
 // ═══════════════════════════════════════════════════════════════════
-// Copy trading replication — Trading Lab purchase trigger.
-// Verifies: every ACCEPTED purchase (manual single + hedge batch) notifies
-// the copy trading service with the exact accepted contract parameters and
-// a stable source transaction id; rejected/failed buys never notify; the
+// Copy trading replication — Trading Lab parallel mirror dispatch.
+// Verifies: every purchase (manual single + hedge batch) fires the mirror
+// dispatch with the exact contract parameters and a stable pre-generated
+// source id; the dispatch runs IN PARALLEL with the trader's own WebSocket
+// buy and never replaces or delays it; a rejected/failed buy aborts its
+// own dispatch with the SAME source id (at-most-once, no re-buys); the
 // proposal envelope keys (`proposal`, `subscribe`) never leak into the
 // mirrored parameters.
 // ═══════════════════════════════════════════════════════════════════
 
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {} }));
+
+let sourceIdCounter = 0;
 const mockNotifyPurchase = jest.fn().mockResolvedValue(undefined);
+const mockAbortExecution = jest.fn().mockResolvedValue(undefined);
+
 jest.mock('@/services/copy-trading-service', () => ({
     notifyCopyTradingPurchase: (...args: unknown[]) => mockNotifyPurchase(...args),
-    // No provider dispatch hint in these scenarios → the unified path never
-    // applies and every purchase keeps the direct + notify behavior.
-    resolveProviderDispatchHint: async () => ({ sharingEnabled: false, activeCopiers: 0, updatedAt: 0 }),
-    requestUnifiedCopyPurchase: async () => null,
+    abortCopyTradingExecution: (...args: unknown[]) => mockAbortExecution(...args),
+    makeCopySourceTransactionId: () => `src-${(sourceIdCounter += 1)}`,
 }));
 
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
@@ -31,21 +35,23 @@ const resetApi = () => {
     (api_base as unknown as { api: unknown }).api = null;
 };
 
-/** The mirroring notify is fire-and-forget (dynamic import + promise). Flush
+/** The mirroring dispatch is fire-and-forget (dynamic import + promise). Flush
  * the microtask chain so the mock records its call before assertions. */
 const flushAsync = async () => {
     for (let i = 0; i < 10; i += 1) await Promise.resolve();
 };
 
 beforeEach(() => {
+    sourceIdCounter = 0;
     mockNotifyPurchase.mockClear();
+    mockAbortExecution.mockClear();
 });
 
 beforeEach(resetApi);
 afterEach(resetApi);
 
-describe('copy trading replication — accepted purchases mirror to the service', () => {
-    it('notifies with the exact accepted parameters and the buy transaction id', async () => {
+describe('copy trading replication — parallel mirror dispatch', () => {
+    it('dispatches the exact accepted parameters with a pre-generated source id while the buy proceeds', async () => {
         const send = jest.fn()
             .mockResolvedValueOnce({ proposal: { id: 'p-1', ask_price: '0.35' } })
             .mockResolvedValueOnce({
@@ -69,6 +75,9 @@ describe('copy trading replication — accepted purchases mirror to the service'
         });
 
         expect(result?.error).toBeUndefined();
+        // The trader's own WebSocket buy ALWAYS ran — the dispatch never
+        // replaces or delays it.
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({ buy: 'p-1' }));
         await flushAsync();
         expect(mockNotifyPurchase).toHaveBeenCalledTimes(1);
         expect(mockNotifyPurchase).toHaveBeenCalledWith(
@@ -81,11 +90,13 @@ describe('copy trading replication — accepted purchases mirror to the service'
                 duration_unit: 't',
                 symbol: 'R_100',
             },
-            '501'
+            'src-1'
         );
+        // An accepted purchase never aborts its own dispatch.
+        expect(mockAbortExecution).not.toHaveBeenCalled();
     });
 
-    it('never notifies when the buy is rejected', async () => {
+    it('aborts its dispatch with the SAME source id when the buy is rejected', async () => {
         const send = jest.fn()
             .mockResolvedValueOnce({ proposal: { id: 'p-2', ask_price: '0.35' } })
             .mockResolvedValueOnce({ error: { code: 'RateLimit', message: 'Too many purchases' } });
@@ -102,27 +113,54 @@ describe('copy trading replication — accepted purchases mirror to the service'
 
         expect(result?.error).toContain('Buy rejected');
         await flushAsync();
-        expect(mockNotifyPurchase).not.toHaveBeenCalled();
+        // The dispatch itself was already fired in parallel with the buy —
+        // the abort signal stops any fan-out page that had not been served.
+        expect(mockNotifyPurchase).toHaveBeenCalledTimes(1);
+        expect(mockAbortExecution).toHaveBeenCalledTimes(1);
+        expect(mockAbortExecution).toHaveBeenCalledWith('src-1');
+        expect(mockNotifyPurchase.mock.calls[0][1]).toBe('src-1');
     });
 
-    it('falls back to the contract id when the buy response carries no transaction id', async () => {
+    it('aborts its dispatch when the buy request throws (connection failure)', async () => {
         const send = jest.fn()
-            .mockResolvedValueOnce({ proposal: { id: 'p-3', ask_price: '0.35' } })
-            .mockResolvedValueOnce({ buy: { contract_id: 'c-9', buy_price: '0.35', payout: '0.63', balance_after: '100' } });
+            .mockResolvedValueOnce({ proposal: { id: 'p-2c', ask_price: '0.35' } })
+            .mockRejectedValueOnce(new Error('socket closed'));
         installApi(send);
 
-        await purchaseDigitContract({
+        const result = await purchaseDigitContract({
             symbol: 'R_100',
             currency: 'USD',
-            stake: 5,
-            contractType: 'CALLE',
-            duration: 5,
+            stake: 10,
+            contractType: 'PUT',
+            duration: 1,
             durationUnit: 't',
         });
 
+        expect(result?.error).toContain('Buy failed');
         await flushAsync();
-        expect(mockNotifyPurchase).toHaveBeenCalledTimes(1);
-        expect(mockNotifyPurchase.mock.calls[0][1]).toBe('c-9');
+        expect(mockAbortExecution).toHaveBeenCalledTimes(1);
+        expect(mockAbortExecution).toHaveBeenCalledWith('src-1');
+    });
+
+    it('aborts its dispatch when the buy response carries no buy payload', async () => {
+        const send = jest.fn()
+            .mockResolvedValueOnce({ proposal: { id: 'p-2d', ask_price: '0.35' } })
+            .mockResolvedValueOnce({});
+        installApi(send);
+
+        const result = await purchaseDigitContract({
+            symbol: 'R_100',
+            currency: 'USD',
+            stake: 10,
+            contractType: 'PUT',
+            duration: 1,
+            durationUnit: 't',
+        });
+
+        expect(result?.error).toContain('No buy response');
+        await flushAsync();
+        expect(mockAbortExecution).toHaveBeenCalledTimes(1);
+        expect(mockAbortExecution).toHaveBeenCalledWith('src-1');
     });
 
     it('mirrors barrier digit contracts with the barrier included', async () => {
@@ -153,7 +191,7 @@ describe('copy trading replication — accepted purchases mirror to the service'
                 duration_unit: 't',
                 symbol: 'R_100',
             },
-            '777'
+            'src-1'
         );
     });
 
@@ -174,7 +212,7 @@ describe('copy trading replication — accepted purchases mirror to the service'
         });
 
         await flushAsync();
-        const [parameters, sourceId] = mockNotifyPurchase.mock.calls[0];
+        const [parameters] = mockNotifyPurchase.mock.calls[0];
         expect(parameters).toEqual({
             amount: 1,
             basis: 'stake',
@@ -186,10 +224,9 @@ describe('copy trading replication — accepted purchases mirror to the service'
             selected_tick: 5,
         });
         expect((parameters as Record<string, unknown>).symbol).toBeUndefined();
-        expect(sourceId).toBe('601');
     });
 
-    it('notifies once per accepted hedge leg with each leg\u2019s own contract shape', async () => {
+    it('dispatches once per hedge leg with each leg\u2019s own contract shape and source id', async () => {
         const send = jest.fn()
             .mockResolvedValueOnce({ proposal: { id: 'hp-1', ask_price: '0.35' } })
             .mockResolvedValueOnce({ proposal: { id: 'hp-2', ask_price: '0.35' } })
@@ -223,15 +260,56 @@ describe('copy trading replication — accepted purchases mirror to the service'
         expect(mockNotifyPurchase).toHaveBeenCalledTimes(2);
         expect(mockNotifyPurchase).toHaveBeenCalledWith(
             expect.objectContaining({ contract_type: 'DIGITOVER', barrier: '5' }),
-            '901'
+            'src-1'
         );
         expect(mockNotifyPurchase).toHaveBeenCalledWith(
             expect.objectContaining({ contract_type: 'DIGITUNDER', barrier: '4' }),
-            '902'
+            'src-2'
         );
+        // Both legs accepted — no aborts.
+        expect(mockAbortExecution).not.toHaveBeenCalled();
         // The proposal envelope key must never leak into mirrored parameters.
         for (const call of mockNotifyPurchase.mock.calls) {
             expect((call[0] as Record<string, unknown>).proposal).toBeUndefined();
         }
+    });
+
+    it('aborts ONLY the failed hedge leg\u2019s dispatch', async () => {
+        const send = jest.fn()
+            .mockResolvedValueOnce({ proposal: { id: 'hp-3', ask_price: '0.35' } })
+            .mockResolvedValueOnce({ proposal: { id: 'hp-4', ask_price: '0.35' } })
+            .mockResolvedValueOnce({ buy: { contract_id: 'h-1', buy_price: '0.35', transaction_ids: { buy: 911 } } })
+            .mockResolvedValueOnce({ error: { code: 'InsufficientBalance', message: 'Insufficient balance' } });
+        installApi(send);
+
+        const results = await purchaseDigitContractsBatch([
+            {
+                symbol: 'R_100',
+                currency: 'USD',
+                stake: 1,
+                contractType: 'DIGITOVER',
+                barrier: 5,
+                duration: 1,
+                durationUnit: 't',
+            },
+            {
+                symbol: 'R_100',
+                currency: 'USD',
+                stake: 1,
+                contractType: 'DIGITUNDER',
+                barrier: 4,
+                duration: 1,
+                durationUnit: 't',
+            },
+        ]);
+
+        expect(results[0].error).toBeUndefined();
+        expect(results[1].error).toContain('Hedge buy failed');
+        await flushAsync();
+        // Leg one was accepted and keeps its dispatch; leg two aborted its own.
+        expect(mockAbortExecution).toHaveBeenCalledTimes(1);
+        expect(mockAbortExecution).toHaveBeenCalledWith('src-2');
+        expect(mockNotifyPurchase.mock.calls[0][1]).toBe('src-1');
+        expect(mockNotifyPurchase.mock.calls[1][1]).toBe('src-2');
     });
 });

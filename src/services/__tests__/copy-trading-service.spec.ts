@@ -5,6 +5,7 @@ jest.mock('@/external/bot-skeleton/services/api/appId', () => ({
 
 import {
     __resetSharingRecheckForTest,
+    abortCopyTradingExecution,
     deleteCopyTradingJournal,
     exportCopyTradingJournal,
     getCopierAccountBalances,
@@ -13,12 +14,9 @@ import {
     joinTraderByCode,
     listCopierJournalEntries,
     listCopyTradingJournalEntries,
+    makeCopySourceTransactionId,
     notifyCopyTradingPurchase,
     registerCopierToken,
-    registerTraderToken,
-    removeTraderToken,
-    requestUnifiedCopyPurchase,
-    resolveProviderDispatchHint,
     setCopierCredentialEnabled,
     setCopierTraderName,
     updateTraderCode,
@@ -390,7 +388,7 @@ describe('copy trading activity journal', () => {
     });
 });
 
-describe('unified same-request execution dispatch', () => {
+describe('parallel mirror dispatch + abort', () => {
     beforeEach(() => {
         sessionStorage.clear();
         localStorage.clear();
@@ -398,201 +396,40 @@ describe('unified same-request execution dispatch', () => {
         __resetSharingRecheckForTest();
     });
 
-    it('dispatches ONE unified request with a fresh source id and maps the executed result', async () => {
+    it('generates a fresh correlation id per call', () => {
+        const first = makeCopySourceTransactionId();
+        const second = makeCopySourceTransactionId();
+        expect(first).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+        expect(second).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+        expect(first).not.toBe(second);
+    });
+
+    it('sends the abort signal as a keepalive post keyed by the source id', async () => {
         (global.fetch as jest.Mock).mockResolvedValue({
             ok: true,
-            json: async () => ({
-                executed: true,
-                fallback_allowed: false,
-                trader_buy: { contract_id: '999', transaction_id: '42', buy_price: 1 },
-                copied: 2,
-                requested: 2,
-                failed: 0,
-                execution_id: 'execution-1',
-            }),
+            json: async () => ({ aborted: true, reason: 'before_dispatch' }),
         });
 
-        const result = await requestUnifiedCopyPurchase(parameters);
+        await abortCopyTradingExecution('parallel-source-1');
 
         expect(global.fetch).toHaveBeenCalledTimes(1);
         const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
-        expect(body.action).toBe('unified_purchase');
-        expect(body.loginid).toBe('VRTC1234');
-        expect(body.contract_parameters).toEqual(parameters);
-        // A fresh, unique source transaction id — dedupe intact per attempt.
-        expect(body.source_transaction_id).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+        expect(body).toEqual(
+            expect.objectContaining({ action: 'abort_copy_execution', source_transaction_id: 'parallel-source-1' })
+        );
         expect((global.fetch as jest.Mock).mock.calls[0][1].keepalive).toBe(true);
-
-        expect(result).toEqual({
-            status: 'executed',
-            traderBuy: { contract_id: '999', transaction_id: '42', buy_price: 1 },
-            copied: 2,
-            requested: 2,
-            failed: 0,
-            executionId: 'execution-1',
-        });
     });
 
-    it('maps a definitive not-executed response with fallback allowed', async () => {
-        (global.fetch as jest.Mock).mockResolvedValue({
-            ok: true,
-            json: async () => ({ executed: false, fallback_allowed: true, reason: 'sharing_disabled' }),
-        });
+    it('never retries or throws when the abort request itself fails', async () => {
+        (global.fetch as jest.Mock).mockRejectedValue(new Error('network down'));
 
-        const result = await requestUnifiedCopyPurchase(parameters);
-
-        expect(result).toEqual({
-            status: 'not-executed',
-            fallbackAllowed: true,
-            reason: 'sharing_disabled',
-        });
+        await expect(abortCopyTradingExecution('parallel-source-2')).resolves.toBeUndefined();
+        expect(global.fetch).toHaveBeenCalledTimes(1);
     });
 
-    it('forbids the fallback on ambiguous or already-dispatched outcomes', async () => {
-        (global.fetch as jest.Mock).mockResolvedValueOnce({
-            ok: true,
-            json: async () => ({ executed: false, fallback_allowed: false, reason: 'duplicate' }),
-        });
-        expect(await requestUnifiedCopyPurchase(parameters)).toEqual(
-            expect.objectContaining({ status: 'not-executed', fallbackAllowed: false })
-        );
-
-        // An error response with no `executed` field is treated as ambiguous.
-        (global.fetch as jest.Mock).mockResolvedValueOnce({
-            ok: false,
-            status: 500,
-            json: async () => ({ error: 'Copy trading request failed.' }),
-        });
-        expect(await requestUnifiedCopyPurchase(parameters)).toEqual(
-            expect.objectContaining({
-                status: 'not-executed',
-                fallbackAllowed: false,
-                reason: 'unconfirmed_response',
-            })
-        );
-
-        // A transport failure (request may have reached Deriv) never allows
-        // a second attempt — and never throws past the caller.
-        (global.fetch as jest.Mock).mockRejectedValueOnce(new TypeError('Failed to fetch'));
-        expect(await requestUnifiedCopyPurchase(parameters)).toEqual(
-            expect.objectContaining({ status: 'not-executed', fallbackAllowed: false })
-        );
-    });
-
-    it('resolves the provider dispatch hint from a fresh marker without any request', async () => {
-        sessionStorage.setItem(
-            'copy_trading_provider:VRTC1234',
-            JSON.stringify({ sharingEnabled: true, activeCopiers: 3, hasExecutionToken: true, updatedAt: Date.now() })
-        );
-
-        const hint = await resolveProviderDispatchHint(0);
-
-        expect(hint).toEqual({
-            sharingEnabled: true,
-            activeCopiers: 3,
-            hasExecutionToken: true,
-            updatedAt: expect.any(Number),
-        });
+    it('ignores an abort without a source id', async () => {
+        await abortCopyTradingExecution('');
         expect(global.fetch).not.toHaveBeenCalled();
-    });
-
-    it('never claims an execution token from markers written before registration existed', async () => {
-        sessionStorage.setItem(
-            'copy_trading_provider:VRTC1234',
-            JSON.stringify({ sharingEnabled: true, activeCopiers: 3, updatedAt: Date.now() })
-        );
-
-        const hint = await resolveProviderDispatchHint(0);
-
-        expect(hint).toEqual(
-            expect.objectContaining({ sharingEnabled: true, activeCopiers: 3, hasExecutionToken: false })
-        );
-    });
-
-    it('seeds the provider marker from an overview and counts matching active copiers only', async () => {
-        (global.fetch as jest.Mock).mockResolvedValue({
-            ok: true,
-            json: async () => ({
-                account: { loginid: 'VRTC1234', account_type: 'demo' },
-                profile: { id: 'profile-1', public_code: 'TRADER01', display_name: 'T', is_enabled: true },
-                followers: [
-                    { id: 's1', status: 'approved', is_enabled: true, copier_account_type: 'demo' },
-                    { id: 's2', status: 'approved', is_enabled: true, copier_account_type: 'real' }, // type mismatch
-                    { id: 's3', status: 'approved', is_enabled: false, copier_account_type: 'demo' }, // paused
-                ],
-                copying: [],
-            }),
-        });
-
-        const hint = await resolveProviderDispatchHint(250);
-
-        expect(hint).toEqual({
-            sharingEnabled: true,
-            activeCopiers: 1,
-            hasExecutionToken: false,
-            updatedAt: expect.any(Number),
-        });
-        expect(JSON.parse(sessionStorage.getItem('copy_trading_provider:VRTC1234') || '{}')).toEqual(
-            expect.objectContaining({ sharingEnabled: true, activeCopiers: 1 })
-        );
-        // The sharing marker stays in sync for the legacy notify path.
-        expect(sessionStorage.getItem('copy_trading_sharing:VRTC1234')).toBe('true');
-    });
-
-    it('marks the dispatch hint ready for unified execution once the execution token is registered', async () => {
-        (global.fetch as jest.Mock).mockResolvedValue({
-            ok: true,
-            json: async () => ({
-                account: { loginid: 'VRTC1234', account_type: 'demo' },
-                profile: { id: 'profile-1', public_code: 'TRADER01', display_name: 'T', is_enabled: true },
-                followers: [{ id: 's1', status: 'approved', is_enabled: true, copier_account_type: 'demo' }],
-                copying: [],
-                execution_token: {
-                    id: 'tc-1',
-                    loginid: 'VRTC1234',
-                    account_type: 'demo',
-                    currency: 'USD',
-                    is_enabled: true,
-                    last_validated_at: 'now',
-                    updated_at: 'now',
-                },
-            }),
-        });
-
-        const hint = await resolveProviderDispatchHint(250);
-
-        expect(hint).toEqual(
-            expect.objectContaining({
-                sharingEnabled: true,
-                activeCopiers: 1,
-                hasExecutionToken: true,
-            })
-        );
-    });
-
-    it('registers and removes the execution token through dedicated actions', async () => {
-        (global.fetch as jest.Mock).mockResolvedValue({
-            ok: true,
-            json: async () => ({
-                execution_token: { id: 'tc-1', loginid: 'VRTC1234', account_type: 'demo', is_enabled: true },
-                removed: true,
-            }),
-        });
-
-        const token = await registerTraderToken('trade-scoped-token-material');
-        expect(token).toEqual(expect.objectContaining({ id: 'tc-1' }));
-        const registerBody = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
-        expect(registerBody).toEqual(
-            expect.objectContaining({ action: 'register_trader_token', execution_token: 'trade-scoped-token-material' })
-        );
-        // Registration refreshes the dispatch hint so the next purchase routes
-        // through the unified path immediately (second call = forced overview).
-        const refreshBody = JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body);
-        expect(refreshBody.action).toBe('overview');
-
-        await removeTraderToken();
-        const removeBody = JSON.parse((global.fetch as jest.Mock).mock.calls[2][1].body);
-        expect(removeBody).toEqual(expect.objectContaining({ action: 'remove_trader_token' }));
     });
 
     it('routes the copier-side journal through dedicated actions', async () => {

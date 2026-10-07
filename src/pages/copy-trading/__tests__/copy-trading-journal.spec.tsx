@@ -235,7 +235,9 @@ describe('Copy Trading activity journal (card layout)', () => {
 
         unfold('Journal records');
         await waitFor(() => expect(mockListEntries).toHaveBeenLastCalledWith({}, 15, 0));
-        expect(screen.getByText('CALL · R_100')).toBeInTheDocument();
+        // The request-call assertion alone does not guarantee the async state
+        // update has rendered the rows yet — wait for the rendered records.
+        await waitFor(() => expect(screen.getByText('CALL · R_100')).toBeInTheDocument());
         expect(screen.getByText('MULTUP · R_100')).toBeInTheDocument();
         expect(screen.getAllByText('Won').length).toBeGreaterThanOrEqual(1);
         expect(screen.getByText('Open')).toBeInTheDocument();

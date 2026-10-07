@@ -5,20 +5,7 @@
  */
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { normalizeAutoMarketGroups } from '@/external/bot-skeleton/services/tradeEngine/utils/auto-market-groups';
-import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
-import {
-    DEFAULT_OVER_UNDER_AUTO_DURATIONS,
-    DEFAULT_OVER_UNDER_BARRIERS,
-    normalizeOverUnderAutoDurations,
-    normalizeOverUnderBarrierSelection,
-    normalizeOverUnderMarketSelections,
-    OverUnderBarrierSelection,
-    OverUnderToolScope,
-} from './over-under-tool-engine';
-import {
-    DEFAULT_EVEN_ODD_AUTO_DURATIONS,
-    EvenOddToolScope,
-} from './even-odd-tool-engine';
+import { makeCopySourceTransactionId } from '@/services/copy-trading-service';
 import {
     DEFAULT_OUP_ADVANCED_GAPS,
     OupAdvancedGapConfig,
@@ -29,14 +16,28 @@ import {
     CancellationOption,
     getNewContractDurationLimits,
     getSideForDerivType,
-    isValidBarrierOffset,
     isNewContractDerivType,
     isNewContractFamily,
+    isValidBarrierOffset,
     MULTIPLIER_CHOICES,
     NEW_CONTRACT_FAMILY_SIDES,
     NewContractFamily,
     NewContractTradeExtras,
 } from './deriv-contract-catalog';
+import {
+    DEFAULT_EVEN_ODD_AUTO_DURATIONS,
+    EvenOddToolScope,
+} from './even-odd-tool-engine';
+import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
+import {
+    DEFAULT_OVER_UNDER_AUTO_DURATIONS,
+    DEFAULT_OVER_UNDER_BARRIERS,
+    normalizeOverUnderAutoDurations,
+    normalizeOverUnderBarrierSelection,
+    normalizeOverUnderMarketSelections,
+    OverUnderBarrierSelection,
+    OverUnderToolScope,
+} from './over-under-tool-engine';
 
 // ───────────── Types ─────────────
 export type DigitContractType =
@@ -2754,8 +2755,6 @@ export function clearHotProposalSubscriptions(): void {
 // legs) must notify the copy trading service so the trade mirrors to every
 // authorized copier. Mirroring is strictly fire-and-forget: it can never
 // slow down, block, or fail a purchase.
-const COPY_SOURCE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
-
 /** Contract parameters for the mirror = the exact accepted proposal shape
  * without the proposal/subscribe envelope keys. High/Low Tick requests
  * already carry `underlying_symbol`, new families already carry their
@@ -2765,28 +2764,12 @@ const toCopyTradingParameters = (proposalRequest: Record<string, unknown>): Reco
     return parameters;
 };
 
-/** Best transaction identifier for dedupe on the server: the buy
- * transaction id when present, otherwise the contract id (stable + unique
- * per accepted purchase either way). */
-const copySourceTransactionId = (buyResponse: {
-    buy?: {
-        transaction_ids?: { buy?: unknown };
-        transaction_id?: unknown;
-        contract_id?: unknown;
-    } | null;
-}): string => {
-    const buy = buyResponse?.buy || {};
-    const candidates = [buy.transaction_ids?.buy, buy.transaction_id, buy.contract_id];
-    for (const candidate of candidates) {
-        if (candidate === undefined || candidate === null) continue;
-        const sourceId = String(candidate);
-        if (COPY_SOURCE_ID_PATTERN.test(sourceId)) return sourceId;
-    }
-    return '';
-};
-
-/** Fire-and-forget mirroring of an accepted purchase to copy trading. */
-const notifyCopyTradeMirroring = (contractParameters: Record<string, unknown>, sourceTransactionId: string): void => {
+/** Fire-and-forget mirror dispatch to copy trading. Fired in the SAME
+ * instant as the trader's own WebSocket buy (never before it and never
+ * awaiting it) so the copier bulk purchase and the trader's contract start
+ * inside the same tick window — the maximum entry/exit alignment the
+ * copier-token model allows. It can never delay, block, or fail the buy. */
+const dispatchCopyTradeMirroring = (contractParameters: Record<string, unknown>, sourceTransactionId: string): void => {
     try {
         if (!contractParameters || !sourceTransactionId) return;
         void import('@/services/copy-trading-service')
@@ -2797,128 +2780,20 @@ const notifyCopyTradeMirroring = (contractParameters: Record<string, unknown>, s
     }
 };
 
-/**
- * UNIFIED SAME-REQUEST EXECUTION — the total-uniformity guarantee.
- *
- * When this account is ACTIVELY copying others (sharing on AND at least one
- * approved+enabled copier on this account type), the trader's own purchase
- * is executed INSIDE the same official Deriv bulk-purchase request as every
- * copier's (the trader is the first account of the first page). One HTTP
- * request means one processing window at Deriv: the trader and every copier
- * enter on the SAME tick, and with byte-identical contract parameters and
- * duration they exit on the SAME tick too. Whatever the trader does is
- * exactly what is replicated.
- *
- * Returns:
- *  - null                    → the unified path does not apply, or the
- *                              server definitively bought nothing (safe for
- *                              the caller's normal direct purchase, which
- *                              then mirrors through the legacy notify).
- *  - a successful result     → the trader's contract EXISTS — the caller
- *                              must never buy again locally.
- *  - an error result         → the outcome could NOT be confirmed (timeout,
- *                              5xx, network) — NO second attempt is made
- *                              (at-most-once); the trader checks their
- *                              statement and decides manually.
- */
-const tryUnifiedCopyPurchase = async (
-    copyParameters: Record<string, unknown>,
-    params: DigitContractPurchaseParams,
-): Promise<DigitContractPurchaseResult | null> => {
-    let outcome: import('@/services/copy-trading-service').UnifiedPurchaseResult | null;
+/** Fire-and-forget abort of a mirror dispatch whose own purchase did NOT
+ * execute (the buy was rejected or the connection failed). Idempotent,
+ * never re-buys anything, and never disturbs the trader's error handling:
+ * fan-out pages that already executed at Deriv are reported honestly by
+ * the server instead of being silently reversed. */
+const abortCopyTradeMirroring = (sourceTransactionId: string): void => {
     try {
-        const service = await import('@/services/copy-trading-service');
-        // Bounded hint resolution: a missing/stale provider marker waits at
-        // most 250ms for a refresh, then falls back to the last-known state.
-        const hint = await service.resolveProviderDispatchHint(250);
-        // The unified path requires a registered trade-scoped execution token:
-        // the official bulk-purchase endpoint authorizes EVERY accounts[] entry
-        // (the trader's own leg included) with its own per-account PAT — an
-        // OAuth token there is silently dropped, which would fail the trader's
-        // own purchase. Without the token the provider takes the instant
-        // direct purchase below and mirrors via the legacy notify fan-out.
-        if (!hint?.sharingEnabled || hint.activeCopiers < 1 || !hint.hasExecutionToken) return null;
-        try {
-            // Exactly ONE dispatch per intended trade — never retried here.
-            outcome = await service.requestUnifiedCopyPurchase(copyParameters);
-        } catch {
-            // The dispatch itself failed (timeout / network / non-JSON). The
-            // server may or may not have executed — a local purchase could
-            // DOUBLE the trade. At-most-once wins: surface, never re-attempt.
-            return {
-                contract_id: '',
-                buy_price: 0,
-                payout: 0,
-                balance_after: 0,
-                error:
-                    'Copy trading purchase could not be confirmed (network). No automatic retry was attempted — check your Deriv account statement before trading again.',
-            };
-        }
+        if (!sourceTransactionId) return;
+        void import('@/services/copy-trading-service')
+            .then(({ abortCopyTradingExecution }) => abortCopyTradingExecution(sourceTransactionId))
+            .catch(() => undefined);
     } catch {
-        // The routing layer itself failed BEFORE anything was dispatched —
-        // the legacy direct purchase path is untouched and safe.
-        return null;
+        // The abort is best-effort only.
     }
-    if (!outcome) return null;
-    if (outcome.status === 'executed') {
-        const { traderBuy } = outcome;
-        const contractId = String(traderBuy.contract_id || '');
-        if (!contractId) {
-            return {
-                contract_id: '',
-                buy_price: 0,
-                payout: 0,
-                balance_after: 0,
-                error:
-                    'Copy trading purchase could not be confirmed (no contract id). No automatic retry was attempted — check your Deriv account statement before trading again.',
-            };
-        }
-        // Best-effort enrichment (payout / buy time) — it runs AFTER the
-        // purchase, so it can never delay or affect the shared entry.
-        let payout = 0;
-        let buyTime: number | undefined;
-        try {
-            const contractResponse: {
-                proposal_open_contract?: {
-                    payout?: string | number;
-                    buy_time?: number;
-                    purchase_time?: number;
-                    date_start?: number;
-                };
-            } | null = await api_base?.api?.send({
-                proposal_open_contract: 1,
-                contract_id: contractId,
-            });
-            const poc = contractResponse?.proposal_open_contract || null;
-            if (poc) {
-                payout = parseFloat(String(poc.payout ?? '')) || 0;
-                const rawBuyTime = Number(poc.buy_time ?? poc.purchase_time ?? poc.date_start);
-                if (Number.isFinite(rawBuyTime) && rawBuyTime > 0) buyTime = rawBuyTime;
-            }
-        } catch {
-            // Enrichment is cosmetic only.
-        }
-        return {
-            contract_id: contractId,
-            buy_price: Number(traderBuy.buy_price) || params.stake,
-            payout,
-            balance_after: 0,
-            ...(buyTime !== undefined ? { buy_time: buyTime } : {}),
-            transaction_ids: traderBuy.transaction_id
-                ? { buy: parseInt(traderBuy.transaction_id, 10) }
-                : undefined,
-        };
-    }
-    if (outcome.fallbackAllowed) return null; // server definitively bought nothing
-    return {
-        contract_id: '',
-        buy_price: 0,
-        payout: 0,
-        balance_after: 0,
-        error: `Copy trading purchase could not be confirmed (${outcome.reason}).${
-            outcome.error ? ` Deriv reported: ${outcome.error}.` : ''
-        } No automatic retry was attempted — check your Deriv account statement before trading again.`,
-    };
 };
 
 export async function purchaseDigitContract(
@@ -2980,12 +2855,18 @@ export async function purchaseDigitContract(
         return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before buy' };
     }
 
-    // ── Step 1.5: Unified same-request execution for active providers ──
-    // When this account is actively copying others, the trader's own
-    // contract is bought INSIDE the same bulk request as every copier's —
-    // identical entry/exit ticks. A non-null result IS the purchase result.
-    const unifiedResult = await tryUnifiedCopyPurchase(toCopyTradingParameters(proposalReq), params);
-    if (unifiedResult) return unifiedResult;
+    // ── Step 1.5: Parallel mirror dispatch (fired WITH the buy) ──
+    // The trader's own purchase ALWAYS goes through the instant WebSocket
+    // buy below — exactly as it would with copy trading switched off — so
+    // the copy pipeline can never delay, block, or fail it (zero added
+    // latency). The mirror dispatch for every authorized copier is fired in
+    // the SAME instant as the buy message so both land inside the same tick
+    // window, with byte-identical contract parameters. If the buy then
+    // fails, the abort signal stops any fan-out page that has not been
+    // dispatched yet (idempotent, never re-buys — at-most-once).
+    const copyParameters = toCopyTradingParameters(proposalReq);
+    const copySourceId = makeCopySourceTransactionId();
+    dispatchCopyTradeMirroring(copyParameters, copySourceId);
 
     // ── Step 2: Buy using the proposal ID ──
     const buyRequest = {
@@ -2997,14 +2878,12 @@ export async function purchaseDigitContract(
         const response: any = await api_base.api.send(buyRequest);
         if (response?.error) {
             const errMsg = response.error.message || response.error.code || 'Purchase failed';
+            abortCopyTradeMirroring(copySourceId);
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Buy rejected: ${String(errMsg)}` };
         }
         if (response?.buy) {
-            // Accepted purchase — mirror it to every authorized copier.
-            notifyCopyTradeMirroring(
-                toCopyTradingParameters(proposalReq),
-                copySourceTransactionId(response)
-            );
+            // Accepted purchase — the mirror dispatch is already in flight
+            // with the same contract parameters; nothing else to do.
             return {
                 contract_id: response.buy.contract_id,
                 buy_price: parseFloat(response.buy.buy_price) || params.stake,
@@ -3014,6 +2893,7 @@ export async function purchaseDigitContract(
                 transaction_ids: response.buy.transaction_ids ? { buy: parseInt(response.buy.transaction_ids.buy) } : undefined,
             };
         }
+        abortCopyTradeMirroring(copySourceId);
         return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'No buy response' };
     } catch (e: unknown) {
         let details = 'Network error';
@@ -3026,6 +2906,7 @@ export async function purchaseDigitContract(
             details = e;
         }
         console.error('[DigitLab] Buy error:', e);
+        abortCopyTradeMirroring(copySourceId);
         return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Buy failed: ${details}` };
     }
 }
@@ -3752,20 +3633,20 @@ export async function purchaseDigitContractsBatch(
         if (!isPurchaseExecutionActive(control)) {
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Hedge purchase cancelled before buy' };
         }
-        // ── Unified same-request execution for active providers: this hedge
-        // leg (trader + every copier) is bought inside ONE bulk request, so
-        // the leg is uniform across all accounts exactly like the single
-        // purchase path. Both legs dispatch in parallel, each with its own
-        // execution id — a failed/unconfirmed leg is reported per leg and
-        // the caller stops new entries (no blind re-buy of executed legs).
-        const unifiedLegResult = await tryUnifiedCopyPurchase(
-            (proposal as { copyParameters?: Record<string, unknown> }).copyParameters || {},
-            params[index]
-        );
-        if (unifiedLegResult) return unifiedLegResult;
+        // ── Parallel mirror dispatch (fired WITH this leg's buy): the leg's
+        // own purchase always uses the instant WebSocket buy below — the
+        // copy pipeline can never delay, block, or fail it. The mirror
+        // dispatch for this leg's own contract shape is fired in the SAME
+        // instant as the buy so copiers enter inside the same tick window.
+        // A rejected leg aborts its mirror dispatch (idempotent, at-most-once).
+        const legCopyParameters =
+            (proposal as { copyParameters?: Record<string, unknown> }).copyParameters || {};
+        const legCopySourceId = makeCopySourceTransactionId();
+        dispatchCopyTradeMirroring(legCopyParameters, legCopySourceId);
         try {
             const response: any = await api_base.api.send({ buy: proposal.proposalId, price: proposal.askPrice });
             if (response?.error || !response?.buy || !response.buy.contract_id) {
+                abortCopyTradeMirroring(legCopySourceId);
                 return {
                     contract_id: '',
                     buy_price: 0,
@@ -3774,11 +3655,7 @@ export async function purchaseDigitContractsBatch(
                     error: `Hedge buy failed: ${String(response?.error?.message || response?.error?.code || 'No buy response')}`,
                 };
             }
-            // Accepted hedge leg — mirror it with this leg's own shape.
-            notifyCopyTradeMirroring(
-                (proposal as { copyParameters?: Record<string, unknown> }).copyParameters || {},
-                copySourceTransactionId(response)
-            );
+            // Accepted hedge leg — its mirror dispatch is already in flight.
             return {
                 contract_id: String(response.buy.contract_id),
                 buy_price: parseFloat(response.buy.buy_price) || params[index].stake,
