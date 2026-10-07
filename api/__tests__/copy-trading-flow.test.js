@@ -154,76 +154,90 @@ describe('copy trading endpoint flow', () => {
         expect(response.payload.credentials[0]).not.toHaveProperty('encrypted_token');
     });
 
-    it('links a copier request to its pre-registered credential without accepting a token', async () => {
-        const encrypted = handler.__test.encryptToken('trade-enabled-copier-token');
-        mockAuthorizeDerivToken
-            .mockResolvedValueOnce({ loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD' })
-            .mockResolvedValueOnce({ loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD' });
-        const credential = {
+    it('activates copying immediately when a copier token is registered', async () => {
+        mockListDerivAccountsForToken.mockResolvedValue([
+            { loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD', is_virtual: 0 },
+        ]);
+        const stored = [
+            { id: 'credential-1', copier_loginid: 'CRFOLLOW1', copier_account_type: 'real', copier_currency: 'USD' },
+        ];
+        const { response, calls } = await invoke(
+            { action: 'register_copier_token', copier_token: 'trade-enabled-copier-token' },
+            [{ data: { id: 'profile-1' } }, { data: stored }, { data: { id: 'subscription-1' } }]
+        );
+
+        expect(response.statusCode).toBe(200);
+        const subscriptionUpsert = calls.find(call => call.table === 'copy_trading_subscriptions');
+        expect(subscriptionUpsert.operation).toBe('upsert');
+        expect(subscriptionUpsert.payload).toEqual(
+            expect.objectContaining({
+                trader_profile_id: 'profile-1',
+                credential_id: 'credential-1',
+                copier_loginid: 'CRFOLLOW1',
+                status: 'approved',
+                is_enabled: true,
+            })
+        );
+        expect(subscriptionUpsert.options).toEqual(
+            expect.objectContaining({ onConflict: 'trader_profile_id,copier_loginid' })
+        );
+    });
+
+    it('creates the trader profile automatically when the first copier token is registered', async () => {
+        mockListDerivAccountsForToken.mockResolvedValue([
+            { loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD', is_virtual: 0 },
+        ]);
+        const stored = [
+            { id: 'credential-1', copier_loginid: 'CRFOLLOW1', copier_account_type: 'real', copier_currency: 'USD' },
+        ];
+        const { response, calls } = await invoke(
+            { action: 'register_copier_token', copier_token: 'trade-enabled-copier-token' },
+            [
+                { data: null },
+                { data: { id: 'profile-new' } },
+                { data: stored },
+                { data: { id: 'subscription-1' } },
+            ]
+        );
+
+        expect(response.statusCode).toBe(200);
+        const profileUpsert = calls.find(
+            call => call.table === 'copy_trading_profiles' && call.operation === 'upsert'
+        );
+        expect(profileUpsert.payload.trader_loginid).toBe('CRTRADER1');
+        expect(profileUpsert.payload.is_enabled).toBe(true);
+        expect(profileUpsert.payload.public_code).toMatch(/^[A-Z0-9]+$/);
+    });
+
+    it('lets the trader pause and resume a registered copier account', async () => {
+        const paused = {
             id: 'credential-1',
             copier_loginid: 'CRFOLLOW1',
             copier_account_type: 'real',
             copier_currency: 'USD',
-            is_enabled: true,
-            ...encrypted,
-        };
-        const subscription = {
-            id: 'subscription-1',
-            trader_profile_id: 'profile-1',
-            copier_loginid: 'CRFOLLOW1',
-            copier_account_type: 'real',
-            copier_currency: 'USD',
-            status: 'pending',
             is_enabled: false,
         };
         const { response, calls } = await invoke(
-            { action: 'request_copy', loginid: 'CRFOLLOW1', trader_code: 'TRADER01' },
-            [
-                { data: { id: 'profile-1', trader_loginid: 'CRTRADER1', is_enabled: true } },
-                { data: credential },
-                { data: subscription },
-            ]
+            { action: 'set_copier_credential_enabled', credential_id: 'credential-1', enabled: false },
+            [{ data: { id: 'profile-1' } }, { data: paused }, { data: null }]
         );
 
-        const upsert = calls.find(call => call.table === 'copy_trading_subscriptions' && call.operation === 'upsert');
-        expect(upsert.payload.credential_id).toBe('credential-1');
-        expect(upsert.payload).not.toHaveProperty('copier_token');
         expect(response.statusCode).toBe(200);
+        expect(response.payload.credential).toEqual(expect.objectContaining({ is_enabled: false }));
+        const credentialUpdate = calls.find(call => call.table === 'copy_trading_copier_credentials');
+        expect(credentialUpdate.payload).toEqual(expect.objectContaining({ is_enabled: false }));
+        const subscriptionUpdate = calls.find(call => call.table === 'copy_trading_subscriptions');
+        expect(subscriptionUpdate.payload).toEqual(expect.objectContaining({ is_enabled: false }));
     });
 
-    it('rejects a copier request when the trader has not registered that account', async () => {
-        mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD' });
+    it('rejects copy-request actions now that copying is token-activated', async () => {
         const { response } = await invoke(
-            { action: 'request_copy', loginid: 'CRFOLLOW1', trader_code: 'TRADER01' },
-            [{ data: { id: 'profile-1', trader_loginid: 'CRTRADER1', is_enabled: true } }, { data: null }]
+            { action: 'request_copy', trader_code: 'TRADER01' },
+            []
         );
 
-        expect(response.statusCode).toBe(409);
-        expect(response.payload.error).toMatch(/has not registered copy access/i);
-    });
-
-    it('approves only while the same active credential remains linked', async () => {
-        const approved = {
-            id: 'subscription-1',
-            copier_loginid: 'CRFOLLOW1',
-            copier_account_type: 'real',
-            copier_currency: 'USD',
-            status: 'approved',
-            is_enabled: true,
-        };
-        const { calls, response } = await invoke(
-            { action: 'review_request', subscription_id: 'subscription-1', approved: true },
-            [
-                { data: { id: 'profile-1' } },
-                { data: { credential_id: 'credential-1' } },
-                { data: { id: 'credential-1' } },
-                { data: approved },
-            ]
-        );
-
-        const update = calls.find(call => call.table === 'copy_trading_subscriptions' && call.operation === 'update');
-        expect(update.filters).toContainEqual(['eq', 'credential_id', 'credential-1']);
-        expect(response.payload.subscription.status).toBe('approved');
+        expect(response.statusCode).toBe(400);
+        expect(response.payload.error).toMatch(/unsupported copy trading action/i);
     });
 
     it('revokes a copier relationship before deleting its stored credential', async () => {
@@ -285,10 +299,60 @@ describe('copy trading endpoint flow', () => {
             ]
         );
 
-        expect(JSON.parse(global.fetch.mock.calls[0][1].body).accounts).toEqual([
-            { token: 'trade-enabled-copier-token', account_id: 'CRFOLLOW1' },
-        ]);
+        const sentBody = JSON.parse(global.fetch.mock.calls[0][1].body);
+        expect(sentBody.accounts).toEqual([{ token: 'trade-enabled-copier-token', account_id: 'CRFOLLOW1' }]);
+        // The v1 options REST API requires `underlying_symbol` — the legacy
+        // `symbol` field must be normalised before the bulk purchase.
+        expect(sentBody.contract_parameters.underlying_symbol).toBe('R_100');
+        expect(sentBody.contract_parameters.symbol).toBeUndefined();
         expect(response.payload).toEqual(expect.objectContaining({ requested: 1, copied: 1, failed: 0 }));
+    });
+
+    it('mirrors open-ended multiplier contracts without a duration', async () => {
+        const encrypted = handler.__test.encryptToken('trade-enabled-copier-token');
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({ data: { transactions: [{ account_id: 'CRFOLLOW1', contract_id: 456 }] } }),
+        });
+        const { response } = await invoke(
+            {
+                action: 'execute',
+                source_transaction_id: 'tx-mult',
+                contract_parameters: {
+                    amount: 10,
+                    basis: 'stake',
+                    contract_type: 'MULTUP',
+                    currency: 'USD',
+                    multiplier: 100,
+                    symbol: 'R_100',
+                },
+            },
+            [
+                { data: { id: 'profile-1', is_enabled: true } },
+                { data: { id: 'execution-1' } },
+                {
+                    data: [
+                        {
+                            id: 'subscription-1',
+                            credential_id: 'credential-1',
+                            copier_loginid: 'CRFOLLOW1',
+                            copier_account_type: 'real',
+                            copier_currency: 'USD',
+                        },
+                    ],
+                },
+                { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', ...encrypted }] },
+                { data: null },
+            ]
+        );
+
+        const sentBody = JSON.parse(global.fetch.mock.calls[0][1].body);
+        expect(sentBody.contract_parameters).toEqual(
+            expect.objectContaining({ contract_type: 'MULTUP', multiplier: 100, underlying_symbol: 'R_100' })
+        );
+        expect(sentBody.contract_parameters.duration).toBeUndefined();
+        expect(response.payload).toEqual(expect.objectContaining({ copied: 1 }));
     });
 
     it('updates an existing trader profile without replacing its public code', async () => {
@@ -335,52 +399,6 @@ describe('copy trading endpoint flow', () => {
         );
 
         expect(response.payload.subscription.is_enabled).toBe(false);
-    });
-
-    it('rejects a pending request without enabling it', async () => {
-        const rejected = {
-            id: 'subscription-1',
-            trader_profile_id: 'profile-1',
-            copier_loginid: 'CRFOLLOW1',
-            copier_account_type: 'real',
-            copier_currency: 'USD',
-            status: 'rejected',
-            is_enabled: false,
-        };
-        const { calls, response } = await invoke(
-            { action: 'review_request', subscription_id: 'subscription-1', approved: false },
-            [{ data: { id: 'profile-1' } }, { data: rejected }]
-        );
-
-        const update = calls.find(call => call.operation === 'update');
-        expect(update.payload).toEqual(expect.objectContaining({ status: 'rejected', is_enabled: false }));
-        expect(response.payload.subscription.status).toBe('rejected');
-    });
-
-    it('maps a stale registered token to a recoverable copier message', async () => {
-        const encrypted = handler.__test.encryptToken('expired-trade-token');
-        mockAuthorizeDerivToken
-            .mockResolvedValueOnce({ loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD' })
-            .mockRejectedValueOnce(Object.assign(new Error('Invalid token'), { statusCode: 401 }));
-        const { response } = await invoke(
-            { action: 'request_copy', loginid: 'CRFOLLOW1', trader_code: 'TRADER01' },
-            [
-                { data: { id: 'profile-1', trader_loginid: 'CRTRADER1', is_enabled: true } },
-                {
-                    data: {
-                        id: 'credential-1',
-                        copier_loginid: 'CRFOLLOW1',
-                        copier_account_type: 'real',
-                        copier_currency: 'USD',
-                        is_enabled: true,
-                        ...encrypted,
-                    },
-                },
-            ]
-        );
-
-        expect(response.statusCode).toBe(409);
-        expect(response.payload.error).toMatch(/register a new trade-enabled token/i);
     });
 
     it('skips execution when sharing is disabled', async () => {

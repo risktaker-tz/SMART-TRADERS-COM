@@ -3,7 +3,11 @@ jest.mock('@/external/bot-skeleton/services/api/appId', () => ({
     V2GetActiveToken: () => 'active-account-token',
 }));
 
-import { notifyCopyTradingPurchase, registerCopierToken, submitCopyRequest } from '../copy-trading-service';
+import {
+    notifyCopyTradingPurchase,
+    registerCopierToken,
+    setCopierCredentialEnabled,
+} from '../copy-trading-service';
 
 const parameters = {
     amount: 1,
@@ -81,16 +85,21 @@ describe('copy trading enrollment flow', () => {
         });
     });
 
-    it('submits a copier request with only the trader code and active account identity', async () => {
+    it('lets the trader pause and resume a registered copier account', async () => {
         (global.fetch as jest.Mock).mockResolvedValue({
             ok: true,
-            json: async () => ({ subscription: { id: 'subscription-id' } }),
+            json: async () => ({ credential: { id: 'credential-id', is_enabled: false } }),
         });
 
-        await submitCopyRequest('TRADER123');
+        await setCopierCredentialEnabled('credential-id', false);
 
         const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
-        expect(body).toEqual({ action: 'request_copy', loginid: 'VRTC1234', trader_code: 'TRADER123' });
+        expect(body).toEqual({
+            action: 'set_copier_credential_enabled',
+            loginid: 'VRTC1234',
+            credential_id: 'credential-id',
+            enabled: false,
+        });
         expect(body).not.toHaveProperty('copier_token');
     });
 });

@@ -7,8 +7,12 @@
 // same SmartCharts the app's chart page uses; NOT TradingView).
 //
 //   • The chart is bound to the lab's selected market — it follows the
-//     MarketSelector and remounts whenever the market changes, so a
-//     chart can never show another market's data.
+//     MarketSelector above the card and remounts whenever the market
+//     changes, so a chart can never show another market's data. The
+//     chart's built-in Markets button (ChartTitle / symbol selector) is
+//     disabled via topWidgets — the market can only be changed from the
+//     lab's own Market Selection above, which keeps the card stable and
+//     prevents the chart from drifting to a symbol the lab doesn't know.
 //   • It mounts ONLY when the user unfolds the card (collapsed by
 //     default, remembered per family) and is fully interactive:
 //     chart type, granularity, studies, views, draw tools, zoom/pan.
@@ -166,6 +170,9 @@ const NewContractLiveChartCard: React.FC<NewContractLiveChartCardProps> = ({
                             chartControlsWidgets={null}
                             enabledChartFooter={false}
                             enabledNavigationWidget={!isMobile}
+                            // No in-chart market button — the market is
+                            // selected from the lab's Market Selection above.
+                            topWidgets={() => null}
                             leftMargin={80}
                             settings={{
                                 assetInformation: false,

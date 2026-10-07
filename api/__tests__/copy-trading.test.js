@@ -45,10 +45,55 @@ describe('secure copy trading boundary', () => {
         });
     });
 
+    it('accepts open-ended multiplier contracts without a duration', () => {
+        const { __test } = require('../copy-trading');
+        const parameters = __test.validateContractParameters({
+            amount: 10,
+            basis: 'stake',
+            contract_type: 'MULTUP',
+            currency: 'USD',
+            multiplier: 100,
+            symbol: 'R_100',
+        });
+
+        expect(parameters).toEqual(
+            expect.objectContaining({ contract_type: 'MULTUP', multiplier: 100, symbol: 'R_100' })
+        );
+        expect(parameters).not.toHaveProperty('duration');
+    });
+
+    it('normalises the legacy symbol field for the v1 bulk-purchase endpoint', () => {
+        const { __test } = require('../copy-trading');
+        expect(__test.toBulkPurchaseParameters({ amount: 1, symbol: 'R_100' })).toEqual({
+            amount: 1,
+            underlying_symbol: 'R_100',
+        });
+        expect(__test.toBulkPurchaseParameters({ amount: 1, underlying_symbol: 'R_100' })).toEqual({
+            amount: 1,
+            underlying_symbol: 'R_100',
+        });
+    });
+
+    it('derives a working encryption key from the service secret when the dedicated key is missing', () => {
+        const previousKey = process.env.COPY_TRADING_ENCRYPTION_KEY;
+        delete process.env.COPY_TRADING_ENCRYPTION_KEY;
+        process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-test-key';
+        try {
+            const { __test } = require('../copy-trading');
+            const encrypted = __test.encryptToken('safe-personal-access-token');
+            expect(encrypted.encrypted_token).not.toContain('safe-personal-access-token');
+            expect(__test.decryptToken(encrypted)).toBe('safe-personal-access-token');
+        } finally {
+            process.env.COPY_TRADING_ENCRYPTION_KEY = previousKey;
+            delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+        }
+    });
+
     it.each([
         [{ amount: 0, duration: 1, contract_type: 'CALL', currency: 'USD', duration_unit: 't', symbol: 'R_100' }],
-        [{ amount: 1, duration: 0, contract_type: 'CALL', currency: 'USD', duration_unit: 't', symbol: 'R_100' }],
+        [{ amount: 1, duration: -1, contract_type: 'CALL', currency: 'USD', duration_unit: 't', symbol: 'R_100' }],
         [{ amount: 1, duration: 1, contract_type: '../CALL', currency: 'USD', duration_unit: 't', symbol: 'R_100' }],
+        [{ amount: 1, duration: 1, contract_type: 'CALL', currency: 'USD', duration_unit: 't' }],
     ])('rejects unsafe or incomplete contract parameters', parameters => {
         const { __test } = require('../copy-trading');
         expect(() => __test.validateContractParameters(parameters)).toThrow();
@@ -99,17 +144,18 @@ describe('secure copy trading boundary', () => {
         expect(result).not.toHaveProperty('token_tag');
     });
 
-    it('links a copier request to the trader-managed credential without accepting token material', () => {
+    it('creates an approved, enabled relationship record without any token material', () => {
         const { __test } = require('../copy-trading');
-        const record = __test.buildCopyRequestRecord(
+        const record = __test.buildApprovedSubscriptionRecord(
             { id: 'profile-id' },
             {
                 id: 'credential-id',
+                copier_loginid: 'VRTC1234',
                 copier_account_type: 'demo',
                 copier_currency: 'USD',
                 encrypted_token: 'must-not-copy',
             },
-            'VRTC1234'
+            '2026-09-13T00:00:00.000Z'
         );
 
         expect(record).toEqual(
@@ -117,8 +163,8 @@ describe('secure copy trading boundary', () => {
                 trader_profile_id: 'profile-id',
                 credential_id: 'credential-id',
                 copier_loginid: 'VRTC1234',
-                status: 'pending',
-                is_enabled: false,
+                status: 'approved',
+                is_enabled: true,
             })
         );
         expect(record).not.toHaveProperty('copier_token');

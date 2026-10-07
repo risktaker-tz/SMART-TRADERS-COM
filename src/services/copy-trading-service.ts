@@ -101,17 +101,10 @@ export const registerCopierToken = async (copierToken: string): Promise<CopyTrad
 export const removeCopierToken = async (credentialId: string) =>
     request<{ removed: boolean }>('remove_copier_token', { credential_id: credentialId });
 
-export const submitCopyRequest = async (traderCode: string): Promise<CopyTradingSubscription> => {
-    const { subscription } = await request<{ subscription: CopyTradingSubscription }>('request_copy', {
-        trader_code: traderCode,
-    });
-    return subscription;
-};
-
-export const reviewCopyRequest = async (subscriptionId: string, approved: boolean) =>
-    request<{ subscription: CopyTradingSubscription }>('review_request', {
-        subscription_id: subscriptionId,
-        approved,
+export const setCopierCredentialEnabled = async (credentialId: string, enabled: boolean) =>
+    request<{ credential: CopyTradingCopierCredential }>('set_copier_credential_enabled', {
+        credential_id: credentialId,
+        enabled,
     });
 
 export const setCopySubscriptionEnabled = async (subscriptionId: string, enabled: boolean) =>

@@ -7,6 +7,8 @@
 //   • the chart is bound to the lab's selected market (symbol), with
 //     digit stats hard-disabled and the app theme applied;
 //   • the card exposes the selected market/contract identity rows;
+//   • the in-chart market selector (topWidgets/ChartTitle) is disabled —
+//     the market can only be changed from the lab's Market Selection;
 //   • tick subscriptions are released on unmount (server forget);
 //   • the Under Development badge renders for new-family name surfaces;
 //   • the barrier card subtitle carries the family name + badge.
@@ -45,6 +47,7 @@ jest.mock('@deriv-com/derivatives-charts', () => ({
         showLastDigitStats?: boolean;
         settings?: { theme?: string; countdown?: boolean };
         toolbarWidget?: () => React.ReactNode;
+        topWidgets?: () => React.ReactNode;
         requestSubscribe?: (req: Record<string, unknown>, callback: (data: unknown) => void) => Promise<void>;
     }) => {
         const { useEffect } = jest.requireActual('react');
@@ -62,6 +65,7 @@ jest.mock('@deriv-com/derivatives-charts', () => ({
                 data-theme={props.settings?.theme}
                 data-countdown={String(props.settings?.countdown)}
             >
+                <div data-testid='chart-top-widget-slot'>{props.topWidgets?.()}</div>
                 {props.toolbarWidget?.()}
             </div>
         );
@@ -140,6 +144,15 @@ describe('New Contract Live Chart card — official Deriv chart binding', () => 
         expect(chart).toHaveAttribute('data-theme', 'dark'); // from the app theme store
         expect(chart).toHaveAttribute('data-countdown', 'true');
         expect(screen.getByTestId('mock-chart-toolbar')).toBeInTheDocument();
+    });
+
+    it('renders no in-chart market selector — the market changes only from the lab above', () => {
+        renderChartCard();
+        fireEvent.click(screen.getByRole('button', { name: 'Expand Live Chart' }));
+        const slot = screen.getByTestId('chart-top-widget-slot');
+        // topWidgets renders null: SmartCharts' default ChartTitle (Markets
+        // button / symbol selector) must never appear inside the card.
+        expect(slot).toBeEmptyDOMElement();
     });
 
     it('shows the selected market and selected contract identity rows', () => {

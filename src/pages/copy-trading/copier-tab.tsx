@@ -1,26 +1,22 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import Button from '@/components/shared_ui/button';
-import Input from '@/components/shared_ui/input/input';
 import Text from '@/components/shared_ui/text';
 import {
     type CopyTradingOverview,
     getCopyTradingOverview,
     revokeCopySubscription,
     setCopySubscriptionEnabled,
-    submitCopyRequest,
 } from '@/services/copy-trading-service';
 import { Localize, localize } from '@deriv-com/translations';
 import CopyTradingGuidance from './copy-trading-guidance';
 
 const CopierTab = observer(() => {
     const [overview, setOverview] = useState<CopyTradingOverview | null>(null);
-    const [traderCode, setTraderCode] = useState('');
     const [isLoading, setIsLoading] = useState(true);
     const [busyId, setBusyId] = useState('');
     const [error, setError] = useState('');
-    const [notice, setNotice] = useState('');
 
     const refresh = useCallback(async () => {
         setError('');
@@ -36,25 +32,6 @@ const CopierTab = observer(() => {
     useEffect(() => {
         void refresh();
     }, [refresh]);
-
-    const requestAccess = async () => {
-        if (!traderCode.trim()) {
-            setError(localize('Enter the trader code.'));
-            return;
-        }
-        setIsLoading(true);
-        setError('');
-        setNotice('');
-        try {
-            await submitCopyRequest(traderCode.trim());
-            setTraderCode('');
-            setNotice(localize('Request sent. Copying starts only after the trader approves it.'));
-            await refresh();
-        } catch (reason) {
-            setError(reason instanceof Error ? reason.message : localize('The copy request could not be sent.'));
-            setIsLoading(false);
-        }
-    };
 
     const toggle = async (id: string, enabled: boolean) => {
         setBusyId(id);
@@ -88,56 +65,29 @@ const CopierTab = observer(() => {
         <div className='copy-trading__tab-content'>
             <CopyTradingGuidance
                 title='How copying works'
-                body='First, privately give the trader a separate trade-enabled Deriv token for the account you want to use. After the trader registers it, enter only their trader code here. Your signed-in account is matched to that protected access automatically.'
+                body='Privately share a trade-enabled Deriv token for your account with the trader — only with a trader you trust. Once the trader registers it, every trade they accept while their sharing is on is copied to your account automatically. You can pause or remove the connection here at any time.'
             />
 
-            <section className='copy-trading__section'>
-                <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
-                    <Localize i18n_default_text='Request to copy a trader' />
+            {error && (
+                <Text as='p' size='xs' className='copy-trading__error'>
+                    {error}
                 </Text>
-                <div className='copy-trading__form'>
-                    <div className='copy-trading__form-row'>
-                        <Input
-                            type='text'
-                            label={localize("Trader's code")}
-                            value={traderCode}
-                            onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-                                setTraderCode(event.target.value.toUpperCase())
-                            }
-                            placeholder={localize('Code shared with you by the trader')}
-                            className='copy-trading__input'
-                        />
-                    </div>
-                    {error && (
-                        <Text as='p' size='xs' className='copy-trading__error'>
-                            {error}
-                        </Text>
-                    )}
-                    {notice && (
-                        <Text as='p' size='xs' className='copy-trading__success'>
-                            {notice}
-                        </Text>
-                    )}
-                    <div className='copy-trading__form-actions'>
-                        <Button
-                            text={localize('Send copy request')}
-                            onClick={requestAccess}
-                            is_loading={isLoading}
-                            is_disabled={isLoading}
-                            primary
-                        />
-                    </div>
-                </div>
-            </section>
+            )}
 
             <section className='copy-trading__section'>
                 <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
                     <Localize i18n_default_text='Traders I copy' />
                 </Text>
-                {subscriptions.length === 0 ? (
+                {isLoading && subscriptions.length === 0 ? (
                     <div className='copy-trading__empty'>
                         <Text as='p' size='xs' className='copy-trading__empty-text'>
-                            <Localize i18n_default_text='You are not copying a trader yet.' />
+                            <Localize i18n_default_text='Loading your copy relationships…' />
+                        </Text>
+                    </div>
+                ) : subscriptions.length === 0 ? (
+                    <div className='copy-trading__empty'>
+                        <Text as='p' size='xs' className='copy-trading__empty-text'>
+                            <Localize i18n_default_text='You are not copying a trader yet. Share a trade-enabled Deriv token for your account with a trader to start copying them.' />
                         </Text>
                     </div>
                 ) : (
