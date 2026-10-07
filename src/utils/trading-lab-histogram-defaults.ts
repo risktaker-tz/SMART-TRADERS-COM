@@ -50,8 +50,8 @@ export const HISTOGRAM_WINDOW_MAX = 20000;
 // confidential admin-configured DEFAULT values, so the seed can never hint
 // at what the administrator has configured (and vice versa: admin changes
 // never alter it). Stored CUSTOM values are likewise never re-seeded — the
-// 300 applies only to the first switch, until the user edits it.
-export const HISTOGRAM_CUSTOM_DEFAULT_TICKS = 300;
+// 200 applies only to the first switch, until the user edits it.
+export const HISTOGRAM_CUSTOM_DEFAULT_TICKS = 200;
 
 export type TTradingLabHistogramDefaultsStatus = 'idle' | 'loading' | 'ready' | 'error';
 

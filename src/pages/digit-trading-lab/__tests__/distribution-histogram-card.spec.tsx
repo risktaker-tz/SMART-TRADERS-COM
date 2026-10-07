@@ -33,7 +33,7 @@ const mockHistogramDefaults = {
 jest.mock('@/utils/trading-lab-histogram-defaults', () => ({
     HISTOGRAM_WINDOW_MIN: 1,
     HISTOGRAM_WINDOW_MAX: 20000,
-    HISTOGRAM_CUSTOM_DEFAULT_TICKS: 300,
+    HISTOGRAM_CUSTOM_DEFAULT_TICKS: 200,
     useTradingLabHistogramDefaults: () => ({
         status: mockHistogramDefaults.status,
         getValue: (key: string) => mockHistogramDefaults.values[key] ?? null,
@@ -155,13 +155,13 @@ describe('Trading Lab histogram cards — Rise/Fall primary + confirmation', () 
 
         fireEvent.change(screen.getByLabelText('Confirmation tick source'), { target: { value: 'custom' } });
 
-        // The first CUSTOM switch seeds the neutral public 300-tick value —
+        // The first CUSTOM switch seeds the neutral public 200-tick value —
         // never the confidential admin default — pre-filling the input and
-        // analysing it immediately (5 movements available of the 300 window).
-        expect((screen.getByLabelText('Custom confirmation ticks (0 – 20,000)') as HTMLInputElement).value).toBe('300');
+        // analysing it immediately (5 movements available of the 200 window).
+        expect((screen.getByLabelText('Custom confirmation ticks (0 – 20,000)') as HTMLInputElement).value).toBe('200');
         expect(screen.queryByText('Enter a custom tick value.')).toBeNull();
-        expect(screen.getByText('Primary 5 of 1000 · Confirmation 5 of 300 ticks')).toBeInTheDocument();
-        expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBe('{"mode":"custom","ticks":300}');
+        expect(screen.getByText('Primary 5 of 1000 · Confirmation 5 of 200 ticks')).toBeInTheDocument();
+        expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBe('{"mode":"custom","ticks":200}');
 
         fireEvent.change(screen.getByLabelText('Custom confirmation ticks (0 – 20,000)'), { target: { value: '2' } });
 
@@ -176,7 +176,7 @@ describe('Trading Lab histogram cards — Rise/Fall primary + confirmation', () 
         expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBe('{"mode":"custom","ticks":2}');
     });
 
-    it('re-seeds the neutral 300-tick CUSTOM start after a DEFAULT detour', () => {
+    it('re-seeds the neutral 200-tick CUSTOM start after a DEFAULT detour', () => {
         render(<RiseFallHistogramCard quotes={quotes} tickCount={1000} persistenceKey={RISE_FALL_KEY} />);
         expandCard('Rise/Fall Histogram');
 
@@ -190,8 +190,8 @@ describe('Trading Lab histogram cards — Rise/Fall primary + confirmation', () 
 
         // …so the next CUSTOM switch starts fresh from the neutral seed.
         fireEvent.change(screen.getByLabelText('Confirmation tick source'), { target: { value: 'custom' } });
-        expect((screen.getByLabelText('Custom confirmation ticks (0 – 20,000)') as HTMLInputElement).value).toBe('300');
-        expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBe('{"mode":"custom","ticks":300}');
+        expect((screen.getByLabelText('Custom confirmation ticks (0 – 20,000)') as HTMLInputElement).value).toBe('200');
+        expect(window.localStorage.getItem(RISE_FALL_CONFIRMATION_KEY)).toBe('{"mode":"custom","ticks":200}');
     });
 
     it('keeps the primary and confirmation windows fully independent in CUSTOM mode', () => {
@@ -500,12 +500,12 @@ describe('Trading Lab histogram cards — Over/Under major + mirror windows', ()
         const { container } = renderCard();
 
         fireEvent.change(screen.getByLabelText('Major histogram tick source'), { target: { value: 'custom' } });
-        // The first CUSTOM switch seeds the neutral 300-tick value (all 6
+        // The first CUSTOM switch seeds the neutral 200-tick value (all 6
         // available digits analysed) — never the confidential admin default.
-        expect((screen.getByLabelText('Custom major histogram ticks (1 – 20,000)') as HTMLInputElement).value).toBe('300');
+        expect((screen.getByLabelText('Custom major histogram ticks (1 – 20,000)') as HTMLInputElement).value).toBe('200');
         expect(screen.queryByText('Enter a custom tick value.')).toBeNull();
-        expect(screen.getByText(/Major 6 of 300 ticks/)).toBeInTheDocument();
-        expect(window.localStorage.getItem(OVER_UNDER_MAJOR_KEY)).toBe('{"mode":"custom","ticks":300}');
+        expect(screen.getByText(/Major 6 of 200 ticks/)).toBeInTheDocument();
+        expect(window.localStorage.getItem(OVER_UNDER_MAJOR_KEY)).toBe('{"mode":"custom","ticks":200}');
         fireEvent.change(screen.getByLabelText('Custom major histogram ticks (1 – 20,000)'), { target: { value: '3' } });
 
         // Latest 3 digits: 4, 5, 6 — all over barrier 3 → OVER 100%.

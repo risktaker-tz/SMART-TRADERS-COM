@@ -82,6 +82,51 @@ const JOURNAL_SCHEMA_ERROR_CODES = new Set(['42P01', '42703', 'PGRST202', 'PGRST
 const isJournalSchemaError = error =>
     Boolean(error && JOURNAL_SCHEMA_ERROR_CODES.has(String(error.code || '')));
 
+/**
+ * Execute-only authorization micro-cache.
+ *
+ * The execute notification arrives SECONDS after Deriv itself accepted the
+ * trader's purchase with the very same bearer token — the token's liveness
+ * and account ownership were freshly proven by the trade itself. Re-proving
+ * it with a full Deriv round trip before every fan-out costs 350-640ms of
+ * the trader-entry → copier-entry window, which is exactly the window that
+ * decides whether copiers enter on the trader's tick. For a short, bounded
+ * window the execute action may reuse a (token, loginid) authorization that
+ * Deriv verified moments ago: the SAME bearer token must still be presented,
+ * no capability is added, and every other action and every other route keeps
+ * its per-request authorization. A cache miss, an empty loginid, or a
+ * different token/loginid pair always performs the full authorization.
+ * Failures are never cached. Only the authorization RESULT is cached —
+ * never tokens, never credentials, never copier material.
+ */
+const EXECUTE_AUTH_CACHE_TTL_MS = 20 * 1000;
+const EXECUTE_AUTH_CACHE_MAX = 1000;
+const executeAuthCache = new Map();
+const executeAuthCacheKey = (token, loginid) =>
+    createHash('sha256')
+        .update(`copy-execute-auth:${token}:${loginid}`)
+        .digest('hex')
+        .slice(0, 32);
+const resolveExecuteAuthorization = async (bearerToken, expectedLoginid) => {
+    if (!expectedLoginid) return authorizeDerivToken(bearerToken, expectedLoginid);
+    const cacheKey = executeAuthCacheKey(bearerToken, expectedLoginid);
+    const cached = executeAuthCache.get(cacheKey);
+    const now = Date.now();
+    if (cached && cached.expiresAt > now) return cached.account;
+    const account = await authorizeDerivToken(bearerToken, expectedLoginid);
+    if (executeAuthCache.size >= EXECUTE_AUTH_CACHE_MAX) {
+        for (const [key, value] of executeAuthCache) {
+            if (value.expiresAt <= now) executeAuthCache.delete(key);
+        }
+        if (executeAuthCache.size >= EXECUTE_AUTH_CACHE_MAX) {
+            const oldestKey = executeAuthCache.keys().next().value;
+            executeAuthCache.delete(oldestKey);
+        }
+    }
+    executeAuthCache.set(cacheKey, { account, expiresAt: Date.now() + EXECUTE_AUTH_CACHE_TTL_MS });
+    return account;
+};
+
 const getEncryptionKey = () => {
     const raw = String(process.env.COPY_TRADING_ENCRYPTION_KEY || '').trim();
     if (/^[a-f0-9]{64}$/i.test(raw)) return Buffer.from(raw, 'hex');
@@ -741,7 +786,10 @@ module.exports = async (request, response) => {
                   })
                 : null;
         const requestStartedAt = Date.now();
-        const activeAccount = await authorizeDerivToken(bearerToken, expectedLoginid);
+        const activeAccount =
+            action === 'execute'
+                ? await resolveExecuteAuthorization(bearerToken, expectedLoginid)
+                : await authorizeDerivToken(bearerToken, expectedLoginid);
         const loginid = activeAccount.loginid;
 
         if (action === 'overview') {
@@ -1603,4 +1651,5 @@ module.exports.__test = {
     publicCredential,
     publicSubscription,
     validateContractParameters,
+    __resetExecuteAuthCacheForTest: () => executeAuthCache.clear(),
 };

@@ -118,6 +118,7 @@ describe('copy trading endpoint flow', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         global.fetch = jest.fn();
+        handler.__test.__resetExecuteAuthCacheForTest();
         mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRTRADER1', account_type: 'real', currency: 'USD' });
         mockShouldReconcile.mockReturnValue(false);
         mockReconcileJournal.mockResolvedValue({ settled: 0, pending: 0 });
@@ -669,6 +670,69 @@ describe('copy trading endpoint flow', () => {
         expect(executionUpdate.payload.result_summary.timings).toEqual(
             expect.objectContaining({ first_bulk_ms: expect.any(Number) })
         );
+    });
+
+    it('reuses a seconds-old authorization for a burst of trades and re-authorizes outside the window', async () => {
+        const encrypted = handler.__test.encryptToken('trade-enabled-copier-token');
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                data: { transactions: [{ account_id: 'CRFOLLOW1', contract_id: 555, transaction_id: 9, buy_price: 1 }] },
+            }),
+        });
+        const executeBody = sourceId => ({
+            action: 'execute',
+            source_transaction_id: sourceId,
+            contract_parameters: {
+                amount: 1,
+                basis: 'stake',
+                contract_type: 'CALL',
+                currency: 'USD',
+                duration: 1,
+                duration_unit: 't',
+                symbol: 'R_100',
+            },
+        });
+        const queueFor = () => [
+            { data: { id: 'profile-1', is_enabled: true } },
+            { data: { id: `execution-${Math.random()}` } },
+            { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', ...encrypted }] },
+            {
+                data: [
+                    {
+                        id: 'subscription-1',
+                        credential_id: 'credential-1',
+                        copier_loginid: 'CRFOLLOW1',
+                        copier_account_type: 'real',
+                        copier_currency: 'USD',
+                    },
+                ],
+            },
+            { data: null },
+        ];
+
+        // First trade of the burst performs the full Deriv authorization...
+        await invoke(executeBody('tx-burst-1'), queueFor());
+        expect(mockAuthorizeDerivToken).toHaveBeenCalledTimes(1);
+
+        // ...the next trade seconds later reuses it — one fewer Deriv round
+        // trip in front of the first bulk purchase, with the SAME bearer
+        // token still required and no other behavior changed.
+        const second = await invoke(executeBody('tx-burst-2'), queueFor());
+        expect(mockAuthorizeDerivToken).toHaveBeenCalledTimes(1);
+        expect(second.response.payload).toEqual(
+            expect.objectContaining({ requested: 1, copied: 1, failed: 0 })
+        );
+
+        // The cache is execute-only: every other action still authorizes.
+        await invoke({ action: 'overview' }, [
+            { data: { id: 'profile-1', is_enabled: true } },
+            { data: [] },
+            { data: [] },
+            { data: [] },
+        ]);
+        expect(mockAuthorizeDerivToken).toHaveBeenCalledTimes(2);
     });
 
     it('mirrors open-ended multiplier contracts without a duration', async () => {
