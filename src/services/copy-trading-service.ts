@@ -227,6 +227,10 @@ export interface CopyTradingJournalEntry {
     outcome: 'open' | 'won' | 'lost';
     profit: number | null;
     payout: number | null;
+    /** Entry/exit spot tick prices observed on the copied contract — the
+     * tick-for-tick comparison against the signal provider's trade. */
+    entry_spot: number | null;
+    exit_spot: number | null;
     contract_id: string;
     transaction_id: string;
     error_code: string;
@@ -288,6 +292,11 @@ export const deleteCopyTradingJournal = (scope: CopyTradingJournalScope = {}) =>
     if (scope.copier_loginid) return request<{ deleted: boolean }>('delete_journal', { scope: 'copy_account', ...scope });
     return request<{ deleted: boolean }>('delete_journal', { scope: 'all' });
 };
+
+/** Deletes specific journal records (trader side) — the most granular
+ * per-record control over collected activity. */
+export const deleteCopyTradingJournalRecords = (ids: string[]) =>
+    request<{ deleted: boolean; count?: number }>('delete_journal', { scope: 'selected', ids });
 
 export const shouldNotifyCopyTrading = (): boolean => {
     try {
@@ -448,6 +457,11 @@ export interface CopierJournalSummaryResponse {
     days: number;
     aggregate_rows?: number;
     aggregate_complete?: boolean;
+    /** Settled/pending counts from the reconciliation pass that ran before
+     * this summary — pending > 0 means a follow-up refresh is worth it. */
+    settled?: number;
+    pending?: number;
+    synced_at?: string | null;
     unavailable?: boolean;
 }
 
@@ -483,3 +497,42 @@ export const exportCopierJournal = (
         ...(options.accountType ? { account_type: options.accountType } : {}),
         ...(options.traderProfileId ? { trader_profile_id: options.traderProfileId } : {}),
     });
+
+/** Clears the copier's OWN collected activity: one copied trader's records
+ * (traderProfileId) or the whole collected activity (no argument). Only
+ * journal rows are touched — subscriptions, tokens, and authorization stay. */
+export const deleteCopierJournal = (options: { traderProfileId?: string } = {}) => {
+    if (options.traderProfileId)
+        return request<{ deleted: boolean }>('copier_delete_journal', {
+            scope: 'trader',
+            trader_profile_id: options.traderProfileId,
+        });
+    return request<{ deleted: boolean }>('copier_delete_journal', { scope: 'all' });
+};
+
+/** Deletes specific journal records on the copier's own account. */
+export const deleteCopierJournalRecords = (ids: string[]) =>
+    request<{ deleted: boolean; count?: number }>('copier_delete_journal', { scope: 'selected', ids });
+
+export interface CopyTradingJournalSyncResult {
+    settled: number;
+    pending?: number | null;
+    backfilled?: number;
+    synced_at?: string | null;
+    skipped?: string;
+}
+
+/** Fire-and-forget settlement sync — fired by the trading engine the instant
+ * the trader's own contract settles (copied contracts settle in the same
+ * tick window). The server runs one bounded, cooldown-gated reconciliation
+ * pass so Won/Lost lands on every journal within seconds — never minutes.
+ * Gated on the sharing marker: a signed-in non-sharer never sends it. Never
+ * retried; a dropped sync is harmless (view loads reconcile anyway). */
+export const notifyCopyTradingSettlement = async (): Promise<void> => {
+    try {
+        if (!shouldNotifyCopyTrading()) return;
+        await request<CopyTradingJournalSyncResult>('journal_sync', { role: 'trader' }, { keepalive: true });
+    } catch {
+        // Best-effort: the journal reconciles on next view load regardless.
+    }
+};

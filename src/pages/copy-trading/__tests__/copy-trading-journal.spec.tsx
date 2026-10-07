@@ -4,12 +4,14 @@ const mockGetSummary = jest.fn();
 const mockListEntries = jest.fn();
 const mockExportJournal = jest.fn();
 const mockDeleteJournal = jest.fn();
+const mockDeleteRecords = jest.fn();
 
 jest.mock('@/services/copy-trading-service', () => ({
     getCopyTradingJournalSummary: (...args: unknown[]) => mockGetSummary(...args),
     listCopyTradingJournalEntries: (...args: unknown[]) => mockListEntries(...args),
     exportCopyTradingJournal: (...args: unknown[]) => mockExportJournal(...args),
     deleteCopyTradingJournal: (...args: unknown[]) => mockDeleteJournal(...args),
+    deleteCopyTradingJournalRecords: (...args: unknown[]) => mockDeleteRecords(...args),
 }));
 
 jest.mock('@/components/shared_ui/button', () => ({
@@ -121,6 +123,8 @@ const entries: CopyTradingJournalEntry[] = [
         outcome: 'won',
         profit: 1.85,
         payout: 1.85,
+        entry_spot: 1050.123,
+        exit_spot: 1051.24,
         contract_id: '123',
         transaction_id: '777',
         error_code: '',
@@ -143,6 +147,8 @@ const entries: CopyTradingJournalEntry[] = [
         outcome: 'open',
         profit: null,
         payout: null,
+        entry_spot: 100.5,
+        exit_spot: null,
         contract_id: '456',
         transaction_id: '888',
         error_code: '',
@@ -169,6 +175,7 @@ beforeEach(() => {
     }));
     mockExportJournal.mockResolvedValue({ entries, exported_at: '2026-01-01T12:00:00.000Z', days: 90 });
     mockDeleteJournal.mockResolvedValue({ deleted: true });
+    mockDeleteRecords.mockResolvedValue({ deleted: true, count: 1 });
 });
 
 const unfold = (name: string) => {
@@ -242,6 +249,52 @@ describe('Copy Trading activity journal (card layout)', () => {
         expect(screen.getAllByText('Won').length).toBeGreaterThanOrEqual(1);
         expect(screen.getByText('Open')).toBeInTheDocument();
         expect(screen.getByText('+1.85 USD')).toBeInTheDocument();
+    });
+
+    it('shows the entry/exit spot tick prices in the settled record line', async () => {
+        render(<CopyTradingJournal credentials={credentials} />);
+        await waitFor(() => expect(mockGetSummary).toHaveBeenCalledTimes(1));
+
+        unfold('Journal records');
+        await waitFor(() => expect(screen.getByText('CALL · R_100')).toBeInTheDocument());
+        // The settled row carries both spots in the SAME line, right after
+        // the contract id: "Entry 1,050.123 → Exit 1,051.24".
+        expect(screen.getByText(/#123 · Entry 1,050\.123 → Exit 1,051\.24/)).toBeInTheDocument();
+        // The still-open row shows its entry spot only.
+        expect(screen.getByText(/#456 · Entry 100\.5/)).toBeInTheDocument();
+        expect(screen.queryByText(/#456.*Exit/)).not.toBeInTheDocument();
+    });
+
+    it('deletes a single journal record after confirmation and reloads the list', async () => {
+        const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true);
+        render(<CopyTradingJournal credentials={credentials} />);
+        await waitFor(() => expect(mockGetSummary).toHaveBeenCalledTimes(1));
+
+        unfold('Journal records');
+        await waitFor(() => expect(screen.getByText('CALL · R_100')).toBeInTheDocument());
+        const callsBefore = mockListEntries.mock.calls.length;
+
+        fireEvent.click(screen.getAllByRole('button', { name: 'Delete this journal record' })[0]);
+
+        await waitFor(() => expect(mockDeleteRecords).toHaveBeenCalledWith([entries[0].id]));
+        // The list re-reads its first page in place after the deletion.
+        await waitFor(() => expect(mockListEntries.mock.calls.length).toBeGreaterThan(callsBefore));
+        expect(mockGetSummary).toHaveBeenCalledTimes(2); // summary refreshed too
+        confirmSpy.mockRestore();
+    });
+
+    it('keeps a journal record when the per-record confirmation is dismissed', async () => {
+        const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(false);
+        render(<CopyTradingJournal credentials={credentials} />);
+        await waitFor(() => expect(mockGetSummary).toHaveBeenCalledTimes(1));
+
+        unfold('Journal records');
+        await waitFor(() => expect(screen.getByText('CALL · R_100')).toBeInTheDocument());
+
+        fireEvent.click(screen.getAllByRole('button', { name: 'Delete this journal record' })[0]);
+
+        expect(mockDeleteRecords).not.toHaveBeenCalled();
+        confirmSpy.mockRestore();
     });
 
     it('re-scopes the aggregates when the demo filter is active', async () => {

@@ -40,7 +40,7 @@ const BULK_PAGE_SIZE = 100;
 const EXECUTION_TIME_BUDGET_MS = 45 * 1000;
 // Safe journal columns — never token material or credential secrets.
 const JOURNAL_ENTRY_COLUMNS =
-    'id,copier_loginid,copier_account_type,copier_currency,source_transaction_id,contract_type,symbol,stake,buy_price,currency,status,outcome,profit,payout,contract_id,transaction_id,error_code,error_message,settled_at,created_at';
+    'id,copier_loginid,copier_account_type,copier_currency,source_transaction_id,contract_type,symbol,stake,buy_price,currency,status,outcome,profit,payout,entry_spot,exit_spot,contract_id,transaction_id,error_code,error_message,settled_at,created_at';
 // Export safety at platform scale: a download is a BOUNDED read (hard row
 // cap + window) behind its own rate-limit bucket, so even if every user on
 // the platform exports at once the database and the serverless function see
@@ -383,6 +383,69 @@ const summarizeCopierJournalRows = rows => {
         by_contract_type: expand(byContractType, 'contract_type'),
         by_trader: expand(byTrader, 'trader_profile_id'),
     };
+};
+
+/**
+ * Cooldown-gated settlement reconciliation for ONE copier's journal rows,
+ * across every trader whose copies appear in them (bounded). Identity is the
+ * signed-in loginid; each row's trader_profile_id decides which trader
+ * profile the pass settles under, and the stored copier PAT (the one the
+ * copier themselves shared for execution) is what reads the official
+ * settlement endpoint — the same authorization that places the copies.
+ * Best-effort: failures degrade to the rows staying 'open' honestly.
+ */
+const reconcileCopierJournal = async (supabase, decryptToken, loginid, { now = Date.now(), days = 30 } = {}) => {
+    const cutoff = new Date(now - Math.min(Math.max(days, 1), JOURNAL_EXPORT_MAX_DAYS) * 24 * 60 * 60 * 1000).toISOString();
+    try {
+        const { data: rowProfiles, error } = await supabase
+            .from('copy_trading_journal')
+            .select('trader_profile_id')
+            .eq('copier_loginid', loginid)
+            .gte('created_at', cutoff)
+            .limit(500);
+        if (error) return { settled: 0, pending: 0, backfilled: 0 };
+        const profileIds = [...new Set((rowProfiles || []).map(row => String(row.trader_profile_id || '')))].filter(Boolean).slice(0, 3);
+        if (!profileIds.length) return { settled: 0, pending: 0, backfilled: 0 };
+        const profiles = await Promise.all(
+            profileIds.map(async profileId => {
+                try {
+                    const { data } = await supabase
+                        .from('copy_trading_profiles')
+                        .select('id,journal_synced_at')
+                        .eq('id', profileId)
+                        .maybeSingle();
+                    return data || null;
+                } catch {
+                    return null;
+                }
+            })
+        );
+        let settled = 0;
+        let backfilled = 0;
+        for (const profile of profiles) {
+            if (!profile || !shouldReconcile(profile, { now })) continue;
+            try {
+                const reconciliation = await reconcileJournal(supabase, decryptToken, profile.id, {
+                    now,
+                    copierLoginid: loginid,
+                });
+                settled += reconciliation.settled;
+                backfilled += reconciliation.backfilled;
+            } catch {
+                // Best-effort — the aggregate still reflects what settled so far.
+            }
+        }
+        const { count } = await supabase
+            .from('copy_trading_journal')
+            .select('id', { count: 'exact', head: true })
+            .eq('copier_loginid', loginid)
+            .eq('status', 'copied')
+            .eq('outcome', 'open')
+            .gte('created_at', cutoff);
+        return { settled, pending: Number(count) || 0, backfilled };
+    } catch {
+        return { settled: 0, pending: 0, backfilled: 0 };
+    }
 };
 
 /**
@@ -1826,8 +1889,11 @@ module.exports = async (request, response) => {
             // read their own rows; no other copier's data is reachable.
             // The aggregate runs server-side over ONE bounded, indexed read
             // (most recent JOURNAL_COPIER_AGGREGATE_LIMIT rows within the
-            // window) — never a client-side full scan.
+            // window) — never a client-side full scan. Settlement of open
+            // rows runs lazily here too (cooldown-gated, scoped to THIS
+            // loginid) so the copier's view is as live as the trader's.
             const days = Math.min(Math.max(Number(body.days) || 90, 1), JOURNAL_EXPORT_MAX_DAYS);
+            const reconciliation = await reconcileCopierJournal(supabase, decryptToken, loginid, { days });
             const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
             let query = supabase
                 .from('copy_trading_journal')
@@ -1844,6 +1910,9 @@ module.exports = async (request, response) => {
                     return sendJson(response, 200, {
                         summary: { overall: [], by_contract_type: [], by_trader: [] },
                         days,
+                        settled: 0,
+                        pending: 0,
+                        synced_at: null,
                         unavailable: true,
                     });
                 throw error;
@@ -1854,6 +1923,61 @@ module.exports = async (request, response) => {
                 days,
                 aggregate_rows: rows.length,
                 aggregate_complete: rows.length < JOURNAL_COPIER_AGGREGATE_LIMIT,
+                settled: reconciliation.settled,
+                pending: reconciliation.pending,
+                synced_at: new Date().toISOString(),
+            });
+        }
+
+        if (action === 'journal_sync') {
+            // On-demand settlement sync — fired fire-and-forget by the
+            // trader's browser the moment their own contract settles (copied
+            // contracts settle in the same tick window), and used by journal
+            // views to force a bounded catch-up pass. role=trader reconciles
+            // the caller's whole audience; role=copier reconciles only the
+            // caller's own rows. Cooldown-gated both ways.
+            const role = body.role === 'trader' ? 'trader' : 'copier';
+            if (role === 'trader') {
+                const { data: profile, error: profileError } = await supabase
+                    .from('copy_trading_profiles')
+                    .select('id,journal_synced_at')
+                    .eq('trader_loginid', loginid)
+                    .maybeSingle();
+                if (profileError) throw profileError;
+                if (!profile) return sendJson(response, 200, { settled: 0, pending: 0, synced_at: null });
+                if (!shouldReconcile(profile)) {
+                    return sendJson(response, 200, {
+                        settled: 0,
+                        pending: null,
+                        synced_at: profile.journal_synced_at || null,
+                        skipped: 'cooldown',
+                    });
+                }
+                try {
+                    const reconciliation = await reconcileJournal(supabase, decryptToken, profile.id);
+                    return sendJson(response, 200, {
+                        settled: reconciliation.settled,
+                        pending: reconciliation.pending,
+                        backfilled: reconciliation.backfilled,
+                        synced_at: new Date().toISOString(),
+                    });
+                } catch {
+                    return sendJson(response, 200, {
+                        settled: 0,
+                        pending: null,
+                        synced_at: null,
+                        skipped: 'reconcile_failed',
+                    });
+                }
+            }
+            const reconciliation = await reconcileCopierJournal(supabase, decryptToken, loginid, {
+                days: Math.min(Math.max(Number(body.days) || 30, 1), JOURNAL_EXPORT_MAX_DAYS),
+            });
+            return sendJson(response, 200, {
+                settled: reconciliation.settled,
+                pending: reconciliation.pending,
+                backfilled: reconciliation.backfilled,
+                synced_at: new Date().toISOString(),
             });
         }
 
@@ -1919,6 +2043,63 @@ module.exports = async (request, response) => {
             return sendJson(response, 200, { entries: data || [], exported_at: new Date().toISOString(), days });
         }
 
+        if (action === 'copier_delete_journal') {
+            // The COPIER's own deletion controls — every scope deletes ONLY
+            // journal rows whose copier_loginid is the signed-in loginid.
+            // Authorization, credentials, subscriptions, and the traders'
+            // other copiers' rows are never touched. `selected` removes
+            // individual records, `trader` clears one copied trader's
+            // activity, `all` clears the copier's whole collected activity.
+            const scope = String(body.scope || '');
+            if (scope === 'selected') {
+                const ids = (Array.isArray(body.ids) ? body.ids : [])
+                    .map(id => String(id || '').trim())
+                    .filter(id => /^[A-Za-z0-9-]{1,64}$/.test(id))
+                    .slice(0, 500);
+                if (!ids.length) throw new Error('Select the journal entries to delete.');
+                const { error } = await supabase
+                    .from('copy_trading_journal')
+                    .delete()
+                    .in('id', ids)
+                    .eq('copier_loginid', loginid);
+                if (error) {
+                    if (isJournalSchemaError(error))
+                        return sendJson(response, 200, { deleted: false, unavailable: true });
+                    throw error;
+                }
+                return sendJson(response, 200, { deleted: true, count: ids.length });
+            }
+            if (scope === 'trader') {
+                const traderProfileId = String(body.trader_profile_id || '').trim();
+                if (!/^[A-Za-z0-9-]{1,64}$/.test(traderProfileId))
+                    throw new Error('A copied trader is required.');
+                const { error } = await supabase
+                    .from('copy_trading_journal')
+                    .delete()
+                    .eq('copier_loginid', loginid)
+                    .eq('trader_profile_id', traderProfileId);
+                if (error) {
+                    if (isJournalSchemaError(error))
+                        return sendJson(response, 200, { deleted: false, unavailable: true });
+                    throw error;
+                }
+                return sendJson(response, 200, { deleted: true });
+            }
+            if (scope === 'all') {
+                const { error } = await supabase
+                    .from('copy_trading_journal')
+                    .delete()
+                    .eq('copier_loginid', loginid);
+                if (error) {
+                    if (isJournalSchemaError(error))
+                        return sendJson(response, 200, { deleted: false, unavailable: true });
+                    throw error;
+                }
+                return sendJson(response, 200, { deleted: true });
+            }
+            throw Object.assign(new Error('A journal delete scope is required.'), { statusCode: 400 });
+        }
+
         if (action === 'set_copier_trader_name') {
             // Copier-side label for one trader relationship. Editing it changes
             // ONLY the display name rows for this (trader, copier) pair — the
@@ -1967,6 +2148,7 @@ module.exports.__test = {
     publicCredential,
     publicSubscription,
     summarizeCopierJournalRows,
+    reconcileCopierJournal,
     validateContractParameters,
     __resetExecuteAuthCacheForTest: () => executeAuthCache.clear(),
 };

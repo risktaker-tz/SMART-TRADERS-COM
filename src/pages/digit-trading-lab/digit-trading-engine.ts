@@ -2796,6 +2796,21 @@ const abortCopyTradeMirroring = (sourceTransactionId: string): void => {
     }
 };
 
+/** Fire-and-forget journal settlement sync, fired the instant the trader's
+ * own contract settles (copied contracts settle in the same tick window).
+ * The server runs one bounded, cooldown-gated reconciliation pass so
+ * Won/Lost lands on every copier journal within seconds. Gated server- and
+ * service-side; it can never delay, block, or fail trading. */
+export const dispatchCopyTradeJournalSync = (): void => {
+    try {
+        void import('@/services/copy-trading-service')
+            .then(({ notifyCopyTradingSettlement }) => notifyCopyTradingSettlement())
+            .catch(() => undefined);
+    } catch {
+        // Journal sync must never disturb trade execution.
+    }
+};
+
 export async function purchaseDigitContract(
     params: DigitContractPurchaseParams,
     control: PurchaseExecutionControl = {},
@@ -2928,6 +2943,11 @@ export function subscribeToContractSettlement(
         if (!active || settled) return;
         settled = true;
         cleanup();
+        // Settlement push: copied contracts settle in the same tick window,
+        // so this sync lands Won/Lost on every copier journal within
+        // seconds. Fire-and-forget; it can never disturb the settlement
+        // handling below.
+        dispatchCopyTradeJournalSync();
         onSettled(profit, contractData);
     };
 

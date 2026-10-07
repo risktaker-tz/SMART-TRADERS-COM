@@ -7,6 +7,9 @@ import {
     __resetSharingRecheckForTest,
     abortCopyTradingExecution,
     deleteCopyTradingJournal,
+    deleteCopyTradingJournalRecords,
+    deleteCopierJournal,
+    deleteCopierJournalRecords,
     exportCopyTradingJournal,
     getCopierAccountBalances,
     getCopierJournalSummary,
@@ -16,6 +19,7 @@ import {
     listCopyTradingJournalEntries,
     makeCopySourceTransactionId,
     notifyCopyTradingPurchase,
+    notifyCopyTradingSettlement,
     registerCopierToken,
     setCopierCredentialEnabled,
     setCopierTraderName,
@@ -323,6 +327,70 @@ describe('copy trading activity journal', () => {
             loginid: 'VRTC1234',
             scope: 'all',
         });
+    });
+
+    it('deletes individual records on the trader side via the selected scope', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({ deleted: true, count: 1 }) });
+
+        await deleteCopyTradingJournalRecords(['row-1', 'row-2']);
+
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)).toEqual({
+            action: 'delete_journal',
+            loginid: 'VRTC1234',
+            scope: 'selected',
+            ids: ['row-1', 'row-2'],
+        });
+    });
+
+    it('gives the copier the same deletion powers over their own rows', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({ deleted: true }) });
+
+        await deleteCopierJournal({ traderProfileId: 'profile-9' });
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)).toEqual({
+            action: 'copier_delete_journal',
+            loginid: 'VRTC1234',
+            scope: 'trader',
+            trader_profile_id: 'profile-9',
+        });
+
+        await deleteCopierJournal();
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body)).toEqual({
+            action: 'copier_delete_journal',
+            loginid: 'VRTC1234',
+            scope: 'all',
+        });
+
+        await deleteCopierJournalRecords(['row-7']);
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[2][1].body)).toEqual({
+            action: 'copier_delete_journal',
+            loginid: 'VRTC1234',
+            scope: 'selected',
+            ids: ['row-7'],
+        });
+    });
+
+    it('pushes a fire-and-forget settlement sync only while sharing is on', async () => {
+        // Sharing off — the marker gate must skip the request entirely.
+        sessionStorage.setItem('copy_trading_sharing:VRTC1234', 'false');
+        await notifyCopyTradingSettlement();
+        expect(global.fetch).not.toHaveBeenCalled();
+
+        // Sharing on — one keepalive journal_sync for the trader role.
+        sessionStorage.setItem('copy_trading_sharing:VRTC1234', 'true');
+        (global.fetch as jest.Mock).mockResolvedValue({
+            ok: true,
+            json: async () => ({ settled: 3, pending: 0, synced_at: '2026-01-01T00:00:00.000Z' }),
+        });
+        await notifyCopyTradingSettlement();
+
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        const [, init] = (global.fetch as jest.Mock).mock.calls[0];
+        expect(JSON.parse(init.body)).toEqual({
+            action: 'journal_sync',
+            loginid: 'VRTC1234',
+            role: 'trader',
+        });
+        expect(init.keepalive).toBe(true);
     });
 
     it('dispatches exactly ONE execute call even when the server reports a remaining tail', async () => {

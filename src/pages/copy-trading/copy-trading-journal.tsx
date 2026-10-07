@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import classNames from 'classnames';
 import Button from '@/components/shared_ui/button';
 import Text from '@/components/shared_ui/text';
@@ -8,6 +8,7 @@ import {
     type CopyTradingJournalSummary,
     type CopyTradingJournalSummaryResponse,
     deleteCopyTradingJournal,
+    deleteCopyTradingJournalRecords,
     exportCopyTradingJournal,
     getCopyTradingJournalSummary,
     listCopyTradingJournalEntries,
@@ -39,6 +40,14 @@ const toScopeArgs = (accountType: 'demo' | 'real' | undefined, loginid?: string)
     ...(loginid ? { copier_loginid: loginid } : {}),
 });
 
+const isViewVisible = () => {
+    try {
+        return document.visibilityState !== 'hidden';
+    } catch {
+        return true;
+    }
+};
+
 /** One copy account's independent journal — its per-contract-type rows plus
  * its own paginated records, download, and clear. Rendered only while its
  * card is unfolded, so a folded account costs nothing. */
@@ -48,6 +57,8 @@ const AccountJournalBody = ({
     accountType,
     onDownload,
     onClear,
+    onDeleteRecord,
+    reloadSignal,
     isBusy,
 }: {
     credential: CopyTradingCopierCredential;
@@ -55,6 +66,8 @@ const AccountJournalBody = ({
     accountType: 'demo' | 'real' | undefined;
     onDownload: (scope: CopyTradingJournalScope, prefix: string) => void;
     onClear: (scope: CopyTradingJournalScope) => void;
+    onDeleteRecord: (id: string) => Promise<void>;
+    reloadSignal: number;
     isBusy: boolean;
 }) => {
     const scope = toScopeArgs(accountType, credential.copier_loginid);
@@ -106,7 +119,11 @@ const AccountJournalBody = ({
                     </div>
                 </div>
             )}
-            <JournalEntriesList fetchPage={fetchPage} />
+            <JournalEntriesList
+                fetchPage={fetchPage}
+                onDeleteRecord={entry => onDeleteRecord(entry.id)}
+                reloadSignal={reloadSignal}
+            />
             <div className='copy-trading__account-journal-actions'>
                 <Button
                     text={localize('Download CSV')}
@@ -137,12 +154,13 @@ const CopyTradingJournal = ({ credentials }: CopyTradingJournalProps) => {
     const [filter, setFilter] = useState<JournalFilter>('all');
     const [summary, setSummary] = useState<CopyTradingJournalSummary | null>(null);
     const [syncedAt, setSyncedAt] = useState<string | null>(null);
+    const [pending, setPending] = useState(0);
+    const [reloadSignal, setReloadSignal] = useState(0);
     const [isLoading, setIsLoading] = useState(true);
     const [isBusy, setIsBusy] = useState(false);
     const [error, setError] = useState('');
     const [schemaPending, setSchemaPending] = useState(false);
 
-    const resyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const accountType = filter === 'all' ? undefined : filter;
 
     const loadSummary = useCallback(async (): Promise<CopyTradingJournalSummaryResponse | null> => {
@@ -150,7 +168,12 @@ const CopyTradingJournal = ({ credentials }: CopyTradingJournalProps) => {
             const response = await getCopyTradingJournalSummary(toScopeArgs(accountType));
             setSummary(response.summary);
             setSyncedAt(response.synced_at);
+            setPending(Number(response.pending) || 0);
             setSchemaPending(response.unavailable === true);
+            // Newly settled outcomes push every rendered record list to
+            // re-read its first page in place: Won/Lost replaces Open in
+            // seconds, without folding and re-unfolding cards.
+            if ((Number(response.settled) || 0) > 0) setReloadSignal(signal => signal + 1);
             return response;
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : localize('The activity journal could not be loaded.'));
@@ -163,24 +186,23 @@ const CopyTradingJournal = ({ credentials }: CopyTradingJournalProps) => {
         setSchemaPending(false);
         setIsLoading(true);
         void (async () => {
-            const response = await loadSummary();
+            await loadSummary();
             setIsLoading(false);
-            // Settled outcomes arrive lazily (cooldown-gated) — one bounded
-            // follow-up while this view stays open, never a polling loop.
-            if (response && response.pending > 0 && !resyncTimer.current) {
-                resyncTimer.current = setTimeout(() => {
-                    resyncTimer.current = null;
-                    void loadSummary();
-                }, JOURNAL_RESYNC_DELAY_MS);
-            }
         })();
-        return () => {
-            if (resyncTimer.current) {
-                clearTimeout(resyncTimer.current);
-                resyncTimer.current = null;
-            }
-        };
     }, [loadSummary]);
+
+    // Live settlement follow-up: while any copied trade is still open, the
+    // summary re-syncs on a fixed cadence (visible view only). The server
+    // cooldown-gates every pass, so this stays lightweight, and the loop
+    // stops the moment nothing is pending.
+    useEffect(() => {
+        if (schemaPending || pending <= 0) return undefined;
+        const timer = setInterval(() => {
+            if (!isViewVisible()) return;
+            void loadSummary();
+        }, JOURNAL_RESYNC_DELAY_MS);
+        return () => clearInterval(timer);
+    }, [loadSummary, pending, schemaPending]);
 
     const overallRows = useMemo(
         () => (summary?.overall || []).filter(row => !accountType || row.account_type === accountType),
@@ -282,6 +304,13 @@ const CopyTradingJournal = ({ credentials }: CopyTradingJournalProps) => {
         } finally {
             setIsBusy(false);
         }
+    };
+
+    const handleDeleteRecord = async (id: string) => {
+        // Per-record deletion: history only, one record, zero side effects on
+        // connections, credentials, or trading configuration.
+        await deleteCopyTradingJournalRecords([id]);
+        await loadSummary();
     };
 
     const scope = toScopeArgs(accountType);
@@ -500,6 +529,8 @@ const CopyTradingJournal = ({ credentials }: CopyTradingJournalProps) => {
                                     accountType={accountType}
                                     onDownload={handleDownload}
                                     onClear={handleClear}
+                                    onDeleteRecord={handleDeleteRecord}
+                                    reloadSignal={reloadSignal}
                                     isBusy={isBusy}
                                 />
                             </CopyTradingCollapsibleCard>
@@ -563,7 +594,11 @@ const CopyTradingJournal = ({ credentials }: CopyTradingJournalProps) => {
                             </span>
                         }
                     >
-                        <JournalEntriesList fetchPage={recordsFetchPage} />
+                        <JournalEntriesList
+                            fetchPage={recordsFetchPage}
+                            onDeleteRecord={entry => handleDeleteRecord(entry.id)}
+                            reloadSignal={reloadSignal}
+                        />
                     </CopyTradingCollapsibleCard>
 
                     <CopyTradingCollapsibleCard

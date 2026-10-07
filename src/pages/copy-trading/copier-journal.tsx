@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import classNames from 'classnames';
 import Button from '@/components/shared_ui/button';
 import Text from '@/components/shared_ui/text';
@@ -6,6 +6,8 @@ import {
     type CopierJournalSummaryResponse,
     type CopyTradingJournalAggregate,
     type CopyTradingSubscription,
+    deleteCopierJournal,
+    deleteCopierJournalRecords,
     exportCopierJournal,
     getCopierJournalSummary,
     listCopierJournalEntries,
@@ -38,16 +40,34 @@ interface TraderStats {
     profitByCurrency: Record<string, number>;
 }
 
-/** One copied trader's card — its own paginated records, loaded lazily
- * while the card is unfolded. Hooks live here (never inside a map). */
+const isViewVisible = () => {
+    try {
+        return document.visibilityState !== 'hidden';
+    } catch {
+        return true;
+    }
+};
+
+/** One copied trader's card — its own paginated records with per-record
+ * deletion, download, and clear, all loaded lazily while unfolded. */
 const TraderJournalCard = ({
     traderProfileId,
     name,
     stats,
+    onDeleteRecord,
+    onClear,
+    onDownload,
+    reloadSignal,
+    isBusy,
 }: {
     traderProfileId: string;
     name: string;
     stats: TraderStats;
+    onDeleteRecord: (id: string) => Promise<void>;
+    onClear: (traderProfileId: string) => void;
+    onDownload: (traderProfileId: string) => void;
+    reloadSignal: number;
+    isBusy: boolean;
 }) => {
     const profitChips = formatProfitChips(stats.profitByCurrency);
     const profitTotal = Object.values(stats.profitByCurrency).reduce((sum, value) => sum + value, 0);
@@ -57,6 +77,10 @@ const TraderJournalCard = ({
                 pageResponse => pageResponse.entries || []
             ),
         [traderProfileId]
+    );
+    const handleDelete = useCallback(
+        (entry: { id: string }) => onDeleteRecord(entry.id),
+        [onDeleteRecord]
     );
     return (
         <CopyTradingCollapsibleCard
@@ -89,7 +113,25 @@ const TraderJournalCard = ({
                 </>
             }
         >
-            <JournalEntriesList fetchPage={fetchPage} />
+            <JournalEntriesList
+                fetchPage={fetchPage}
+                onDeleteRecord={handleDelete}
+                reloadSignal={reloadSignal}
+            />
+            <div className='copy-trading__account-journal-actions'>
+                <Button
+                    text={localize('Download CSV')}
+                    onClick={() => onDownload(traderProfileId)}
+                    is_disabled={isBusy}
+                    secondary
+                />
+                <Button
+                    text={localize("Clear this trader's records")}
+                    onClick={() => onClear(traderProfileId)}
+                    is_disabled={isBusy}
+                    secondary
+                />
+            </div>
         </CopyTradingCollapsibleCard>
     );
 };
@@ -97,9 +139,11 @@ const TraderJournalCard = ({
 /**
  * The COPIER's own activity journal — what actually happened on this
  * account for every trade copied from every trader, one card per activity
- * control, all cards folded by default. Data is read-only for the copier
- * (the rows belong to the traders' journals): their identity comes from
- * their signed-in token, so no other copier's rows are ever reachable.
+ * control, all cards folded by default. Fully manageable end to end: the
+ * copier can delete individual records, clear one copied trader's records,
+ * or clear everything collected on this account (history only — never
+ * connections, tokens, or authorization). Identity comes from their
+ * signed-in token, so no other copier's rows are ever reachable.
  */
 const CopierJournal = ({ copying }: CopierJournalProps) => {
     const [response, setResponse] = useState<CopierJournalSummaryResponse | null>(null);
@@ -107,8 +151,7 @@ const CopierJournal = ({ copying }: CopierJournalProps) => {
     const [isBusy, setIsBusy] = useState(false);
     const [error, setError] = useState('');
     const [schemaPending, setSchemaPending] = useState(false);
-
-    const resyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [reloadSignal, setReloadSignal] = useState(0);
 
     const traderNameById = useMemo(() => {
         const map = new Map<string, string>();
@@ -124,6 +167,7 @@ const CopierJournal = ({ copying }: CopierJournalProps) => {
             const summaryResponse = await getCopierJournalSummary();
             setResponse(summaryResponse);
             setSchemaPending(summaryResponse.unavailable === true);
+            if ((Number(summaryResponse.settled) || 0) > 0) setReloadSignal(signal => signal + 1);
             return summaryResponse;
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : localize('The activity journal could not be loaded.'));
@@ -136,23 +180,24 @@ const CopierJournal = ({ copying }: CopierJournalProps) => {
         setSchemaPending(false);
         setIsLoading(true);
         void (async () => {
-            const summaryResponse = await loadSummary();
+            await loadSummary();
             setIsLoading(false);
-            if (summaryResponse && !summaryResponse.unavailable && !resyncTimer.current) {
-                // Settled outcomes land lazily; one bounded follow-up.
-                resyncTimer.current = setTimeout(() => {
-                    resyncTimer.current = null;
-                    void loadSummary();
-                }, JOURNAL_RESYNC_DELAY_MS);
-            }
         })();
-        return () => {
-            if (resyncTimer.current) {
-                clearTimeout(resyncTimer.current);
-                resyncTimer.current = null;
-            }
-        };
     }, [loadSummary]);
+
+    // Live settlement follow-up: while any copied trade is still open on
+    // this account, the summary re-syncs on a fixed cadence (visible view
+    // only; the server cooldown-gates every pass). Stops when nothing is
+    // pending.
+    const pending = Number(response?.pending) || 0;
+    useEffect(() => {
+        if (schemaPending || pending <= 0) return undefined;
+        const timer = setInterval(() => {
+            if (!isViewVisible()) return;
+            void loadSummary();
+        }, JOURNAL_RESYNC_DELAY_MS);
+        return () => clearInterval(timer);
+    }, [loadSummary, pending, schemaPending]);
 
     const summary = response?.summary;
     const overallStats = useMemo(() => aggregateStats(summary?.overall || []), [summary]);
@@ -193,16 +238,58 @@ const CopierJournal = ({ copying }: CopierJournalProps) => {
 
     const hasAnyData = overallStats.copied > 0 || overallStats.failed > 0 || traderRows.length > 0;
 
-    const handleDownload = async () => {
+    const handleDownload = async (traderProfileId?: string) => {
         setIsBusy(true);
         setError('');
         try {
             await downloadJournalCsv(
-                () => exportCopierJournal().then(exportResponse => exportResponse.entries || []),
-                journalFileName('copy-trading-copier-journal')
+                () =>
+                    exportCopierJournal(90, {
+                        ...(traderProfileId ? { traderProfileId } : {}),
+                    }).then(exportResponse => exportResponse.entries || []),
+                journalFileName(
+                    traderProfileId ? `copy-trading-copier-journal-${traderProfileId.slice(0, 8)}` : 'copy-trading-copier-journal'
+                )
             );
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : localize('The journal could not be exported.'));
+        } finally {
+            setIsBusy(false);
+        }
+    };
+
+    const handleDeleteRecord = async (id: string) => {
+        // Per-record deletion on the copier's OWN collected activity — the
+        // record disappears from this view only; nothing else is touched.
+        await deleteCopierJournalRecords([id]);
+        await loadSummary();
+    };
+
+    const handleClearTrader = async (traderProfileId: string) => {
+        if (!window.confirm(localize("Remove every journal record copied from this trader? Only this activity history is deleted — the copy connection and its authorization are not touched.")))
+            return;
+        setIsBusy(true);
+        setError('');
+        try {
+            await deleteCopierJournal({ traderProfileId });
+            await loadSummary();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('The journal records could not be deleted.'));
+        } finally {
+            setIsBusy(false);
+        }
+    };
+
+    const handleClearAll = async () => {
+        if (!window.confirm(localize('Remove every journal record collected on this account? Only activity history is deleted — copy connections, tokens, and authorization are not touched.')))
+            return;
+        setIsBusy(true);
+        setError('');
+        try {
+            await deleteCopierJournal();
+            await loadSummary();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('The journal records could not be deleted.'));
         } finally {
             setIsBusy(false);
         }
@@ -338,6 +425,11 @@ const CopierJournal = ({ copying }: CopierJournalProps) => {
                             traderProfileId={traderProfileId}
                             name={traderNameById.get(traderProfileId) || localize('Trader')}
                             stats={stats}
+                            onDeleteRecord={handleDeleteRecord}
+                            onClear={id => void handleClearTrader(id)}
+                            onDownload={id => void handleDownload(id)}
+                            reloadSignal={reloadSignal}
+                            isBusy={isBusy}
                         />
                     ))}
 
@@ -398,7 +490,35 @@ const CopierJournal = ({ copying }: CopierJournalProps) => {
                             </span>
                         }
                     >
-                        <JournalEntriesList fetchPage={recordsFetchPage} />
+                        <JournalEntriesList
+                            fetchPage={recordsFetchPage}
+                            onDeleteRecord={entry => handleDeleteRecord(entry.id)}
+                            reloadSignal={reloadSignal}
+                        />
+                    </CopyTradingCollapsibleCard>
+
+                    <CopyTradingCollapsibleCard
+                        title={<Localize i18n_default_text='Clear journal' />}
+                        ariaLabel='Clear copier journal'
+                        persistenceKey='copier-journal:clear'
+                        headerSummary={
+                            <span className='copy-trading__fold-chip'>
+                                <Localize i18n_default_text='history only' />
+                            </span>
+                        }
+                    >
+                        <Text as='p' size='xs' className='copy-trading__muted'>
+                            <Localize i18n_default_text='Only activity history collected on this account is deleted — copy connections, tokens, authorization, and the traders you copy are never touched. Use each trader card above to clear a single trader instead.' />
+                        </Text>
+                        <div className='copy-trading__account-journal-actions'>
+                            <Button
+                                text={localize('Clear journal')}
+                                onClick={() => void handleClearAll()}
+                                is_loading={isBusy}
+                                is_disabled={isBusy}
+                                secondary
+                            />
+                        </div>
                     </CopyTradingCollapsibleCard>
 
                     <CopyTradingCollapsibleCard

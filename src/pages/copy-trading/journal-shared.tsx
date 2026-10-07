@@ -55,6 +55,26 @@ export const entryTimeLabel = (createdAt: string) => {
     });
 };
 
+/** Deriv-style spot tick price — up to 5 decimals, trailing zeros trimmed.
+ * Null/undefined stay empty (they must never render as zero). */
+export const formatSpot = (value: number | null | undefined) => {
+    if (value === null || value === undefined) return '';
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return '';
+    return numeric.toLocaleString(undefined, { maximumFractionDigits: 5 });
+};
+
+/** The per-trade tick line: "Entry 5.043 → Exit 6.12" (entry only while the
+ * trade is still open). Lets any copied trade be compared tick-for-tick
+ * against the signal provider's own trade. */
+export const spotLine = (entry: CopyTradingJournalEntry) => {
+    const entrySpot = formatSpot(entry.entry_spot);
+    const exitSpot = formatSpot(entry.exit_spot);
+    if (!entrySpot && !exitSpot) return '';
+    if (!exitSpot) return `Entry ${entrySpot}`;
+    return `Entry ${entrySpot} → Exit ${exitSpot}`;
+};
+
 export const outcomeLabel = (entry: CopyTradingJournalEntry) => {
     if (entry.status === 'failed') return localize('Copy failed');
     if (entry.outcome === 'won') return localize('Won');
@@ -119,6 +139,8 @@ const CSV_COLUMNS: Array<{ header: string; value: (entry: CopyTradingJournalEntr
     { header: 'buy_price', value: entry => entry.buy_price ?? '' },
     { header: 'profit', value: entry => entry.profit ?? '' },
     { header: 'payout', value: entry => entry.payout ?? '' },
+    { header: 'entry_spot', value: entry => entry.entry_spot ?? '' },
+    { header: 'exit_spot', value: entry => entry.exit_spot ?? '' },
     { header: 'settled_at', value: entry => entry.settled_at ?? '' },
     { header: 'contract_id', value: entry => entry.contract_id },
     { header: 'transaction_id', value: entry => entry.transaction_id },
@@ -171,17 +193,28 @@ type JournalEntriesListProps = {
     /** One page fetcher: (limit, offset) => entries. Called lazily on mount
      * and again only on explicit "Load more" — never polled. */
     fetchPage: (limit: number, offset: number) => Promise<CopyTradingJournalEntry[]>;
+    /** Per-record deletion. When provided, every record row carries a
+     * delete control (confirm-gated, history only, one record at a time). */
+    onDeleteRecord?: (entry: CopyTradingJournalEntry) => Promise<void>;
+    /** Bump to re-fetch the first page in place (settlement refreshes). */
+    reloadSignal?: number;
     emptyMessage?: React.ReactNode;
 };
 
 /** Self-contained paginated record list — mounts fetch its first page only
  * when actually rendered (i.e. when their card is unfolded). */
-export const JournalEntriesList = ({ fetchPage, emptyMessage }: JournalEntriesListProps) => {
+export const JournalEntriesList = ({
+    fetchPage,
+    onDeleteRecord,
+    reloadSignal,
+    emptyMessage,
+}: JournalEntriesListProps) => {
     const [entries, setEntries] = useState<CopyTradingJournalEntry[]>([]);
     const [offset, setOffset] = useState(0);
     const [hasMore, setHasMore] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
     const [isLoadingMore, setIsLoadingMore] = useState(false);
+    const [isDeletingId, setIsDeletingId] = useState('');
     const [error, setError] = useState('');
 
     const load = useCallback(
@@ -208,6 +241,38 @@ export const JournalEntriesList = ({ fetchPage, emptyMessage }: JournalEntriesLi
     useEffect(() => {
         void load(0, false);
     }, [load]);
+
+    // Settlement refresh: when the parent reports newly settled outcomes the
+    // records on this page re-read in place, so Won/Lost replaces Open
+    // within seconds instead of on the next card fold/unfold.
+    useEffect(() => {
+        if (reloadSignal === undefined || reloadSignal === 0) return;
+        void load(0, false);
+    }, [reloadSignal]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const handleDeleteRecord = async (entry: CopyTradingJournalEntry) => {
+        if (!onDeleteRecord || isDeletingId) return;
+        if (
+            !window.confirm(
+                localize(
+                    'Delete this journal record permanently? Only this activity record is removed — nothing else changes.'
+                )
+            )
+        )
+            return;
+        setIsDeletingId(entry.id);
+        setError('');
+        try {
+            await onDeleteRecord(entry);
+            // Re-read the first page in place; the deleted row simply
+            // disappears without unmounting the list.
+            await load(0, false);
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('The journal record could not be deleted.'));
+        } finally {
+            setIsDeletingId('');
+        }
+    };
 
     if (error) {
         return (
@@ -237,6 +302,7 @@ export const JournalEntriesList = ({ fetchPage, emptyMessage }: JournalEntriesLi
                     entry.status === 'copied' && entry.profit !== null
                         ? `${Number(entry.profit) >= 0 ? '+' : '−'}${formatAmount(Math.abs(Number(entry.profit)))} ${entry.copier_currency}`
                         : '';
+                const spots = spotLine(entry);
                 return (
                     <div className='copy-trading__relationship' key={entry.id}>
                         <div>
@@ -248,6 +314,7 @@ export const JournalEntriesList = ({ fetchPage, emptyMessage }: JournalEntriesLi
                                 {` · ${entry.copier_account_type.toUpperCase()} · ${entry.copier_loginid}`}
                                 {entry.stake ? ` · ${formatAmount(entry.stake)} ${entry.copier_currency}` : ''}
                                 {entry.contract_id ? ` · #${entry.contract_id}` : ''}
+                                {spots ? ` · ${spots}` : ''}
                                 {entry.status === 'failed' && entry.error_code ? ` · ${entry.error_code}` : ''}
                             </Text>
                         </div>
@@ -262,6 +329,17 @@ export const JournalEntriesList = ({ fetchPage, emptyMessage }: JournalEntriesLi
                             >
                                 {outcomeLabel(entry)}
                             </span>
+                            {onDeleteRecord && (
+                                <button
+                                    className='copy-trading__record-delete'
+                                    onClick={() => void handleDeleteRecord(entry)}
+                                    disabled={isDeletingId === entry.id}
+                                    aria-label={localize('Delete this journal record')}
+                                    title={localize('Delete this journal record')}
+                                >
+                                    {isDeletingId === entry.id ? '…' : '✕'}
+                                </button>
+                            )}
                         </div>
                     </div>
                 );

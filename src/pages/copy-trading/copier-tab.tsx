@@ -21,6 +21,10 @@ import CopyTradingGuidance from './copy-trading-guidance';
 const stableRelationshipTag = (id: string) =>
     `CP-${String(id || '').replace(/-/g, '').slice(0, 6).toUpperCase()}`;
 
+/** Overview freshness cadence: sharing status and copy relationships stay
+ * current without manual refreshes (visibility-gated, server-cheap). */
+const OVERVIEW_REFRESH_MS = 30_000;
+
 const CopierTab = observer(() => {
     const [overview, setOverview] = useState<CopyTradingOverview | null>(null);
     const [isLoading, setIsLoading] = useState(true);
@@ -53,6 +57,21 @@ const CopierTab = observer(() => {
 
     useEffect(() => {
         void refresh();
+    }, [refresh]);
+
+    // Keep the overview live: a trader pausing/resuming sharing or any
+    // relationship change reflects without a manual reload (visible view
+    // only), so the copier never acts on stale trader state.
+    useEffect(() => {
+        const timer = setInterval(() => {
+            try {
+                if (document.visibilityState === 'hidden') return;
+            } catch {
+                // Environments without visibilityState just refresh.
+            }
+            void refresh();
+        }, OVERVIEW_REFRESH_MS);
+        return () => clearInterval(timer);
     }, [refresh]);
 
     const join = async () => {

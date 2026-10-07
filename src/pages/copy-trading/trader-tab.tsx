@@ -23,6 +23,10 @@ import CopyTradingJournal from './copy-trading-journal';
 
 const TRADER_CODE_PATTERN = /^[A-Z0-9]{8,16}$/;
 
+/** Overview freshness cadence: sharing state, balances, and the copier list
+ * stay current without manual refreshes (visibility-gated, server-cheap). */
+const OVERVIEW_REFRESH_MS = 30_000;
+
 /** Stable short identifier for a copy account — derived from its DB id so
  * multiple accounts/tokens can never be confused, independent of list order. */
 const stableAccountTag = (prefix: string, id: string) =>
@@ -75,6 +79,21 @@ const TraderTab = observer(() => {
 
     useEffect(() => {
         void refresh();
+    }, [refresh]);
+
+    // Keep the overview live: pausing/resuming sharing, balance changes, and
+    // credential updates reflect within seconds of switching back to this
+    // view, never stale while the tab stays open and visible.
+    useEffect(() => {
+        const timer = setInterval(() => {
+            try {
+                if (document.visibilityState === 'hidden') return;
+            } catch {
+                // Environments without visibilityState just refresh.
+            }
+            void refresh();
+        }, OVERVIEW_REFRESH_MS);
+        return () => clearInterval(timer);
     }, [refresh]);
 
     const createProfile = async () => {

@@ -1830,10 +1830,13 @@ describe('copy trading parallel mirror dispatch + abort', () => {
 
     it('scopes the copier journal aggregate to the signed-in copier only', async () => {
         // Identity comes from the SIGNED-IN token, not the request body.
+        // Queue: settlement discovery pass (no open profiles -> no-op), then
+        // the aggregate read itself.
         mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRCOPIER1', account_type: 'real', currency: 'USD' });
         const { response, calls } = await invoke(
             { action: 'copier_journal_summary', loginid: 'CRCOPIER1', days: 30 },
             [
+                { data: [], error: null },
                 {
                     data: [
                         {
@@ -1884,11 +1887,138 @@ describe('copy trading parallel mirror dispatch + abort', () => {
         mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRCOPIER1', account_type: 'real', currency: 'USD' });
         const { response } = await invoke(
             { action: 'copier_journal_summary', loginid: 'CRCOPIER1' },
-            [{ data: null, error: { code: '42P01' } }]
+            [
+                { data: null, error: { code: '42P01' } }, // settlement discovery
+                { data: null, error: { code: '42P01' } }, // aggregate read
+            ]
         );
 
         expect(response.statusCode).toBe(200);
         expect(response.payload.unavailable).toBe(true);
         expect(response.payload.summary.overall).toEqual([]);
+    });
+
+    it('runs the trader-role settlement sync through the cooldown-gated reconcile', async () => {
+        mockShouldReconcile.mockReturnValue(true);
+        mockReconcileJournal.mockResolvedValue({ settled: 2, pending: 0, backfilled: 1 });
+        const { response, calls } = await invoke({ action: 'journal_sync', role: 'trader' }, [
+            { data: { id: 'profile-1', journal_synced_at: null } },
+        ]);
+
+        expect(response.statusCode).toBe(200);
+        expect(response.payload).toEqual({
+            settled: 2,
+            pending: 0,
+            backfilled: 1,
+            synced_at: expect.any(String),
+        });
+        expect(mockReconcileJournal).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.any(Function),
+            'profile-1'
+        );
+        expect(calls.find(call => call.table === 'copy_trading_profiles' && call.operation === 'select')).toBeDefined();
+    });
+
+    it('skips the trader settlement sync inside the cooldown window', async () => {
+        mockShouldReconcile.mockReturnValue(false);
+        const { response } = await invoke({ action: 'journal_sync', role: 'trader' }, [
+            { data: { id: 'profile-1', journal_synced_at: new Date().toISOString() } },
+        ]);
+
+        expect(response.statusCode).toBe(200);
+        expect(response.payload.skipped).toBe('cooldown');
+        expect(mockReconcileJournal).not.toHaveBeenCalled();
+    });
+
+    it('scopes the copier-role settlement sync to the signed-in copier rows', async () => {
+        mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRCOPIER1', account_type: 'real', currency: 'USD' });
+        mockShouldReconcile.mockReturnValue(true);
+        mockReconcileJournal.mockResolvedValue({ settled: 1, pending: 2, backfilled: 0 });
+        const { response, calls } = await invoke(
+            { action: 'journal_sync', loginid: 'CRCOPIER1', role: 'copier' },
+            [
+                { data: [{ trader_profile_id: 'profile-1' }] }, // profile discovery
+                { data: { id: 'profile-1', journal_synced_at: null } }, // profile load
+                { count: 2 }, // pending count for this loginid
+            ]
+        );
+
+        expect(response.statusCode).toBe(200);
+        expect(response.payload).toEqual({
+            settled: 1,
+            pending: 2,
+            backfilled: 0,
+            synced_at: expect.any(String),
+        });
+        const discovery = calls.find(call => call.table === 'copy_trading_journal' && call.operation === 'select');
+        expect(discovery.filters).toEqual(
+            expect.arrayContaining([['eq', 'copier_loginid', 'CRCOPIER1']])
+        );
+        expect(mockReconcileJournal).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.any(Function),
+            'profile-1',
+            expect.objectContaining({ copierLoginid: 'CRCOPIER1' })
+        );
+    });
+
+    it('deletes copier journal records in selected, trader, and all scopes', async () => {
+        mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRCOPIER1', account_type: 'real', currency: 'USD' });
+
+        // selected — specific records only, always scoped to the signed-in loginid
+        const selected = await invoke(
+            { action: 'copier_delete_journal', loginid: 'CRCOPIER1', scope: 'selected', ids: ['row-1', 'row-2'] },
+            [{ data: null, error: null }]
+        );
+        expect(selected.response.statusCode).toBe(200);
+        expect(selected.response.payload).toEqual({ deleted: true, count: 2 });
+        const selectedDelete = selected.calls.find(call => call.operation === 'delete');
+        expect(selectedDelete.filters).toEqual(
+            expect.arrayContaining([
+                ['in', 'id', ['row-1', 'row-2']],
+                ['eq', 'copier_loginid', 'CRCOPIER1'],
+            ])
+        );
+
+        // trader — one copied trader's records for this copier
+        const trader = await invoke(
+            {
+                action: 'copier_delete_journal',
+                loginid: 'CRCOPIER1',
+                scope: 'trader',
+                trader_profile_id: 'profile-9',
+            },
+            [{ data: null, error: null }]
+        );
+        expect(trader.response.statusCode).toBe(200);
+        expect(trader.response.payload).toEqual({ deleted: true });
+        const traderDelete = trader.calls.find(call => call.operation === 'delete');
+        expect(traderDelete.filters).toEqual(
+            expect.arrayContaining([
+                ['eq', 'copier_loginid', 'CRCOPIER1'],
+                ['eq', 'trader_profile_id', 'profile-9'],
+            ])
+        );
+
+        // all — everything collected on this copier account
+        const all = await invoke(
+            { action: 'copier_delete_journal', loginid: 'CRCOPIER1', scope: 'all' },
+            [{ data: null, error: null }]
+        );
+        expect(all.response.statusCode).toBe(200);
+        expect(all.response.payload).toEqual({ deleted: true });
+        const allDelete = all.calls.find(call => call.operation === 'delete');
+        expect(allDelete.filters).toEqual(expect.arrayContaining([['eq', 'copier_loginid', 'CRCOPIER1']]));
+    });
+
+    it('rejects a copier delete request without a valid scope', async () => {
+        mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRCOPIER1', account_type: 'real', currency: 'USD' });
+        const { response } = await invoke(
+            { action: 'copier_delete_journal', loginid: 'CRCOPIER1', scope: 'everything' },
+            []
+        );
+
+        expect(response.statusCode).toBe(400);
     });
 });

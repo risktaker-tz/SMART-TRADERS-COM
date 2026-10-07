@@ -77,6 +77,19 @@ const abortCopyTradeMirroring = (sourceTransactionId: string): void => {
     }
 };
 
+/** Fire-and-forget journal settlement sync, fired the instant a contract
+ * settles (copied contracts settle in the same tick window) so Won/Lost
+ * lands on every copier journal within seconds. Best-effort only. */
+const dispatchCopyTradeJournalSync = (): void => {
+    try {
+        void import('@/services/copy-trading-service')
+            .then(({ notifyCopyTradingSettlement }) => notifyCopyTradingSettlement())
+            .catch(() => undefined);
+    } catch {
+        // Journal sync must never disturb trade execution.
+    }
+};
+
 type TTradeLog = {
     id: string;
     message: string;
@@ -936,6 +949,10 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
             activeContractIdsRef.current.delete(contractId);
             const profit = Number(contract?.profit || 0);
             setSessionProfit(prev => prev + profit);
+
+            // Journal settlement push — copied contracts settle in the same
+            // tick window; fire-and-forget, never disturbs this handling.
+            dispatchCopyTradeJournalSync();
 
             if (hedgeContractIdsRef.current.has(contractId)) {
                 hedgeContractIdsRef.current.delete(contractId);

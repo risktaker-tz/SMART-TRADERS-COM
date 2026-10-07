@@ -1,8 +1,9 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 /**
  * Tests for the copy trading activity journal reconciliation helper:
- * profit-table matching (win/loss/P/L), graceful degradation when a copier
- * token cannot be used, and the cooldown marker behaviour.
+ * proposal_open_contract settlement with entry/exit spot recording,
+ * profit-table fallback matching (win/loss/P/L), graceful degradation when
+ * a copier token cannot be used, and the cooldown marker behaviour.
  */
 
 const socketInstances = [];
@@ -41,7 +42,7 @@ jest.mock('ws', () => MockWebSocket);
 
 jest.mock('../_security', () => ({}));
 
-const { fetchProfitTable, reconcileJournal, settleRowsFromProfitTable, shouldReconcile } = require('../_copy_journal');
+const { fetchOpenContracts, fetchProfitTable, reconcileJournal, settleRowsFromOpenContracts, settleRowsFromProfitTable, shouldReconcile } = require('../_copy_journal');
 
 const createSupabase = results => {
     const calls = [];
@@ -67,8 +68,24 @@ const createSupabase = results => {
                 state.payload = payload;
                 return builder;
             },
+            delete: () => {
+                state.operation = 'delete';
+                return builder;
+            },
             eq: (column, value) => {
                 state.filters.push(['eq', column, value]);
+                return builder;
+            },
+            neq: (column, value) => {
+                state.filters.push(['neq', column, value]);
+                return builder;
+            },
+            is: (column, value) => {
+                state.filters.push(['is', column, value]);
+                return builder;
+            },
+            in: (column, values) => {
+                state.filters.push(['in', column, values]);
                 return builder;
             },
             gte: (column, value) => {
@@ -169,6 +186,84 @@ describe('copy trading journal reconciliation', () => {
         });
     });
 
+    describe('settleRowsFromOpenContracts', () => {
+        const openRows = [
+            { id: 'row-1', contract_id: '4867502908', transaction_id: '10867502908' },
+            { id: 'row-2', contract_id: '999', transaction_id: '000' },
+        ];
+
+        it('settles from proposal_open_contract and records entry/exit spots', () => {
+            const updates = settleRowsFromOpenContracts(openRows, new Map([
+                [
+                    '4867502908',
+                    {
+                        contract_id: 4867502908,
+                        is_sold: 1,
+                        status: 'won',
+                        profit: 2.5,
+                        payout: 4,
+                        buy_price: 2,
+                        sell_price: 4.5,
+                        entry_spot: 1050.5,
+                        exit_spot: 1051.24,
+                        exit_tick_time: 1700000000,
+                    },
+                ],
+            ]));
+
+            expect(updates).toEqual([
+                {
+                    id: 'row-1',
+                    outcome: 'won',
+                    profit: 2.5,
+                    payout: 4,
+                    settled_at: new Date(1700000000 * 1000).toISOString(),
+                    entry_spot: 1050.5,
+                    exit_spot: 1051.24,
+                },
+            ]);
+        });
+
+        it('ignores contracts that have not settled yet', () => {
+            const updates = settleRowsFromOpenContracts(openRows, new Map([
+                ['4867502908', { contract_id: 4867502908, is_sold: 0, current_spot: 1050.5 }],
+            ]));
+            expect(updates).toEqual([]);
+        });
+    });
+
+    describe('fetchOpenContracts', () => {
+        it('pipelines contract lookups over one short-lived socket', async () => {
+            global.fetch.mockResolvedValue({
+                ok: true,
+                json: async () => ({ data: { url: 'wss://gateway/ws/demo?otp=abc' } }),
+            });
+            socketHandler = socket => {
+                setTimeout(() => {
+                    socket.emit('open');
+                    socket.receive({
+                        proposal_open_contract: {
+                            contract_id: 4867502908,
+                            is_sold: 1,
+                            profit: -2,
+                            entry_spot: 10,
+                            exit_spot: 9,
+                        },
+                    });
+                }, 0);
+            };
+
+            const contracts = await fetchOpenContracts('copier-token', 'CRFOLLOW1', ['4867502908', '4867502908']);
+
+            expect(socketInstances).toHaveLength(1);
+            expect(JSON.parse(socketInstances[0].sent[0])).toEqual({ proposal_open_contract: 1, contract_id: '4867502908' });
+            expect(contracts.get('4867502908')).toEqual(
+                expect.objectContaining({ is_sold: 1, entry_spot: 10, exit_spot: 9 })
+            );
+            expect(socketInstances[0].closed).toBe(true);
+        });
+    });
+
     describe('settleRowsFromProfitTable', () => {
         const openRows = [
             { id: 'row-1', contract_id: '4867502908', transaction_id: '10867502908' },
@@ -210,11 +305,67 @@ describe('copy trading journal reconciliation', () => {
             token_tag: 'tag',
         };
 
-        it('settles open rows and records the cooldown marker', async () => {
+        it('settles open rows from proposal_open_contract and records the cooldown marker', async () => {
             global.fetch.mockResolvedValue({
                 ok: true,
                 json: async () => ({ data: { url: 'wss://gateway/ws/demo?otp=abc' } }),
             });
+            socketHandler = socket => {
+                setTimeout(() => {
+                    socket.emit('open');
+                    socket.receive({
+                        proposal_open_contract: {
+                            contract_id: 4867502908,
+                            is_sold: 1,
+                            status: 'won',
+                            profit: 2.5,
+                            payout: 4,
+                            buy_price: 2,
+                            sell_price: 4.5,
+                            entry_spot: 1050.5,
+                            exit_spot: 1051.24,
+                            exit_tick_time: 1700000000,
+                        },
+                    });
+                }, 0);
+            };
+            const supabase = createSupabase([
+                { data: [openRow], error: null },
+                { data: credentialRow, error: null },
+                { data: [], error: null }, // spot backfill: nothing settled-and-empty
+                { count: 0 },
+                { data: null, error: null },
+            ]);
+            const decryptToken = jest.fn(() => 'copier-token');
+
+            const result = await reconcileJournal(supabase.client, decryptToken, 'profile-1');
+
+            expect(result).toEqual({ settled: 1, pending: 0, backfilled: 0 });
+            expect(decryptToken).toHaveBeenCalledWith(credentialRow);
+            const journalUpdate = supabase.calls.find(
+                call => call.table === 'copy_trading_journal' && call.operation === 'update'
+            );
+            expect(journalUpdate.payload).toEqual(
+                expect.objectContaining({
+                    outcome: 'won',
+                    profit: 2.5,
+                    entry_spot: 1050.5,
+                    exit_spot: 1051.24,
+                })
+            );
+            const profileUpdate = supabase.calls.find(
+                call => call.table === 'copy_trading_profiles' && call.operation === 'update'
+            );
+            expect(profileUpdate).toBeDefined();
+        });
+
+        it('falls back to the profit table when contract lookups cannot run', async () => {
+            global.fetch
+                .mockResolvedValueOnce({ ok: false, status: 403, json: async () => ({}) }) // OTP for contract lookup
+                .mockResolvedValue({
+                    ok: true,
+                    json: async () => ({ data: { url: 'wss://gateway/ws/demo?otp=abc' } }),
+                });
             socketHandler = socket => {
                 setTimeout(() => {
                     socket.emit('open');
@@ -238,25 +389,23 @@ describe('copy trading journal reconciliation', () => {
             const supabase = createSupabase([
                 { data: [openRow], error: null },
                 { data: credentialRow, error: null },
+                { data: [], error: null }, // spot backfill
                 { count: 0 },
                 { data: null, error: null },
             ]);
-            const decryptToken = jest.fn(() => 'copier-token');
 
-            const result = await reconcileJournal(supabase.client, decryptToken, 'profile-1');
+            const result = await reconcileJournal(supabase.client, jest.fn(() => 'copier-token'), 'profile-1');
 
-            expect(result).toEqual({ settled: 1, pending: 0 });
-            expect(decryptToken).toHaveBeenCalledWith(credentialRow);
+            expect(result).toEqual({ settled: 1, pending: 0, backfilled: 0 });
             const journalUpdate = supabase.calls.find(
                 call => call.table === 'copy_trading_journal' && call.operation === 'update'
             );
             expect(journalUpdate.payload).toEqual(
                 expect.objectContaining({ outcome: 'won', profit: 2.5 })
             );
-            const profileUpdate = supabase.calls.find(
-                call => call.table === 'copy_trading_profiles' && call.operation === 'update'
-            );
-            expect(profileUpdate).toBeDefined();
+            // The fallback endpoint carries no tick spots — they stay empty.
+            expect(journalUpdate.payload.entry_spot).toBeUndefined();
+            expect(journalUpdate.payload.exit_spot).toBeUndefined();
         });
 
         it('leaves rows open and still marks the journal synced when the token is unusable', async () => {
@@ -264,6 +413,7 @@ describe('copy trading journal reconciliation', () => {
             const supabase = createSupabase([
                 { data: [openRow], error: null },
                 { data: credentialRow, error: null },
+                { data: [], error: null }, // spot backfill
                 { count: 1 },
                 { data: null, error: null },
             ]);
@@ -271,7 +421,7 @@ describe('copy trading journal reconciliation', () => {
 
             const result = await reconcileJournal(supabase.client, decryptToken, 'profile-1');
 
-            expect(result).toEqual({ settled: 0, pending: 1 });
+            expect(result).toEqual({ settled: 0, pending: 1, backfilled: 0 });
             const journalUpdate = supabase.calls.find(
                 call => call.table === 'copy_trading_journal' && call.operation === 'update'
             );
@@ -283,11 +433,15 @@ describe('copy trading journal reconciliation', () => {
         });
 
         it('short-circuits when there is nothing open to settle', async () => {
-            const supabase = createSupabase([{ data: [], error: null }, { data: null, error: null }]);
+            const supabase = createSupabase([
+                { data: [], error: null },
+                { data: [], error: null }, // spot backfill
+                { data: null, error: null },
+            ]);
 
             const result = await reconcileJournal(supabase.client, jest.fn(), 'profile-1');
 
-            expect(result).toEqual({ settled: 0, pending: 0 });
+            expect(result).toEqual({ settled: 0, pending: 0, backfilled: 0 });
             expect(global.fetch).not.toHaveBeenCalled();
         });
     });
