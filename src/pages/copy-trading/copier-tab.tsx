@@ -13,6 +13,7 @@ import {
     setCopySubscriptionEnabled,
 } from '@/services/copy-trading-service';
 import { Localize, localize } from '@deriv-com/translations';
+import CopierJournal from './copier-journal';
 import CopyTradingGuidance from './copy-trading-guidance';
 
 /** Stable short identifier for a copy relationship — derived from its DB id
@@ -316,6 +317,8 @@ const CopierTab = observer(() => {
                     </div>
                 )}
             </section>
+
+            {overview && <CopierJournal copying={overview.copying} />}
         </div>
     );
 });

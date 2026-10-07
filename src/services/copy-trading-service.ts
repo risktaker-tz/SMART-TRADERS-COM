@@ -54,12 +54,129 @@ export interface CopyTradingOverview {
 
 const LEGACY_STORAGE_KEYS = ['copy_trading_tokens', 'copy_trading_enabled', 'trader_accounts_states'];
 const SHARING_STORAGE_PREFIX = 'copy_trading_sharing:';
+/** Provider dispatch marker: whether this account is ACTIVELY copying others
+ * (sharing on AND at least one approved+enabled copier on the current
+ * account type). Decides — before any purchase — whether the trader's own
+ * buy is routed through the unified same-request execution. Stored in
+ * session + local storage exactly like the sharing marker, so returning
+ * sessions are accurate from the very first trade. */
+const PROVIDER_MARKER_PREFIX = 'copy_trading_provider:';
+const PROVIDER_RECHECK_INTERVAL_MS = 15_000;
 const notifiedTransactions = new Set<string>();
 /** A cached "sharing off" marker is re-checked at most once per interval so
  * re-enabling sharing (even from another device) starts mirroring without a
  * page reload, while fast tick trading never spams the overview endpoint. */
 const SHARING_RECHECK_INTERVAL_MS = 15_000;
 let lastSharingRecheckAt = 0;
+let lastProviderRecheckAt = 0;
+let providerRecheckInFlight: Promise<ProviderDispatchHint | null> | null = null;
+
+export interface ProviderDispatchHint {
+    sharingEnabled: boolean;
+    /** Approved + enabled copiers matching the CURRENT account type. */
+    activeCopiers: number;
+    updatedAt: number;
+}
+
+const writeProviderMarker = (loginid: string, hint: ProviderDispatchHint) => {
+    try {
+        const serialized = JSON.stringify(hint);
+        sessionStorage.setItem(`${PROVIDER_MARKER_PREFIX}${loginid}`, serialized);
+        localStorage.setItem(`${PROVIDER_MARKER_PREFIX}${loginid}`, serialized);
+    } catch {
+        // Storage is an optimization only. Server authorization remains authoritative.
+    }
+};
+
+const readProviderMarker = (loginid: string): ProviderDispatchHint | null => {
+    try {
+        const raw = sessionStorage.getItem(`${PROVIDER_MARKER_PREFIX}${loginid}`);
+        const persisted = raw === null ? localStorage.getItem(`${PROVIDER_MARKER_PREFIX}${loginid}`) : raw;
+        if (!persisted) return null;
+        const parsed = JSON.parse(persisted) as ProviderDispatchHint;
+        if (!parsed || typeof parsed !== 'object') return null;
+        return {
+            sharingEnabled: parsed.sharingEnabled === true,
+            activeCopiers: Number(parsed.activeCopiers) || 0,
+            updatedAt: Number(parsed.updatedAt) || 0,
+        };
+    } catch {
+        return null;
+    }
+};
+
+/** Derive the provider dispatch hint from an overview payload. Only copiers
+ * on the SAME account type as the active account can ever receive its
+ * trades (demo→demo, real→real), so they are the only ones counted. */
+const providerHintFromOverview = (overview: CopyTradingOverview): ProviderDispatchHint => ({
+    sharingEnabled: Boolean(overview.profile?.is_enabled),
+    activeCopiers: (overview.followers || []).filter(
+        follower =>
+            follower.status === 'approved' &&
+            follower.is_enabled &&
+            follower.copier_account_type === overview.account.account_type
+    ).length,
+    updatedAt: Date.now(),
+});
+
+/** Persist the dispatch hint alongside the sharing marker after an overview. */
+const storeOverviewMarkers = (overview: CopyTradingOverview) => {
+    setSharingMarker(overview.account.loginid, Boolean(overview.profile?.is_enabled));
+    writeProviderMarker(overview.account.loginid, providerHintFromOverview(overview));
+};
+
+const fetchProviderHint = async (): Promise<ProviderDispatchHint | null> => {
+    const overview = await request<CopyTradingOverview>('overview');
+    storeOverviewMarkers(overview);
+    return providerHintFromOverview(overview);
+};
+
+/** Refresh the provider dispatch hint (throttled; safe to call often). */
+export const refreshProviderDispatchHint = async (force = false): Promise<ProviderDispatchHint | null> => {
+    if (providerRecheckInFlight) return providerRecheckInFlight;
+    if (!force && Date.now() - lastProviderRecheckAt < PROVIDER_RECHECK_INTERVAL_MS) return null;
+    lastProviderRecheckAt = Date.now();
+    providerRecheckInFlight = fetchProviderHint()
+        .catch(() => null)
+        .finally(() => {
+            providerRecheckInFlight = null;
+        });
+    return providerRecheckInFlight;
+};
+
+/** Warm the dispatch hint in the background (e.g. when a purchase flow
+ * starts) so the routing decision right before the buy is fresh. */
+export const warmProviderDispatchHint = (): void => {
+    void refreshProviderDispatchHint();
+};
+
+/** Resolve the routing hint for a purchase: last-known marker immediately,
+ * with an OPTIONAL bounded wait while a refresh is in flight or the marker
+ * is missing/stale. Never blocks a purchase for long — a stale hint only
+ * means the trade mirrors through the legacy notify path (or executes solo
+ * through the unified endpoint with zero copiers), both of which are safe. */
+export const resolveProviderDispatchHint = async (waitMs = 0): Promise<ProviderDispatchHint | null> => {
+    const loginid = V2GetActiveClientId?.() || '';
+    const marker = loginid ? readProviderMarker(loginid) : null;
+    const fresh = marker && Date.now() - marker.updatedAt < PROVIDER_RECHECK_INTERVAL_MS;
+    if (fresh) return marker;
+    const refresh = refreshProviderDispatchHint();
+    if (waitMs > 0) {
+        await Promise.race([refresh, new Promise(resolve => setTimeout(resolve, waitMs))]);
+        const updated = loginid ? readProviderMarker(loginid) : null;
+        if (updated && Date.now() - updated.updatedAt < PROVIDER_RECHECK_INTERVAL_MS) return updated;
+    }
+    return marker || (loginid ? { sharingEnabled: shouldNotifySync(), activeCopiers: 0, updatedAt: 0 } : null);
+};
+
+const shouldNotifySync = (): boolean => {
+    try {
+        const loginid = V2GetActiveClientId?.();
+        return Boolean(loginid && sessionStorage.getItem(`${SHARING_STORAGE_PREFIX}${loginid}`) === 'true');
+    } catch {
+        return false;
+    }
+};
 
 const getAuth = () => {
     const token = V2GetActiveToken?.();
@@ -108,7 +225,7 @@ const setSharingMarker = (loginid: string, enabled: boolean) => {
 
 export const getCopyTradingOverview = async (): Promise<CopyTradingOverview> => {
     const overview = await request<CopyTradingOverview>('overview');
-    setSharingMarker(overview.account.loginid, Boolean(overview.profile?.is_enabled));
+    storeOverviewMarkers(overview);
     return overview;
 };
 
@@ -216,6 +333,8 @@ export interface CopyTradingJournalAggregate {
     account_type?: 'demo' | 'real';
     copier_loginid?: string;
     contract_type?: string;
+    /** Present on copier-side aggregates (by_trader rows). */
+    trader_profile_id?: string;
     copied: number | string;
     failed: number | string;
     won: number | string;
@@ -396,10 +515,180 @@ export const clearAllCopyTradingData = async (): Promise<void> => {
     if (loginid) {
         sessionStorage.removeItem(`${SHARING_STORAGE_PREFIX}${loginid}`);
         localStorage.removeItem(`${SHARING_STORAGE_PREFIX}${loginid}`);
+        sessionStorage.removeItem(`${PROVIDER_MARKER_PREFIX}${loginid}`);
+        localStorage.removeItem(`${PROVIDER_MARKER_PREFIX}${loginid}`);
     }
 };
 
-/** Test hook — resets the sharing-marker recheck throttle. */
+/** Test hook — resets the sharing/provider recheck throttles. */
 export const __resetSharingRecheckForTest = (): void => {
     lastSharingRecheckAt = 0;
+    lastProviderRecheckAt = 0;
+    providerRecheckInFlight = null;
 };
+
+// ───────────── Unified same-request execution ─────────────
+
+export interface UnifiedTraderBuy {
+    contract_id: string;
+    transaction_id: string;
+    buy_price: number | null;
+}
+
+export interface UnifiedPurchaseExecuted {
+    status: 'executed';
+    traderBuy: UnifiedTraderBuy;
+    copied: number;
+    requested: number;
+    failed: number;
+    remaining?: number;
+    partial?: boolean;
+    executionId: string;
+}
+
+export interface UnifiedPurchaseNotExecuted {
+    status: 'not-executed';
+    /** true — the server DEFINITIVELY bought nothing; the caller may run its
+     * normal direct purchase instead. false — outcome ambiguous or already
+     * dispatched: a second attempt is FORBIDDEN (at-most-once). */
+    fallbackAllowed: boolean;
+    reason: string;
+    error?: string;
+}
+
+export type UnifiedPurchaseResult = UnifiedPurchaseExecuted | UnifiedPurchaseNotExecuted;
+
+const makeUnifiedSourceTransactionId = (): string => {
+    try {
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+            return crypto.randomUUID();
+    } catch {
+        // fall through to the manual generator
+    }
+    return `u-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+};
+
+/**
+ * Route the trader's OWN purchase through the unified execution: the server
+ * buys the trader's account and every eligible copier's account inside the
+ * SAME official bulk-purchase request — one processing window at Deriv, so
+ * every entry (and every exit) lands on the same ticks.
+ *
+ * Exactly ONE request is sent per intended trade. The response decides:
+ *  - executed        → the trader's contract exists; its identifiers come
+ *                      back in traderBuy. NEVER buy again locally.
+ *  - not-executed
+ *    + fallbackAllowed:true  → the server definitively bought nothing
+ *      (validation, sharing off, audience unavailable…) — the caller may
+ *      run its normal direct purchase (which then mirrors via notify).
+ *    + fallbackAllowed:false → the outcome is unknown or already dispatched
+ *      (timeout, 5xx, duplicate…) — a second attempt is FORBIDDEN; the
+ *      caller surfaces the error and the trader decides what to do next.
+ * No timeout-retry, no automatic re-dispatch, ever.
+ */
+export const requestUnifiedCopyPurchase = async (
+    contractParameters: Record<string, unknown>
+): Promise<UnifiedPurchaseResult | null> => {
+    if (!contractParameters || !Object.keys(contractParameters).length) return null;
+    let payload: Record<string, unknown>;
+    try {
+        payload = await request<Record<string, unknown>>(
+            'unified_purchase',
+            {
+                contract_parameters: contractParameters,
+                source_transaction_id: makeUnifiedSourceTransactionId(),
+            },
+            { keepalive: true }
+        );
+    } catch (reason) {
+        // HTTP 5xx / transport failure: the request may or may not have been
+        // processed by Deriv. That ambiguity must NEVER allow a second
+        // attempt — the caller surfaces the outcome and the trader decides.
+        return {
+            status: 'not-executed',
+            fallbackAllowed: false,
+            reason: 'unconfirmed_response',
+            ...(reason instanceof Error && reason.message ? { error: reason.message } : {}),
+        };
+    }
+    if (payload?.executed === true) {
+        const traderBuy = (payload.trader_buy || {}) as Record<string, unknown>;
+        return {
+            status: 'executed',
+            traderBuy: {
+                contract_id: String(traderBuy.contract_id || ''),
+                transaction_id: String(traderBuy.transaction_id || ''),
+                buy_price: traderBuy.buy_price === null || traderBuy.buy_price === undefined ? null : Number(traderBuy.buy_price),
+            },
+            copied: Number(payload.copied) || 0,
+            requested: Number(payload.requested) || 0,
+            failed: Number(payload.failed) || 0,
+            ...(payload.remaining ? { remaining: Number(payload.remaining) } : {}),
+            ...(payload.partial === true ? { partial: true } : {}),
+            executionId: String(payload.execution_id || ''),
+        };
+    }
+    if (payload?.executed === false) {
+        return {
+            status: 'not-executed',
+            fallbackAllowed: payload.fallback_allowed === true,
+            reason: String(payload.reason || 'not_executed'),
+            ...(payload.error ? { error: String(payload.error) } : {}),
+        };
+    }
+    // A 4xx/5xx response with no `executed` field or an unparseable body is
+    // treated exactly like an ambiguous outcome: no fallback, no re-dispatch.
+    return {
+        status: 'not-executed',
+        fallbackAllowed: false,
+        reason: 'unconfirmed_response',
+        error: 'The unified purchase response could not be confirmed.',
+    };
+};
+
+// ───────────── Copier-side activity journal ─────────────
+
+export interface CopierJournalSummaryResponse {
+    summary: {
+        overall: CopyTradingJournalAggregate[];
+        by_contract_type: CopyTradingJournalAggregate[];
+        by_trader: CopyTradingJournalAggregate[];
+    };
+    days: number;
+    aggregate_rows?: number;
+    aggregate_complete?: boolean;
+    unavailable?: boolean;
+}
+
+/** The copier's OWN aggregate across every trader they copy — computed
+ * server-side over one bounded, indexed read. */
+export const getCopierJournalSummary = (days = 90, accountType?: 'demo' | 'real') =>
+    request<CopierJournalSummaryResponse>('copier_journal_summary', {
+        days,
+        ...(accountType ? { account_type: accountType } : {}),
+    });
+
+/** One page of the copier's OWN journal rows, optionally scoped to one
+ * copied trader. */
+export const listCopierJournalEntries = (
+    limit = 20,
+    offset = 0,
+    options: { accountType?: 'demo' | 'real'; traderProfileId?: string } = {}
+) =>
+    request<{ entries: CopyTradingJournalEntry[] }>('copier_journal_entries', {
+        limit,
+        offset,
+        ...(options.accountType ? { account_type: options.accountType } : {}),
+        ...(options.traderProfileId ? { trader_profile_id: options.traderProfileId } : {}),
+    });
+
+/** The copier's own bounded CSV download (hard-capped + rate-limited server-side). */
+export const exportCopierJournal = (
+    days = 90,
+    options: { accountType?: 'demo' | 'real'; traderProfileId?: string } = {}
+) =>
+    request<{ entries: CopyTradingJournalEntry[]; exported_at: string; days: number }>('copier_export_journal', {
+        days,
+        ...(options.accountType ? { account_type: options.accountType } : {}),
+        ...(options.traderProfileId ? { trader_profile_id: options.traderProfileId } : {}),
+    });

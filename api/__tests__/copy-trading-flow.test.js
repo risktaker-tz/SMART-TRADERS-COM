@@ -1621,3 +1621,342 @@ describe('copy trading endpoint flow', () => {
         );
     });
 });
+
+describe('copy trading unified same-request execution', () => {
+    let handler;
+    const originalFetch = global.fetch;
+
+    beforeAll(() => {
+        process.env.SUPABASE_URL = 'https://example.supabase.co';
+        process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-test-key';
+        process.env.COPY_TRADING_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString('base64');
+        handler = require('../copy-trading');
+    });
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        handler.__test.__resetExecuteAuthCacheForTest();
+        mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRTRADER1', account_type: 'real', currency: 'USD' });
+        mockShouldReconcile.mockReturnValue(false);
+        mockReconcileJournal.mockResolvedValue({ settled: 0, pending: 0 });
+    });
+
+    afterAll(() => {
+        global.fetch = originalFetch;
+    });
+
+    const invoke = async (body, results) => {
+        mockBody = { loginid: 'CRTRADER1', ...body };
+        const supabase = createSupabase(results);
+        mockCreateClient.mockReturnValue(supabase.client);
+        const response = { setHeader: jest.fn(), end: jest.fn() };
+        await handler({ method: 'POST', headers: {} }, response);
+        expect(supabase.remaining()).toBe(0);
+        return { response, calls: supabase.calls };
+    };
+
+    const unifiedBody = {
+        action: 'unified_purchase',
+        source_transaction_id: '0b9e6c1e-1111-4ccc-8ddd-222233334444',
+        contract_parameters: {
+            amount: 1,
+            basis: 'stake',
+            contract_type: 'DIGITOVER',
+            currency: 'USD',
+            duration: 1,
+            duration_unit: 't',
+            symbol: '1HZ10V',
+            barrier: 4,
+        },
+    };
+
+    const encrypted = () => handler.__test.encryptToken('trade-enabled-copier-token');
+
+    const audienceQueue = encryptedTokenRow => [
+        { data: { id: 'profile-1', is_enabled: true } },
+        { data: { id: 'execution-1' } },
+        { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', ...encryptedTokenRow }] },
+        {
+            data: [
+                {
+                    id: 'subscription-1',
+                    credential_id: 'credential-1',
+                    copier_loginid: 'CRFOLLOW1',
+                    copier_account_type: 'real',
+                    copier_currency: 'USD',
+                },
+            ],
+        },
+    ];
+
+    it('buys the trader account FIRST inside the same bulk request as the copiers and answers executed', async () => {
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                data: {
+                    transactions: [
+                        { account_id: 'CRTRADER1', contract_id: 999, transaction_id: 42, buy_price: 1 },
+                        { account_id: 'CRFOLLOW1', contract_id: 123, transaction_id: 7, buy_price: 1 },
+                    ],
+                },
+            }),
+        });
+        const { response, calls } = await invoke(unifiedBody, [
+            ...audienceQueue(encrypted()),
+            { data: null }, // journal rows (copiers only)
+            { data: null }, // execution update
+        ]);
+
+        const sentBody = JSON.parse(global.fetch.mock.calls[0][1].body);
+        // The trader's own (token, account) pair leads the FIRST page — the
+        // same request that buys the copiers pins them to the same tick.
+        expect(sentBody.accounts[0]).toEqual({ token: 'signed-in-account-token', account_id: 'CRTRADER1' });
+        expect(sentBody.accounts[1]).toEqual({ token: 'trade-enabled-copier-token', account_id: 'CRFOLLOW1' });
+        expect(sentBody.accounts).toHaveLength(2);
+
+        expect(response.statusCode).toBe(200);
+        expect(response.payload).toEqual(
+            expect.objectContaining({
+                executed: true,
+                fallback_allowed: false,
+                trader_buy: { contract_id: '999', transaction_id: '42', buy_price: 1 },
+                copied: 1, // copier counts only — the trader leg never inflates them
+                requested: 1,
+                failed: 0,
+            })
+        );
+
+        // Journal rows: the copier only — the trader's own purchase is NOT a
+        // copy and must never appear in the copier journal.
+        const journalInsert = calls.find(call => call.table === 'copy_trading_journal');
+        expect(journalInsert.payload).toHaveLength(1);
+        expect(journalInsert.payload[0]).toEqual(
+            expect.objectContaining({ copier_loginid: 'CRFOLLOW1', status: 'copied', contract_id: '123' })
+        );
+
+        // Honest execution record: unified flag + trader result + timings.
+        const updateCall = calls.find(
+            call => call.table === 'copy_trading_executions' && call.operation === 'update'
+        );
+        expect(updateCall.payload.status).toBe('completed');
+        expect(updateCall.payload.result_summary.unified).toBe(true);
+        expect(updateCall.payload.result_summary.trader_result).toEqual({
+            status: 'copied',
+            contract_id: '999',
+            transaction_id: '42',
+            buy_price: 1,
+        });
+        expect(updateCall.payload.result_summary.timings.first_bulk_ms).toEqual(expect.any(Number));
+    });
+
+    it('answers executed:false with fallback allowed when sharing is disabled (nothing bought)', async () => {
+        const { response, calls } = await invoke(unifiedBody, [{ data: null }]); // no enabled profile
+
+        expect(response.statusCode).toBe(200);
+        expect(response.payload).toEqual({
+            executed: false,
+            fallback_allowed: true,
+            reason: 'sharing_disabled',
+        });
+        // No execution row was even created — nothing could have been bought.
+        expect(calls.find(call => call.table === 'copy_trading_executions')).toBeUndefined();
+    });
+
+    it('never allows a fallback after a duplicate source transaction', async () => {
+        const { response } = await invoke(unifiedBody, [
+            { data: { id: 'profile-1', is_enabled: true } },
+            { data: null, error: { code: '23505' } },
+        ]);
+
+        expect(response.statusCode).toBe(200);
+        expect(response.payload).toEqual({
+            executed: false,
+            fallback_allowed: false,
+            reason: 'duplicate',
+        });
+    });
+
+    it('forbids a fallback when the trader leg failed but copiers already copied', async () => {
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                data: {
+                    transactions: [
+                        {
+                            account_id: 'CRTRADER1',
+                            error: { code: 'RateLimit', message: 'The trader account was rate limited.' },
+                        },
+                        { account_id: 'CRFOLLOW1', contract_id: 123, transaction_id: 7, buy_price: 1 },
+                    ],
+                },
+            }),
+        });
+        const { response, calls } = await invoke(unifiedBody, [
+            ...audienceQueue(encrypted()),
+            { data: null },
+            { data: null },
+        ]);
+
+        expect(response.payload).toEqual(
+            expect.objectContaining({
+                executed: false,
+                fallback_allowed: false, // a fallback+notify would double-buy the served copier
+                reason: 'trader_purchase_failed',
+                copied: 1,
+            })
+        );
+        // The copier's copy is still honestly recorded.
+        const journalInsert = calls.find(call => call.table === 'copy_trading_journal');
+        expect(journalInsert.payload[0].status).toBe('copied');
+        const updateCall = calls.find(
+            call => call.table === 'copy_trading_executions' && call.operation === 'update'
+        );
+        expect(updateCall.payload.status).toBe('failed');
+        expect(updateCall.payload.result_summary.trader_result.error_code).toBe('RateLimit');
+    });
+
+    it('allows the fallback when a completed bulk response proved nothing was purchased', async () => {
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                data: {
+                    transactions: [
+                        {
+                            account_id: 'CRTRADER1',
+                            error: { code: 'InvalidParameters', message: 'Market is closed.' },
+                        },
+                        {
+                            account_id: 'CRFOLLOW1',
+                            error: { code: 'InvalidParameters', message: 'Market is closed.' },
+                        },
+                    ],
+                },
+            }),
+        });
+        const { response } = await invoke(unifiedBody, [
+            ...audienceQueue(encrypted()),
+            { data: null },
+            { data: null },
+        ]);
+
+        expect(response.payload).toEqual(
+            expect.objectContaining({
+                executed: false,
+                fallback_allowed: true,
+                reason: 'trader_purchase_failed',
+                copied: 0,
+            })
+        );
+    });
+
+    it('never allows a fallback when the first bulk request itself died (ambiguous)', async () => {
+        global.fetch = jest.fn().mockRejectedValue(new Error('socket hang up'));
+        const { response, calls } = await invoke(unifiedBody, [
+            ...audienceQueue(encrypted()),
+            { data: null }, // the failure-path execution update
+        ]);
+
+        expect(response.payload).toEqual(
+            expect.objectContaining({
+                executed: false,
+                fallback_allowed: false,
+                reason: 'execution_unconfirmed',
+            })
+        );
+        // The execution row records the honest, preserved state.
+        const updateCall = calls.find(
+            call => call.table === 'copy_trading_executions' && call.operation === 'update'
+        );
+        expect(updateCall.payload.status).toBe('failed');
+        expect(updateCall.payload.result_summary.reason).toBe('execution_error');
+    });
+
+    it('allows the fallback when the audience could not be loaded (nothing bought)', async () => {
+        const { response, calls } = await invoke(unifiedBody, [
+            { data: { id: 'profile-1', is_enabled: true } },
+            { data: { id: 'execution-1' } },
+            { data: null, error: { code: 'PGRST204' } }, // credential snapshot read fails
+            { data: null }, // the failure-path execution update
+        ]);
+
+        expect(response.payload).toEqual(
+            expect.objectContaining({
+                executed: false,
+                fallback_allowed: true,
+                reason: 'audience_unavailable',
+            })
+        );
+        const updateCall = calls.find(
+            call => call.table === 'copy_trading_executions' && call.operation === 'update'
+        );
+        expect(updateCall.payload.status).toBe('failed');
+        expect(updateCall.payload.result_summary.trader_result.error_code).toBe('audience_unavailable');
+    });
+
+    it('scopes the copier journal aggregate to the signed-in copier only', async () => {
+        // Identity comes from the SIGNED-IN token, not the request body.
+        mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRCOPIER1', account_type: 'real', currency: 'USD' });
+        const { response, calls } = await invoke(
+            { action: 'copier_journal_summary', loginid: 'CRCOPIER1', days: 30 },
+            [
+                {
+                    data: [
+                        {
+                            contract_type: 'DIGITOVER',
+                            trader_profile_id: 'profile-9',
+                            currency: 'USD',
+                            status: 'copied',
+                            outcome: 'won',
+                            profit: 1.5,
+                        },
+                        {
+                            contract_type: 'DIGITOVER',
+                            trader_profile_id: 'profile-9',
+                            currency: 'USD',
+                            status: 'copied',
+                            outcome: 'lost',
+                            profit: -1,
+                        },
+                        {
+                            contract_type: 'DIGITUNDER',
+                            trader_profile_id: 'profile-8',
+                            currency: 'USD',
+                            status: 'failed',
+                            outcome: 'open',
+                            profit: null,
+                        },
+                    ],
+                },
+            ]
+        );
+
+        expect(response.statusCode).toBe(200);
+        const journalCall = calls.find(call => call.table === 'copy_trading_journal');
+        expect(journalCall.filters).toEqual(
+            expect.arrayContaining([['eq', 'copier_loginid', 'CRCOPIER1']])
+        );
+        expect(response.payload.summary.overall).toEqual([
+            { currency: 'USD', copied: 2, failed: 1, won: 1, lost: 1, profit: 0.5 },
+        ]);
+        expect(response.payload.summary.by_trader).toEqual([
+            expect.objectContaining({ trader_profile_id: 'profile-9', copied: 2, won: 1, lost: 1 }),
+            expect.objectContaining({ trader_profile_id: 'profile-8', copied: 0, failed: 1 }),
+        ]);
+        expect(response.payload.aggregate_complete).toBe(true);
+    });
+
+    it('degrades the copier journal to unavailable before the journal schema exists', async () => {
+        mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRCOPIER1', account_type: 'real', currency: 'USD' });
+        const { response } = await invoke(
+            { action: 'copier_journal_summary', loginid: 'CRCOPIER1' },
+            [{ data: null, error: { code: '42P01' } }]
+        );
+
+        expect(response.statusCode).toBe(200);
+        expect(response.payload.unavailable).toBe(true);
+        expect(response.payload.summary.overall).toEqual([]);
+    });
+});

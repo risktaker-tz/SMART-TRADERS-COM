@@ -2797,6 +2797,122 @@ const notifyCopyTradeMirroring = (contractParameters: Record<string, unknown>, s
     }
 };
 
+/**
+ * UNIFIED SAME-REQUEST EXECUTION — the total-uniformity guarantee.
+ *
+ * When this account is ACTIVELY copying others (sharing on AND at least one
+ * approved+enabled copier on this account type), the trader's own purchase
+ * is executed INSIDE the same official Deriv bulk-purchase request as every
+ * copier's (the trader is the first account of the first page). One HTTP
+ * request means one processing window at Deriv: the trader and every copier
+ * enter on the SAME tick, and with byte-identical contract parameters and
+ * duration they exit on the SAME tick too. Whatever the trader does is
+ * exactly what is replicated.
+ *
+ * Returns:
+ *  - null                    → the unified path does not apply, or the
+ *                              server definitively bought nothing (safe for
+ *                              the caller's normal direct purchase, which
+ *                              then mirrors through the legacy notify).
+ *  - a successful result     → the trader's contract EXISTS — the caller
+ *                              must never buy again locally.
+ *  - an error result         → the outcome could NOT be confirmed (timeout,
+ *                              5xx, network) — NO second attempt is made
+ *                              (at-most-once); the trader checks their
+ *                              statement and decides manually.
+ */
+const tryUnifiedCopyPurchase = async (
+    copyParameters: Record<string, unknown>,
+    params: DigitContractPurchaseParams,
+): Promise<DigitContractPurchaseResult | null> => {
+    let outcome: import('@/services/copy-trading-service').UnifiedPurchaseResult | null;
+    try {
+        const service = await import('@/services/copy-trading-service');
+        // Bounded hint resolution: a missing/stale provider marker waits at
+        // most 250ms for a refresh, then falls back to the last-known state.
+        const hint = await service.resolveProviderDispatchHint(250);
+        if (!hint?.sharingEnabled || hint.activeCopiers < 1) return null;
+        try {
+            // Exactly ONE dispatch per intended trade — never retried here.
+            outcome = await service.requestUnifiedCopyPurchase(copyParameters);
+        } catch {
+            // The dispatch itself failed (timeout / network / non-JSON). The
+            // server may or may not have executed — a local purchase could
+            // DOUBLE the trade. At-most-once wins: surface, never re-attempt.
+            return {
+                contract_id: '',
+                buy_price: 0,
+                payout: 0,
+                balance_after: 0,
+                error:
+                    'Copy trading purchase could not be confirmed (network). No automatic retry was attempted — check your Deriv account statement before trading again.',
+            };
+        }
+    } catch {
+        // The routing layer itself failed BEFORE anything was dispatched —
+        // the legacy direct purchase path is untouched and safe.
+        return null;
+    }
+    if (!outcome) return null;
+    if (outcome.status === 'executed') {
+        const { traderBuy } = outcome;
+        const contractId = String(traderBuy.contract_id || '');
+        if (!contractId) {
+            return {
+                contract_id: '',
+                buy_price: 0,
+                payout: 0,
+                balance_after: 0,
+                error:
+                    'Copy trading purchase could not be confirmed (no contract id). No automatic retry was attempted — check your Deriv account statement before trading again.',
+            };
+        }
+        // Best-effort enrichment (payout / buy time) — it runs AFTER the
+        // purchase, so it can never delay or affect the shared entry.
+        let payout = 0;
+        let buyTime: number | undefined;
+        try {
+            const contractResponse: {
+                proposal_open_contract?: {
+                    payout?: string | number;
+                    buy_time?: number;
+                    purchase_time?: number;
+                    date_start?: number;
+                };
+            } | null = await api_base?.api?.send({
+                proposal_open_contract: 1,
+                contract_id: contractId,
+            });
+            const poc = contractResponse?.proposal_open_contract || null;
+            if (poc) {
+                payout = parseFloat(String(poc.payout ?? '')) || 0;
+                const rawBuyTime = Number(poc.buy_time ?? poc.purchase_time ?? poc.date_start);
+                if (Number.isFinite(rawBuyTime) && rawBuyTime > 0) buyTime = rawBuyTime;
+            }
+        } catch {
+            // Enrichment is cosmetic only.
+        }
+        return {
+            contract_id: contractId,
+            buy_price: Number(traderBuy.buy_price) || params.stake,
+            payout,
+            balance_after: 0,
+            ...(buyTime !== undefined ? { buy_time: buyTime } : {}),
+            transaction_ids: traderBuy.transaction_id
+                ? { buy: parseInt(traderBuy.transaction_id, 10) }
+                : undefined,
+        };
+    }
+    if (outcome.fallbackAllowed) return null; // server definitively bought nothing
+    return {
+        contract_id: '',
+        buy_price: 0,
+        payout: 0,
+        balance_after: 0,
+        error: `Copy trading purchase could not be confirmed (${outcome.reason}). No automatic retry was attempted — check your Deriv account statement before trading again.`,
+    };
+};
+
 export async function purchaseDigitContract(
     params: DigitContractPurchaseParams,
     control: PurchaseExecutionControl = {},
@@ -2855,6 +2971,13 @@ export async function purchaseDigitContract(
     if (!isPurchaseExecutionActive(control)) {
         return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before buy' };
     }
+
+    // ── Step 1.5: Unified same-request execution for active providers ──
+    // When this account is actively copying others, the trader's own
+    // contract is bought INSIDE the same bulk request as every copier's —
+    // identical entry/exit ticks. A non-null result IS the purchase result.
+    const unifiedResult = await tryUnifiedCopyPurchase(toCopyTradingParameters(proposalReq), params);
+    if (unifiedResult) return unifiedResult;
 
     // ── Step 2: Buy using the proposal ID ──
     const buyRequest = {
@@ -3621,6 +3744,17 @@ export async function purchaseDigitContractsBatch(
         if (!isPurchaseExecutionActive(control)) {
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Hedge purchase cancelled before buy' };
         }
+        // ── Unified same-request execution for active providers: this hedge
+        // leg (trader + every copier) is bought inside ONE bulk request, so
+        // the leg is uniform across all accounts exactly like the single
+        // purchase path. Both legs dispatch in parallel, each with its own
+        // execution id — a failed/unconfirmed leg is reported per leg and
+        // the caller stops new entries (no blind re-buy of executed legs).
+        const unifiedLegResult = await tryUnifiedCopyPurchase(
+            (proposal as { copyParameters?: Record<string, unknown> }).copyParameters || {},
+            params[index]
+        );
+        if (unifiedLegResult) return unifiedLegResult;
         try {
             const response: any = await api_base.api.send({ buy: proposal.proposalId, price: proposal.askPrice });
             if (response?.error || !response?.buy || !response.buy.contract_id) {

@@ -11,6 +11,10 @@ jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {}
 const mockNotifyPurchase = jest.fn().mockResolvedValue(undefined);
 jest.mock('@/services/copy-trading-service', () => ({
     notifyCopyTradingPurchase: (...args: unknown[]) => mockNotifyPurchase(...args),
+    // No provider dispatch hint in these scenarios → the unified path never
+    // applies and every purchase keeps the direct + notify behavior.
+    resolveProviderDispatchHint: async () => ({ sharingEnabled: false, activeCopiers: 0, updatedAt: 0 }),
+    requestUnifiedCopyPurchase: async () => null,
 }));
 
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
