@@ -44,6 +44,7 @@ import {
     NewContractTradeExtras,
 } from './deriv-contract-catalog';
 import { ContractTypeConfig, DigitContractType, getMarketContractTypes } from './digit-trading-engine';
+import UnderDevelopmentBadge from './under-development-badge';
 
 // ───────────── Shared prop types ─────────────
 
@@ -332,7 +333,11 @@ export const LiveBarrierUpdatesCard: React.FC<NewContractCardContext> = ctx => {
     return (
         <CollapsibleCard
             title='Live Barrier Updates'
-            subtitle={`${NEW_CONTRACT_FAMILY_LABELS[contractType]} — live barrier values for the current selection`}
+            subtitle={
+                <>
+                    <span>{NEW_CONTRACT_FAMILY_LABELS[contractType]}</span> <UnderDevelopmentBadge /> — live barrier values for the current selection
+                </>
+            }
             defaultOpen={false}
         >
             <div className='dtl__barrier-card'>

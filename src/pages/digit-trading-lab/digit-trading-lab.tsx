@@ -373,6 +373,8 @@ import {
     resolveNewContractPurchasePlan,
     useNewContractAvailability,
 } from './new-contract-cards';
+import NewContractLiveChartCard from './new-contract-live-chart-card';
+import UnderDevelopmentBadge from './under-development-badge';
 import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
@@ -10516,6 +10518,18 @@ const DigitTradingLabInner = () => {
                                 tickCount={tickCount}
                                 persistenceKey={`digit_trading_lab_histogram_open.${family}`}
                             />
+                            {/* Dedicated Live Chart card — official Deriv
+                                SmartCharts (NOT TradingView), collapsed by
+                                default, fully interactive when unfolded.
+                                Mounted ONLY for the new contract families;
+                                the pre-existing contracts/tools are untouched. */}
+                            <NewContractLiveChartCard
+                                family={family}
+                                contractLabel={NEW_CONTRACT_FAMILY_LABELS[family]}
+                                sideLabel={selectedSideSpec.label}
+                                symbol={selectedMarketSymbol}
+                                symbolDisplayName={familyMarketName}
+                            />
                             <TradingPanel
                                 contractType={family}
                                 config={familyConfig}
@@ -10683,14 +10697,28 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
                     <Text size='xs' color='less-prominent'>Contract Type</Text>
                     <div className='dtl__dropdown' ref={ref}>
                         <button className={classNames('dtl__dropdown-trigger', { 'dtl__dropdown-trigger--open': open })} onClick={() => setOpen(!open)}>
-                            <Text size='s' color='prominent'>{selected}</Text>
+                            {isNewContractFamily(contractType) ? (
+                                <span className='dtl__dropdown-label-with-badge'>
+                                    <Text size='s' color='prominent'>{selected}</Text>
+                                    <UnderDevelopmentBadge />
+                                </span>
+                            ) : (
+                                <Text size='s' color='prominent'>{selected}</Text>
+                            )}
                             <Icon icon='IcChevronDown' className={classNames('dtl__chevron', { 'dtl__chevron--open': open })} />
                         </button>
                         {open && (
                             <div className='dtl__dropdown-menu'>
                                 {CONTRACT_TYPES.map(t => (
                                     <button key={t.value} className={classNames('dtl__dropdown-item', { 'dtl__dropdown-item--active': contractType === t.value })} onClick={() => { setContractType(t.value); setOpen(false); }}>
-                                        <Text size='s' color='prominent'>{t.label}</Text>
+                                        {isNewContractFamily(t.value) ? (
+                                            <span className='dtl__dropdown-label-with-badge'>
+                                                <Text size='s' color='prominent'>{t.label}</Text>
+                                                <UnderDevelopmentBadge />
+                                            </span>
+                                        ) : (
+                                            <Text size='s' color='prominent'>{t.label}</Text>
+                                        )}
                                     </button>
                                 ))}
                             </div>
@@ -18265,10 +18293,19 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         </CollapsibleCard>
     ) : null;
 
+    // New contract families carry the Under Development badge at the
+    // end of their name in every card title; pre-existing contracts
+    // render the exact same title string as before.
+    const showDevBadge = isNewContractFamily(contractType);
+
     const tradingCard = (
-        <CollapsibleCard title={`${panelLabel} Trading`} className={classNames('dtl__section--trading', {
-            'dtl__section--matches-trading': contractType === 'matches_tool',
-        })}>
+        <CollapsibleCard
+            title={<>{panelLabel}{showDevBadge && <UnderDevelopmentBadge />} Trading</>}
+            ariaLabel={`${panelLabel} Trading`}
+            className={classNames('dtl__section--trading', {
+                'dtl__section--matches-trading': contractType === 'matches_tool',
+            })}
+        >
             {/* ── Row 1: Prediction Buttons (+ inline Start/Stop for every
                 contract except the three basic contracts, whose Start/Stop
                 control lives in its own card below the histogram card) ── */}

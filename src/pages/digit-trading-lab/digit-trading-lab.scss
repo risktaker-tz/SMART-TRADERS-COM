@@ -5134,3 +5134,87 @@
         flex-wrap: wrap;
     }
 }
+
+// ═════════════════════════════════════════════════════════════════════
+// New contract families — Under Development badge + Live Chart card
+// (consumed ONLY by the eight new families; old contracts/tools are
+// unaffected)
+// ═════════════════════════════════════════════════════════════════════
+.dtl {
+    &__dev-badge {
+        display: inline-flex;
+        align-items: center;
+        flex: 0 0 auto;
+        margin-left: 0.375rem;
+        padding: 0.0625rem 0.4375rem;
+        border: 1px solid rgba(245, 158, 11, 0.4);
+        border-radius: 999px;
+        background: rgba(245, 158, 11, 0.14);
+        color: #f59e0b;
+        font-size: 0.5625rem;
+        font-weight: 700;
+        line-height: 1.5;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        white-space: nowrap;
+        vertical-align: middle;
+    }
+
+    &__dropdown-label-with-badge {
+        display: inline-flex;
+        align-items: center;
+        min-width: 0;
+    }
+
+    &__live-chart {
+        display: flex;
+        flex-direction: column;
+        gap: 0.625rem;
+    }
+
+    &__live-chart-head {
+        display: flex;
+        flex-direction: column;
+        gap: 0.375rem;
+        padding-bottom: 0.5rem;
+        border-bottom: 1px solid var(--text-less-prominent);
+    }
+
+    // The chart itself — fixed, contained height so SmartCharts fills
+    // the card exactly without ever overflowing the lab column.
+    &__live-chart-frame {
+        position: relative;
+        height: 380px;
+        width: 100%;
+        border: 1px solid var(--text-less-prominent);
+        border-radius: 8px;
+        overflow: hidden;
+        direction: ltr;
+
+        .smartcharts {
+            height: 100%;
+            z-index: 1;
+
+            &:has(.stxMenuActive) {
+                z-index: 99;
+                transition: all 1s ease-out;
+            }
+        }
+    }
+
+    &__live-chart-loading {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 100%;
+        font-size: 0.75rem;
+        color: var(--text-less-prominent);
+    }
+}
+
+@media (max-width: 768px) {
+    .dtl__live-chart-frame {
+        height: 300px;
+    }
+}
+
