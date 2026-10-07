@@ -9,6 +9,7 @@ import {
     getCopyTradingOverview,
     joinTraderByCode,
     revokeCopySubscription,
+    setCopierTraderName,
     setCopySubscriptionEnabled,
 } from '@/services/copy-trading-service';
 import { Localize, localize } from '@deriv-com/translations';
@@ -25,11 +26,18 @@ const CopierTab = observer(() => {
     const [busyId, setBusyId] = useState('');
     const [error, setError] = useState('');
     // Add-a-trader form: the copier's dedicated Trader Code input plus their
-    // own trade-enabled Deriv token (validated + encrypted server-side).
+    // own trade-enabled Deriv token (validated + encrypted server-side), and
+    // an OPTIONAL display name for the trader — never required for
+    // authorization and editable later.
     const [traderCode, setTraderCode] = useState('');
     const [joinToken, setJoinToken] = useState('');
+    const [traderName, setTraderName] = useState('');
     const [isJoining, setIsJoining] = useState(false);
     const [success, setSuccess] = useState('');
+    // Per-relationship name editing — one relationship at a time, isolated
+    // from every other trader and account.
+    const [editingNameId, setEditingNameId] = useState('');
+    const [editedName, setEditedName] = useState('');
 
     const refresh = useCallback(async () => {
         setError('');
@@ -59,9 +67,10 @@ const CopierTab = observer(() => {
         setError('');
         setSuccess('');
         try {
-            await joinTraderByCode(traderCode.trim().toUpperCase(), joinToken.trim());
+            await joinTraderByCode(traderCode.trim().toUpperCase(), joinToken.trim(), traderName.trim());
             setTraderCode('');
             setJoinToken('');
+            setTraderName('');
             setSuccess(
                 localize(
                     'Trader added. Their accepted trades copy to the matching account automatically — demo trades to your demo, real trades to your real — while their sharing stays on.'
@@ -72,6 +81,21 @@ const CopierTab = observer(() => {
             setError(reason instanceof Error ? reason.message : localize('The trader could not be added.'));
         } finally {
             setIsJoining(false);
+        }
+    };
+
+    const saveName = async (subscriptionId: string) => {
+        setBusyId(subscriptionId);
+        setError('');
+        try {
+            await setCopierTraderName(subscriptionId, editedName.trim());
+            setEditingNameId('');
+            setEditedName('');
+            await refresh();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('The trader name could not be updated.'));
+        } finally {
+            setBusyId('');
         }
     };
 
@@ -144,8 +168,17 @@ const CopierTab = observer(() => {
                             placeholder={localize('Paste once — encrypted immediately')}
                             className='copy-trading__input'
                         />
+                        <Input
+                            type='text'
+                            label={localize('Trader name (optional)')}
+                            value={traderName}
+                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => setTraderName(event.target.value)}
+                            placeholder={localize('A label only you can see')}
+                            maxLength={60}
+                            className='copy-trading__input'
+                        />
                         <Text as='p' size='xs' className='copy-trading__muted'>
-                            <Localize i18n_default_text='Required by Deriv: copied trades are placed into your account with your own trade token. It is encrypted on the server and never shown again — the trader only ever sees their own code working.' />
+                            <Localize i18n_default_text='Required by Deriv: copied trades are placed into your account with your own trade token. It is encrypted on the server and never shown again — the trader only ever sees their own code working. The name is optional and editable anytime.' />
                         </Text>
                     </div>
                     <div className='copy-trading__form-actions'>
@@ -204,37 +237,79 @@ const CopierTab = observer(() => {
                                             {stableRelationshipTag(subscription.id)}
                                         </span>
                                     </div>
-                                    <div className='copy-trading__relationship-actions'>
-                                        <span
-                                            className={classNames('copy-trading__status-badge', {
-                                                'copy-trading__status-badge--active': active && !traderPaused,
-                                                'copy-trading__status-badge--inactive': !active || traderPaused,
-                                            })}
-                                        >
-                                            {traderPaused
-                                                ? localize('Trader sharing paused')
-                                                : active
-                                                  ? localize('Copying')
-                                                  : subscription.status === 'approved'
-                                                    ? localize('Paused')
-                                                    : localize(subscription.status)}
-                                        </span>
-                                        {subscription.status === 'approved' && (
-                                            <Button
-                                                text={subscription.is_enabled ? localize('Pause') : localize('Resume')}
-                                                onClick={() => toggle(subscription.id, !subscription.is_enabled)}
-                                                is_loading={busyId === subscription.id}
-                                                secondary={subscription.is_enabled}
-                                                primary={!subscription.is_enabled}
+                                    {editingNameId === subscription.id ? (
+                                        <div className='copy-trading__name-edit'>
+                                            <Input
+                                                type='text'
+                                                label={localize('Trader name')}
+                                                value={editedName}
+                                                onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                                                    setEditedName(event.target.value)
+                                                }
+                                                placeholder={localize('Leave empty to use the trader’s public name')}
+                                                maxLength={60}
+                                                className='copy-trading__input'
                                             />
-                                        )}
-                                        <Button
-                                            text={localize('Remove')}
-                                            onClick={() => revoke(subscription.id)}
-                                            is_disabled={busyId === subscription.id}
-                                            secondary
-                                        />
-                                    </div>
+                                            <div className='copy-trading__relationship-actions'>
+                                                <Button
+                                                    text={localize('Save name')}
+                                                    onClick={() => saveName(subscription.id)}
+                                                    is_loading={busyId === subscription.id}
+                                                    primary
+                                                />
+                                                <Button
+                                                    text={localize('Cancel')}
+                                                    onClick={() => {
+                                                        setEditingNameId('');
+                                                        setEditedName('');
+                                                    }}
+                                                    is_disabled={busyId === subscription.id}
+                                                    secondary
+                                                />
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div className='copy-trading__relationship-actions'>
+                                            <span
+                                                className={classNames('copy-trading__status-badge', {
+                                                    'copy-trading__status-badge--active': active && !traderPaused,
+                                                    'copy-trading__status-badge--inactive': !active || traderPaused,
+                                                })}
+                                            >
+                                                {traderPaused
+                                                    ? localize('Trader sharing paused')
+                                                    : active
+                                                      ? localize('Copying')
+                                                      : subscription.status === 'approved'
+                                                        ? localize('Paused')
+                                                        : localize(subscription.status)}
+                                            </span>
+                                            {subscription.status === 'approved' && (
+                                                <Button
+                                                    text={subscription.is_enabled ? localize('Pause') : localize('Resume')}
+                                                    onClick={() => toggle(subscription.id, !subscription.is_enabled)}
+                                                    is_loading={busyId === subscription.id}
+                                                    secondary={subscription.is_enabled}
+                                                    primary={!subscription.is_enabled}
+                                                />
+                                            )}
+                                            <Button
+                                                text={localize('Edit name')}
+                                                onClick={() => {
+                                                    setEditingNameId(subscription.id);
+                                                    setEditedName(subscription.copier_trader_name || '');
+                                                }}
+                                                is_disabled={busyId === subscription.id}
+                                                secondary
+                                            />
+                                            <Button
+                                                text={localize('Remove')}
+                                                onClick={() => revoke(subscription.id)}
+                                                is_disabled={busyId === subscription.id}
+                                                secondary
+                                            />
+                                        </div>
+                                    )}
                                 </div>
                             );
                         })}

@@ -25,6 +25,8 @@ export interface CopyTradingSubscription {
     trader_name: string;
     trader_code: string;
     trader_sharing_enabled: boolean | null;
+    /** The copier's own optional label — editable, isolated from credentials. */
+    copier_trader_name?: string;
     copier_loginid: string;
     copier_account_type: 'demo' | 'real';
     copier_currency: string;
@@ -115,7 +117,8 @@ export const registerCopierToken = async (copierToken: string): Promise<CopyTrad
 
 export const joinTraderByCode = async (
     traderCode: string,
-    copierToken: string
+    copierToken: string,
+    traderName = ''
 ): Promise<{
     credentials: CopyTradingCopierCredential[];
     trader: { display_name: string; public_code: string; is_enabled: boolean };
@@ -126,6 +129,7 @@ export const joinTraderByCode = async (
     }>('join_by_trader_code', {
         trader_code: traderCode,
         copier_token: copierToken,
+        trader_name: traderName,
     });
 
 export const updateTraderCode = async (code = ''): Promise<CopyTradingProfile> => {
@@ -156,12 +160,26 @@ export const setCopySubscriptionEnabled = async (subscriptionId: string, enabled
 export const revokeCopySubscription = async (subscriptionId: string) =>
     request<{ revoked: boolean }>('revoke_subscription', { subscription_id: subscriptionId });
 
+/** Edits the copier's own label for a copied trader — nothing else changes. */
+export const setCopierTraderName = async (subscriptionId: string, traderName: string) =>
+    request<{ subscriptions: CopyTradingSubscription[] }>('set_copier_trader_name', {
+        subscription_id: subscriptionId,
+        trader_name: traderName,
+    });
+
 export interface CopyTradingExecution {
     id: string;
     status: 'processing' | 'completed' | 'partial' | 'failed' | 'skipped';
     source_transaction_id: string;
     contract_summary: { contract_type: string; symbol: string; amount: number; currency: string };
-    result_summary: { reason?: string; requested?: number; copied?: number; failed?: number };
+    result_summary: {
+        reason?: string;
+        requested?: number;
+        copied?: number;
+        failed?: number;
+        remaining?: number;
+        processed?: number;
+    };
     created_at: string;
     completed_at: string | null;
 }
@@ -173,6 +191,100 @@ export const listRecentCopyExecutions = async (): Promise<CopyTradingExecution[]
     return executions || [];
 };
 
+// ───────────── Activity journal (signal provider) ─────────────
+
+export interface CopyTradingJournalAggregate {
+    currency: string;
+    account_type?: 'demo' | 'real';
+    copier_loginid?: string;
+    contract_type?: string;
+    copied: number | string;
+    failed: number | string;
+    won: number | string;
+    lost: number | string;
+    profit: number | string | null;
+}
+
+export interface CopyTradingJournalSummary {
+    overall: CopyTradingJournalAggregate[];
+    by_account: CopyTradingJournalAggregate[];
+    by_contract_type: CopyTradingJournalAggregate[];
+}
+
+export interface CopyTradingJournalEntry {
+    id: string;
+    copier_loginid: string;
+    copier_account_type: 'demo' | 'real';
+    copier_currency: string;
+    source_transaction_id: string;
+    contract_type: string;
+    symbol: string;
+    stake: number | null;
+    buy_price: number | null;
+    currency: string;
+    status: 'copied' | 'failed';
+    outcome: 'open' | 'won' | 'lost';
+    profit: number | null;
+    payout: number | null;
+    contract_id: string;
+    transaction_id: string;
+    error_code: string;
+    error_message: string;
+    settled_at: string | null;
+    created_at: string;
+}
+
+export interface CopyTradingJournalSummaryResponse {
+    summary: CopyTradingJournalSummary;
+    synced_at: string | null;
+    settled: number;
+    pending: number;
+    days?: number;
+}
+
+export interface CopyTradingJournalScope {
+    /** Copy account filter — a single account's independent journal. */
+    copier_loginid?: string;
+    /** Demo/real context filter. */
+    account_type?: 'demo' | 'real';
+}
+
+const toScopeArgs = (scope: CopyTradingJournalScope = {}) => ({
+    ...(scope.copier_loginid ? { copier_loginid: scope.copier_loginid } : {}),
+    ...(scope.account_type ? { account_type: scope.account_type } : {}),
+});
+
+/** Aggregated wins/losses/win rate/P/L per copy account, per contract type,
+ * and overall — one request; aggregation happens in the database. */
+export const getCopyTradingJournalSummary = (scope: CopyTradingJournalScope = {}, days = 90) =>
+    request<CopyTradingJournalSummaryResponse>('journal_summary', { days, ...toScopeArgs(scope) });
+
+/** One page of journal entries (most recent first). */
+export const listCopyTradingJournalEntries = (
+    scope: CopyTradingJournalScope = {},
+    limit = 20,
+    offset = 0
+) =>
+    request<{ entries: CopyTradingJournalEntry[] }>('journal_entries', {
+        limit,
+        offset,
+        ...toScopeArgs(scope),
+    });
+
+/** Bounded server read; the CSV is built client-side — no storage overhead. */
+export const exportCopyTradingJournal = (scope: CopyTradingJournalScope = {}, days = 90) =>
+    request<{ entries: CopyTradingJournalEntry[]; exported_at: string; days: number }>('export_journal', {
+        days,
+        ...toScopeArgs(scope),
+    });
+
+/** Deletes ONLY the selected historical journal rows — never authorization,
+ * credentials, trader relationships, or trading configuration. */
+export const deleteCopyTradingJournal = (scope: CopyTradingJournalScope = {}) => {
+    if (scope.copier_loginid) return request<{ deleted: boolean }>('delete_journal', { scope: 'copy_account', ...scope });
+    return request<{ deleted: boolean }>('delete_journal', { scope: 'all' });
+};
+
 export const shouldNotifyCopyTrading = (): boolean => {
     try {
         const loginid = V2GetActiveClientId?.();
@@ -181,6 +293,22 @@ export const shouldNotifyCopyTrading = (): boolean => {
         return false;
     }
 };
+
+/** Fan-out result — `remaining > 0` means the audience was larger than one
+ * invocation budget and the server will resume where it stopped. */
+interface CopyExecutionResult {
+    copied?: number;
+    requested?: number;
+    failed?: number;
+    remaining?: number;
+    execution_id?: string;
+    skipped?: boolean;
+}
+
+/** Upper bound for continuation round-trips — far beyond thousands of
+ * copy accounts, and only ever runs while the trader's session is open. */
+const EXECUTE_CONTINUATION_LIMIT = 60;
+const EXECUTE_CONTINUATION_DELAY_MS = 400;
 
 export const notifyCopyTradingPurchase = async (
     contractParameters: Record<string, unknown>,
@@ -204,10 +332,25 @@ export const notifyCopyTradingPurchase = async (
             sessionStorage.setItem(markerKey, sharingEnabled);
         }
         if (sharingEnabled !== 'true') return;
-        await request('execute', {
+        let result = await request<CopyExecutionResult>('execute', {
             contract_parameters: contractParameters,
             source_transaction_id: String(sourceTransactionId),
         });
+        // Drain audiences that exceed a single server-side processing budget.
+        // Still strictly fire-and-forget for trading: this loop lives inside
+        // the same background promise and can never delay a purchase.
+        let continuations = 0;
+        while (
+            Number(result?.remaining) > 0 &&
+            result?.execution_id &&
+            continuations < EXECUTE_CONTINUATION_LIMIT
+        ) {
+            continuations += 1;
+            await new Promise(resolve => setTimeout(resolve, EXECUTE_CONTINUATION_DELAY_MS));
+            result = await request<CopyExecutionResult>('execute', {
+                resume_execution_id: result.execution_id,
+            });
+        }
     } catch (error) {
         console.warn('Copy trading could not mirror this accepted trade.', error);
     }

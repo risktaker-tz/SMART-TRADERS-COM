@@ -2,9 +2,15 @@
 const mockCreateClient = jest.fn();
 const mockAuthorizeDerivToken = jest.fn();
 const mockListDerivAccountsForToken = jest.fn();
+const mockShouldReconcile = jest.fn();
+const mockReconcileJournal = jest.fn();
 let mockBody = {};
 
 jest.mock('@supabase/supabase-js', () => ({ createClient: (...args) => mockCreateClient(...args) }));
+jest.mock('../_copy_journal', () => ({
+    shouldReconcile: (...args) => mockShouldReconcile(...args),
+    reconcileJournal: (...args) => mockReconcileJournal(...args),
+}));
 jest.mock('../_security', () => ({
     authorizeDerivToken: (...args) => mockAuthorizeDerivToken(...args),
     consumeRateLimit: () => ({ allowed: true, remaining: 100, retryAfterSeconds: 1 }),
@@ -62,19 +68,36 @@ const createSupabase = results => {
                 state.filters.push(['eq', column, value]);
                 return builder;
             },
+            neq: (column, value) => {
+                state.filters.push(['neq', column, value]);
+                return builder;
+            },
+            gte: (column, value) => {
+                state.filters.push(['gte', column, value]);
+                return builder;
+            },
             in: (column, value) => {
                 state.filters.push(['in', column, value]);
                 return builder;
             },
             order: () => builder,
             limit: () => builder,
+            range: (from, to) => {
+                state.filters.push(['range', from, to]);
+                return builder;
+            },
             single: consume,
             maybeSingle: consume,
             then: (resolve, reject) => consume().then(resolve, reject),
         };
         return builder;
     });
-    return { client: { from }, calls, remaining: () => queue.length };
+    // supabase.rpc is a CLIENT-level method (not a query builder method).
+    const rpc = jest.fn((name, args) => {
+        calls.push({ table: 'rpc', operation: 'rpc', rpc: { name, args } });
+        return Promise.resolve(queue.shift() || { data: null, error: null });
+    });
+    return { client: { from, rpc }, calls, remaining: () => queue.length };
 };
 
 describe('copy trading endpoint flow', () => {
@@ -92,6 +115,8 @@ describe('copy trading endpoint flow', () => {
         jest.clearAllMocks();
         global.fetch = jest.fn();
         mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRTRADER1', account_type: 'real', currency: 'USD' });
+        mockShouldReconcile.mockReturnValue(false);
+        mockReconcileJournal.mockResolvedValue({ settled: 0, pending: 0 });
     });
 
     afterAll(() => {
@@ -734,5 +759,436 @@ describe('copy trading endpoint flow', () => {
         expect(calls.at(-1).payload.result_summary).toEqual({ reason: 'no_eligible_copiers' });
         expect(response.payload.reason).toBe('no_eligible_copiers');
         expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('fans a large audience out through multiple bulk-purchase pages and journals every account', async () => {
+        const encrypted = handler.__test.encryptToken('trade-enabled-copier-token');
+        const pageOne = Array.from({ length: 100 }, (_, index) => ({
+            id: `subscription-${index}`,
+            credential_id: `credential-${index}`,
+            copier_loginid: `CRFOLLOW${String(index).padStart(2, '0')}`,
+            copier_account_type: 'real',
+            copier_currency: 'USD',
+        }));
+        const pageTwo = [
+            {
+                id: 'subscription-100',
+                credential_id: 'credential-100',
+                copier_loginid: 'CRFOLLOW100',
+                copier_account_type: 'real',
+                copier_currency: 'USD',
+            },
+        ];
+        const credentialsPage = rows =>
+            rows.map(row => ({ id: row.credential_id, copier_loginid: row.copier_loginid, ...encrypted }));
+        global.fetch = jest.fn().mockImplementation(async (_url, options) => {
+            const body = JSON.parse(options.body);
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    data: {
+                        transactions: body.accounts.map(account => ({
+                            account_id: account.account_id,
+                            contract_id: 900000 + account.account_id.length,
+                            transaction_id: 111,
+                            buy_price: 1,
+                        })),
+                    },
+                }),
+            };
+        });
+        const { calls, response } = await invoke(
+            {
+                action: 'execute',
+                source_transaction_id: 'tx-page',
+                contract_parameters: {
+                    amount: 1,
+                    basis: 'stake',
+                    contract_type: 'CALL',
+                    currency: 'USD',
+                    duration: 1,
+                    duration_unit: 't',
+                    symbol: 'R_100',
+                },
+            },
+            [
+                { data: { id: 'profile-1', is_enabled: true } },
+                { data: { id: 'execution-1' } },
+                { data: pageOne },
+                { data: credentialsPage(pageOne) },
+                { data: null },
+                { data: pageTwo },
+                { data: credentialsPage(pageTwo) },
+                { data: null },
+            ]
+        );
+
+        // The external bulk-purchase limit is 100 accounts per request — the
+        // application pages through it instead of capping the audience.
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(global.fetch.mock.calls[0][1].body).accounts).toHaveLength(100);
+        expect(JSON.parse(global.fetch.mock.calls[1][1].body).accounts).toHaveLength(1);
+        expect(response.payload).toEqual(
+            expect.objectContaining({ requested: 101, copied: 101, failed: 0, remaining: 0 })
+        );
+
+        const journalInserts = calls.filter(
+            call => call.table === 'copy_trading_journal' && call.operation === 'insert'
+        );
+        expect(journalInserts).toHaveLength(2);
+        const [firstInsert, secondInsert] = journalInserts;
+        expect(firstInsert.payload).toHaveLength(100);
+        expect(secondInsert.payload).toHaveLength(1);
+        const copiedRow = firstInsert.payload[0];
+        expect(copiedRow).toEqual(
+            expect.objectContaining({
+                execution_id: 'execution-1',
+                trader_profile_id: 'profile-1',
+                source_transaction_id: 'tx-page',
+                contract_type: 'CALL',
+                symbol: 'R_100',
+                stake: 1,
+                currency: 'USD',
+                status: 'copied',
+                outcome: 'open',
+                contract_id: expect.any(String),
+                transaction_id: expect.any(String),
+            })
+        );
+        // Journal rows are safe metadata — token material never enters them.
+        expect(copiedRow).not.toHaveProperty('encrypted_token');
+        expect(JSON.stringify(firstInsert.payload)).not.toContain('trade-enabled-copier-token');
+    });
+
+    it('journals per-account failures next to successes inside one page', async () => {
+        const encrypted = handler.__test.encryptToken('trade-enabled-copier-token');
+        const page = [
+            {
+                id: 'subscription-1',
+                credential_id: 'credential-1',
+                copier_loginid: 'CRFOLLOW1',
+                copier_account_type: 'real',
+                copier_currency: 'USD',
+            },
+            {
+                id: 'subscription-2',
+                credential_id: 'credential-2',
+                copier_loginid: 'CRFOLLOW2',
+                copier_account_type: 'real',
+                copier_currency: 'USD',
+            },
+        ];
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                data: {
+                    transactions: [
+                        { account_id: 'CRFOLLOW1', contract_id: 123, transaction_id: 777, buy_price: 1 },
+                        { account_id: 'CRFOLLOW2', error: { code: 'InsufficientBalance', message: 'Not enough funds' } },
+                    ],
+                },
+            }),
+        });
+        const { calls, response } = await invoke(
+            {
+                action: 'execute',
+                source_transaction_id: 'tx-partial',
+                contract_parameters: {
+                    amount: 1,
+                    basis: 'stake',
+                    contract_type: 'CALL',
+                    currency: 'USD',
+                    duration: 1,
+                    duration_unit: 't',
+                    symbol: 'R_100',
+                },
+            },
+            [
+                { data: { id: 'profile-1', is_enabled: true } },
+                { data: { id: 'execution-1' } },
+                { data: page },
+                { data: page.map(row => ({ id: row.credential_id, copier_loginid: row.copier_loginid, ...encrypted })) },
+            ]
+        );
+
+        expect(response.payload).toEqual(
+            expect.objectContaining({ requested: 2, copied: 1, failed: 1 })
+        );
+        const journalInsert = calls.find(
+            call => call.table === 'copy_trading_journal' && call.operation === 'insert'
+        );
+        const copiedRow = journalInsert.payload.find(row => row.copier_loginid === 'CRFOLLOW1');
+        const failedRow = journalInsert.payload.find(row => row.copier_loginid === 'CRFOLLOW2');
+        expect(copiedRow).toEqual(expect.objectContaining({ status: 'copied', outcome: 'open', contract_id: '123' }));
+        expect(failedRow).toEqual(
+            expect.objectContaining({ status: 'failed', error_code: 'InsufficientBalance' })
+        );
+    });
+
+    it('resumes an interrupted fan-out past the already-processed copiers', async () => {
+        const encrypted = handler.__test.encryptToken('trade-enabled-copier-token');
+        const remainingPage = [
+            {
+                id: 'subscription-101',
+                credential_id: 'credential-101',
+                copier_loginid: 'CRFOLLOW100',
+                copier_account_type: 'real',
+                copier_currency: 'USD',
+            },
+        ];
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                data: { transactions: [{ account_id: 'CRFOLLOW100', contract_id: 555, transaction_id: 8, buy_price: 1 }] },
+            }),
+        });
+        const { response } = await invoke(
+            { action: 'execute', resume_execution_id: 'execution-1' },
+            [
+                { data: { id: 'profile-1', is_enabled: true } },
+                {
+                    data: {
+                        id: 'execution-1',
+                        trader_profile_id: 'profile-1',
+                        master_loginid: 'CRTRADER1',
+                        source_transaction_id: 'tx-page',
+                        status: 'partial',
+                        result_summary: { requested: 100, copied: 100, failed: 0, batches: 1, processed: 100 },
+                        contract_parameters: {
+                            amount: 1,
+                            basis: 'stake',
+                            contract_type: 'CALL',
+                            currency: 'USD',
+                            duration: 1,
+                            duration_unit: 't',
+                            symbol: 'R_100',
+                        },
+                    },
+                },
+                { data: remainingPage },
+                {
+                    data: [
+                        { id: 'credential-101', copier_loginid: 'CRFOLLOW100', ...encrypted },
+                    ],
+                },
+            ]
+        );
+
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(global.fetch.mock.calls[0][1].body).accounts).toEqual([
+            { token: 'trade-enabled-copier-token', account_id: 'CRFOLLOW100' },
+        ]);
+        expect(response.payload).toEqual(
+            expect.objectContaining({ requested: 101, copied: 101, failed: 0, remaining: 0, execution_id: 'execution-1' })
+        );
+    });
+
+    it('aggregates journal performance through the summary RPC after a reconciliation pass', async () => {
+        mockShouldReconcile.mockReturnValue(true);
+        mockReconcileJournal.mockResolvedValue({ settled: 3, pending: 2 });
+        const { calls, response } = await invoke(
+            { action: 'journal_summary', days: 30 },
+            [
+                { data: { id: 'profile-1', journal_synced_at: null } },
+                {
+                    data: {
+                        overall: [{ currency: 'USD', account_type: 'real', copied: 5, failed: 1, won: 4, lost: 1, profit: 12.5 }],
+                        by_account: [
+                            {
+                                copier_loginid: 'CRFOLLOW1',
+                                account_type: 'real',
+                                currency: 'USD',
+                                copied: 5,
+                                failed: 1,
+                                won: 4,
+                                lost: 1,
+                                profit: 12.5,
+                            },
+                        ],
+                        by_contract_type: [
+                            {
+                                copier_loginid: 'CRFOLLOW1',
+                                contract_type: 'CALL',
+                                currency: 'USD',
+                                account_type: 'real',
+                                copied: 5,
+                                failed: 1,
+                                won: 4,
+                                lost: 1,
+                                profit: 12.5,
+                            },
+                        ],
+                    },
+                },
+            ]
+        );
+
+        expect(mockReconcileJournal).toHaveBeenCalledWith(expect.anything(), expect.any(Function), 'profile-1');
+        const rpcCall = calls.find(call => call.operation === 'rpc');
+        expect(rpcCall.rpc).toEqual({
+            name: 'copy_trading_journal_summary',
+            args: { p_trader_profile_id: 'profile-1', p_days: 30 },
+        });
+        expect(response.payload).toEqual(
+            expect.objectContaining({ settled: 3, pending: 2, synced_at: expect.any(String) })
+        );
+        expect(response.payload.summary.overall[0].profit).toBe(12.5);
+    });
+
+    it('returns journal entries as safe metadata with scope filters applied', async () => {
+        const { calls, response } = await invoke(
+            {
+                action: 'journal_entries',
+                limit: 10,
+                offset: 20,
+                copier_loginid: 'crfollow1',
+                account_type: 'demo',
+            },
+            [
+                { data: { id: 'profile-1' } },
+                {
+                    data: [
+                        {
+                            id: 'journal-1',
+                            copier_loginid: 'CRFOLLOW1',
+                            copier_account_type: 'demo',
+                            status: 'copied',
+                            outcome: 'won',
+                            profit: 1.85,
+                        },
+                    ],
+                },
+            ]
+        );
+
+        const selectCall = calls.find(
+            call => call.table === 'copy_trading_journal' && call.operation === 'select'
+        );
+        expect(selectCall.columns).not.toContain('encrypted_token');
+        expect(selectCall.filters).toEqual(
+            expect.arrayContaining([
+                ['eq', 'copier_loginid', 'CRFOLLOW1'],
+                ['eq', 'copier_account_type', 'demo'],
+                ['range', 20, 29],
+            ])
+        );
+        expect(response.payload.entries[0]).toEqual(
+            expect.objectContaining({ id: 'journal-1', status: 'copied', outcome: 'won' })
+        );
+    });
+
+    it('exports the journal through one bounded read without exposing credentials', async () => {
+        const { calls, response } = await invoke({ action: 'export_journal' }, [
+            { data: { id: 'profile-1' } },
+            { data: [{ id: 'journal-1', contract_type: 'CALL', status: 'copied' }] },
+        ]);
+
+        const selectCall = calls.find(
+            call => call.table === 'copy_trading_journal' && call.operation === 'select'
+        );
+        expect(selectCall.columns).not.toContain('encrypted_token');
+        expect(selectCall.filters).toEqual(expect.arrayContaining([['gte', 'created_at', expect.any(String)]]));
+        expect(response.payload.entries).toHaveLength(1);
+        expect(response.payload.exported_at).toEqual(expect.any(String));
+    });
+
+    it('deletes journal history for one copy account without touching relationships', async () => {
+        const { calls, response } = await invoke(
+            { action: 'delete_journal', scope: 'copy_account', copier_loginid: 'crfollow1' },
+            [{ data: { id: 'profile-1' } }, { data: null }]
+        );
+
+        expect(calls.map(call => [call.table, call.operation])).toEqual([
+            ['copy_trading_profiles', 'select'],
+            ['copy_trading_journal', 'delete'],
+        ]);
+        const deleteCall = calls.find(call => call.operation === 'delete');
+        expect(deleteCall.filters).toEqual(
+            expect.arrayContaining([
+                ['eq', 'trader_profile_id', 'profile-1'],
+                ['eq', 'copier_loginid', 'CRFOLLOW1'],
+            ])
+        );
+        expect(response.payload).toEqual({ deleted: true });
+    });
+
+    it('deletes all journal activity but never authorizations or credentials', async () => {
+        const { calls, response } = await invoke({ action: 'delete_journal', scope: 'all' }, [
+            { data: { id: 'profile-1' } },
+            { data: null },
+            { data: null },
+        ]);
+
+        expect(calls.map(call => [call.table, call.operation])).toEqual([
+            ['copy_trading_profiles', 'select'],
+            ['copy_trading_journal', 'delete'],
+            ['copy_trading_executions', 'delete'],
+        ]);
+        expect(response.payload).toEqual({ deleted: true });
+    });
+
+    it('renames a copied trader without touching code, token, or authorization', async () => {
+        mockAuthorizeDerivToken.mockResolvedValue({ loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD' });
+        const { calls, response } = await invoke(
+            { action: 'set_copier_trader_name', loginid: 'CRFOLLOW1', subscription_id: 'subscription-1', trader_name: ' My Label ' },
+            [
+                { data: { id: 'subscription-1', trader_profile_id: 'profile-1' } },
+                {
+                    data: [
+                        {
+                            id: 'subscription-1',
+                            copier_trader_name: 'My Label',
+                            copy_trading_profiles: { display_name: 'Public', public_code: 'TRADER01', is_enabled: true },
+                        },
+                    ],
+                },
+            ]
+        );
+
+        const updateCall = calls.find(call => call.operation === 'update');
+        expect(Object.keys(updateCall.payload).sort()).toEqual(['copier_trader_name', 'updated_at']);
+        expect(updateCall.payload.copier_trader_name).toBe('My Label');
+        expect(updateCall.filters).toEqual(
+            expect.arrayContaining([
+                ['eq', 'trader_profile_id', 'profile-1'],
+                ['eq', 'copier_loginid', 'CRFOLLOW1'],
+            ])
+        );
+        expect(response.payload.subscriptions[0].trader_name).toBe('My Label');
+    });
+
+    it('stores the optional copier trader name when joining by code', async () => {
+        mockListDerivAccountsForToken.mockResolvedValue([
+            { loginid: 'CRFOLLOW1', account_type: 'real', currency: 'USD', is_virtual: 0 },
+        ]);
+        global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200 });
+        const { calls } = await invoke(
+            {
+                action: 'join_by_trader_code',
+                trader_code: 'TRADER01',
+                copier_token: 'trade-enabled-copier-token',
+                trader_name: 'Signal Star',
+            },
+            [
+                {
+                    data: {
+                        id: 'profile-9',
+                        trader_loginid: 'CRTRADER9',
+                        display_name: 'Trader',
+                        public_code: 'TRADER01',
+                        is_enabled: true,
+                    },
+                },
+                { data: [{ id: 'credential-9', copier_loginid: 'CRFOLLOW1' }] },
+            ]
+        );
+
+        const upsert = calls.find(call => call.operation === 'upsert' && call.table === 'copy_trading_subscriptions');
+        expect(upsert.payload).toEqual(
+            expect.objectContaining({ copier_trader_name: 'Signal Star', status: 'approved' })
+        );
     });
 });

@@ -2,6 +2,11 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "framework": null,
+  "functions": {
+    "api/copy-trading.js": {
+      "maxDuration": 60
+    }
+  },
   "redirects": [
     {
       "source": "/downloads/smart-traders-admin.apk",

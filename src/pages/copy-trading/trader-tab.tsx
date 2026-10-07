@@ -21,6 +21,7 @@ import {
 import { LabelPairedCopySmRegularIcon } from '@deriv/quill-icons/LabelPaired';
 import { Localize, localize } from '@deriv-com/translations';
 import CopyTradingGuidance from './copy-trading-guidance';
+import CopyTradingJournal from './copy-trading-journal';
 
 const TRADER_CODE_PATTERN = /^[A-Z0-9]{8,16}$/;
 
@@ -480,6 +481,10 @@ const TraderTab = observer(() => {
                         </div>
                     )}
                 </section>
+            )}
+
+            {overview?.profile && (
+                <CopyTradingJournal credentials={overview.copier_credentials} />
             )}
 
             {overview?.profile && (

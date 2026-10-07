@@ -547,4 +547,142 @@
             cursor: not-allowed;
         }
     }
+
+    // ─── Activity journal (signal provider) ───
+    &__journal-head {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.8rem 1.6rem;
+        justify-content: space-between;
+        margin-bottom: 0.8rem;
+
+        .copy-trading__section-title {
+            margin: 0;
+        }
+    }
+
+    &__journal-actions {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.8rem;
+    }
+
+    &__journal-filters {
+        background: var(--general-section-1);
+        border: 1px solid var(--general-section-3);
+        border-radius: 0.8rem;
+        display: flex;
+        gap: 0.4rem;
+        padding: 0.4rem;
+    }
+
+    &__journal-filter {
+        background: transparent;
+        border: none;
+        border-radius: 0.6rem;
+        color: var(--text-general);
+        cursor: pointer;
+        font-size: 1.2rem;
+        font-weight: 700;
+        min-width: 5.6rem;
+        padding: 0.5rem 1rem;
+        transition: all 0.2s ease;
+
+        &:hover:not(:disabled) {
+            background: var(--general-hover);
+        }
+
+        &--active {
+            background: var(--brand-ribbon-calcite, var(--general-active));
+            color: var(--text-colored-background);
+
+            &:hover:not(:disabled) {
+                background: var(--brand-ribbon-calcite, var(--general-active));
+            }
+        }
+    }
+
+    &__journal-back {
+        background: transparent;
+        border: none;
+        color: var(--text-prominent);
+        cursor: pointer;
+        display: inline-flex;
+        font-size: 1.3rem;
+        font-weight: 700;
+        gap: 0.6rem;
+        margin: 0 0 1.2rem;
+        padding: 0.4rem 0;
+
+        &:hover:not(:disabled) {
+            color: var(--text-general);
+        }
+    }
+
+    &__journal-strip {
+        align-items: center;
+        background: var(--general-section-1);
+        border: 1px solid var(--general-section-3);
+        border-radius: 0.8rem;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1.2rem 2.4rem;
+        margin-bottom: 1.6rem;
+        padding: 1.4rem 1.6rem;
+    }
+
+    &__journal-stat {
+        display: inline-flex;
+        flex-direction: column;
+        gap: 0.2rem;
+    }
+
+    &__journal-profit--positive {
+        color: var(--status-success);
+    }
+
+    &__journal-profit--negative {
+        color: var(--status-danger);
+    }
+
+    &__journal-synced {
+        margin-left: auto;
+    }
+
+    &__journal-more {
+        display: flex;
+        justify-content: center;
+        padding: 0.8rem 0;
+    }
+
+    &__name-edit {
+        border-top: 1px solid var(--general-section-3);
+        display: grid;
+        gap: 1.2rem;
+        margin-top: 1.2rem;
+        padding-top: 1.2rem;
+        width: 100%;
+    }
+
+    &__status-badge--failed {
+        background: rgba(236, 63, 79, 0.14);
+        color: var(--status-danger);
+    }
+
+    &__status-badge--neutral {
+        background: var(--general-section-3);
+        color: var(--text-less-prominent);
+    }
+
+    @include mobile-or-tablet-screen {
+        &__journal-strip {
+            gap: 1rem 1.6rem;
+        }
+
+        &__journal-synced {
+            margin-left: 0;
+        }
+    }
 }

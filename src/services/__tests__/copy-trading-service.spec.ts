@@ -5,11 +5,16 @@ jest.mock('@/external/bot-skeleton/services/api/appId', () => ({
 
 import {
     __resetSharingRecheckForTest,
+    deleteCopyTradingJournal,
+    exportCopyTradingJournal,
     getCopierAccountBalances,
+    getCopyTradingJournalSummary,
     joinTraderByCode,
+    listCopyTradingJournalEntries,
     notifyCopyTradingPurchase,
     registerCopierToken,
     setCopierCredentialEnabled,
+    setCopierTraderName,
     updateTraderCode,
 } from '../copy-trading-service';
 
@@ -148,14 +153,22 @@ describe('copy trading enrollment flow', () => {
         await joinTraderByCode('abc12345', 'copier-trade-token');
 
         // The service passes the code through verbatim — the copier UI and
-        // the API route both normalize it to uppercase.
+        // the API route both normalize it to uppercase. The trader name is
+        // optional; omitting it sends an empty label.
         const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
         expect(body).toEqual({
             action: 'join_by_trader_code',
             loginid: 'VRTC1234',
             trader_code: 'abc12345',
             copier_token: 'copier-trade-token',
+            trader_name: '',
         });
+
+        await joinTraderByCode('abc12345', 'copier-trade-token', ' My Copier Label ');
+
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body)).toEqual(
+            expect.objectContaining({ trader_name: ' My Copier Label ' })
+        );
     });
 
     it('sends an explicit or auto-generated code through the update action', async () => {
@@ -199,5 +212,119 @@ describe('copy trading enrollment flow', () => {
         expect(balances).toEqual([
             { credential_id: 'credential-id', copier_loginid: 'VRTC1234', status: 'ok', balance: 10 },
         ]);
+    });
+});
+
+describe('copy trading activity journal', () => {
+    beforeEach(() => {
+        global.fetch = jest.fn();
+    });
+
+    it('edits only the trader label for one copy relationship', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue({
+            ok: true,
+            json: async () => ({ subscriptions: [{ id: 'subscription-1', trader_name: 'Renamed' }] }),
+        });
+
+        await setCopierTraderName('subscription-1', 'Renamed');
+
+        const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+        expect(body).toEqual({
+            action: 'set_copier_trader_name',
+            loginid: 'VRTC1234',
+            subscription_id: 'subscription-1',
+            trader_name: 'Renamed',
+        });
+        expect(body).not.toHaveProperty('copier_token');
+    });
+
+    it('loads aggregates, pages entries, and exports through dedicated actions', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                summary: { overall: [], by_account: [], by_contract_type: [] },
+                synced_at: null,
+                settled: 0,
+                pending: 0,
+                entries: [],
+                exported_at: '2026-01-01T00:00:00.000Z',
+                days: 90,
+            }),
+        });
+
+        await getCopyTradingJournalSummary({ account_type: 'demo' });
+        const summaryBody = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+        expect(summaryBody).toEqual(
+            expect.objectContaining({ action: 'journal_summary', days: 90, account_type: 'demo' })
+        );
+
+        await listCopyTradingJournalEntries({ copier_loginid: 'CRFOLLOW1' }, 20, 40);
+        const entriesBody = JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body);
+        expect(entriesBody).toEqual(
+            expect.objectContaining({
+                action: 'journal_entries',
+                limit: 20,
+                offset: 40,
+                copier_loginid: 'CRFOLLOW1',
+            })
+        );
+
+        await exportCopyTradingJournal({ copier_loginid: 'CRFOLLOW1', account_type: 'real' });
+        const exportBody = JSON.parse((global.fetch as jest.Mock).mock.calls[2][1].body);
+        expect(exportBody).toEqual(
+            expect.objectContaining({
+                action: 'export_journal',
+                days: 90,
+                copier_loginid: 'CRFOLLOW1',
+                account_type: 'real',
+            })
+        );
+    });
+
+    it('scopes journal deletion to historical records only', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({ deleted: true }) });
+
+        await deleteCopyTradingJournal({ copier_loginid: 'CRFOLLOW1' });
+
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)).toEqual({
+            action: 'delete_journal',
+            loginid: 'VRTC1234',
+            scope: 'copy_account',
+            copier_loginid: 'CRFOLLOW1',
+        });
+
+        await deleteCopyTradingJournal();
+
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body)).toEqual({
+            action: 'delete_journal',
+            loginid: 'VRTC1234',
+            scope: 'all',
+        });
+    });
+
+    it('resumes a fan-out the server could not finish inside one budget', async () => {
+        sessionStorage.setItem('copy_trading_sharing:VRTC1234', 'true');
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ copied: 40, requested: 40, failed: 0, remaining: 61, execution_id: 'execution-1' }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ copied: 101, requested: 101, failed: 0, remaining: 0, execution_id: 'execution-1' }),
+            });
+
+        await notifyCopyTradingPurchase(parameters, 505);
+
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+        const firstBody = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+        expect(firstBody.action).toBe('execute');
+        expect(firstBody).not.toHaveProperty('resume_execution_id');
+        const resumeBody = JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body);
+        expect(resumeBody).toEqual({
+            action: 'execute',
+            loginid: 'VRTC1234',
+            resume_execution_id: 'execution-1',
+        });
     });
 });
