@@ -434,8 +434,9 @@ const countMatchingCopiers = async (supabase, profileId, accountType, currency, 
  * the first bulk purchase then races the provider's tick window with the
  * fewest possible database round trips in front of it.
  */
-const executeCopyFanOut = async ({ supabase, execution, parameters, accountType, loginid, profile, preload }) => {
-    const deadline = Date.now() + EXECUTION_TIME_BUDGET_MS;
+const executeCopyFanOut = async ({ supabase, execution, parameters, accountType, loginid, profile, preload, timings = {} }) => {
+    const fanOutStartedAt = Date.now();
+    const deadline = fanOutStartedAt + EXECUTION_TIME_BUDGET_MS;
     const prior = execution.result_summary || {};
     const summary = {
         requested: Number(prior.requested) || 0,
@@ -450,6 +451,7 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
     };
     let exhausted = false;
     let anyBatchOk = false;
+    let firstBulkMs = null;
     let onlyCredentialFailures = summary.requested === 0 || Boolean(prior.reason === 'no_active_credentials');
 
     // A pre-keyset execution processed copiers but recorded no position key:
@@ -536,7 +538,11 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
             }
             onlyCredentialFailures = false;
 
+            const bulkStartedAt = Date.now();
             let derivResponse = await callBulkPurchase(accountType, parameters, accounts);
+            // The first bulk-purchase round trip is the tail of the
+            // trader-entry → copier-entry window — measure it, never guess it.
+            if (firstBulkMs === null) firstBulkMs = Date.now() - bulkStartedAt;
             // Bounded rate-limit handling: honour Retry-After once. A 429 is
             // rejected BEFORE any execution, so this single re-issue cannot
             // double-purchase — and every other failure is terminal for the
@@ -602,6 +608,12 @@ const executeCopyFanOut = async ({ supabase, execution, parameters, accountType,
         remaining = 0; // systematic failure — resuming identical requests is pointless
     }
     summary.remaining = remaining;
+
+    summary.timings = {
+        ...timings,
+        ...(firstBulkMs !== null ? { first_bulk_ms: firstBulkMs } : {}),
+        fanout_ms: Date.now() - fanOutStartedAt,
+    };
 
     const skippedReason =
         summary.requested === 0
@@ -704,9 +716,33 @@ module.exports = async (request, response) => {
         const body = await readJsonBody(request, 96 * 1024);
         const action = String(body.action || '');
         const expectedLoginid = normalizeDerivLoginid(body.loginid);
+        const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
+        // Uniformity-critical latency: on the execute path the trader profile
+        // is loaded IN PARALLEL with Deriv authorization instead of strictly
+        // after it — one fewer sequential database round trip in front of the
+        // first bulk purchase. authorizeDerivToken guarantees the authorized
+        // loginid equals the requested one (AccountTokenMismatch otherwise),
+        // so a prefetch keyed on the requested loginid is provably the same
+        // row the sequential lookup would return; without a loginid the
+        // sequential fallback below runs exactly as before. The promise never
+        // rejects, so a failed prefetch cannot become an unhandled rejection
+        // while authorization is still in flight, and nothing is consumed
+        // unless execute actually reaches the branch.
+        const profilePrefetch =
+            action === 'execute' && expectedLoginid
+                ? new Promise(resolve => {
+                      supabase
+                          .from('copy_trading_profiles')
+                          .select('*')
+                          .eq('trader_loginid', expectedLoginid)
+                          .eq('is_enabled', true)
+                          .maybeSingle()
+                          .then(result => resolve({ result }), error => resolve({ error }));
+                  })
+                : null;
+        const requestStartedAt = Date.now();
         const activeAccount = await authorizeDerivToken(bearerToken, expectedLoginid);
         const loginid = activeAccount.loginid;
-        const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
 
         if (action === 'overview') {
             const [{ data: profile, error: profileError }, { data: copying, error: copyingError }] = await Promise.all([
@@ -1183,18 +1219,30 @@ module.exports = async (request, response) => {
 
         if (action === 'execute') {
             const accountType = activeAccount.is_virtual ? 'demo' : 'real';
-            const { data: profile, error: profileError } = await supabase
-                .from('copy_trading_profiles')
-                .select('*')
-                .eq('trader_loginid', loginid)
-                .eq('is_enabled', true)
-                .maybeSingle();
-            if (profileError) throw profileError;
+            // The profile was already prefetched beside authorization when a
+            // loginid was supplied; otherwise the identical lookup runs here.
+            let profile;
+            if (profilePrefetch) {
+                const settled = await profilePrefetch;
+                if (settled.error) throw settled.error;
+                if (settled.result.error) throw settled.result.error;
+                profile = settled.result.data;
+            } else {
+                const { data, error } = await supabase
+                    .from('copy_trading_profiles')
+                    .select('*')
+                    .eq('trader_loginid', loginid)
+                    .eq('is_enabled', true)
+                    .maybeSingle();
+                if (error) throw error;
+                profile = data;
+            }
             if (!profile) return sendJson(response, 200, { copied: 0, skipped: true, reason: 'sharing_disabled' });
 
             let execution;
             let parameters;
             let preload;
+            let timings;
             const resumeExecutionId = String(body.resume_execution_id || '').trim();
             if (resumeExecutionId) {
                 // Continuation of a fan-out that exceeded its processing
@@ -1234,6 +1282,7 @@ module.exports = async (request, response) => {
                 // Deriv is called. A duplicate insert simply discards the
                 // preloaded reads; a failed audience load fails the execution
                 // BEFORE anything is purchased (safe to resume).
+                const insertStartedAt = Date.now();
                 const audiencePromise = Promise.all([
                     loadFanOutCredentials(supabase, profile.id),
                     fetchSubscriptionsPage(supabase, profile.id, accountType, parameters.currency, loginid, ''),
@@ -1261,6 +1310,13 @@ module.exports = async (request, response) => {
                 if (subscriptionsResult.error) throw subscriptionsResult.error;
                 execution = { id: inserted.id, source_transaction_id: sourceTransactionId, result_summary: {} };
                 preload = { credentials: audience[0], subscriptions: subscriptionsResult.data || [] };
+                // Honest stage timings — recorded with the execution so the
+                // trader-entry → copier-entry window is permanently provable
+                // from live data instead of assumed.
+                timings = {
+                    auth_profile_ms: Date.now() - requestStartedAt,
+                    insert_audience_ms: Date.now() - insertStartedAt,
+                };
             }
 
             try {
@@ -1272,6 +1328,7 @@ module.exports = async (request, response) => {
                     loginid,
                     profile,
                     preload,
+                    timings,
                 });
                 return sendJson(response, statusCode, summary);
             } catch (executionError) {

@@ -589,6 +589,88 @@ describe('copy trading endpoint flow', () => {
         expect(response.payload).toEqual(expect.objectContaining({ requested: 1, copied: 1, failed: 0 }));
     });
 
+    it('loads the trader profile in parallel with Deriv authorization and records honest stage timings', async () => {
+        const encrypted = handler.__test.encryptToken('trade-enabled-copier-token');
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                data: { transactions: [{ account_id: 'CRFOLLOW1', contract_id: 321, transaction_id: 5, buy_price: 1 }] },
+            }),
+        });
+        // Hold Deriv authorization open: the trader profile read must already
+        // be consumed while authorization is still in flight — the parallel
+        // load that removes one sequential database round trip from the
+        // trader-entry → copier-entry window.
+        let releaseAuthorize = () => {};
+        mockAuthorizeDerivToken.mockImplementationOnce(
+            () =>
+                new Promise(resolve => {
+                    releaseAuthorize = resolve;
+                })
+        );
+        mockBody = {
+            loginid: 'CRTRADER1',
+            action: 'execute',
+            source_transaction_id: 'tx-timing',
+            contract_parameters: {
+                amount: 1,
+                basis: 'stake',
+                contract_type: 'CALL',
+                currency: 'USD',
+                duration: 1,
+                duration_unit: 't',
+                symbol: 'R_100',
+            },
+        };
+        const supabase = createSupabase([
+            { data: { id: 'profile-1', is_enabled: true } },
+            { data: { id: 'execution-1' } },
+            { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', ...encrypted }] },
+            {
+                data: [
+                    {
+                        id: 'subscription-1',
+                        credential_id: 'credential-1',
+                        copier_loginid: 'CRFOLLOW1',
+                        copier_account_type: 'real',
+                        copier_currency: 'USD',
+                    },
+                ],
+            },
+            { data: null },
+        ]);
+        mockCreateClient.mockReturnValue(supabase.client);
+        const response = { setHeader: jest.fn(), end: jest.fn() };
+        const pending = handler({ method: 'POST', headers: {} }, response);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        // Consumed BEFORE authorization resolved — the parallel prefetch.
+        expect(supabase.calls[0].table).toBe('copy_trading_profiles');
+        releaseAuthorize({ loginid: 'CRTRADER1', account_type: 'real', currency: 'USD' });
+        await pending;
+        expect(supabase.remaining()).toBe(0);
+
+        expect(response.payload).toEqual(
+            expect.objectContaining({
+                requested: 1,
+                copied: 1,
+                failed: 0,
+                timings: expect.objectContaining({
+                    auth_profile_ms: expect.any(Number),
+                    insert_audience_ms: expect.any(Number),
+                    first_bulk_ms: expect.any(Number),
+                    fanout_ms: expect.any(Number),
+                }),
+            })
+        );
+        const executionUpdate = supabase.calls
+            .filter(call => call.table === 'copy_trading_executions' && call.operation === 'update')
+            .at(-1);
+        expect(executionUpdate.payload.result_summary.timings).toEqual(
+            expect.objectContaining({ first_bulk_ms: expect.any(Number) })
+        );
+    });
+
     it('mirrors open-ended multiplier contracts without a duration', async () => {
         const encrypted = handler.__test.encryptToken('trade-enabled-copier-token');
         global.fetch = jest.fn().mockResolvedValue({
