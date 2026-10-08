@@ -51,7 +51,7 @@ export type DigitContractType =
     // deriv-contract-catalog.ts for the verified Deriv API rules.
     | 'multipliers' | 'touch_no_touch' | 'vanilla_options' | 'turbo_options'
     | 'between_contracts' | 'in_out_contracts' | 'asian_options' | 'reset_call_put';
-export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'cwr';
+export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'stake_list' | 'compound_win' | 'compound_loss' | 'cwr';
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
 export type ExecutionMode = 'conditions' | 'continuous' | 'continuous_recovery_analysis';
@@ -128,6 +128,8 @@ export interface ContractTypeConfig {
     durationUnit: DurationUnit;
     mmType: MmType;
     mmParam: number;
+    /** Comma-separated stake values for the Stake List money-management type. Parsed at trade time with the existing stake validation rules. */
+    stakeList: string;
     cwrRecoveryMode: CwrRecoveryMode;
     cwrRecoveryMultiplier: number;
     activationTrigger: ActivationTrigger | null;
@@ -456,6 +458,8 @@ export interface StrategyMarketSupport {
 export interface SessionState {
     isRunning: boolean;
     currentStake: number;
+    /** Stake List — number of list values consumed since the last money-management reset. The next activated trade uses values[position % list.length]. */
+    stakeListPosition: number;
     sessionPnl: number;
     consecutiveLosses: number;
     consecutiveWins: number;
@@ -510,6 +514,34 @@ export const resolveParityEntryTrigger = (
     return prediction === 'odd' ? 'odd' : 'even';
 };
 
+// ─── Stake List ───
+// The default comma-separated stake sequence for the Stake List money-
+// management type. The existing Basis Stake stays the starting/reference
+// stake; the list only supplies stakes while the user's configured
+// activation condition holds.
+export const DEFAULT_STAKE_LIST = '0.7, 1.5, 3, 4, 6, 10, 15, 20, 30';
+
+/**
+ * Parse a Stake List field into usable stake values.
+ *
+ * Applies the existing stake validation rules: entries must be finite
+ * numbers and at least the 0.35 platform minimum stake (the same floor
+ * every other money-management output is clamped to). Invalid entries —
+ * non-numeric tokens, empty tokens, and values below the minimum — are
+ * ignored, never silently turned into a different stake. The returned
+ * list preserves the user's order (the sequence is the feature) and may
+ * be empty, in which case Stake List falls back to the basis stake.
+ */
+export function parseStakeList(raw: string | null | undefined): number[] {
+    if (typeof raw !== 'string') return [];
+    const values: number[] = [];
+    raw.split(',').forEach(entry => {
+        const value = Math.round((Number(entry.trim()) + Number.EPSILON) * 100) / 100;
+        if (Number.isFinite(value) && value >= 0.35) values.push(value);
+    });
+    return values;
+}
+
 export const DEFAULT_CONFIG: ContractTypeConfig = {
     baseStake: 0.35,
     stakeMode: 'fixed',
@@ -520,6 +552,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     purchaseDuration: 1,
     mmType: 'none',
     mmParam: 2,
+    stakeList: DEFAULT_STAKE_LIST,
     cwrRecoveryMode: 'none',
     cwrRecoveryMultiplier: 2,
     activationTrigger: null,
@@ -725,6 +758,7 @@ export const DEFAULT_SESSION: SessionState = {
     mmCycleStartTrades: 0,
     cwrCompoundedStake: 0,
     cwrRecoveryLevel: 0,
+    stakeListPosition: 0,
 };
 
 // ───────────── Mapping: prediction → Deriv contract_type ─────────────
@@ -788,6 +822,7 @@ export const MM_TYPE_OPTIONS: { value: MmType; label: string; description: strin
     { value: 'martingale', label: 'Martingale', description: 'Multiply the base stake by X at each activation level' },
     { value: 'add', label: 'Add Fixed', description: 'Add X to the base stake at each activation level' },
     { value: 'percentage', label: '% of Balance', description: 'Use X% of current account balance as next stake' },
+    { value: 'stake_list', label: 'Stake List', description: 'Use configured stakes in sequence, one per activated trade — recycles after the last value, resets to basis per the reset rule' },
     { value: 'compound_win', label: 'Compound Win+Stake', description: 'Add qualifying accumulated wins to the base stake' },
     { value: 'compound_loss', label: 'Compound Loss+Stake', description: 'Add the active loss streak to the base stake, then reset after a win' },
     { value: 'cwr', label: 'Compound Win + Recovery Reset', description: 'Compound winning cycles, recover after a loss, then reset cleanly to base stake' },
@@ -1179,6 +1214,22 @@ export function calculateNextStake(
 
     if (activationLevel === 0 || mmType === 'none') return roundStake(effectiveBase);
 
+    // Stake List — the configured list supplies each activated trade's
+    // stake in sequence. `stakeListPosition` counts consumed values since
+    // the last money-management reset, so the next activated trade reads
+    // values[position % length]: the sequence advances one value per
+    // activated trade, recycles to the first value after the final one,
+    // and restarts at the first value whenever the existing reset rules
+    // run (resetMoneyManagementCycle zeroes the position). While the
+    // activation condition does not hold, the basis stake is used — the
+    // list never replaces the user's Stake Model basis.
+    if (mmType === 'stake_list') {
+        const listValues = parseStakeList(config.stakeList);
+        if (!listValues.length) return roundStake(effectiveBase);
+        const position = Math.max(0, Math.floor(session.stakeListPosition || 0));
+        return roundStake(Math.max(0.35, listValues[position % listValues.length]));
+    }
+
     // In recovery mode, apply MM formula using effectiveBase as the starting point
     // and scale up by recovery level (how many recovery trades have passed)
     const nextStake = isRecoveryMode
@@ -1415,6 +1466,10 @@ function resetMoneyManagementCycle(
     session.mmCycleStartTrades = session.totalTrades;
     session.cwrCompoundedStake = 0;
     session.cwrRecoveryLevel = 0;
+    // Stake List — a reset returns the user to the basis stake and
+    // restarts the list, so the next Stake List activation begins from
+    // the first value. The list does not need to be completed first.
+    session.stakeListPosition = 0;
     session.currentStake = roundStake(getEffectiveBaseStake(config, currentBalance));
 }
 
@@ -1595,6 +1650,19 @@ export function processTradeResult(
         ) / 100;
         if (newSession.recoveryCompleted) newSession.recoveryCompleted = false;
         if (newSession.isRecoveryMode) newSession.recoveryWins = 0;
+    }
+
+    // Stake List — a trade purchased while the activation condition held
+    // consumed one list value (wasMoneyManagementActive mirrors the exact
+    // activation state calculateNextStake saw at purchase time). Advance
+    // BEFORE the reset block so resetMoneyManagementCycle still wins and
+    // zeroes the position whenever the reset rule fires at this settlement.
+    if (
+        config.mmType === 'stake_list'
+        && wasMoneyManagementActive
+        && parseStakeList(config.stakeList).length > 0
+    ) {
+        newSession.stakeListPosition = (session.stakeListPosition || 0) + 1;
     }
 
     if (config.takeProfit > 0 && newSession.sessionPnl >= config.takeProfit) {
@@ -3268,6 +3336,13 @@ const mergeStoredConfig = (
         multiplierCancellation: (CANCELLATION_OPTIONS as readonly string[]).includes(String(stored?.multiplierCancellation))
             ? (stored?.multiplierCancellation as CancellationOption)
             : 'none',
+        // Stake List — the comma-separated sequence is persisted verbatim
+        // (the user's order is the feature). Only a genuinely missing or
+        // non-string stored value falls back to the default list; invalid
+        // ENTRIES inside the string are filtered at parse time.
+        stakeList: typeof stored?.stakeList === 'string' && stored.stakeList.trim()
+            ? stored.stakeList
+            : DEFAULT_CONFIG.stakeList,
     };
 };
 

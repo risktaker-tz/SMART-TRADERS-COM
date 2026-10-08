@@ -94,6 +94,7 @@ import {
     loadAllConfigs,
     MM_TYPE_OPTIONS,
     MmType,
+    parseStakeList,
     PredictionSide,
     PurchaseTimingMode,
     PurchaseTimingUnit,
@@ -14981,6 +14982,42 @@ const InlineTextField: React.FC<{
     />
 );
 
+// Stake List editor — one clean comma-separated field. The user can add,
+// edit, delete, and reorder values freely (the sequence IS the feature);
+// entries are validated with the existing stake rules (finite numbers at
+// or above the 0.35 minimum stake) and the hint reports anything ignored.
+const StakeListField: React.FC<{
+    value: string;
+    onChange: (value: string) => void;
+}> = ({ value, onChange }) => {
+    const validValues = parseStakeList(value);
+    const enteredCount = value.split(',').map(entry => entry.trim()).filter(Boolean).length;
+    const ignoredCount = enteredCount - validValues.length;
+    return (
+        <div className='dtl__mm-field dtl__mm-field--full'>
+            <Text size='xs' color='less-prominent'>Stake List ($ per trade)</Text>
+            <input
+                type='text'
+                className='dtl__strategy-text-input'
+                aria-label='Stake List'
+                value={value}
+                placeholder='e.g. 0.7, 1.5, 3, 4, 6, 10, 15, 20, 30'
+                onChange={event => onChange(event.target.value)}
+            />
+            <Text size='xxs' color='less-prominent' className='dtl__mm-mode-hint'>
+                {validValues.length
+                    ? `${validValues.length} stake${validValues.length === 1 ? '' : 's'} in sequence (${validValues.join(' → ')}) — one per activated trade, recycling after the last value. The basis stake is used until the activation condition is met.`
+                    : 'Enter comma-separated stakes (minimum 0.35). While the list has no valid values, the basis stake is used.'}
+            </Text>
+            {ignoredCount > 0 && (
+                <Text size='xxs' color='less-prominent' className='dtl__mm-mode-hint'>
+                    {`${ignoredCount} invalid entr${ignoredCount === 1 ? 'y' : 'ies'} ignored — values must be numbers of at least 0.35.`}
+                </Text>
+            )}
+        </div>
+    );
+};
+
 const LandingRuleEditor: React.FC<{
     landing: StrategyRule['breakout']['landing'];
     onChange: (landing: StrategyRule['breakout']['landing']) => void;
@@ -17998,7 +18035,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 <Text size='xxs' color='less-prominent'>{mmDesc}</Text>
                             </div>
                         )}
-                        {!['none', 'compound_win', 'compound_loss', 'cwr'].includes(config.mmType) && (
+                        {!['none', 'compound_win', 'compound_loss', 'cwr', 'stake_list'].includes(config.mmType) && (
                             <NumberField
                                 label={getMmParamLabel(config.mmType)}
                                 hint={getMmParamHint(config.mmType)}
@@ -18013,6 +18050,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 }
                                 max={config.mmType === 'percentage' ? 100 : undefined}
                                 step={config.mmType === 'percentage' ? 0.01 : 0.1}
+                            />
+                        )}
+                        {config.mmType === 'stake_list' && (
+                            <StakeListField
+                                value={config.stakeList}
+                                onChange={stakeList => updateConfig(contractType, { stakeList })}
                             />
                         )}
                         {['compound_win', 'compound_loss', 'cwr'].includes(config.mmType) && (
@@ -18671,7 +18714,7 @@ const OverUnderToolTradingControls = ({
                             });
                         }}
                     />
-                    {!['none', 'compound_win', 'compound_loss', 'cwr'].includes(config.mmType) && (
+                    {!['none', 'compound_win', 'compound_loss', 'cwr', 'stake_list'].includes(config.mmType) && (
                         <NumberField
                             label={getMmParamLabel(config.mmType)}
                             hint={getMmParamHint(config.mmType)}
@@ -18680,6 +18723,12 @@ const OverUnderToolTradingControls = ({
                             min={config.mmType === 'martingale' ? 1.1 : 0.01}
                             max={config.mmType === 'percentage' ? 100 : undefined}
                             step={config.mmType === 'percentage' ? 0.01 : 0.1}
+                        />
+                    )}
+                    {config.mmType === 'stake_list' && (
+                        <StakeListField
+                            value={config.stakeList}
+                            onChange={stakeList => updateConfig({ stakeList })}
                         />
                     )}
                     {config.mmType !== 'none' && (
@@ -18942,7 +18991,7 @@ const EvenOddToolTradingControls = ({
                             });
                         }}
                     />
-                    {!['none', 'compound_win', 'compound_loss', 'cwr'].includes(config.mmType) && (
+                    {!['none', 'compound_win', 'compound_loss', 'cwr', 'stake_list'].includes(config.mmType) && (
                         <NumberField
                             label={getMmParamLabel(config.mmType)}
                             hint={getMmParamHint(config.mmType)}
@@ -18951,6 +19000,12 @@ const EvenOddToolTradingControls = ({
                             min={config.mmType === 'martingale' ? 1.1 : 0.01}
                             max={config.mmType === 'percentage' ? 100 : undefined}
                             step={config.mmType === 'percentage' ? 0.01 : 0.1}
+                        />
+                    )}
+                    {config.mmType === 'stake_list' && (
+                        <StakeListField
+                            value={config.stakeList}
+                            onChange={stakeList => updateConfig({ stakeList })}
                         />
                     )}
                     {config.mmType !== 'none' && (

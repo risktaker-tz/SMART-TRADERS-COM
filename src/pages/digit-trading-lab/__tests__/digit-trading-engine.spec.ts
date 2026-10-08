@@ -11,6 +11,7 @@ import {
     ContractTypeConfig,
     DEFAULT_CONFIG,
     DEFAULT_SESSION,
+    DEFAULT_STAKE_LIST,
     discoverDigitMarkets,
     discoverStrategyMarkets,
     getHotProposalKey,
@@ -23,11 +24,13 @@ import {
     isContinuousExecutionMode,
     isPurchaseBlocked,
     loadAllConfigs,
+    parseStakeList,
     processTradeResult,
     purchaseDigitContract,
     purchaseDigitContractsBatch,
     resolveParityEntryTrigger,
     rotateAutoMarketsAfterSymbol,
+    saveConfig,
     shouldConsumeFastTrigger,
     shouldReplaceScheduledTrade,
     shouldResumeAnalysisAfterCycleReset,
@@ -1541,5 +1544,199 @@ describe('Trading Lab Differs Tool defaults and lifecycle', () => {
         const result = processTradeResult(-1, config, session, 100);
         expect(result.shouldStop).toBe(true);
         expect(result.stopReason).toBe('Stop Loss reached');
+    });
+});
+
+describe('Trading Lab Stake List money management', () => {
+    const makeStakeListConfig = (overrides: Partial<ContractTypeConfig> = {}): ContractTypeConfig => ({
+        ...DEFAULT_CONFIG,
+        mmType: 'stake_list',
+        stakeList: DEFAULT_STAKE_LIST,
+        baseStake: 0.35,
+        stakeMode: 'fixed',
+        takeProfit: 0,
+        stopLoss: 0,
+        tradeLimit: 0,
+        activationTrigger: 'loss',
+        activationCount: 1,
+        resetStakeEnabled: true,
+        resetStakeTrigger: 'win',
+        resetStakeCount: 1,
+        ...overrides,
+    });
+
+    it('keeps the exact default list and applies the existing stake validation rules when parsing', () => {
+        expect(DEFAULT_STAKE_LIST).toBe('0.7, 1.5, 3, 4, 6, 10, 15, 20, 30');
+        expect(parseStakeList(DEFAULT_STAKE_LIST)).toEqual([0.7, 1.5, 3, 4, 6, 10, 15, 20, 30]);
+        // Non-numeric tokens, empty tokens, and values below the 0.35
+        // platform minimum are ignored — never silently re-priced.
+        expect(parseStakeList('0.7, abc, , 0.1, 2')).toEqual([0.7, 2]);
+        expect(parseStakeList('1e1, 0.349, 5.999')).toEqual([10, 0.35, 6]);
+        expect(parseStakeList('')).toEqual([]);
+        expect(parseStakeList('   ')).toEqual([]);
+        expect(parseStakeList(undefined)).toEqual([]);
+        expect(parseStakeList(null)).toEqual([]);
+    });
+
+    it('uses the basis stake until the activation condition is reached (Stake Model untouched)', () => {
+        const config = makeStakeListConfig();
+        expect(calculateNextStake(config, DEFAULT_SESSION, 100)).toBe(0.35);
+        // A win with the default after-loss activation never activates the list.
+        const settled = processTradeResult(0.2, config, DEFAULT_SESSION, 100);
+        expect(settled.nextStake).toBe(0.35);
+        expect(settled.session.stakeListPosition).toBe(0);
+    });
+
+    it('walks the configured list sequentially, one value per activated trade', () => {
+        const config = makeStakeListConfig({ resetStakeEnabled: false });
+        let session = DEFAULT_SESSION;
+        const nextStakes: number[] = [];
+        [-0.35, -0.7, -1.5, -3, -4, -6, -10, -15, -20, -30, -0.7, -1.5].forEach(profit => {
+            const result = processTradeResult(profit, config, session, 100);
+            session = result.session;
+            nextStakes.push(result.nextStake);
+        });
+        // First activated trade uses the first value, then one value per
+        // activated trade: 0.7 → 1.5 → 3 → 4 → 6 → 10 → 15 → 20 → 30.
+        expect(nextStakes).toEqual([0.7, 1.5, 3, 4, 6, 10, 15, 20, 30, 0.7, 1.5, 3]);
+    });
+
+    it('recycles to the first value after the final list value while the activation condition keeps holding', () => {
+        const config = makeStakeListConfig({ resetStakeEnabled: false });
+        let session = DEFAULT_SESSION;
+        for (let i = 0; i < 9; i += 1) {
+            session = processTradeResult(-1, config, session, 100).session;
+        }
+        // The first 9 activated trades consumed exactly the 9 list values;
+        // the next activated trade is still on the final value (30).
+        expect(calculateNextStake(config, session, 100)).toBe(30);
+        // The final value settles → the next one recycles to the first value.
+        session = processTradeResult(-1, config, session, 100).session;
+        expect(calculateNextStake(config, session, 100)).toBe(0.7);
+        session = processTradeResult(-1, config, session, 100).session;
+        expect(calculateNextStake(config, session, 100)).toBe(1.5);
+    });
+
+    it('returns to the basis stake and restarts the list when the configured reset rule fires', () => {
+        const config = makeStakeListConfig(); // reset back to base after 1 win
+        let session = DEFAULT_SESSION;
+        session = processTradeResult(-0.35, config, session, 100).session; // next: 0.7
+        session = processTradeResult(-0.7, config, session, 100).session;  // next: 1.5
+        const win = processTradeResult(0.5, config, session, 100);
+        expect(win.mmCycleJustReset).toBe(true);
+        expect(win.nextStake).toBe(0.35);
+        expect(win.session.stakeListPosition).toBe(0);
+        // The next activation starts again from the FIRST value — the list
+        // does not need to be completed before a reset can occur.
+        const relapse = processTradeResult(-0.35, config, win.session, 100);
+        expect(relapse.nextStake).toBe(0.7);
+    });
+
+    it('keeps the list position across an activation lapse when no reset rule fires', () => {
+        const config = makeStakeListConfig({ resetStakeEnabled: false });
+        let session = DEFAULT_SESSION;
+        session = processTradeResult(-0.35, config, session, 100).session; // consumed values[0]
+        session = processTradeResult(-0.7, config, session, 100).session;  // consumed values[1]
+        // A win lapses the after-loss activation (basis stake next) but the
+        // position is only ever reset by the configured reset rule.
+        const win = processTradeResult(0.5, config, session, 100);
+        expect(win.mmCycleJustReset).toBe(false);
+        expect(win.nextStake).toBe(0.35);
+        expect(win.session.stakeListPosition).toBe(2);
+        const relapse = processTradeResult(-0.35, config, win.session, 100);
+        expect(relapse.nextStake).toBe(3);
+    });
+
+    it('supports custom lists of any length, including a single value', () => {
+        const single = makeStakeListConfig({ stakeList: '2', resetStakeEnabled: false });
+        let session = DEFAULT_SESSION;
+        session = processTradeResult(-1, single, session, 100).session;
+        expect(calculateNextStake(single, session, 100)).toBe(2);
+        session = processTradeResult(-1, single, session, 100).session;
+        expect(calculateNextStake(single, session, 100)).toBe(2);
+
+        const custom = makeStakeListConfig({ stakeList: '1.25, 0.5, 8', resetStakeEnabled: false });
+        let customSession = DEFAULT_SESSION;
+        customSession = processTradeResult(-1, custom, customSession, 100).session;
+        expect(calculateNextStake(custom, customSession, 100)).toBe(1.25);
+        customSession = processTradeResult(-1.25, custom, customSession, 100).session;
+        expect(calculateNextStake(custom, customSession, 100)).toBe(0.5);
+        customSession = processTradeResult(-0.5, custom, customSession, 100).session;
+        expect(calculateNextStake(custom, customSession, 100)).toBe(8);
+        customSession = processTradeResult(-8, custom, customSession, 100).session;
+        expect(calculateNextStake(custom, customSession, 100)).toBe(1.25); // recycle
+    });
+
+    it('falls back to the basis stake when the list has no valid values', () => {
+        const config = makeStakeListConfig({ stakeList: 'abc, 0.1, , ' });
+        const afterLoss = processTradeResult(-0.35, config, DEFAULT_SESSION, 100);
+        expect(afterLoss.nextStake).toBe(0.35);
+        expect(afterLoss.session.stakeListPosition).toBe(0);
+    });
+
+    it('works with the existing activation triggers without any new trigger type', () => {
+        const drawdown = makeStakeListConfig({ activationTrigger: 'drawdown', activationCount: 0.5, resetStakeEnabled: false });
+        let session = DEFAULT_SESSION;
+        session = processTradeResult(-1, drawdown, session, 100).session;
+        expect(calculateNextStake(drawdown, session, 100)).toBe(0.7);
+        session = processTradeResult(-0.7, drawdown, session, 100).session;
+        expect(calculateNextStake(drawdown, session, 100)).toBe(1.5);
+
+        const byTrades = makeStakeListConfig({ activationTrigger: 'total_trades', activationCount: 1, resetStakeEnabled: false });
+        let tradesSession = DEFAULT_SESSION;
+        tradesSession = processTradeResult(0.2, byTrades, tradesSession, 100).session;
+        expect(calculateNextStake(byTrades, tradesSession, 100)).toBe(0.7);
+        tradesSession = processTradeResult(0.2, byTrades, tradesSession, 100).session;
+        expect(calculateNextStake(byTrades, tradesSession, 100)).toBe(1.5);
+    });
+
+    it('keeps Stake List state isolated per bot/session', () => {
+        const config = makeStakeListConfig({ resetStakeEnabled: false });
+        const sessionA = processTradeResult(-0.35, config, DEFAULT_SESSION, 100).session;
+        const sessionB = processTradeResult(-0.35, config, DEFAULT_SESSION, 100).session;
+        expect(calculateNextStake(config, sessionA, 100)).toBe(0.7);
+        expect(calculateNextStake(config, sessionB, 100)).toBe(0.7);
+        const advancedA = processTradeResult(-0.7, config, sessionA, 100).session;
+        expect(calculateNextStake(config, advancedA, 100)).toBe(1.5);
+        expect(calculateNextStake(config, sessionB, 100)).toBe(0.7);
+    });
+
+    it('applies list edits from the next purchase once the existing configuration lifecycle has saved them', () => {
+        const config = makeStakeListConfig({ resetStakeEnabled: false });
+        let session = DEFAULT_SESSION;
+        session = processTradeResult(-0.35, config, session, 100).session;
+        expect(calculateNextStake(config, session, 100)).toBe(0.7);
+        // The in-flight trade is unchanged; the saved configuration drives
+        // the next purchase.
+        const updated = { ...config, stakeList: '9, 12' };
+        expect(calculateNextStake(updated, session, 100)).toBe(9);
+    });
+
+    it('does not alter the other money-management types (regression)', () => {
+        const martingale = makeStakeListConfig({
+            mmType: 'martingale',
+            mmParam: 2,
+            stakeList: '5',
+            resetStakeEnabled: false,
+        });
+        let session = DEFAULT_SESSION;
+        session = processTradeResult(-0.35, martingale, session, 100).session;
+        expect(session.currentStake).toBe(0.7);
+        session = processTradeResult(-0.7, martingale, session, 100).session;
+        expect(session.currentStake).toBe(1.4);
+        expect(session.stakeListPosition).toBe(0);
+
+        const fixed = makeStakeListConfig({ mmType: 'none', stakeList: '5' });
+        expect(calculateNextStake(fixed, DEFAULT_SESSION, 100)).toBe(0.35);
+    });
+
+    it('persists the list through the existing config storage and defaults new configs', () => {
+        localStorage.removeItem('digit_trading_lab_config');
+        const fresh = loadAllConfigs();
+        expect(fresh.over_under.stakeList).toBe(DEFAULT_STAKE_LIST);
+        saveConfig('over_under', { ...fresh.over_under, stakeList: '1, 2, 3' });
+        const reloaded = loadAllConfigs();
+        expect(reloaded.over_under.stakeList).toBe('1, 2, 3');
+        localStorage.removeItem('digit_trading_lab_config');
     });
 });
