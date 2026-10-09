@@ -5394,6 +5394,29 @@
     white-space: normal;
 }
 
+// Wider note variant used by standalone "?" hints on titles/rows.
+.dtl__ha-hint-block {
+    max-width: 280px;
+}
+
+// Wrapper around a standalone "?" — the note opens directly under the
+// button, in normal flow, so it can never clip or overflow.
+.dtl__ha-hintwrap {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    vertical-align: middle;
+}
+
+// Title row with an optional "?" hint (card sections, builders).
+.dtl__ha-section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
 .dtl__ha-input,
 .dtl__ha-select {
     height: 26px;
@@ -5644,6 +5667,10 @@
 
 // Live plain-language description of each condition instance.
 .dtl__ha-condition-desc {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 6px;
     font-size: 11px;
     line-height: 1.45;
     color: var(--text-general, #d6dfeb);

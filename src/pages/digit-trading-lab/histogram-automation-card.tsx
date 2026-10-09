@@ -969,6 +969,38 @@ const HistogramAutomationCard = ({
 
 // ═══════════════ UI components ═══════════════
 
+/** Shared clickable "?" — the small circle button only. The explanation
+ * note itself is rendered by the parent, exactly where it belongs. */
+const HintButton = ({ open, onToggle, label }: { open: boolean; onToggle: () => void; label?: string }) => (
+    <button
+        type='button'
+        className={classNames('dtl__ha-hintbtn', { 'dtl__ha-hintbtn--open': open })}
+        aria-expanded={open}
+        aria-label={label ? `What is "${label}" for?` : 'What is this for?'}
+        title={open ? 'Hide explanation' : 'What is this for?'}
+        onClick={event => {
+            event.preventDefault();
+            event.stopPropagation();
+            onToggle();
+        }}
+    >
+        ?
+    </button>
+);
+
+/** Standalone clickable "?" for titles and rows — clicking it opens the
+ * explanation as a small note directly under the button. Used to keep
+ * section explanations out of sight until they are actually needed. */
+const HintDot = ({ text, label }: { text: string; label?: string }) => {
+    const [open, setOpen] = useState(false);
+    return (
+        <span className='dtl__ha-hintwrap'>
+            <HintButton open={open} onToggle={() => setOpen(previous => !previous)} label={label} />
+            {open ? <span className='dtl__ha-field-note dtl__ha-hint-block'>{text}</span> : null}
+        </span>
+    );
+};
+
 const AutomationToggle = ({
     checked,
     onChange,
@@ -1020,22 +1052,7 @@ const NumberField = ({
         <label className='dtl__ha-field'>
             <span className='dtl__ha-field-head'>
                 <span className='dtl__ha-field-label'>{label}</span>
-                {hint ? (
-                    <button
-                        type='button'
-                        className={classNames('dtl__ha-hintbtn', { 'dtl__ha-hintbtn--open': hintOpen })}
-                        aria-expanded={hintOpen}
-                        aria-label={`What is "${label}" for?`}
-                        title={hintOpen ? 'Hide explanation' : 'What is this for?'}
-                        onClick={event => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            setHintOpen(open => !open);
-                        }}
-                    >
-                        ?
-                    </button>
-                ) : null}
+                {hint ? <HintButton open={hintOpen} onToggle={() => setHintOpen(open => !open)} label={label} /> : null}
             </span>
             <input
                 className='dtl__ha-input'
@@ -1063,23 +1080,34 @@ const SelectField = <T extends string>({
     onChange,
     options,
     label,
+    hint,
 }: {
     value: T;
     onChange: (next: T) => void;
     options: { value: T; label: string; disabled?: boolean }[];
     label: string;
-}) => (
-    <label className='dtl__ha-field'>
-        <span className='dtl__ha-field-label'>{label}</span>
-        <select className='dtl__ha-select' value={value} onChange={event => onChange(event.target.value as T)}>
-            {options.map(option => (
-                <option key={option.value} value={option.value} disabled={option.disabled}>
-                    {option.label}
-                </option>
-            ))}
-        </select>
-    </label>
-);
+    /** When set, a small "?" appears next to the label — clicking it
+     * explains, in plain language, what this setting is for. */
+    hint?: string;
+}) => {
+    const [hintOpen, setHintOpen] = useState(false);
+    return (
+        <label className='dtl__ha-field'>
+            <span className='dtl__ha-field-head'>
+                <span className='dtl__ha-field-label'>{label}</span>
+                {hint ? <HintButton open={hintOpen} onToggle={() => setHintOpen(open => !open)} label={label} /> : null}
+            </span>
+            <select className='dtl__ha-select' value={value} onChange={event => onChange(event.target.value as T)}>
+                {options.map(option => (
+                    <option key={option.value} value={option.value} disabled={option.disabled}>
+                        {option.label}
+                    </option>
+                ))}
+            </select>
+            {hint && hintOpen ? <span className='dtl__ha-field-note'>{hint}</span> : null}
+        </label>
+    );
+};
 
 const CATEGORY_PLACEHOLDER = '__none__';
 
@@ -1285,6 +1313,7 @@ const ConditionRow = ({
             </div>
             <div className='dtl__ha-condition-desc' title='What this condition does, in plain language'>
                 {plainDescription}
+                <HintDot text={meta.hint} label={meta.label} />
             </div>
             <div className='dtl__ha-condition-params'>
                 {condition.type === 'comparison' ? (
@@ -1740,7 +1769,6 @@ const ConditionRow = ({
                     </div>
                 )}
             </div>
-            <div className='dtl__ha-condition-hint'>{meta.hint}</div>
         </div>
     );
 };
@@ -2031,6 +2059,7 @@ const StrategyEditor = ({
                         <div className='dtl__ha-row'>
                             <SelectField
                                 label='Optional confirmation'
+                                hint='A second histogram group that must also qualify before the strategy can fire.'
                                 value={currentConfirmRole ?? '__none__'}
                                 onChange={role =>
                                     setConfirmRole(role === '__none__' ? null : (role as THistogramAutomationRole))
@@ -2057,6 +2086,7 @@ const StrategyEditor = ({
                             <div className='dtl__ha-row'>
                                 <SelectField
                                     label='Combination template'
+                                    hint={spec.description}
                                     value={strategy.template}
                                     onChange={template => {
                                         const nextSpec = HISTOGRAM_AUTOMATION_TEMPLATES[template];
@@ -2077,10 +2107,10 @@ const StrategyEditor = ({
                                     }))}
                                 />
                             </div>
-                            <p className='dtl__ha-template-description'>{spec.description}</p>
                             <div className='dtl__ha-row'>
                                 <SelectField
                                     label='Group logic'
+                                    hint='How the condition groups combine: AND = all must be true, OR = any one may fire, SEQUENCE = they must happen in order.'
                                     value={strategy.combine}
                                     onChange={combine =>
                                         onChange({ ...strategy, combine: combine as THistogramAutomationGroupLogic })
@@ -2093,6 +2123,7 @@ const StrategyEditor = ({
                                 />
                                 <SelectField
                                     label='Add group role'
+                                    hint='Adds another histogram group (for example Mirror or Confirmation) with its own conditions.'
                                     value={'__add__'}
                                     onChange={role => {
                                         if (role === '__add__') return;
@@ -2116,6 +2147,7 @@ const StrategyEditor = ({
                                 <div className='dtl__ha-row'>
                                     <NumberField
                                         label='Agreement lookback'
+                                        hint='How many recent observations all listed histograms must agree for.'
                                         value={strategy.agreementLookback}
                                         min={1}
                                         max={200}
@@ -2125,6 +2157,7 @@ const StrategyEditor = ({
                                     />
                                     <NumberField
                                         label='Stability ± tol'
+                                        hint='How flat the neutral histogram must stay (± % points) to count as neutral.'
                                         value={strategy.stabilityTolerance}
                                         min={0}
                                         max={100}
@@ -2141,10 +2174,14 @@ const StrategyEditor = ({
                                 </div>
                             )}
                             <div className='dtl__ha-expiry'>
-                                <span className='dtl__ha-section-title'>Signal lifetime (optional)</span>
+                                <div className='dtl__ha-section-head'>
+                                    <span className='dtl__ha-section-title'>Signal lifetime (optional)</span>
+                                    <HintDot text='What invalidates a signal that qualified but has not executed yet. Default: valid until it executes — no expiry while waiting. Cycle window trades always start from a fresh qualification.' />
+                                </div>
                                 <div className='dtl__ha-row'>
                                     <SelectField
                                         label='Signal'
+                                        hint='Chooses the only situation that may cancel a waiting signal.'
                                         value={strategy.expiry.mode}
                                         onChange={mode =>
                                             onChange({
@@ -2337,20 +2374,21 @@ const TickBalanceBuilder = ({
 
     return (
         <div className='dtl__ha-balance-builder'>
-            <span className='dtl__ha-balance-builder-title'>Tick balance — the easy way</span>
-            <div className='dtl__ha-hint'>
-                Counts how many more RISE than FALL ticks your window holds (no percentages needed). Everything uses the
-                same live tick data as the Rise/Fall histogram card — no assumptions about direction.
+            <div className='dtl__ha-section-head'>
+                <span className='dtl__ha-balance-builder-title'>Tick balance — the easy way</span>
+                <HintDot text='Counts how many more RISE than FALL ticks your window holds (no percentages needed). Everything uses the same live tick data as the Rise/Fall histogram card — no assumptions about direction.' />
             </div>
             <div className='dtl__ha-row'>
                 <SelectField
                     label='When'
+                    hint='What counts as the trigger: RISE ticks lead, FALL ticks lead, or the two stay balanced.'
                     value={mode}
                     onChange={next => setMode(next as THistogramBalanceMode)}
                     options={BALANCE_MODE_OPTIONS}
                 />
                 <NumberField
                     label='Tolerance (ticks)'
+                    hint='How many more RISE than FALL ticks count as a lead — or the allowed gap for Balanced.'
                     value={tolerance}
                     min={0}
                     max={100}
@@ -2358,6 +2396,7 @@ const TickBalanceBuilder = ({
                 />
                 <SelectField
                     label='Watched window'
+                    hint='Which histogram window the tick balance is read from.'
                     value={scope}
                     onChange={next => {
                         setScope(next as 'major' | 'confirmation');
@@ -2538,6 +2577,32 @@ const AutomationCardView = ({
                 } run through the same pipeline; the first win or the exhausted attempts stop the run.`
               : 'Immediate execution — trades repeat while the strategy stays qualified.';
 
+    // What the automation watches vs what it buys, in one sentence — kept
+    // inside the section-1 "?" note.
+    const dataSentence =
+        view === 'over_under' && prediction
+            ? (() => {
+                  const clamped = Math.max(0, Math.min(9, Math.round(effectivePredictionBarrier)));
+                  const majorCustom =
+                      ouMajorDataSelection &&
+                      (ouMajorDataSelection.direction !== prediction || ouMajorDataSelection.barrier !== clamped);
+                  const mirrorDefault = defaultMirrorOf(prediction, effectivePredictionBarrier);
+                  const mirrorCustom =
+                      ouMirrorSelection &&
+                      (ouMirrorSelection.direction !== mirrorDefault.direction ||
+                          ouMirrorSelection.barrier !== mirrorDefault.barrier);
+                  const major = ouMajorDataSelection
+                      ? `${ouMajorDataSelection.direction.toUpperCase()} ${ouMajorDataSelection.barrier}${majorCustom ? ' (custom)' : ''}`
+                      : `${prediction.toUpperCase()} ${clamped}`;
+                  const mirror = ouMirrorSelection
+                      ? `${ouMirrorSelection.direction.toUpperCase()} ${ouMirrorSelection.barrier}${mirrorCustom ? ' (custom)' : ''}`
+                      : `${mirrorDefault.direction.toUpperCase()} ${mirrorDefault.barrier}`;
+                  return `Analysing: Major data ${major} · Mirror ${mirror} — Executing: your prediction ${prediction.toUpperCase()} ${clamped}. Custom data changes what the automation watches, never what it buys.`;
+              })()
+            : dataKind === 'distribution'
+              ? 'Live tool distribution snapshot — one observation per snapshot update.'
+              : `Shared tick stream — ${quotes.length} ticks buffered; one observation per new tick.`;
+
     // Plain-language status — what the automation is doing right now, with
     // no jargon (replaces the raw lifecycle-stage strip).
     const statusSentence =
@@ -2606,11 +2671,12 @@ const AutomationCardView = ({
 
                 {/* 1 · WHEN TO TRADE — define the strategy. */}
                 <div className='dtl__ha-section'>
-                    <span className='dtl__ha-section-title'>1 · When to trade — your strategy</span>
-                    <div className='dtl__ha-hint'>
-                        Pick the histogram side to watch, press <strong>+ Add strategy</strong>, then build the
-                        sentence: every line starts with IF / AND / OR / THEN and explains itself. Add or remove lines
-                        with the + / − buttons — only the histograms this contract provides are ever offered.
+                    <div className='dtl__ha-section-head'>
+                        <span className='dtl__ha-section-title'>1 · When to trade — your strategy</span>
+                        <HintDot
+                            label='When to trade'
+                            text={`Pick the histogram side to watch, press + Add strategy, then build the sentence: every line starts with IF / AND / OR / THEN and explains itself. Add or remove lines with the + / − buttons — only the histograms this contract provides are ever offered. Disabled strategies never influence execution. ${dataSentence}`}
+                        />
                     </div>
                     {isRiseFallView(view) && (
                         <TickBalanceBuilder
@@ -2686,37 +2752,17 @@ const AutomationCardView = ({
                             />
                         </div>
                     )}
-                    <div className='dtl__ha-hint'>
-                        {view === 'over_under' && prediction
-                            ? (() => {
-                                  const clamped = Math.max(0, Math.min(9, Math.round(effectivePredictionBarrier)));
-                                  const majorCustom =
-                                      ouMajorDataSelection &&
-                                      (ouMajorDataSelection.direction !== prediction ||
-                                          ouMajorDataSelection.barrier !== clamped);
-                                  const mirrorDefault = defaultMirrorOf(prediction, effectivePredictionBarrier);
-                                  const mirrorCustom =
-                                      ouMirrorSelection &&
-                                      (ouMirrorSelection.direction !== mirrorDefault.direction ||
-                                          ouMirrorSelection.barrier !== mirrorDefault.barrier);
-                                  const major = ouMajorDataSelection
-                                      ? `${ouMajorDataSelection.direction.toUpperCase()} ${ouMajorDataSelection.barrier}${majorCustom ? ' (custom)' : ''}`
-                                      : `${prediction.toUpperCase()} ${clamped}`;
-                                  const mirror = ouMirrorSelection
-                                      ? `${ouMirrorSelection.direction.toUpperCase()} ${ouMirrorSelection.barrier}${mirrorCustom ? ' (custom)' : ''}`
-                                      : `${mirrorDefault.direction.toUpperCase()} ${mirrorDefault.barrier}`;
-                                  return `Analysing: Major data ${major} · Mirror ${mirror} — Executing: your prediction ${prediction.toUpperCase()} ${clamped}. Custom data changes what the automation watches, never what it buys.`;
-                              })()
-                            : dataKind === 'distribution'
-                              ? 'Live tool distribution snapshot — one observation per snapshot update.'
-                              : `Shared tick stream — ${quotes.length} ticks buffered; one observation per new tick.`}{' '}
-                        Disabled strategies never influence execution.
-                    </div>
                 </div>
 
                 {/* 2 · HOW IT EXECUTES — the master switches. */}
                 <div className='dtl__ha-section'>
-                    <span className='dtl__ha-section-title'>2 · How it executes</span>
+                    <div className='dtl__ha-section-head'>
+                        <span className='dtl__ha-section-title'>2 · How it executes</span>
+                        <HintDot
+                            label='How it executes'
+                            text='Monitoring starts the moment automation is enabled and reads the same live histogram data as the cards above. AUTO EXECUTE monitors without the Start button and executes as soon as the FULL configured strategy qualifies — it keeps taking trades for as long as the conditions hold, governed by the execution mode; with it off, trading stays fully manual. Trading always uses your existing contract, stake, duration, money management and risk settings.'
+                        />
+                    </div>
                     <div className='dtl__ha-row'>
                         <AutomationToggle
                             checked={settings.enabled}
@@ -2732,6 +2778,7 @@ const AutomationCardView = ({
                         />
                         <SelectField
                             label='Execution mode'
+                            hint='How trades repeat once the strategy qualifies: back-to-back to your limits (default), recovery on losses, or continuous while conditions hold.'
                             value={settings.reEntryPolicy}
                             onChange={reEntryPolicy => updateSettings(previous => ({ ...previous, reEntryPolicy }))}
                             options={[
@@ -2743,6 +2790,7 @@ const AutomationCardView = ({
                         {settings.reEntryPolicy === 'recovery' && (
                             <NumberField
                                 label='Recovery attempts'
+                                hint='After a losing signal trade, how many recovery attempts to run before stopping — the first win ends the run.'
                                 value={settings.recoveryAttempts}
                                 min={1}
                                 max={10}
@@ -2757,6 +2805,7 @@ const AutomationCardView = ({
                         {settings.reEntryPolicy === 'cycle' && (
                             <NumberField
                                 label='Trades per cycle'
+                                hint='How many trades to buy back-to-back each time the strategy qualifies — the window also stops early at your TP/SL.'
                                 value={settings.cycleTrades}
                                 min={1}
                                 max={HISTOGRAM_AUTOMATION_CYCLE_TRADES_MAX}
@@ -2772,44 +2821,39 @@ const AutomationCardView = ({
                             />
                         )}
                     </div>
-                    <div className='dtl__ha-hint'>
-                        Monitoring starts the moment automation is enabled and reads the same live histogram data as the
-                        cards above. AUTO EXECUTE monitors without the Start button and executes as soon as the FULL
-                        configured strategy qualifies — it keeps taking trades for as long as the conditions hold,
-                        governed by the execution mode; with it off, trading stays fully manual. Trading always uses
-                        your existing contract, stake, duration, money management and risk settings.
-                    </div>
                 </div>
 
                 {/* 3 · WHAT WILL HAPPEN — the self-explanatory summary. */}
                 <div className='dtl__ha-section dtl__ha-endnote'>
-                    <span className='dtl__ha-section-title'>3 · What will happen — in plain English</span>
+                    <div className='dtl__ha-section-head'>
+                        <span className='dtl__ha-section-title'>3 · What will happen — in plain English</span>
+                        <HintDot
+                            label='What will happen'
+                            text={`The worked example: IF Major OVER is EQUAL TO Major UNDER AND Major UNDER emerged from below 30% within the last 5 ticks → trade your configured prediction, back-to-back to your TP/SL/limit, then wait for the pattern to qualify again. Execution: ${executionSentence} Every purchase runs through the existing Trading Lab pipeline — your contract, stake, duration, money management and risk settings always apply. Prediction barriers are handled by the other cards as always; automation only decides WHEN to press the button for you.`}
+                        />
+                    </div>
                     {settings.strategies.length === 0 ? (
                         <div className='dtl__ha-hint'>
-                            No strategies yet. The worked example: IF Major OVER is EQUAL TO Major UNDER AND Major UNDER
-                            emerged from below 30% within the last 5 ticks → trade your configured prediction,
-                            back-to-back to your TP/SL/limit, then wait for the pattern to qualify again.
+                            No strategies yet —{' '}
                             {exampleStrategy ? (
-                                <>
-                                    {' '}
-                                    <button
-                                        type='button'
-                                        className='dtl__ha-add dtl__ha-add--inline'
-                                        onClick={() =>
-                                            updateSettings(previous => ({
-                                                ...previous,
-                                                strategies:
-                                                    previous.strategies.length < 24
-                                                        ? [...previous.strategies, exampleStrategy]
-                                                        : previous.strategies,
-                                            }))
-                                        }
-                                    >
-                                        + Use the example strategy
-                                    </button>
-                                </>
-                            ) : null}{' '}
-                            Every condition you add explains itself in plain language.
+                                <button
+                                    type='button'
+                                    className='dtl__ha-add dtl__ha-add--inline'
+                                    onClick={() =>
+                                        updateSettings(previous => ({
+                                            ...previous,
+                                            strategies:
+                                                previous.strategies.length < 24
+                                                    ? [...previous.strategies, exampleStrategy]
+                                                    : previous.strategies,
+                                        }))
+                                    }
+                                >
+                                    + Use the example strategy
+                                </button>
+                            ) : (
+                                'pick a side above and press + Add strategy.'
+                            )}
                         </div>
                     ) : (
                         <ol className='dtl__ha-endnote-list'>
@@ -2828,12 +2872,6 @@ const AutomationCardView = ({
                             ))}
                         </ol>
                     )}
-                    <div className='dtl__ha-hint'>
-                        Execution: {executionSentence} Every purchase runs through the existing Trading Lab pipeline —
-                        your contract, stake, duration, money management and risk settings always apply. Prediction
-                        barriers are handled by the other cards as always; automation only decides WHEN to press the
-                        button for you.
-                    </div>
                 </div>
             </div>
         </CollapsibleCard>
