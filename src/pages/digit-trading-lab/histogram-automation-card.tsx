@@ -2441,9 +2441,12 @@ const TickBalanceBuilder = ({
 };
 
 // ═══ Example strategy (one-click preset) ═══
-// Builds the classic "catch-up equality" pattern from the worked example:
-// IF Major OVER is EQUAL TO Major UNDER AND the UNDER histogram emerged
-// from below 30% while catching up — trade the configured prediction.
+// Rise/Fall-style views build the equal-distribution pattern: IF the RISE %
+// and FALL % histograms become equally distributed (within ± 2 % points) AND
+// the equality holds for 2 ticks in a row → execute what the user has set.
+// Over/Under builds the classic "catch-up equality" pattern from the worked
+// example: IF Major OVER is EQUAL TO Major UNDER AND the UNDER histogram
+// emerged from below 30% while catching up — trade the configured prediction.
 // Other contract types get a one-line simple-comparison preset. Everything
 // the preset creates is fully editable afterwards.
 const buildExampleStrategy = (view: THistogramAutomationViewId): THistogramAutomationStrategy | null => {
@@ -2468,6 +2471,26 @@ const buildExampleStrategy = (view: THistogramAutomationViewId): THistogramAutom
             conditions: [equalSeed, emergeCond],
         };
         return { ...base, label: 'Catch-up equality (example)', groups: [group], enabled: false };
+    }
+
+    // Rise/Fall percentage histograms — equal distribution held for 2 ticks.
+    // Reads exactly as intended: "IF the RISE % and FALL % histograms become
+    // equally distributed and they maintain the equal distribution for 2 ticks
+    // in a row, then execute what I have set." The ± 2 tolerance and the 2-tick
+    // hold stay editable via the ± tol / Hold for ticks in a row fields.
+    const riseKey = majorKeys.find(key => key.endsWith('_primary_rise'));
+    const fallKey = majorKeys.find(key => key.endsWith('_primary_fall'));
+    if (riseKey && fallKey) {
+        const equalSeed = createDefaultHistogramAutomationCondition('comparison', [riseKey, fallKey]);
+        const equalCond = {
+            ...equalSeed,
+            params: { ...equalSeed.params, tolerance: 2, persistObservations: 2 },
+        };
+        const group = {
+            ...createDefaultHistogramAutomationGroup('major'),
+            conditions: [equalCond],
+        };
+        return { ...base, label: 'Equal distribution (example)', groups: [group], enabled: false };
     }
 
     const pair: string[] | null =
@@ -2829,7 +2852,11 @@ const AutomationCardView = ({
                         <span className='dtl__ha-section-title'>3 · What will happen — in plain English</span>
                         <HintDot
                             label='What will happen'
-                            text={`The worked example: IF Major OVER is EQUAL TO Major UNDER AND Major UNDER emerged from below 30% within the last 5 ticks → trade your configured prediction, back-to-back to your TP/SL/limit, then wait for the pattern to qualify again. Execution: ${executionSentence} Every purchase runs through the existing Trading Lab pipeline — your contract, stake, duration, money management and risk settings always apply. Prediction barriers are handled by the other cards as always; automation only decides WHEN to press the button for you.`}
+                            text={`${
+                                isRiseFallView(view)
+                                    ? 'The worked example: IF the RISE % and FALL % histograms become equally distributed (within ± 2) AND they maintain the equal distribution for 2 ticks in a row → execute what you have set — trade your configured prediction, back-to-back to your TP/SL/limit, then wait for the histograms to become equal again.'
+                                    : 'The worked example: IF Major OVER is EQUAL TO Major UNDER AND Major UNDER emerged from below 30% within the last 5 ticks → trade your configured prediction, back-to-back to your TP/SL/limit, then wait for the pattern to qualify again.'
+                            } Execution: ${executionSentence} Every purchase runs through the existing Trading Lab pipeline — your contract, stake, duration, money management and risk settings always apply. Prediction barriers are handled by the other cards as always; automation only decides WHEN to press the button for you.`}
                         />
                     </div>
                     {settings.strategies.length === 0 ? (
@@ -2839,6 +2866,7 @@ const AutomationCardView = ({
                                 <button
                                     type='button'
                                     className='dtl__ha-add dtl__ha-add--inline'
+                                    title={`Adds the example (starts disabled) — ${describeStrategy(exampleStrategy, viewResolveLabel)}`}
                                     onClick={() =>
                                         updateSettings(previous => ({
                                             ...previous,
