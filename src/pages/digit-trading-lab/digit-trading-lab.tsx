@@ -389,226 +389,25 @@ import NewContractLiveChartCard from './new-contract-live-chart-card';
 import UnderDevelopmentBadge from './under-development-badge';
 // Card reordering — presentation-only card arrangement (drag handles,
 // per-view order persistence). The first card stays pinned; the Strategy
-// Builder view is never wrapped.
+// Builder view is never wrapped. The card registry (per-view card ids and
+// titles) lives with the presentation layer so every foldable card of
+// every tool has its own movable identity.
 import {
+    CARD_REGISTRY,
+    cardTitleFor,
     CardReorderProvider,
     SortableCard,
+    TRADING_PANEL_SLOT_IDS,
     useCardOrder,
 } from './card-reorder';
 import './digit-trading-lab.scss';
 
 // ─── Card reordering registry ───────────────────────────────────────────
-// Per contract view: the default card order (matching the original JSX
-// declaration order) and a human title per card id for the drag ghost /
-// aria labels. Ids are stable and unique within a view; unknown ids in a
-// saved order are dropped and missing ids are appended by the sanitizer.
-const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<string, string> }> = {
-    over_under: {
-        defaults: ['trading', 'analysis', 'digit_distribution', 'automation', 'histogram', 'start_stop', 'hedging', 'trade_settings'],
-        titles: {
-            trading: 'Over/Under Trading',
-            analysis: 'Over/Under Analysis',
-            digit_distribution: 'Live Digit Distribution',
-            automation: 'Histogram Automation',
-            histogram: 'Over/Under Histogram',
-            start_stop: 'Start/Stop Control',
-            hedging: 'Hedging (Over + Under)',
-            trade_settings: 'Trade Settings',
-        },
-    },
-    over_under_tool: {
-        defaults: ['workspace', 'trading_controls'],
-        titles: { workspace: 'Over/Under Tool Workspace', trading_controls: 'Over/Under Tool Trade Settings' },
-    },
-    even_odd_tool: {
-        defaults: ['workspace', 'trading_controls'],
-        titles: { workspace: 'Even/Odd Tool Workspace', trading_controls: 'Even/Odd Tool Trade Settings' },
-    },
-    gap_pattern_ranking: {
-        defaults: ['ranking', 'trading_controls'],
-        titles: { ranking: 'Gap Pattern Market Ranking', trading_controls: 'Gap Pattern Trading Controls' },
-    },
-    even_odd: {
-        defaults: ['trading', 'analysis', 'digit_distribution', 'automation', 'histogram', 'start_stop', 'trade_settings'],
-        titles: {
-            trading: 'Even/Odd Trading',
-            analysis: 'Even/Odd Analysis',
-            digit_distribution: 'Live Digit Distribution',
-            automation: 'Histogram Automation',
-            histogram: 'Even/Odd Histogram',
-            start_stop: 'Start/Stop Control',
-            trade_settings: 'Trade Settings',
-        },
-    },
-    matches_differs: {
-        defaults: ['analysis', 'digit_distribution', 'automation', 'histogram', 'trading'],
-        titles: {
-            analysis: 'Matches/Differs Analysis',
-            digit_distribution: 'Live Digit Distribution',
-            automation: 'Histogram Automation',
-            histogram: 'Matches/Differs Histogram',
-            trading: 'Matches/Differs Trading',
-        },
-    },
-    matches_tool: {
-        defaults: ['workspace', 'trading'],
-        titles: { workspace: 'Matches Tool Workspace', trading: 'Matches Tool Trading' },
-    },
-    differs_tool: {
-        defaults: ['workspace', 'trading'],
-        titles: { workspace: 'Differs Tool Workspace', trading: 'Differs Tool Trading' },
-    },
-    advanced_over_under_pro: {
-        defaults: ['workspace', 'trading'],
-        titles: { workspace: 'Advanced Over & Under Pro Workspace', trading: 'Advanced Over & Under Pro Trading' },
-    },
-    rise_fall: {
-        defaults: ['trading', 'analysis', 'chart', 'trend_identifier', 'automation', 'histogram', 'start_stop', 'hedging', 'trade_settings'],
-        titles: {
-            trading: 'Rise/Fall Trading',
-            analysis: 'Rise/Fall Analysis',
-            chart: 'Rise/Fall Chart',
-            trend_identifier: 'Trend Identifier',
-            automation: 'Histogram Automation',
-            histogram: 'Rise/Fall Histogram',
-            start_stop: 'Start/Stop Control',
-            hedging: 'Hedging (Rise + Fall)',
-            trade_settings: 'Trade Settings',
-        },
-    },
-    rise_fall_tool: {
-        defaults: ['analysis', 'automation', 'histogram', 'trading', 'purchase_timing'],
-        titles: {
-            analysis: 'Rise/Fall Analysis',
-            automation: 'Histogram Automation',
-            histogram: 'Rise/Fall Histogram',
-            trading: 'Rise and Fall Tool Trading',
-            purchase_timing: 'Purchase Timing',
-        },
-    },
-    only_ups_downs: {
-        defaults: ['analysis', 'chart', 'trading'],
-        titles: { analysis: 'Only Ups/Downs Analysis', chart: 'Only Ups/Downs Chart', trading: 'Only Ups/Downs Trading' },
-    },
-    high_low_tick: {
-        defaults: ['scanner', 'chart', 'markets', 'trading', 'hedging'],
-        titles: {
-            scanner: 'Auto Market Trend Scanner',
-            chart: 'High/Low Tick Chart',
-            markets: 'High/Low Tick Markets',
-            trading: 'High/Low Tick Trading',
-            hedging: 'Hedging (High + Low)',
-        },
-    },
-    multipliers: {
-        defaults: ['trading', 'multiplier_settings', 'automation', 'histogram', 'chart', 'start_stop', 'open_deal'],
-        titles: {
-            trading: 'Multipliers Trading',
-            multiplier_settings: 'Multiplier Settings',
-            automation: 'Histogram Automation',
-            histogram: 'Rise/Fall Histogram',
-            chart: 'Multipliers Chart',
-            start_stop: 'Start/Stop Control',
-            barrier_updates: 'Live Barrier Updates',
-            open_deal: 'Open deal',
-        },
-    },
-    touch_no_touch: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
-        titles: {
-            trading: 'Touch/No Touch Trading',
-            automation: 'Histogram Automation',
-            histogram: 'Rise/Fall Histogram',
-            chart: 'Touch/No Touch Chart',
-            start_stop: 'Start/Stop Control',
-            barrier_updates: 'Live Barrier Updates',
-            open_deal: 'Open deal',
-        },
-    },
-    vanilla_options: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
-        titles: {
-            trading: 'Vanilla Options Trading',
-            automation: 'Histogram Automation',
-            histogram: 'Rise/Fall Histogram',
-            chart: 'Vanilla Options Chart',
-            start_stop: 'Start/Stop Control',
-            barrier_updates: 'Live Barrier Updates',
-            open_deal: 'Open deal',
-        },
-    },
-    turbo_options: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
-        titles: {
-            trading: 'Turbo Options Trading',
-            automation: 'Histogram Automation',
-            histogram: 'Rise/Fall Histogram',
-            chart: 'Turbo Options Chart',
-            start_stop: 'Start/Stop Control',
-            barrier_updates: 'Live Barrier Updates',
-            open_deal: 'Open deal',
-        },
-    },
-    between_contracts: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
-        titles: {
-            trading: 'Ends Between / Stays Between Trading',
-            automation: 'Histogram Automation',
-            histogram: 'Rise/Fall Histogram',
-            chart: 'Ends Between / Stays Between Chart',
-            start_stop: 'Start/Stop Control',
-            barrier_updates: 'Live Barrier Updates',
-            open_deal: 'Open deal',
-        },
-    },
-    in_out_contracts: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
-        titles: {
-            trading: 'In/Out Trading',
-            automation: 'Histogram Automation',
-            histogram: 'Rise/Fall Histogram',
-            chart: 'In/Out Chart',
-            start_stop: 'Start/Stop Control',
-            barrier_updates: 'Live Barrier Updates',
-            open_deal: 'Open deal',
-        },
-    },
-    asian_options: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'open_deal'],
-        titles: {
-            trading: 'Asian Options Trading',
-            automation: 'Histogram Automation',
-            histogram: 'Rise/Fall Histogram',
-            chart: 'Asian Options Chart',
-            start_stop: 'Start/Stop Control',
-            barrier_updates: 'Live Barrier Updates',
-            open_deal: 'Open deal',
-        },
-    },
-    reset_call_put: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
-        titles: {
-            trading: 'Reset Call / Reset Put Trading',
-            automation: 'Histogram Automation',
-            histogram: 'Rise/Fall Histogram',
-            chart: 'Reset Call / Reset Put Chart',
-            start_stop: 'Start/Stop Control',
-            barrier_updates: 'Live Barrier Updates',
-            open_deal: 'Open deal',
-        },
-    },
-};
-
-// TradingPanel slot → card id (stable across every contract view).
-const TRADING_PANEL_SLOT_IDS: Record<string, string> = {
-    trading: 'trading',
-    start_control: 'start_stop',
-    hedging: 'hedging',
-    extra: 'barrier_updates',
-    trade_settings: 'trade_settings',
-};
-
-const cardTitleFor = (view: string, id: string): string => CARD_REGISTRY[view]?.titles[id] ?? id;
+// The per-view card registry (default order + human titles per card id)
+// lives in card-reorder.tsx together with the reorder engine so it can
+// be unit-tested directly. Ids are stable and unique within a view;
+// unknown ids in a saved order are dropped and missing ids are appended
+// by the sanitizer, so older saved orders migrate automatically.
 
 // --------------- Types ---------------
 const CONTRACT_TYPES: { value: DigitContractType; label: string }[] = [...TRADING_LAB_CONTRACT_TYPE_OPTIONS];
@@ -10383,6 +10182,16 @@ const DigitTradingLabInner = () => {
         },
         [contractType]
     );
+    // Tool workspaces render several foldable cards as one fragment with
+    // slots that ARE registry ids — this wrapper gives each of them its
+    // own movable card identity so no card is trapped inside a group.
+    const toolCardWrapper = useCallback(
+        (node: React.ReactNode, slot: string) => {
+            if (!node) return node;
+            return <SortableCard id={slot} title={cardTitleFor(contractType, slot)}>{node}</SortableCard>;
+        },
+        [contractType]
+    );
 
     return (
         <HistogramAutomationBridgeContext.Provider value={histogramAutomationBridge}>
@@ -10512,7 +10321,8 @@ const DigitTradingLabInner = () => {
                 )}
                 {contractType === 'over_under_tool' && (
                     <>
-                        <SortableCard id='workspace' title='Over/Under Tool Workspace'>
+                        {/* Every foldable card of the tool workspace is its
+                            own movable card (wrapCard) — no grouping. */}
                         <OverUnderToolWorkspace
                             config={configs.over_under_tool}
                             tickCount={tickCount}
@@ -10549,20 +10359,20 @@ const DigitTradingLabInner = () => {
                                 updateConfig('over_under_tool', patch);
                             }}
                             onSelectScannerResult={selectOverUnderScannerResult}
+                            wrapCard={toolCardWrapper}
                         />
-                        </SortableCard>
-                        <SortableCard id='trading_controls' title='Over/Under Tool Trade Settings'>
                         <OverUnderToolTradingControls
                             config={configs.over_under_tool}
                             session={sessions.over_under_tool}
                             updateConfig={patch => updateConfig('over_under_tool', patch)}
+                            wrapCard={toolCardWrapper}
                         />
-                        </SortableCard>
                     </>
                 )}
                 {contractType === 'even_odd_tool' && (
                     <>
-                        <SortableCard id='workspace' title='Even/Odd Tool Workspace'>
+                        {/* Every foldable card of the tool workspace is its
+                            own movable card (wrapCard) — no grouping. */}
                         <EvenOddToolWorkspace
                             config={configs.even_odd_tool}
                             tickCount={tickCount}
@@ -10599,20 +10409,20 @@ const DigitTradingLabInner = () => {
                                 updateConfig('even_odd_tool', patch);
                             }}
                             onSelectScannerResult={selectEvenOddScannerResult}
+                            wrapCard={toolCardWrapper}
                         />
-                        </SortableCard>
-                        <SortableCard id='trading_controls' title='Even/Odd Tool Trade Settings'>
                         <EvenOddToolTradingControls
                             config={configs.even_odd_tool}
                             session={sessions.even_odd_tool}
                             updateConfig={patch => updateConfig('even_odd_tool', patch)}
+                            wrapCard={toolCardWrapper}
                         />
-                        </SortableCard>
                     </>
                 )}
                 {contractType === 'gap_pattern_ranking' && (
                     <>
-                        <SortableCard id='ranking' title='Gap Pattern Market Ranking'>
+                        {/* Every foldable card of the gap-pattern tool is
+                            its own movable card (wrapCard) — no grouping. */}
                         <GapPatternRankingPanel
                             config={configs.gap_pattern_ranking}
                             updateConfig={updateConfig}
@@ -10629,8 +10439,6 @@ const DigitTradingLabInner = () => {
                                 chart_store?.onSymbolChange(symbol);
                             }}
                         />
-                        </SortableCard>
-                        <SortableCard id='trading_controls' title='Gap Pattern Trading Controls'>
                         <GapPatternTradingControls
                             config={configs.gap_pattern_ranking}
                             session={sessions.gap_pattern_ranking}
@@ -10645,8 +10453,8 @@ const DigitTradingLabInner = () => {
                             streamLatestDigit={streamLatestDigit}
                             streamSymbol={selectedMarketSymbol}
                             markets={digitMarkets}
+                            wrapCard={toolCardWrapper}
                         />
-                        </SortableCard>
                     </>
                 )}
                 {contractType === 'even_odd' && (
@@ -10765,7 +10573,9 @@ const DigitTradingLabInner = () => {
                 )}
                 {contractType === 'matches_tool' && (
                     <>
-                        <SortableCard id='workspace' title='Matches Tool Workspace'>
+                        {/* Every foldable card of the tool workspace is its
+                            own movable card (wrapCard) — no grouping; the
+                            TradingPanel cards are wrapped individually too. */}
                         <MatchesToolWorkspace
                             quotes={quotes}
                             digits={streamDigits}
@@ -10782,9 +10592,8 @@ const DigitTradingLabInner = () => {
                             isRunning={sessions.matches_tool.isRunning}
                             onConfigChange={patch => updateConfig('matches_tool', patch)}
                             onSelectScannerMarket={selectMatchesScannerMarket}
+                            wrapCard={toolCardWrapper}
                         />
-                        </SortableCard>
-                        <SortableCard id='trading' title='Matches Tool Trading'>
                         <TradingPanel
                             contractType='matches_tool'
                             config={configs.matches_tool}
@@ -10800,12 +10609,13 @@ const DigitTradingLabInner = () => {
                             serverTimeEpoch={serverTimeEpoch}
                             wrapCard={tradingPanelCardWrapper}
                         />
-                        </SortableCard>
                     </>
                 )}
                 {contractType === 'differs_tool' && (
                     <>
-                        <SortableCard id='workspace' title='Differs Tool Workspace'>
+                        {/* Every foldable card of the tool workspace is its
+                            own movable card (wrapCard) — no grouping; the
+                            TradingPanel cards are wrapped individually too. */}
                         <DiffersToolWorkspace
                             quotes={quotes}
                             digits={streamDigits}
@@ -10823,9 +10633,8 @@ const DigitTradingLabInner = () => {
                             isRunning={sessions.differs_tool.isRunning}
                             onConfigChange={patch => updateConfig('differs_tool', patch)}
                             onSelectScannerMarket={selectDiffersScannerMarket}
+                            wrapCard={toolCardWrapper}
                         />
-                        </SortableCard>
-                        <SortableCard id='trading' title='Differs Tool Trading'>
                         <TradingPanel
                             contractType='differs_tool'
                             config={configs.differs_tool}
@@ -10841,12 +10650,13 @@ const DigitTradingLabInner = () => {
                             serverTimeEpoch={serverTimeEpoch}
                             wrapCard={tradingPanelCardWrapper}
                         />
-                        </SortableCard>
                     </>
                 )}
                 {contractType === 'advanced_over_under_pro' && (
                     <>
-                        <SortableCard id='workspace' title='Advanced Over & Under Pro Workspace'>
+                        {/* Every foldable card of the tool workspace is its
+                            own movable card (wrapCard) — no grouping; the
+                            TradingPanel cards are wrapped individually too. */}
                         <OupToolWorkspace
                             quotes={quotes}
                             digits={streamDigits}
@@ -10865,9 +10675,8 @@ const DigitTradingLabInner = () => {
                             ignoredMarkets={oupIgnoredMarketsForBadge}
                             onConfigChange={patch => updateConfig('advanced_over_under_pro', patch)}
                             onSelectScannerMarket={selectOupScannerMarket}
+                            wrapCard={toolCardWrapper}
                         />
-                        </SortableCard>
-                        <SortableCard id='trading' title='Advanced Over & Under Pro Trading'>
                         <TradingPanel
                             contractType='advanced_over_under_pro'
                             config={configs.advanced_over_under_pro}
@@ -10889,7 +10698,6 @@ const DigitTradingLabInner = () => {
                                 : undefined}
                             wrapCard={tradingPanelCardWrapper}
                         />
-                        </SortableCard>
                     </>
                 )}
                 {contractType === 'rise_fall' && (
@@ -11014,7 +10822,8 @@ const DigitTradingLabInner = () => {
                             persistenceKey='digit_trading_lab_histogram_open.rise_fall_tool'
                         />
                         </SortableCard>
-                        <SortableCard id='trading' title='Rise and Fall Tool Trading'>
+                        {/* The TradingPanel cards are each their own movable
+                            card via wrapCard — no outer grouping wrapper. */}
                         <TradingPanel
                             contractType='rise_fall_tool'
                             config={configs.rise_fall_tool}
@@ -11033,7 +10842,6 @@ const DigitTradingLabInner = () => {
                             serverTimeEpoch={serverTimeEpoch}
                             wrapCard={tradingPanelCardWrapper}
                         />
-                        </SortableCard>
                         <SortableCard id='purchase_timing' title='Purchase Timing'>
                         <CollapsibleCard title='Purchase Timing' defaultOpen>
                             <div className='dtl__config'>
@@ -11113,7 +10921,8 @@ const DigitTradingLabInner = () => {
                             }
                         />
                         </SortableCard>
-                        <SortableCard id='trading' title='Only Ups/Downs Trading'>
+                        {/* The TradingPanel cards are each their own movable
+                            card via wrapCard — no outer grouping wrapper. */}
                         <TradingPanel
                             contractType='only_ups_downs'
                             config={configs.only_ups_downs}
@@ -11132,7 +10941,6 @@ const DigitTradingLabInner = () => {
                             serverTimeEpoch={serverTimeEpoch}
                             wrapCard={tradingPanelCardWrapper}
                         />
-                        </SortableCard>
                     </>
                 )}
                 {contractType === 'high_low_tick' && (
@@ -11178,7 +10986,9 @@ const DigitTradingLabInner = () => {
                             onSelectMarket={selectHighLowTickMarket}
                         />
                         </SortableCard>
-                        <SortableCard id='trading' title='High/Low Tick Trading'>
+                        {/* The TradingPanel cards (trading + hedging) are
+                            each their own movable card via wrapCard — no
+                            outer grouping wrapper. */}
                         <TradingPanel
                             contractType='high_low_tick'
                             config={configs.high_low_tick}
@@ -11202,7 +11012,6 @@ const DigitTradingLabInner = () => {
                                 : 'Choose High or Low and a valid selected tick'}
                             wrapCard={tradingPanelCardWrapper}
                         />
-                        </SortableCard>
                     </>
                 )}
                 {isNewContractFamily(contractType) && (() => {
@@ -11861,6 +11670,7 @@ const MatchesToolWorkspace = ({
     isRunning,
     onConfigChange,
     onSelectScannerMarket,
+    wrapCard,
 }: {
     quotes: number[];
     digits: number[];
@@ -11877,7 +11687,14 @@ const MatchesToolWorkspace = ({
     isRunning: boolean;
     onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
     onSelectScannerMarket: (result: MatchesScannerResult) => void;
+    // Presentation-only: gives every foldable card its own movable card
+    // identity (SortableCard) in the lab column. Output is unchanged when
+    // omitted.
+    wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
 }) => {
+    // Local alias — every foldable card of this workspace passes through
+    // it with its registry slot so each can be dragged on its own.
+    const wrap = (node: React.ReactNode, slot: string) => (wrapCard ? wrapCard(node, slot) : node);
     const streamWindowDigits = useMemo(() => {
         if (digits.length) return digits.slice(-tickCount);
         const precision = decimalPlaces ?? 2;
@@ -11956,6 +11773,7 @@ const MatchesToolWorkspace = ({
 
     return (
         <>
+            {wrap(
             <CollapsibleCard
                 title='Matches Tool'
                 subtitle='Dynamic DIGITMATCH analysis and execution'
@@ -11991,12 +11809,16 @@ const MatchesToolWorkspace = ({
                         step={1}
                     />
                 </div>
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'main')}
 
+            {wrap(
             <MatchesToolFold title='M/D Analysis' subtitle={`Active Matches digit ${barrierDigit ?? '–'}`}>
                 {mdItems.length ? <LiveStrip items={mdItems} /> : <Text size='xs' color='less-prominent'>Waiting for market data...</Text>}
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'md_analysis')}
 
+            {wrap(
             <MatchesToolFold title='Live Digit Distribution' subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}>
                 <div className='dtl__matches-digit-grid'>
                     {distribution.percentages.map((percentage, digit) => (
@@ -12022,20 +11844,26 @@ const MatchesToolWorkspace = ({
                         </div>
                     ))}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'digit_distribution')}
 
+            {wrap(
             <MatchesToolFold title='Most Appearing' defaultOpen={false}>
                 <div className='dtl__matches-rank-row'>
                     {rankedMost.map(item => <MatchesRankCard key={item.value} label={item.label} digit={item.resolved?.digit ?? null} percentage={item.resolved?.percentage ?? null} />)}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'most_appearing')}
 
+            {wrap(
             <MatchesToolFold title='Least Appearing' defaultOpen={false}>
                 <div className='dtl__matches-rank-row'>
                     {rankedLeast.map(item => <MatchesRankCard key={item.value} label={item.label} digit={item.resolved?.digit ?? null} percentage={item.resolved?.percentage ?? null} />)}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'least_appearing')}
 
+            {wrap(
             <MatchesToolFold title='Auto Scanner' subtitle={scannerStatus === 'loading' ? 'Loading market history' : scannerStatus === 'scanning' ? 'Live scan active' : 'Off'}>
                 <div className='dtl__matches-scanner-toggles'>
                     <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
@@ -12116,8 +11944,10 @@ const MatchesToolWorkspace = ({
                         );
                     })}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'auto_scanner')}
 
+            {wrap(
             <MatchesToolFold
                 title='Markets to Monitor'
                 subtitle={`${MATCHES_MARKET_GROUP_OPTIONS.filter(option => config.matchesScannerMarketGroups[option.value] !== false).length} of ${MATCHES_MARKET_GROUP_OPTIONS.length} categories selected`}
@@ -12140,7 +11970,8 @@ const MatchesToolWorkspace = ({
                         );
                     })}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'markets')}
         </>
     );
 };
@@ -12179,6 +12010,7 @@ const DiffersToolWorkspace = ({
     isRunning,
     onConfigChange,
     onSelectScannerMarket,
+    wrapCard,
 }: {
     quotes: number[];
     digits: number[];
@@ -12196,7 +12028,14 @@ const DiffersToolWorkspace = ({
     isRunning: boolean;
     onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
     onSelectScannerMarket: (result: DiffersScannerResult) => void;
+    // Presentation-only: gives every foldable card its own movable card
+    // identity (SortableCard) in the lab column. Output is unchanged when
+    // omitted.
+    wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
 }) => {
+    // Local alias — every foldable card of this workspace passes through
+    // it with its registry slot so each can be dragged on its own.
+    const wrap = (node: React.ReactNode, slot: string) => (wrapCard ? wrapCard(node, slot) : node);
     const streamWindowDigits = useMemo(() => {
         if (digits.length) return digits.slice(-tickCount);
         const precision = decimalPlaces ?? 2;
@@ -12336,6 +12175,7 @@ const DiffersToolWorkspace = ({
 
     return (
         <>
+            {wrap(
             <CollapsibleCard
                 title='Differs Tool'
                 subtitle='Four-rank DIGITDIFF analysis and execution'
@@ -12378,12 +12218,16 @@ const DiffersToolWorkspace = ({
                         Least digit: <strong>{leastIsTied ? 'tied — WAIT' : (leastDigit ?? '–')}</strong>
                     </span>
                 </div>
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'main')}
 
+            {wrap(
             <MatchesToolFold title='D/D Analysis' subtitle={`Differs target digit ${leastIsTied ? '— tied (WAIT)' : (leastDigit ?? '–')}`}>
                 {ddItems.length ? <LiveStrip items={ddItems} /> : <Text size='xs' color='less-prominent'>Waiting for market data...</Text>}
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'dd_analysis')}
 
+            {wrap(
             <MatchesToolFold title='Live Digit Distribution' subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}>
                 <div className='dtl__matches-digit-grid'>
                     {distribution.percentages.map((percentage, digit) => (
@@ -12409,20 +12253,26 @@ const DiffersToolWorkspace = ({
                         </div>
                     ))}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'digit_distribution')}
 
+            {wrap(
             <MatchesToolFold title='Most Appearing (Ranks 1–4)' defaultOpen={false}>
                 <div className='dtl__matches-rank-row'>
                     {rankedMost.map(item => <MatchesRankCard key={item.value} label={item.label} digit={item.resolved?.digit ?? null} percentage={item.resolved?.percentage ?? null} />)}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'most_appearing')}
 
+            {wrap(
             <MatchesToolFold title='Least Appearing' defaultOpen={false}>
                 <div className='dtl__matches-rank-row'>
                     {rankedLeast.map(item => <MatchesRankCard key={item.value} label={item.label} digit={item.resolved?.digit ?? null} percentage={item.resolved?.percentage ?? null} />)}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'least_appearing')}
 
+            {wrap(
             <MatchesToolFold title='Auto Scanner' subtitle={scannerStatus === 'loading' ? 'Loading market history' : scannerStatus === 'scanning' ? 'Live scan active' : 'Off'}>
                 <div className='dtl__matches-scanner-toggles'>
                     <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
@@ -12524,8 +12374,10 @@ const DiffersToolWorkspace = ({
                         );
                     })}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'auto_scanner')}
 
+            {wrap(
             <MatchesToolFold
                 title='Markets to Monitor'
                 subtitle={`${MATCHES_MARKET_GROUP_OPTIONS.filter(option => config.differsScannerMarketGroups[option.value] !== false).length} of ${MATCHES_MARKET_GROUP_OPTIONS.length} categories selected`}
@@ -12548,7 +12400,8 @@ const DiffersToolWorkspace = ({
                         );
                     })}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'markets')}
         </>
     );
 };
@@ -12601,6 +12454,7 @@ const OupToolWorkspace = ({
     ignoredMarkets,
     onConfigChange,
     onSelectScannerMarket,
+    wrapCard,
 }: {
     quotes: number[];
     digits: number[];
@@ -12619,7 +12473,14 @@ const OupToolWorkspace = ({
     ignoredMarkets: Record<string, number>;
     onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
     onSelectScannerMarket: (result: OupScannerResult) => void;
+    // Presentation-only: gives every foldable card its own movable card
+    // identity (SortableCard) in the lab column. Output is unchanged when
+    // omitted.
+    wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
 }) => {
+    // Local alias — every foldable card of this workspace passes through
+    // it with its registry slot so each can be dragged on its own.
+    const wrap = (node: React.ReactNode, slot: string) => (wrapCard ? wrapCard(node, slot) : node);
     const streamWindowDigits = useMemo(() => {
         if (digits.length) return digits.slice(-tickCount);
         const precision = decimalPlaces ?? 2;
@@ -12758,6 +12619,7 @@ const OupToolWorkspace = ({
 
     return (
         <>
+            {wrap(
             <CollapsibleCard
                 title='Advanced Over & Under Pro'
                 subtitle='Directional DIGITOVER/DIGITUNDER analysis and execution'
@@ -12980,12 +12842,16 @@ const OupToolWorkspace = ({
                         Side: <strong>{side === 'over' ? 'Strong Over' : side === 'under' ? 'Strong Under' : '— (not qualified)'}</strong>
                     </span>
                 </div>
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'main')}
 
+            {wrap(
             <MatchesToolFold title='O/U Analysis' subtitle={`Barrier ${effectiveBarrier === null ? '— (not qualified)' : effectiveBarrier}`}>
                 {ouItems.length ? <LiveStrip items={ouItems} /> : <Text size='xs' color='less-prominent'>Waiting for market data...</Text>}
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'ou_analysis')}
 
+            {wrap(
             <HistogramAutomationCard
                 view='advanced_over_under_pro'
                 contractType='advanced_over_under_pro'
@@ -12994,8 +12860,10 @@ const OupToolWorkspace = ({
                 distribution={distribution}
                 ouOverBarrier={config.oupOverBarrier}
                 ouUnderBarrier={config.oupUnderBarrier}
-            />
+            />,
+            'automation')}
 
+            {wrap(
             <OverUnderBarrierHistogramCard
                 sections={[
                     { key: 'over', label: 'OVER', barrier: config.oupOverBarrier },
@@ -13004,8 +12872,10 @@ const OupToolWorkspace = ({
                 distribution={distribution}
                 tickCount={tickCount}
                 persistenceKey='digit_trading_lab_histogram_open.advanced_over_under_pro'
-            />
+            />,
+            'histogram')}
 
+            {wrap(
             <MatchesToolFold title='Live Digit Distribution' subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}>
                 <div className='dtl__matches-digit-grid'>
                     {distribution.percentages.map((percentage, digit) => (
@@ -13031,20 +12901,26 @@ const OupToolWorkspace = ({
                         </div>
                     ))}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'digit_distribution')}
 
+            {wrap(
             <MatchesToolFold title='Most Appearing (Ranks 1–4)' defaultOpen={false}>
                 <div className='dtl__matches-rank-row'>
                     {rankedMost.map(item => <MatchesRankCard key={item.value} label={item.label} digit={item.resolved?.digit ?? null} percentage={item.resolved?.percentage ?? null} />)}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'most_appearing')}
 
+            {wrap(
             <MatchesToolFold title='Least Appearing' defaultOpen={false}>
                 <div className='dtl__matches-rank-row'>
                     {rankedLeast.map(item => <MatchesRankCard key={item.value} label={item.label} digit={item.resolved?.digit ?? null} percentage={item.resolved?.percentage ?? null} />)}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'least_appearing')}
 
+            {wrap(
             <MatchesToolFold title='Auto Scanner' subtitle={scannerStatus === 'loading' ? 'Loading market history' : scannerStatus === 'scanning' ? 'Live scan active' : 'Off'}>
                 <div className='dtl__matches-scanner-toggles'>
                     <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
@@ -13305,8 +13181,10 @@ const OupToolWorkspace = ({
                         );
                     })}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'auto_scanner')}
 
+            {wrap(
             <MatchesToolFold
                 title='Markets to Monitor'
                 subtitle={`${MATCHES_MARKET_GROUP_OPTIONS.filter(option => config.oupScannerMarketGroups[option.value] !== false).length} of ${MATCHES_MARKET_GROUP_OPTIONS.length} categories selected`}
@@ -13329,7 +13207,8 @@ const OupToolWorkspace = ({
                         );
                     })}
                 </div>
-            </MatchesToolFold>
+            </MatchesToolFold>,
+            'markets')}
         </>
     );
 };
@@ -13460,6 +13339,7 @@ const OverUnderToolWorkspace = ({
     startStopControls,
     onConfigChange,
     onSelectScannerResult,
+    wrapCard,
 }: {
     config: ContractTypeConfig;
     tickCount: number;
@@ -13478,7 +13358,14 @@ const OverUnderToolWorkspace = ({
     startStopControls: React.ReactNode;
     onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
     onSelectScannerResult: (result: OverUnderScannerResult) => void;
+    // Presentation-only: gives every foldable card its own movable card
+    // identity (SortableCard) in the lab column. Output is unchanged when
+    // omitted.
+    wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
 }) => {
+    // Local alias — every foldable card of this workspace passes through
+    // it with its registry slot so each can be dragged on its own.
+    const wrap = (node: React.ReactNode, slot: string) => (wrapCard ? wrapCard(node, slot) : node);
     const manualDigits = useMemo(() => digits.slice(-tickCount), [digits, tickCount]);
     const useScannerSnapshot = config.overUnderAutoScan && Boolean(selectedScannerSnapshot);
     const distribution = useMemo(
@@ -13535,6 +13422,7 @@ const OverUnderToolWorkspace = ({
 
     return (
         <>
+            {wrap(
             <CollapsibleCard
                 title='Over / Under Analysis'
                 subtitle={`${selectedName || 'Selected market'} · ${distribution.sampleSize} of ${tickCount} ticks`}
@@ -13577,15 +13465,19 @@ const OverUnderToolWorkspace = ({
                         <span>{automationPhase.replace(/_/g, ' ')}</span>
                     </div>
                 )}
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'analysis')}
 
+            {wrap(
             <CollapsibleCard
                 title='Live Digit Distribution'
                 subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}
             >
                 <OverUnderDigitDistribution distribution={distribution} latestDigit={latestDigit} />
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'digit_distribution')}
 
+            {wrap(
             <HistogramAutomationCard
                 view='over_under_tool'
                 contractType='over_under_tool'
@@ -13596,8 +13488,10 @@ const OverUnderToolWorkspace = ({
                 ouAutoPurchase={Boolean(config.overUnderAutoPurchase)}
                 ouEnabledAutoBarriers={config.overUnderAutoBarriers}
                 ouLockedEligibleBarriers={lockedResult?.eligibleBarriers}
-            />
+            />,
+            'automation')}
 
+            {wrap(
             <OverUnderToolHistogramCard
                 distribution={distribution}
                 tickCount={tickCount}
@@ -13613,10 +13507,12 @@ const OverUnderToolWorkspace = ({
                 enabledAutoBarriers={config.overUnderAutoBarriers}
                 lockedEligibleBarriers={lockedResult?.eligibleBarriers}
                 persistenceKey='digit_trading_lab_histogram_open.over_under_tool'
-            />
+            />,
+            'histogram')}
 
-            {startStopControls}
+            {wrap(startStopControls, 'start_stop')}
 
+            {wrap(
             <CollapsibleCard
                 title='Auto Market Scan'
                 subtitle={config.overUnderAutoScan ? 'Continuous scanning active' : 'Scanning is off'}
@@ -13741,8 +13637,10 @@ const OverUnderToolWorkspace = ({
                         </MatchesToolFold>
                     </>
                 )}
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'auto_scan')}
 
+            {wrap(
             <CollapsibleCard
                 title='Over / Under Trading Configuration'
                 subtitle={config.overUnderAutoPurchase ? 'Automated barriers' : 'Manual contract selection'}
@@ -13794,7 +13692,8 @@ const OverUnderToolWorkspace = ({
                         />
                     </div>
                 </div>
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'trading_config')}
         </>
     );
 };
@@ -13818,6 +13717,7 @@ const EvenOddToolWorkspace = ({
     startStopControls,
     onConfigChange,
     onSelectScannerResult,
+    wrapCard,
 }: {
     config: ContractTypeConfig;
     tickCount: number;
@@ -13836,7 +13736,14 @@ const EvenOddToolWorkspace = ({
     startStopControls: React.ReactNode;
     onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
     onSelectScannerResult: (result: EvenOddScannerResult) => void;
+    // Presentation-only: gives every foldable card its own movable card
+    // identity (SortableCard) in the lab column. Output is unchanged when
+    // omitted.
+    wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
 }) => {
+    // Local alias — every foldable card of this workspace passes through
+    // it with its registry slot so each can be dragged on its own.
+    const wrap = (node: React.ReactNode, slot: string) => (wrapCard ? wrapCard(node, slot) : node);
     const manualDigits = useMemo(() => digits.slice(-tickCount), [digits, tickCount]);
     const useScannerSnapshot = config.evenOddAutoScan && Boolean(selectedScannerSnapshot);
     const distribution = useMemo(
@@ -13911,6 +13818,7 @@ const EvenOddToolWorkspace = ({
 
     return (
         <>
+            {wrap(
             <CollapsibleCard
                 title='Even / Odd Analysis'
                 subtitle={`${selectedName || 'Selected market'} · ${distribution.sampleSize} of ${tickCount} ticks`}
@@ -13957,32 +13865,40 @@ const EvenOddToolWorkspace = ({
                         <span>{automationPhase.replace(/_/g, ' ')}</span>
                     </div>
                 )}
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'analysis')}
 
+            {wrap(
             <CollapsibleCard
                 title='Live Digit Distribution'
                 subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}
             >
                 <EvenOddDigitDistribution distribution={distribution} latestDigit={latestDigit} scope={config.evenOddScannerScope} />
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'digit_distribution')}
 
+            {wrap(
             <HistogramAutomationCard
                 view='even_odd_tool'
                 contractType='even_odd_tool'
                 settings={config.histogramAutomation}
                 onSettingsChange={next => onConfigChange({ histogramAutomation: next })}
                 distribution={distribution}
-            />
+            />,
+            'automation')}
 
+            {wrap(
             <SnapshotHistogramCard
                 variant='even-odd'
                 distribution={distribution}
                 tickCount={tickCount}
                 persistenceKey='digit_trading_lab_histogram_open.even_odd_tool'
-            />
+            />,
+            'histogram')}
 
-            {startStopControls}
+            {wrap(startStopControls, 'start_stop')}
 
+            {wrap(
             <CollapsibleCard
                 title='Auto Market Scan'
                 subtitle={config.evenOddAutoScan ? 'Continuous scanning active' : 'Scanning is off'}
@@ -14118,8 +14034,10 @@ const EvenOddToolWorkspace = ({
                         </MatchesToolFold>
                     </>
                 )}
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'auto_scan')}
 
+            {wrap(
             <CollapsibleCard
                 title='Even / Odd Trading Configuration'
                 subtitle={config.evenOddAutoPurchase ? 'Automated selection' : 'Manual contract selection'}
@@ -14152,7 +14070,8 @@ const EvenOddToolWorkspace = ({
                         </div>
                     </div>
                 </div>
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'trading_config')}
         </>
     );
 };
@@ -19369,14 +19288,23 @@ const OverUnderToolTradingControls = ({
     config,
     session,
     updateConfig,
+    wrapCard,
 }: {
     config: ContractTypeConfig;
     session: SessionState;
     updateConfig: (patch: Partial<ContractTypeConfig>) => void;
+    // Presentation-only: gives every foldable card its own movable card
+    // identity (SortableCard) in the lab column. Output is unchanged when
+    // omitted.
+    wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
 }) => {
+    // Local alias — every foldable card of this component passes through
+    // it with its registry slot so each can be dragged on its own.
+    const wrap = (node: React.ReactNode, slot: string) => (wrapCard ? wrapCard(node, slot) : node);
     const mmDescription = getMmDescription(config.mmType);
     return (
         <>
+            {wrap(
             <CollapsibleCard
                 title='Trade Settings'
                 subtitle={
@@ -19462,8 +19390,10 @@ const OverUnderToolTradingControls = ({
                         disabled={config.overUnderAutoPurchase || session.isRunning}
                     />
                 </div>
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'trade_settings')}
 
+            {wrap(
             <CollapsibleCard title='Money Management' subtitle={mmDescription || 'Fixed base stake'}>
                 <div className='dtl__mm-row'>
                     <DropdownField
@@ -19607,7 +19537,8 @@ const OverUnderToolTradingControls = ({
                         )}
                     </div>
                 )}
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'money_management')}
 
         </>
     );
@@ -19646,14 +19577,23 @@ const EvenOddToolTradingControls = ({
     config,
     session,
     updateConfig,
+    wrapCard,
 }: {
     config: ContractTypeConfig;
     session: SessionState;
     updateConfig: (patch: Partial<ContractTypeConfig>) => void;
+    // Presentation-only: gives every foldable card its own movable card
+    // identity (SortableCard) in the lab column. Output is unchanged when
+    // omitted.
+    wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
 }) => {
+    // Local alias — every foldable card of this component passes through
+    // it with its registry slot so each can be dragged on its own.
+    const wrap = (node: React.ReactNode, slot: string) => (wrapCard ? wrapCard(node, slot) : node);
     const mmDescription = getMmDescription(config.mmType);
     return (
         <>
+            {wrap(
             <CollapsibleCard
                 title='Trade Settings'
                 subtitle={
@@ -19739,8 +19679,10 @@ const EvenOddToolTradingControls = ({
                         disabled={config.evenOddAutoPurchase || session.isRunning}
                     />
                 </div>
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'trade_settings')}
 
+            {wrap(
             <CollapsibleCard title='Money Management' subtitle={mmDescription || 'Fixed base stake'}>
                 <div className='dtl__mm-row'>
                     <DropdownField
@@ -19884,7 +19826,8 @@ const EvenOddToolTradingControls = ({
                         )}
                     </div>
                 )}
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'money_management')}
 
         </>
     );
@@ -19953,6 +19896,10 @@ const GapPatternRankingPanel: React.FC<{
     selectedMarketSymbol: string;
     contractType: DigitContractType;
     onSelectMarket: (symbol: string) => void;
+    // Presentation-only: gives every foldable card its own movable card
+    // identity (SortableCard) in the lab column. Output is unchanged when
+    // omitted.
+    wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
 }> = ({
     config,
     updateConfig,
@@ -19963,7 +19910,11 @@ const GapPatternRankingPanel: React.FC<{
     selectedMarketSymbol,
     contractType,
     onSelectMarket,
+    wrapCard,
 }) => {
+    // Local alias — every foldable card of this panel passes through it
+    // with its registry slot so each can be dragged on its own.
+    const wrap = (node: React.ReactNode, slot: string) => (wrapCard ? wrapCard(node, slot) : node);
     const [results, setResults] = useState<GapPatternMarketResult[]>([]);
     const [status, setStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
 
@@ -20199,6 +20150,7 @@ const GapPatternRankingPanel: React.FC<{
 
     return (
         <>
+            {wrap(
             <CollapsibleCard
                 title='Gap Pattern Market Ranking'
                 subtitle={
@@ -20272,8 +20224,10 @@ const GapPatternRankingPanel: React.FC<{
                         );
                     })}
                 </div>
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'ranking')}
 
+            {wrap(
             <CollapsibleCard
                 title='Gap Pattern Settings'
                 subtitle='Maximum percentage-point gaps between consecutive top digits'
@@ -20317,7 +20271,8 @@ const GapPatternRankingPanel: React.FC<{
                         suffix='pp'
                     />
                 </div>
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'gap_settings')}
         </>
     );
 };
@@ -20361,6 +20316,10 @@ const GapPatternTradingControls: React.FC<{
     streamLatestDigit: number | null;
     streamSymbol?: string;
     markets: { symbol: string; display_name: string }[];
+    // Presentation-only: gives every foldable card its own movable card
+    // identity (SortableCard) in the lab column. Output is unchanged when
+    // omitted.
+    wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
 }> = ({
     config,
     session,
@@ -20375,7 +20334,11 @@ const GapPatternTradingControls: React.FC<{
     streamLatestDigit,
     streamSymbol,
     markets,
+    wrapCard,
 }) => {
+    // Local alias — every foldable card of this component passes through
+    // it with its registry slot so each can be dragged on its own.
+    const wrap = (node: React.ReactNode, slot: string) => (wrapCard ? wrapCard(node, slot) : node);
     // Always operate on the live stream of the selected market — never on
     // a scanner snapshot (the Gap Pattern scanner is purely informational).
     const manualDigits = useMemo(
@@ -20410,6 +20373,7 @@ const GapPatternTradingControls: React.FC<{
 
     return (
         <>
+            {wrap(
             <CollapsibleCard
                 title='Even / Odd Analysis'
                 subtitle={`${selectedName} · ${distribution.sampleSize} of ${tickCount} ticks`}
@@ -20468,8 +20432,10 @@ const GapPatternTradingControls: React.FC<{
                         <span>Manual Even / Odd cycle active</span>
                     </div>
                 )}
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'analysis')}
 
+            {wrap(
             <CollapsibleCard
                 title='Live Digit Distribution'
                 subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}
@@ -20479,11 +20445,13 @@ const GapPatternTradingControls: React.FC<{
                     latestDigit={latestDigit}
                     scope={config.evenOddScannerScope}
                 />
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'digit_distribution')}
 
             {/* Reuse the Even/Odd Tool's Start / Stop controls card verbatim.
                 The subtitle resolves to "Manual trading control" because the
                 Gap Pattern tool has no evenOddAutoPurchase path. */}
+            {wrap(
             <EvenOddToolStartStopControls
                 config={config}
                 session={session}
@@ -20492,8 +20460,10 @@ const GapPatternTradingControls: React.FC<{
                 resetSession={resetSession}
                 contractInfo={contractInfo}
                 serverTimeEpoch={serverTimeEpoch}
-            />
+            />,
+            'start_stop')}
 
+            {wrap(
             <CollapsibleCard
                 title='Even / Odd Trading Configuration'
                 subtitle='Manual contract selection'
@@ -20524,7 +20494,8 @@ const GapPatternTradingControls: React.FC<{
                         </div>
                     </div>
                 </div>
-            </CollapsibleCard>
+            </CollapsibleCard>,
+            'trading_config')}
 
             {/* Reuse the Even/Odd Tool's Trade Settings + Money Management
                 cards verbatim. The validation guard `disabled={config.evenOddAutoPurchase || session.isRunning}`
@@ -20536,6 +20507,7 @@ const GapPatternTradingControls: React.FC<{
                 config={config}
                 session={session}
                 updateConfig={updateConfig}
+                wrapCard={wrapCard}
             />
         </>
     );

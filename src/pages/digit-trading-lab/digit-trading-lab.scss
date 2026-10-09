@@ -5823,8 +5823,8 @@
 // Each lab card is wrapped in a .dtl__sortable flex item. Rearranging a
 // card only changes its CSS `order` — the DOM never moves, so no card
 // state, subscription or engine behavior can be affected. The wrapper is
-// itself a flex column with the same gap as the lab column, so a wrapper
-// holding several cards (tool workspaces) keeps the exact same spacing.
+// itself a flex column with the same gap as the lab column; every
+// foldable card of every tool (workspaces included) is its own wrapper.
 .dtl__sortable {
     position: relative;
     display: flex;
@@ -5844,6 +5844,12 @@
         }
 
         .dtl__collapsible-card-actions {
+            padding-right: 5.6rem;
+        }
+
+        // Tool fold headers (Matches/Differs/OUP workspaces) get the same
+        // reservation — every fold is its own movable card now.
+        .dtl__matches-fold-toggle {
             padding-right: 5.6rem;
         }
     }

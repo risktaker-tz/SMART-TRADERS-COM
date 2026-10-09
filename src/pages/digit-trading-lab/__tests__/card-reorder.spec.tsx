@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import {
     CARD_ORDER_STORAGE_KEY,
+    CARD_REGISTRY,
     CardReorderProvider,
+    cardTitleFor,
     computeCardMove,
     computeRepelDeltas,
     HOLD_TO_DRAG_MS,
@@ -9,6 +11,67 @@ import {
     SortableCard,
     useCardOrder,
 } from '../card-reorder';
+
+describe('card registry', () => {
+    // Views that were previously grouped into one 'workspace' / one
+    // 'trading_controls' / one outer 'trading' wrapper — the user must be
+    // able to drag every foldable card of these tools individually.
+    const TOOL_VIEWS = [
+        'over_under_tool',
+        'even_odd_tool',
+        'gap_pattern_ranking',
+        'matches_tool',
+        'differs_tool',
+        'advanced_over_under_pro',
+    ];
+
+    it('exposes granular defaults for every previously grouped tool view', () => {
+        TOOL_VIEWS.forEach(view => {
+            const ids = CARD_REGISTRY[view].defaults;
+            expect(ids.length).toBeGreaterThan(2);
+            // The old grouped identity must be gone.
+            expect(ids).not.toContain('workspace');
+            expect(ids).not.toContain('trading_controls');
+        });
+    });
+
+    it('gives every tool foldable card its own id, unique and titled', () => {
+        Object.entries(CARD_REGISTRY).forEach(([view, { defaults, titles }]) => {
+            expect(new Set(defaults).size).toBe(defaults.length);
+            defaults.forEach(id => {
+                expect(typeof titles[id]).toBe('string');
+                expect(titles[id].length).toBeGreaterThan(0);
+                expect(cardTitleFor(view, id)).toBe(titles[id]);
+            });
+        });
+    });
+
+    it('keeps the hedging card of High/Low Tick movable on its own', () => {
+        expect(CARD_REGISTRY.high_low_tick.defaults).toContain('hedging');
+        expect(CARD_REGISTRY.high_low_tick.titles.hedging).toBe('Hedging (High + Low)');
+    });
+
+    it('leaves already-granular views untouched', () => {
+        expect(CARD_REGISTRY.over_under.defaults).toEqual([
+            'trading',
+            'analysis',
+            'digit_distribution',
+            'automation',
+            'histogram',
+            'start_stop',
+            'hedging',
+            'trade_settings',
+        ]);
+        expect(CARD_REGISTRY.rise_fall_tool.defaults).toEqual([
+            'analysis',
+            'automation',
+            'histogram',
+            'trading',
+            'purchase_timing',
+        ]);
+        expect(CARD_REGISTRY.only_ups_downs.defaults).toEqual(['analysis', 'chart', 'trading']);
+    });
+});
 
 describe('card order sanitizer', () => {
     const defaults = ['trading', 'analysis', 'automation', 'histogram'];
@@ -48,6 +111,26 @@ describe('card order sanitizer', () => {
 
     it('returns an empty order for an empty default set', () => {
         expect(sanitizeCardOrder(['trading'], [])).toEqual([]);
+    });
+
+    it('migrates a pre-granular saved order to the new tool card ids', () => {
+        // Saved before the flattening: the tool views stored the grouped
+        // 'workspace' / 'trading_controls' identities. Those ids no longer
+        // exist — the sanitizer drops them and appends every new
+        // granular card in its default position (no crash, clean slate).
+        const overUnderToolDefaults = CARD_REGISTRY.over_under_tool.defaults;
+        expect(sanitizeCardOrder(['workspace', 'trading_controls'], overUnderToolDefaults)).toEqual(
+            overUnderToolDefaults
+        );
+        // A saved order that knew some granular ids keeps them in order.
+        const evenOddToolDefaults = CARD_REGISTRY.even_odd_tool.defaults;
+        const saved = ['histogram', 'workspace', 'analysis', 'money_management'];
+        expect(sanitizeCardOrder(saved, evenOddToolDefaults)).toEqual([
+            'histogram',
+            'analysis',
+            'money_management',
+            ...evenOddToolDefaults.filter(id => !['histogram', 'analysis', 'money_management'].includes(id)),
+        ]);
     });
 });
 
