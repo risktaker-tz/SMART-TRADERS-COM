@@ -1002,6 +1002,7 @@ const NumberField = ({
     step = 1,
     label,
     width = 64,
+    hint,
 }: {
     value: number;
     onChange: (next: number) => void;
@@ -1010,27 +1011,52 @@ const NumberField = ({
     step?: number;
     label: string;
     width?: number;
-}) => (
-    <label className='dtl__ha-field'>
-        <span className='dtl__ha-field-label'>{label}</span>
-        <input
-            className='dtl__ha-input'
-            type='number'
-            value={Number.isFinite(value) ? value : 0}
-            min={min}
-            max={max}
-            step={step}
-            style={{ width }}
-            onChange={event => {
-                const parsed = Number(event.target.value);
-                if (Number.isFinite(parsed)) onChange(parsed);
-            }}
-            onBlur={event => {
-                if (event.target.value === '') onChange(min ?? 0);
-            }}
-        />
-    </label>
-);
+    /** When set, a small "?" appears next to the label — clicking it
+     * explains, in plain language, what this setting is for. */
+    hint?: string;
+}) => {
+    const [hintOpen, setHintOpen] = useState(false);
+    return (
+        <label className='dtl__ha-field'>
+            <span className='dtl__ha-field-head'>
+                <span className='dtl__ha-field-label'>{label}</span>
+                {hint ? (
+                    <button
+                        type='button'
+                        className={classNames('dtl__ha-hintbtn', { 'dtl__ha-hintbtn--open': hintOpen })}
+                        aria-expanded={hintOpen}
+                        aria-label={`What is "${label}" for?`}
+                        title={hintOpen ? 'Hide explanation' : 'What is this for?'}
+                        onClick={event => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setHintOpen(open => !open);
+                        }}
+                    >
+                        ?
+                    </button>
+                ) : null}
+            </span>
+            <input
+                className='dtl__ha-input'
+                type='number'
+                value={Number.isFinite(value) ? value : 0}
+                min={min}
+                max={max}
+                step={step}
+                style={{ width }}
+                onChange={event => {
+                    const parsed = Number(event.target.value);
+                    if (Number.isFinite(parsed)) onChange(parsed);
+                }}
+                onBlur={event => {
+                    if (event.target.value === '') onChange(min ?? 0);
+                }}
+            />
+            {hint && hintOpen ? <span className='dtl__ha-field-note'>{hint}</span> : null}
+        </label>
+    );
+};
 
 const SelectField = <T extends string>({
     value,
@@ -1286,6 +1312,7 @@ const ConditionRow = ({
                         />
                         <NumberField
                             label='± tol (optional)'
+                            hint='Allowed difference in % points — two readings within this gap still count as equal. Set 0 for an exact match.'
                             value={params.tolerance ?? 1}
                             min={0}
                             max={100}
@@ -1294,6 +1321,7 @@ const ConditionRow = ({
                         />
                         <NumberField
                             label='Lookback'
+                            hint='How many recent updates (ticks) the comparison looks at. 1 = only the latest reading.'
                             value={params.lookback ?? 1}
                             min={1}
                             max={200}
@@ -1420,6 +1448,7 @@ const ConditionRow = ({
                     <>
                         <NumberField
                             label='Lookback'
+                            hint='How many updates (ticks) back to measure the rise or fall from.'
                             value={params.lookback ?? 3}
                             min={1}
                             max={200}
@@ -1438,6 +1467,7 @@ const ConditionRow = ({
                 {condition.type === 'crossing_up' || condition.type === 'crossing_down' ? (
                     <NumberField
                         label='Threshold %'
+                        hint='The percentage level the histogram must cross upward or downward to trigger this condition.'
                         value={params.threshold ?? 50}
                         min={0}
                         max={100}
@@ -1449,6 +1479,7 @@ const ConditionRow = ({
                     <>
                         <NumberField
                             label='Lookback'
+                            hint='How many updates (ticks) the move above or below the level must happen within.'
                             value={params.lookback ?? 5}
                             min={1}
                             max={200}
@@ -1456,6 +1487,7 @@ const ConditionRow = ({
                         />
                         <NumberField
                             label='Threshold %'
+                            hint='The percentage level that must be moved above or below.'
                             value={params.threshold ?? 30}
                             min={0}
                             max={100}
@@ -1468,6 +1500,7 @@ const ConditionRow = ({
                     <>
                         <NumberField
                             label='Lookback'
+                            hint='How many updates (ticks) to watch the two histograms approach equality over.'
                             value={params.lookback ?? 1}
                             min={1}
                             max={200}
@@ -1510,6 +1543,7 @@ const ConditionRow = ({
                         />
                         <NumberField
                             label='Lookback'
+                            hint='How many updates (ticks) define the narrowing or widening trend of the gap.'
                             value={params.lookback ?? 3}
                             min={1}
                             max={200}
@@ -1581,6 +1615,7 @@ const ConditionRow = ({
                         />
                         <NumberField
                             label='Lookback'
+                            hint='How many updates (ticks) back to measure the change from.'
                             value={params.lookback ?? 3}
                             min={1}
                             max={200}
@@ -1605,6 +1640,7 @@ const ConditionRow = ({
                         />
                         <NumberField
                             label='Threshold %'
+                            hint='The percentage level the histogram must reach before reversing.'
                             value={params.threshold ?? 50}
                             min={0}
                             max={100}
@@ -1613,6 +1649,7 @@ const ConditionRow = ({
                         />
                         <NumberField
                             label='Lookback'
+                            hint='How many updates (ticks) to scan for the reversal shape.'
                             value={params.lookback ?? 5}
                             min={2}
                             max={200}
@@ -1642,6 +1679,7 @@ const ConditionRow = ({
                 {condition.type !== 'sequence' ? (
                     <NumberField
                         label='Hold for ticks in a row'
+                        hint='How many ticks in a row this condition must stay true before it counts as met. 1 = it counts immediately.'
                         value={params.persistObservations ?? 1}
                         min={1}
                         max={200}

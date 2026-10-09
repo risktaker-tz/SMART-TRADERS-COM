@@ -5348,6 +5348,52 @@
     color: var(--text-less-prominent, #8c9bb0);
 }
 
+/* Clickable "?" hint next to a field label — opens a plain-language
+   note under the input explaining what the setting is for. */
+.dtl__ha-field-head {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.dtl__ha-hintbtn {
+    width: 14px;
+    height: 14px;
+    padding: 0;
+    border: 1px solid rgba(128, 152, 183, 0.45);
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-less-prominent, #8c9bb0);
+    font-size: 9px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+
+    &:hover,
+    &--open {
+        background: rgba(128, 152, 183, 0.22);
+        color: var(--text-general, #d6dfeb);
+    }
+}
+
+.dtl__ha-field-note {
+    width: max-content;
+    max-width: 200px;
+    padding: 4px 6px;
+    border-left: 2px solid rgba(128, 152, 183, 0.5);
+    border-radius: 4px;
+    background: rgba(128, 152, 183, 0.12);
+    color: var(--text-less-prominent, #8c9bb0);
+    font-size: 10px;
+    line-height: 1.35;
+    text-transform: none;
+    letter-spacing: normal;
+    white-space: normal;
+}
+
 .dtl__ha-input,
 .dtl__ha-select {
     height: 26px;
