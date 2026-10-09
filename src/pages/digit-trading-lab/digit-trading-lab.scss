@@ -5832,6 +5832,9 @@
     gap: 1.6rem;
     min-width: 0;
     width: 100%;
+    // The source slot dims while its card is dragged and un-dims while
+    // the card glides back in — animate both directions.
+    transition: opacity 0.15s ease;
 
     // Reserve the top-right corner so the drag handle never overlaps the
     // card's own chevron or header actions (badges).
@@ -5852,6 +5855,12 @@
             opacity: 1;
             cursor: grabbing;
         }
+    }
+
+    // While a card glides into its new slot (drop exchange) it floats
+    // above its neighbours instead of sliding underneath them.
+    &--settling {
+        z-index: 6;
     }
 
     // Drop indicator — an accent line in the gap above/below the target.
@@ -5920,22 +5929,82 @@
 body.dtl-card-dragging--active {
     user-select: none;
     -webkit-user-select: none;
+    cursor: grabbing;
 }
 
-// Floating chip that follows the pointer while dragging a card.
-.dtl__card-drag-ghost {
-    position: fixed;
-    z-index: 10000;
-    max-width: 260px;
-    padding: 0.5rem 1rem;
+// Visually-hidden live region announcing the drag to screen readers.
+.dtl__card-drag-live {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
     overflow: hidden;
-    border: 1px solid rgba(128, 152, 183, 0.4);
-    border-radius: 8px;
-    background: var(--general-section-1);
-    color: var(--text-prominent);
-    font-size: 1.2rem;
+    clip: rect(0, 0, 0, 0);
     white-space: nowrap;
-    text-overflow: ellipsis;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    border: 0;
+}
+
+// Live drag preview — a faithful floating clone of the card being
+// dragged. The host only positions the clone (translate3d per
+// pointermove, zero React re-renders); the clone itself carries the
+// lifted look and animates the pickup.
+.dtl__card-drag-preview-host {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 10000;
     pointer-events: none;
+    will-change: transform;
+
+    // On release the preview fades while the real card glides (FLIP)
+    // into its new slot — the exchange reads as one continuous move.
+    &--dropped {
+        opacity: 0;
+        transition: opacity 0.16s ease;
+    }
+}
+
+.dtl__card-drag-preview {
+    overflow: hidden;
+    border-radius: 10px;
+    outline: 1px solid rgba(129, 140, 248, 0.55);
+    outline-offset: -1px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5), 0 6px 18px rgba(0, 0, 0, 0.35);
+    animation: dtl-card-drag-lift 0.16s ease both;
+
+    // The grip is chrome — the preview shows the card itself.
+    .dtl__card-drag-handle {
+        display: none;
+    }
+
+    // Very tall cards are height-capped and fade at the bottom instead
+    // of covering the whole screen.
+    &--tall {
+        -webkit-mask-image: linear-gradient(to bottom, #000 78%, transparent 99%);
+        mask-image: linear-gradient(to bottom, #000 78%, transparent 99%);
+    }
+}
+
+@keyframes dtl-card-drag-lift {
+    from {
+        opacity: 0.55;
+        transform: scale(1.02) rotate(0deg);
+    }
+
+    to {
+        opacity: 1;
+        transform: scale(1) rotate(-0.4deg);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dtl__card-drag-preview {
+        animation: none;
+        transform: none;
+    }
+
+    .dtl__card-drag-preview-host--dropped {
+        transition: none;
+    }
 }

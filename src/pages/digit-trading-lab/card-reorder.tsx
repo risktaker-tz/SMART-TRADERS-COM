@@ -12,10 +12,27 @@
 // subscription, persistence or engine behavior can be affected by a
 // rearrange. The permutation is persisted per contract view in
 // localStorage and sanitized against the view's known card ids.
+//
+// Visual layer (pure presentation, zero logic coupling):
+//  • While dragging, a faithful live clone of the grabbed card floats
+//    under the pointer (canvases redrawn, ids stripped, very tall cards
+//    height-capped with a bottom fade) so the user always sees exactly
+//    which card they are moving.
+//  • On release, the exchange animates (FLIP): the dragged card glides
+//    from the pointer position into its new slot while the other cards
+//    slide out of the way — instead of snapping instantly.
 // ═══════════════════════════════════════════════════════════════════
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, {
+    createContext,
+    useCallback,
+    useContext,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+} from 'react';
 import classNames from 'classnames';
 
 export const CARD_ORDER_STORAGE_KEY = 'digit_trading_lab_card_order.v1';
@@ -148,17 +165,74 @@ type TCardReorderContextValue = {
 
 const CardReorderContext = createContext<TCardReorderContextValue | null>(null);
 
-const HOLD_TO_DRAG_MS = 280; // touch-and-hold before the drag starts
+export const HOLD_TO_DRAG_MS = 280; // touch-and-hold before the drag starts
 const MOUSE_START_PX = 4; // mouse starts dragging after this movement
 const TOUCH_ABORT_PX = 12; // touch moved this much before the hold → cancel (let it scroll)
 
 type TDragState = {
     id: string;
     title: string;
-    x: number;
-    y: number;
     targetId: string | null;
     position: TCardDropPosition | null;
+};
+
+type TDragOrigin = { id: string; x: number; y: number };
+
+const prefersReducedMotion = (): boolean =>
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Build the live drag preview: a faithful, non-interactive clone of the
+ * card the user grabbed, appended to <body> inside a fixed-position host.
+ * The host only positions the clone (translated per pointermove); the
+ * clone carries the lifted look. Returns null when the card has no
+ * measurable box (hidden cards, test environments). */
+const buildCardPreview = (source: HTMLElement): HTMLDivElement | null => {
+    const rect = source.getBoundingClientRect();
+    if (rect.width <= 1 || rect.height <= 1) return null;
+    const host = document.createElement('div');
+    host.className = 'dtl__card-drag-preview-host';
+    host.setAttribute('aria-hidden', 'true');
+    const clone = source.cloneNode(true) as HTMLElement;
+    clone.classList.remove(
+        'dtl__sortable--dragging',
+        'dtl__sortable--drop-before',
+        'dtl__sortable--drop-after',
+        'dtl__sortable--settling'
+    );
+    clone.classList.add('dtl__card-drag-preview');
+    clone.removeAttribute('id');
+    // Duplicate ids (label targets, aria references) must never enter
+    // the DOM a second time.
+    clone.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
+    clone.querySelectorAll('[for]').forEach(node => node.removeAttribute('for'));
+    // Canvas pixels are not cloned by cloneNode — redraw them from the
+    // live card so charts and distribution art stay visible.
+    const sourceCanvases = source.querySelectorAll('canvas');
+    const cloneCanvases = clone.querySelectorAll('canvas');
+    for (let index = 0; index < sourceCanvases.length && index < cloneCanvases.length; index += 1) {
+        const sourceCanvas = sourceCanvases[index] as HTMLCanvasElement;
+        const cloneCanvas = cloneCanvases[index] as HTMLCanvasElement;
+        try {
+            if (sourceCanvas.width > 0 && sourceCanvas.height > 0) {
+                cloneCanvas.width = sourceCanvas.width;
+                cloneCanvas.height = sourceCanvas.height;
+                cloneCanvas.getContext('2d')?.drawImage(sourceCanvas, 0, 0);
+            }
+        } catch {
+            /* a blank canvas in the preview is acceptable */
+        }
+    }
+    // Match the source card's width; very tall cards are height-capped
+    // and fade out at the bottom instead of covering the whole screen.
+    clone.style.width = `${Math.round(rect.width)}px`;
+    const maxHeight = Math.max(260, Math.round(window.innerHeight * 0.5));
+    clone.style.maxHeight = `${maxHeight}px`;
+    host.appendChild(clone);
+    document.body.appendChild(host);
+    if (clone.scrollHeight > maxHeight + 2) clone.classList.add('dtl__card-drag-preview--tall');
+    return host;
 };
 
 export const CardReorderProvider = ({
@@ -177,17 +251,110 @@ export const CardReorderProvider = ({
     const gestureRef = useRef<{ active: boolean; id: string | null }>({ active: false, id: null });
     const moveCardRef = useRef(moveCard);
     moveCardRef.current = moveCard;
+    // Drop-exchange bookkeeping: geometry captured just before a move is
+    // committed, consumed by the layout effect after the order changes.
+    const pendingOriginRef = useRef<TDragOrigin | null>(null);
+    const flipRectsRef = useRef<Map<string, DOMRect> | null>(null);
+    const flipOriginRef = useRef<TDragOrigin | null>(null);
+    const previewHostRef = useRef<HTMLDivElement | null>(null);
 
     const registerCard = useCallback((id: string, el: HTMLDivElement | null) => {
         if (el) cardsRef.current.set(id, el);
         else cardsRef.current.delete(id);
     }, []);
 
+    const measureAll = useCallback(() => {
+        const rects = new Map<string, DOMRect>();
+        cardsRef.current.forEach((el, cardId) => rects.set(cardId, el.getBoundingClientRect()));
+        return rects;
+    }, []);
+
+    /** Play the drop exchange (FLIP): every card whose position changed
+     * glides from where it was into where it is now. The dragged card
+     * starts from the pointer — exactly where the preview was — so the
+     * hand-off from preview to card reads as one continuous move. */
+    const playFlip = useCallback((before: Map<string, DOMRect>, origin: TDragOrigin | null) => {
+        if (prefersReducedMotion()) return;
+        cardsRef.current.forEach((el, cardId) => {
+            const now = el.getBoundingClientRect();
+            let dx = 0;
+            let dy = 0;
+            if (origin && cardId === origin.id) {
+                dx = origin.x - now.left;
+                dy = origin.y - now.top;
+            } else {
+                const previous = before.get(cardId);
+                if (!previous) return;
+                dy = previous.top - now.top;
+            }
+            if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+            const duration = Math.round(Math.max(160, Math.min(340, Math.hypot(dx, dy) * 0.45)));
+            // A token per animation: a newer animation supersedes the
+            // cleanup of an older one (rapid keyboard moves).
+            const token = (el.dataset.flipToken = String(Number(el.dataset.flipToken ?? '0') + 1));
+            el.classList.add('dtl__sortable--settling');
+            el.style.transition = 'none';
+            el.style.transform = `translate3d(${Math.round(dx)}px, ${Math.round(dy)}px, 0)`;
+            el.getBoundingClientRect(); // flush the start position
+            el.style.transition = `transform ${duration}ms cubic-bezier(0.22, 0.8, 0.3, 1), opacity 0.15s ease`;
+            el.style.transform = '';
+            const cleanup = () => {
+                if (el.dataset.flipToken !== token) return; // superseded
+                el.style.transition = '';
+                el.classList.remove('dtl__sortable--settling');
+                el.removeEventListener('transitionend', cleanup);
+            };
+            el.addEventListener('transitionend', cleanup);
+            window.setTimeout(cleanup, duration + 80);
+        });
+    }, []);
+
     const resetDrag = useCallback(() => {
         gestureRef.current = { active: false, id: null };
         setDrag(null);
         document.body.classList.remove('dtl-card-dragging--active');
+        pendingOriginRef.current = null;
+        const host = previewHostRef.current;
+        previewHostRef.current = null;
+        if (!host) return;
+        if (prefersReducedMotion()) {
+            host.remove();
+            return;
+        }
+        // Fade the preview out while the real card glides into its slot.
+        host.classList.add('dtl__card-drag-preview-host--dropped');
+        window.setTimeout(() => host.remove(), 180);
     }, []);
+
+    /** Wrap the persistence moveCard with exchange bookkeeping: capture
+     * the pre-move geometry (and the preview position as the dragged
+     * card's animation origin) only when the move actually changes the
+     * order. */
+    const moveCardWithFlip = useCallback(
+        (dragId: string, targetId: string, position: TCardDropPosition) => {
+            if (computeCardMove(order, dragId, targetId, position) === order) {
+                pendingOriginRef.current = null;
+                return;
+            }
+            flipRectsRef.current = measureAll();
+            flipOriginRef.current = pendingOriginRef.current;
+            pendingOriginRef.current = null;
+            moveCardRef.current(dragId, targetId, position);
+        },
+        [order, measureAll]
+    );
+    const moveCardWithFlipRef = useRef(moveCardWithFlip);
+    moveCardWithFlipRef.current = moveCardWithFlip;
+
+    // After the committed order reaches the DOM, play the exchange.
+    useLayoutEffect(() => {
+        if (!flipRectsRef.current) return;
+        const before = flipRectsRef.current;
+        const origin = flipOriginRef.current;
+        flipRectsRef.current = null;
+        flipOriginRef.current = null;
+        playFlip(before, origin);
+    }, [order, playFlip]);
 
     /** Nearest card edge to (x, y) — the drop target and side. */
     const hitTest = useCallback((x: number, y: number, dragId: string): TDropTarget | null => {
@@ -231,6 +398,21 @@ export const CardReorderProvider = ({
             let cancelled = false;
             let holdTimer: ReturnType<typeof setTimeout> | null = null;
 
+            // Grab offset: the preview stays exactly where the card was
+            // and follows the pointer 1:1, so the card never jumps to the
+            // finger — it simply lifts from under it.
+            let grabOffsetX = 0;
+            let grabOffsetY = 0;
+            let previewX = 0;
+            let previewY = 0;
+            const positionPreview = (pointerX: number, pointerY: number) => {
+                const host = previewHostRef.current;
+                if (!host) return;
+                previewX = pointerX - grabOffsetX;
+                previewY = pointerY - grabOffsetY;
+                host.style.transform = `translate3d(${Math.round(previewX)}px, ${Math.round(previewY)}px, 0)`;
+            };
+
             const finish = () => {
                 if (holdTimer) {
                     clearTimeout(holdTimer);
@@ -242,11 +424,24 @@ export const CardReorderProvider = ({
                 window.removeEventListener('keydown', onKeyDown);
                 window.removeEventListener('blur', onCancel);
             };
-            const start = () => {
+            const start = (pointerX: number, pointerY: number) => {
                 started = true;
                 gestureRef.current = { active: true, id };
-                setDrag({ id, title, x: startX, y: startY, targetId: null, position: null });
+                setDrag({ id, title, targetId: null, position: null });
                 document.body.classList.add('dtl-card-dragging--active');
+                // Lift a faithful clone of the card — the user sees the
+                // card itself following the pointer, not a label.
+                const sourceEl = cardsRef.current.get(id);
+                if (sourceEl) {
+                    const rect = sourceEl.getBoundingClientRect();
+                    const host = buildCardPreview(sourceEl);
+                    if (host) {
+                        previewHostRef.current = host;
+                        grabOffsetX = pointerX - rect.left;
+                        grabOffsetY = pointerY - rect.top;
+                        positionPreview(pointerX, pointerY);
+                    }
+                }
                 if (isTouch && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
                     try {
                         navigator.vibrate(12);
@@ -269,29 +464,21 @@ export const CardReorderProvider = ({
                         return;
                     }
                     if (dist < MOUSE_START_PX) return;
-                    start();
+                    start(move.clientX, move.clientY);
                     return;
                 }
                 if (move.cancelable) move.preventDefault();
+                // The preview follows the pointer imperatively — no React
+                // re-render per move (only drop-target changes re-render).
+                positionPreview(move.clientX, move.clientY);
                 const target = hitTest(move.clientX, move.clientY, id);
+                const nextTargetId = target ? target.id : null;
+                const nextPosition = target ? target.position : null;
                 setDrag(previous => {
-                    if (
-                        previous &&
-                        previous.x === move.clientX &&
-                        previous.y === move.clientY &&
-                        previous.targetId === (target ? target.id : null) &&
-                        previous.position === (target ? target.position : null)
-                    ) {
+                    if (previous && previous.targetId === nextTargetId && previous.position === nextPosition) {
                         return previous;
                     }
-                    return {
-                        id,
-                        title,
-                        x: move.clientX,
-                        y: move.clientY,
-                        targetId: target ? target.id : null,
-                        position: target ? target.position : null,
-                    };
+                    return { id, title, targetId: nextTargetId, position: nextPosition };
                 });
             };
             const onUp = (up: PointerEvent) => {
@@ -305,7 +492,8 @@ export const CardReorderProvider = ({
                     return;
                 }
                 const target = hitTest(up.clientX, up.clientY, id);
-                if (target) moveCardRef.current(id, target.id, target.position);
+                pendingOriginRef.current = previewHostRef.current ? { id, x: previewX, y: previewY } : null;
+                if (target) moveCardWithFlipRef.current(id, target.id, target.position);
                 if (isTouch && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
                     try {
                         navigator.vibrate(15);
@@ -333,7 +521,7 @@ export const CardReorderProvider = ({
             if (isTouch) {
                 holdTimer = setTimeout(() => {
                     holdTimer = null;
-                    if (!cancelled) start();
+                    if (!cancelled) start(startX, startY);
                 }, HOLD_TO_DRAG_MS);
             }
         },
@@ -346,29 +534,23 @@ export const CardReorderProvider = ({
         () => ({
             order,
             orderOf,
-            moveCard,
+            moveCard: moveCardWithFlip,
             registerCard,
             beginDrag,
             dragActiveId: drag ? drag.id : null,
             dropTarget: drag && drag.targetId ? { id: drag.targetId, position: drag.position ?? 'after' } : null,
         }),
-        [order, orderOf, moveCard, registerCard, beginDrag, drag]
+        [order, orderOf, moveCardWithFlip, registerCard, beginDrag, drag]
     );
 
     return (
         <CardReorderContext.Provider value={contextValue}>
             {children}
-            {drag &&
-                createPortal(
-                    <div
-                        className='dtl__card-drag-ghost'
-                        style={{ left: drag.x + 14, top: drag.y + 14 }}
-                        aria-hidden='true'
-                    >
-                        {drag.title}
-                    </div>,
-                    document.body
-                )}
+            {/* Screen-reader announcement for the ongoing drag — the
+                visual preview carries the same information on screen. */}
+            <span className='dtl__card-drag-live' role='status' aria-live='assertive'>
+                {drag ? `Moving ${drag.title}` : ''}
+            </span>
         </CardReorderContext.Provider>
     );
 };

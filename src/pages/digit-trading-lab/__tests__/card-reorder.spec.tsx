@@ -1,8 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import {
+    CARD_ORDER_STORAGE_KEY,
     CardReorderProvider,
     computeCardMove,
-    CARD_ORDER_STORAGE_KEY,
+    HOLD_TO_DRAG_MS,
     sanitizeCardOrder,
     SortableCard,
     useCardOrder,
@@ -156,5 +157,143 @@ describe('SortableCard drag wiring', () => {
         expect(window.localStorage.getItem(CARD_ORDER_STORAGE_KEY)).toContain('"view":["card_b","card_a"]');
         fireEvent.keyDown(screen.getByRole('button', { name: /Move Card B/ }), { key: 'ArrowDown' });
         expect(window.localStorage.getItem(CARD_ORDER_STORAGE_KEY)).toContain('"view":["card_a","card_b"]');
+    });
+});
+
+describe('live drag preview and drop exchange', () => {
+    const defaults = ['card_a', 'card_b'];
+
+    const Harness = () => {
+        const { order, orderOf, moveCard } = useCardOrder('view', defaults);
+        return (
+            <CardReorderProvider order={order} orderOf={orderOf} moveCard={moveCard}>
+                <SortableCard id='card_a' title='Card A'>
+                    <div id='inner_a'>content-a</div>
+                </SortableCard>
+                <SortableCard id='card_b' title='Card B'>
+                    <div>content-b</div>
+                </SortableCard>
+                <SortableCard id='pinned' title='Pinned' locked pinnedOrder={-1}>
+                    <div>content-pinned</div>
+                </SortableCard>
+            </CardReorderProvider>
+        );
+    };
+
+    /** RTL's pointer events carry no clientX in jsdom (no PointerEvent
+     * support) — dispatch raw MouseEvents with real coordinates. */
+    const firePointer = (target: Window | Element, type: string, x: number, y: number) => {
+        target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+    };
+
+    const clearLeftovers = () => {
+        document.querySelectorAll('.dtl__card-drag-preview-host').forEach(node => node.remove());
+    };
+
+    beforeEach(() => {
+        window.localStorage.clear();
+        clearLeftovers();
+    });
+
+    afterEach(() => {
+        clearLeftovers();
+        jest.useRealTimers();
+    });
+
+    /** Map elements to measurable boxes: card_a spans 0–200, card_b
+     * 210–410, pinned 420–520. jsdom defines getBoundingClientRect on
+     * Element.prototype (own property), so the spy restores cleanly. */
+    const mockRects = () => {
+        const boxFor = (el: Element) => {
+            const sortable = el.closest('.dtl__sortable') ?? el;
+            const all = Array.from(document.querySelectorAll('.dtl__sortable'));
+            const index = all.indexOf(sortable as HTMLElement);
+            const boxes = [
+                { top: 0, height: 200 },
+                { top: 210, height: 200 },
+                { top: 420, height: 100 },
+            ];
+            const box = boxes[index] ?? boxes[2];
+            return {
+                x: 0,
+                y: box.top,
+                left: 0,
+                top: box.top,
+                right: 300,
+                bottom: box.top + box.height,
+                width: 300,
+                height: box.height,
+                toJSON: () => ({}),
+            };
+        };
+        return jest.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            return boxFor(this);
+        });
+    };
+
+    it('lifts a live preview of the card, follows the pointer and exchanges on release', () => {
+        jest.useFakeTimers();
+        const rectSpy = mockRects();
+        try {
+            render(<Harness />);
+            const handle = screen.getByRole('button', { name: /Move Card A/ });
+
+            // pointerType is undefined in jsdom → touch path: the drag
+            // starts after the touch-and-hold.
+            firePointer(handle, 'pointerdown', 250, 20);
+            expect(document.querySelector('.dtl__card-drag-preview-host')).toBeNull();
+            act(() => {
+                jest.advanceTimersByTime(HOLD_TO_DRAG_MS + 20);
+            });
+
+            // The preview is a live clone of the grabbed card — content
+            // and all — with duplicate ids stripped.
+            const preview = document.querySelector('.dtl__card-drag-preview');
+            expect(preview).not.toBeNull();
+            expect(preview!.textContent).toContain('content-a');
+            expect(preview!.querySelector('#inner_a')).toBeNull();
+
+            // It follows the pointer imperatively (translate3d on host).
+            firePointer(window, 'pointermove', 250, 320);
+            const host = document.querySelector('.dtl__card-drag-preview-host') as HTMLElement;
+            expect(host.style.transform).toBe('translate3d(0px, 300px, 0)');
+
+            // Release over the bottom half of card B → A moves after B.
+            firePointer(window, 'pointerup', 250, 320);
+            expect(window.localStorage.getItem(CARD_ORDER_STORAGE_KEY)).toContain('"view":["card_b","card_a"]');
+
+            // The preview fades (dropped class) and is then removed.
+            expect(host.classList.contains('dtl__card-drag-preview-host--dropped')).toBe(true);
+            act(() => {
+                jest.advanceTimersByTime(400);
+            });
+            expect(document.querySelector('.dtl__card-drag-preview-host')).toBeNull();
+        } finally {
+            rectSpy.mockRestore();
+        }
+    });
+
+    it('creates no preview when the card has no measurable box and stays quiet on a no-op drop', () => {
+        jest.useFakeTimers();
+        try {
+            render(<Harness />);
+            const handle = screen.getByRole('button', { name: /Move Card A/ });
+            firePointer(handle, 'pointerdown', 10, 10);
+            act(() => {
+                jest.advanceTimersByTime(HOLD_TO_DRAG_MS + 20);
+            });
+            expect(document.querySelector('.dtl__card-drag-preview-host')).toBeNull();
+            // Moving over zero-sized cards finds no target; releasing is a
+            // no-op — nothing persisted, nothing crashed.
+            firePointer(window, 'pointermove', 10, 300);
+            firePointer(window, 'pointerup', 10, 300);
+            expect(window.localStorage.getItem(CARD_ORDER_STORAGE_KEY)).toBeNull();
+            act(() => {
+                jest.advanceTimersByTime(400);
+            });
+            expect(document.querySelector('.dtl__card-drag-preview-host')).toBeNull();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 });
