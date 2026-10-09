@@ -18,7 +18,7 @@
 // updates), every toggle is disabled out of the box, and settings persist
 // through the lab's existing per-contract config persistence.
 // ═══════════════════════════════════════════════════════════════════════
-import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import { HISTOGRAM_WINDOW_MIN, useTradingLabHistogramDefaults } from '@/utils/trading-lab-histogram-defaults';
@@ -28,7 +28,9 @@ import {
     buildOverUnderBars,
     computeDigitCounts,
     CONFIRMATION_HISTORY_MIN,
+    defaultMirrorOf,
     type DistributionSnapshotLike,
+    type MirrorBarrierSelection,
     OU_OVER_BARRIER_DEFAULT,
     OU_OVER_BARRIER_PREFERENCE,
     OU_UNDER_BARRIER_DEFAULT,
@@ -48,10 +50,17 @@ import {
     createDefaultHistogramAutomationSettings,
     createDefaultHistogramAutomationStrategy,
     createHistogramAutomationEngineState,
+    describeCondition,
+    describeStrategy,
+    HISTOGRAM_AUTOMATION_CONDITION_GROUP_ORDER,
     HISTOGRAM_AUTOMATION_CONDITION_META,
     HISTOGRAM_AUTOMATION_TEMPLATE_ORDER,
     HISTOGRAM_AUTOMATION_TEMPLATES,
+    HISTOGRAM_BALANCE_DEFAULT_TOLERANCE,
+    histogramBalanceModeOfCondition,
     isHistogramAutomationExecutionGateActive,
+    isHistogramBalanceCategoryKey,
+    mapHistogramBalanceCondition,
     normalizeHistogramAutomationSettings,
     observeHistogramAutomation,
     templateAvailableForRoles,
@@ -61,12 +70,15 @@ import {
     type THistogramAutomationEvaluation,
     type THistogramAutomationGroup,
     type THistogramAutomationGroupLogic,
+    type THistogramAutomationLabelResolver,
     type THistogramAutomationRole,
     type THistogramAutomationSettings,
     type THistogramAutomationSignal,
     type THistogramAutomationStrategy,
     type THistogramAutomationStrategyEvaluation,
     type THistogramAutomationTemplateId,
+    type THistogramBalanceMode,
+    type THistogramComparisonOperator,
 } from './histogram-automation-engine';
 import { createMatchesDistribution, resolveMatchesRank } from './matches-tool-engine';
 import { getRankedDigitsFromDigits, type PercentageRank } from './strategy-builder-engine';
@@ -132,9 +144,11 @@ const RF_CATEGORIES = (prefix: string, primaryLabel: string, confirmationLabel: 
     { key: `${prefix}_primary_rise`, label: `${primaryLabel} RISE`, role: 'major' },
     { key: `${prefix}_primary_fall`, label: `${primaryLabel} FALL`, role: 'major' },
     { key: `${prefix}_primary_equal`, label: `${primaryLabel} EQUAL`, role: 'major' },
+    { key: 'rf_primary_balance', label: `${primaryLabel} RISE−FALL balance (ticks)`, role: 'major' },
     { key: `${prefix}_confirmation_rise`, label: `${confirmationLabel} RISE`, role: 'confirmation' },
     { key: `${prefix}_confirmation_fall`, label: `${confirmationLabel} FALL`, role: 'confirmation' },
     { key: `${prefix}_confirmation_equal`, label: `${confirmationLabel} EQUAL`, role: 'confirmation' },
+    { key: 'rf_confirmation_balance', label: `${confirmationLabel} RISE−FALL balance (ticks)`, role: 'confirmation' },
 ];
 
 export const AUTOMATION_VIEW_DEFS: Record<THistogramAutomationViewId, TAutomationViewDef> = {
@@ -264,12 +278,19 @@ const computeParityPercentages = (digits: number[]): { even: number | null; odd:
     return { even: (even / digits.length) * 100, odd: ((digits.length - even) / digits.length) * 100 };
 };
 
-const computeMovementPercentages = (
+const computeMovementStats = (
     quotes: number[]
-): { rise: number | null; fall: number | null; equal: number | null } => {
+): {
+    rise: number | null;
+    fall: number | null;
+    equal: number | null;
+    riseCount: number;
+    fallCount: number;
+} => {
     // Identical math to the Rise/Fall histogram card: N movements need N+1
-    // quotes; callers pass the already-sliced relevant window.
-    if (quotes.length < 2) return { rise: null, fall: null, equal: null };
+    // quotes; callers pass the already-sliced relevant window. The raw tick
+    // counts additionally drive the beginner "tick balance" categories.
+    if (quotes.length < 2) return { rise: null, fall: null, equal: null, riseCount: 0, fallCount: 0 };
     let rise = 0;
     let fall = 0;
     let equal = 0;
@@ -279,7 +300,13 @@ const computeMovementPercentages = (
         else equal += 1;
     }
     const total = quotes.length - 1;
-    return { rise: (rise / total) * 100, fall: (fall / total) * 100, equal: (equal / total) * 100 };
+    return {
+        rise: (rise / total) * 100,
+        fall: (fall / total) * 100,
+        equal: (equal / total) * 100,
+        riseCount: rise,
+        fallCount: fall,
+    };
 };
 
 export type THistogramAutomationCardProps = {
@@ -305,6 +332,16 @@ export type THistogramAutomationCardProps = {
     ouAutoPurchase?: boolean;
     ouEnabledAutoBarriers?: Record<string, boolean>;
     ouLockedEligibleBarriers?: string[] | null;
+    /** Over/Under view — the user's prediction (for the data-source note). */
+    prediction?: 'over' | 'under' | null;
+    /** Over/Under view — the histogram card's lifted Major "Data" selection.
+     * When the user analyses custom data (e.g. predicting UNDER 4 while
+     * analysing UNDER 3), the automation reads THAT data; the trade always
+     * executes the configured prediction. */
+    ouMajorDataSelection?: MirrorBarrierSelection | null;
+    /** Over/Under view — the histogram card's lifted Mirror selection
+     * (default: the 9 − N opposite side). */
+    ouMirrorSelection?: MirrorBarrierSelection | null;
 };
 
 const STATUS_TONES: Record<string, string> = {
@@ -334,6 +371,9 @@ const HistogramAutomationCard = ({
     ouAutoPurchase = false,
     ouEnabledAutoBarriers,
     ouLockedEligibleBarriers = null,
+    prediction = null,
+    ouMajorDataSelection = null,
+    ouMirrorSelection = null,
 }: THistogramAutomationCardProps) => {
     const bridge = useContext(HistogramAutomationBridgeContext);
     const { quotes, decimalPlaces, symbol: streamSymbol } = useDigitAnalysisContext();
@@ -477,10 +517,25 @@ const HistogramAutomationCard = ({
                         }
                     }
                 }
+                // Analysis barriers — the automation reads EXACTLY what the
+                // histogram card shows. The Major side follows the lifted
+                // "Data" selection (default: the prediction barrier) and the
+                // Mirror side follows the lifted Mirror selection (default:
+                // 9 − N). A custom data selection (predicting UNDER 4 while
+                // analysing UNDER 3) therefore drives these percentages,
+                // while every trade still executes the prediction itself.
+                const clampedEffective = Math.max(0, Math.min(9, Math.round(effectiveBarrier)));
+                const majorDataBarrier =
+                    prediction && ouMajorDataSelection ? ouMajorDataSelection.barrier : effectiveBarrier;
+                const mirrorDataBarrier = ouMirrorSelection
+                    ? ouMirrorSelection.barrier
+                    : prediction
+                      ? 9 - clampedEffective
+                      : effectiveBarrier;
                 if (majorWindow !== null && sourceQuotes.length) {
                     const majorDistribution = computeDigitCounts(sourceQuotes, decimalPlaces, majorWindow);
                     const bars = majorDistribution
-                        ? buildOverUnderBars(majorDistribution.counts, effectiveBarrier)?.bars
+                        ? buildOverUnderBars(majorDistribution.counts, majorDataBarrier)?.bars
                         : undefined;
                     values.major_over = bars?.find(bar => bar.label === 'OVER')?.percentage ?? null;
                     values.major_under = bars?.find(bar => bar.label === 'UNDER')?.percentage ?? null;
@@ -490,7 +545,7 @@ const HistogramAutomationCard = ({
                 if (mirrorWindow !== null && sourceQuotes.length) {
                     const mirrorDistribution = computeDigitCounts(sourceQuotes, decimalPlaces, mirrorWindow);
                     const bars = mirrorDistribution
-                        ? buildOverUnderBars(mirrorDistribution.counts, effectiveBarrier)?.bars
+                        ? buildOverUnderBars(mirrorDistribution.counts, mirrorDataBarrier)?.bars
                         : undefined;
                     values.mirror_over = bars?.find(bar => bar.label === 'OVER')?.percentage ?? null;
                     values.mirror_under = bars?.find(bar => bar.label === 'UNDER')?.percentage ?? null;
@@ -535,18 +590,23 @@ const HistogramAutomationCard = ({
                 const primaryWindow =
                     primaryPref.preference.mode === 'custom' ? (primaryPref.preference.ticks ?? null) : tickCount;
                 if (primaryWindow !== null && sourceQuotes.length >= 2) {
-                    const movement = computeMovementPercentages(sourceQuotes.slice(-(primaryWindow + 1)));
+                    const movement = computeMovementStats(sourceQuotes.slice(-(primaryWindow + 1)));
                     values[`${'rf'}_primary_rise`] = movement.rise;
                     values.rf_primary_fall = movement.fall;
                     values.rf_primary_equal = movement.equal;
+                    // Tick balance — how many more RISE than FALL ticks the
+                    // window holds (negative = FALL leads). Real counts from
+                    // the same movement classification as the histogram card.
+                    values.rf_primary_balance = movement.riseCount - movement.fallCount;
                     availableRoles.add('major');
                 }
                 if (confirmationWindow !== null && sourceQuotes.length >= 2) {
-                    const movement = computeMovementPercentages(sourceQuotes.slice(-(confirmationWindow + 1)));
+                    const movement = computeMovementStats(sourceQuotes.slice(-(confirmationWindow + 1)));
                     if (confirmationWindow > 0) {
                         values.rf_confirmation_rise = movement.rise;
                         values.rf_confirmation_fall = movement.fall;
                         values.rf_confirmation_equal = movement.equal;
+                        values.rf_confirmation_balance = movement.riseCount - movement.fallCount;
                         availableRoles.add('confirmation');
                     }
                 }
@@ -573,6 +633,9 @@ const HistogramAutomationCard = ({
             mirrorWindow,
             confirmationWindow,
             primaryPref.preference,
+            prediction,
+            ouMajorDataSelection,
+            ouMirrorSelection,
         ]
     );
 
@@ -784,6 +847,28 @@ const HistogramAutomationCard = ({
               ? 'AUTO EXECUTE is on but this contract has no prediction configured — set the prediction before automation can trade.'
               : null;
 
+    // Data-source note (Over/Under) — the automation analyses exactly what
+    // the histogram card shows; the trade always executes the prediction.
+    // Display-only resolution of the effective barrier (same formula as
+    // computeObservation above) to label custom vs default data.
+    const noteEffectiveBarrier = useMemo(() => {
+        if (view !== 'over_under' || !quotes.length || decimalPlaces === null) return barrier;
+        const dp = decimalPlaces ?? 2;
+        const relevant = quotes.slice(-tickCount);
+        if (!relevant.length) return barrier;
+        const digits = relevant.map(quote => Number(quote.toFixed(dp).slice(-1)));
+        let resolved = barrier;
+        if (barrierMode === 'ranked') {
+            try {
+                const ranked = getRankedDigitsFromDigits(digits, tickCount, barrierRank);
+                if (ranked && ranked.length > 0 && typeof ranked[0] === 'number') resolved = ranked[0];
+            } catch {
+                /* fall through to the manual barrier value */
+            }
+        }
+        return resolved;
+    }, [view, quotes, decimalPlaces, tickCount, barrier, barrierMode, barrierRank]);
+
     return (
         <AutomationCardView
             view={view}
@@ -801,6 +886,10 @@ const HistogramAutomationCard = ({
             quotes={quotes}
             decimalPlaces={decimalPlaces}
             sessionSnapshot={sessionSnapshot ?? null}
+            prediction={prediction}
+            effectivePredictionBarrier={noteEffectiveBarrier}
+            ouMajorDataSelection={ouMajorDataSelection}
+            ouMirrorSelection={ouMirrorSelection}
         />
     );
 };
@@ -895,6 +984,61 @@ const SelectField = <T extends string>({
 
 const CATEGORY_PLACEHOLDER = '__none__';
 
+const COMPARISON_OPERATOR_OPTIONS: { value: THistogramComparisonOperator; label: string; hint: string }[] = [
+    { value: 'equal', label: 'EQUAL TO', hint: 'Both histograms read the same percentage (within the tolerance).' },
+    { value: 'not_equal', label: 'NOT EQUAL TO', hint: 'The two histograms read different percentages.' },
+    { value: 'greater_than', label: 'GREATER THAN', hint: 'The first histogram is higher than the second.' },
+    {
+        value: 'greater_or_equal',
+        label: 'GREATER THAN OR EQUAL TO',
+        hint: 'The first histogram is higher, or equal within the tolerance.',
+    },
+    { value: 'less_than', label: 'LESS THAN', hint: 'The first histogram is lower than the second.' },
+    {
+        value: 'less_or_equal',
+        label: 'LESS THAN OR EQUAL TO',
+        hint: 'The first histogram is lower, or equal within the tolerance.',
+    },
+    {
+        value: 'approaching_equality',
+        label: 'APPROACHING EQUALITY',
+        hint: 'The gap between the two histograms is shrinking.',
+    },
+    {
+        value: 'crossing_equality',
+        label: 'CROSSING EQUALITY',
+        hint: 'One histogram just crossed over/under the other.',
+    },
+    {
+        value: 'difference_increasing',
+        label: 'DIFFERENCE INCREASING',
+        hint: 'The gap between the two histograms is growing.',
+    },
+    {
+        value: 'difference_decreasing',
+        label: 'DIFFERENCE DECREASING',
+        hint: 'The gap between the two histograms is shrinking.',
+    },
+    { value: 'both_rising', label: 'BOTH RISING', hint: 'Both histograms are rising at the same time.' },
+    { value: 'both_falling', label: 'BOTH FALLING', hint: 'Both histograms are falling at the same time.' },
+    {
+        value: 'opposite_directions',
+        label: 'ONE RISING, OTHER FALLING',
+        hint: 'One histogram rises while the other falls.',
+    },
+    {
+        value: 'one_stable_other_moves',
+        label: 'ONE STABLE, OTHER MOVES',
+        hint: 'One histogram stays flat while the other moves.',
+    },
+];
+
+const BALANCE_MODE_OPTIONS: { value: THistogramBalanceMode; label: string }[] = [
+    { value: 'rise_lead', label: 'RISE ticks lead' },
+    { value: 'fall_lead', label: 'FALL ticks lead' },
+    { value: 'balanced', label: 'Balanced — no clear lead' },
+];
+
 const ConditionRow = ({
     condition,
     viewCategories,
@@ -902,6 +1046,8 @@ const ConditionRow = ({
     onRemove,
     allowSequence = true,
     depth = 0,
+    index,
+    resolveLabel,
 }: {
     condition: THistogramAutomationCondition;
     viewCategories: TAutomationCategoryDef[];
@@ -909,10 +1055,18 @@ const ConditionRow = ({
     onRemove: () => void;
     allowSequence?: boolean;
     depth?: number;
+    /** 1-based position inside the group — shown as the instance badge. */
+    index?: number;
+    /** Category-key → plain label resolver for the live description. */
+    resolveLabel?: THistogramAutomationLabelResolver;
 }) => {
     const meta = HISTOGRAM_AUTOMATION_CONDITION_META[condition.type];
     const params = condition.params;
     const categoryOptions = viewCategories.map(category => ({ value: category.key, label: category.label }));
+    const labelResolver =
+        resolveLabel ?? ((key: string) => viewCategories.find(category => category.key === key)?.label ?? key);
+    const isBalance = isHistogramBalanceCategoryKey(condition.categories[0]);
+    const balanceState = isBalance ? histogramBalanceModeOfCondition(condition) : null;
 
     const patchParams = (patch: Partial<THistogramAutomationConditionParams>) => {
         onChange({ ...condition, params: { ...params, ...patch } });
@@ -924,9 +1078,17 @@ const ConditionRow = ({
         onChange({ ...condition, categories });
     };
 
-    const typeOptions = (Object.keys(HISTOGRAM_AUTOMATION_CONDITION_META) as THistogramAutomationConditionType[])
-        .filter(type => allowSequence || type !== 'sequence')
-        .map(type => ({ value: type, label: HISTOGRAM_AUTOMATION_CONDITION_META[type].label }));
+    // Grouped, beginner-ordered type dropdown — simple comparisons first,
+    // numbers optional, movement, relationships, then flow.
+    const groupedTypeOptions = HISTOGRAM_AUTOMATION_CONDITION_GROUP_ORDER.map(group => ({
+        group,
+        options: (Object.keys(HISTOGRAM_AUTOMATION_CONDITION_META) as THistogramAutomationConditionType[])
+            .filter(type => HISTOGRAM_AUTOMATION_CONDITION_META[type].group === group.id)
+            .filter(type => allowSequence || type !== 'sequence')
+            .map(type => ({ value: type, label: HISTOGRAM_AUTOMATION_CONDITION_META[type].label })),
+    })).filter(entry => entry.options.length > 0);
+
+    const plainDescription = describeCondition(condition, labelResolver);
 
     return (
         <div className={classNames('dtl__ha-condition', { 'dtl__ha-condition--nested': depth > 0 })}>
@@ -935,7 +1097,9 @@ const ConditionRow = ({
                     checked={condition.enabled}
                     onChange={next => onChange({ ...condition, enabled: next })}
                     label=''
+                    hint='Enable this condition — disabled conditions never influence execution'
                 />
+                {index !== undefined && <span className='dtl__ha-condition-number'>{index}</span>}
                 <select
                     className='dtl__ha-select dtl__ha-select--grow'
                     value={condition.type}
@@ -960,10 +1124,14 @@ const ConditionRow = ({
                         });
                     }}
                 >
-                    {typeOptions.map(option => (
-                        <option key={option.value} value={option.value}>
-                            {option.label}
-                        </option>
+                    {groupedTypeOptions.map(({ group, options }) => (
+                        <optgroup key={group.id} label={group.label}>
+                            {options.map(option => (
+                                <option key={option.value} value={option.value}>
+                                    {option.label}
+                                </option>
+                            ))}
+                        </optgroup>
                     ))}
                 </select>
                 <label className='dtl__ha-toggle dtl__ha-toggle--compact' title='Invert this condition (NOT)'>
@@ -974,48 +1142,135 @@ const ConditionRow = ({
                     />
                     <span className='dtl__ha-not-badge'>NOT</span>
                 </label>
-                <button type='button' className='dtl__ha-remove' onClick={onRemove} aria-label='Remove condition'>
-                    ×
+                <button
+                    type='button'
+                    className='dtl__ha-remove'
+                    onClick={onRemove}
+                    aria-label='Remove condition (minus)'
+                    title='Remove this condition (−)'
+                >
+                    −
                 </button>
             </div>
+            <div className='dtl__ha-condition-desc' title='What this condition does, in plain language'>
+                {plainDescription}
+            </div>
             <div className='dtl__ha-condition-params'>
-                {(meta.categoryCount === 1 || meta.categoryCount === 'many') && (
-                    <SelectField
-                        label='Histogram'
-                        value={condition.categories[0] ?? ''}
-                        onChange={key => setCategory(0, key || CATEGORY_PLACEHOLDER)}
-                        options={[{ value: '', label: '—' }, ...categoryOptions]}
-                    />
+                {condition.type === 'comparison' ? (
+                    <>
+                        <SelectField
+                            label='Histogram'
+                            value={condition.categories[0] ?? ''}
+                            onChange={key => setCategory(0, key || CATEGORY_PLACEHOLDER)}
+                            options={[{ value: '', label: '—' }, ...categoryOptions]}
+                        />
+                        <SelectField
+                            label='compared with'
+                            value={params.operator ?? 'equal'}
+                            onChange={operator => patchParams({ operator: operator as THistogramComparisonOperator })}
+                            options={COMPARISON_OPERATOR_OPTIONS.map(option => ({
+                                value: option.value,
+                                label: option.label,
+                            }))}
+                        />
+                        <SelectField
+                            label='Histogram'
+                            value={condition.categories[1] ?? ''}
+                            onChange={key => setCategory(1, key || CATEGORY_PLACEHOLDER)}
+                            options={[{ value: '', label: '—' }, ...categoryOptions]}
+                        />
+                        <NumberField
+                            label='± tol (optional)'
+                            value={params.tolerance ?? 1}
+                            min={0}
+                            max={100}
+                            step={0.1}
+                            onChange={value => patchParams({ tolerance: value })}
+                        />
+                        <NumberField
+                            label='Lookback'
+                            value={params.lookback ?? 1}
+                            min={1}
+                            max={200}
+                            onChange={value => patchParams({ lookback: Math.round(value) })}
+                        />
+                    </>
+                ) : (
+                    <>
+                        {(meta.categoryCount === 1 || meta.categoryCount === 'many') && (
+                            <SelectField
+                                label='Histogram'
+                                value={condition.categories[0] ?? ''}
+                                onChange={key => setCategory(0, key || CATEGORY_PLACEHOLDER)}
+                                options={[{ value: '', label: '—' }, ...categoryOptions]}
+                            />
+                        )}
+                        {(meta.categoryCount === 2 || meta.categoryCount === 'many') && (
+                            <SelectField
+                                label={meta.categoryCount === 2 ? 'vs' : 'and'}
+                                value={condition.categories[1] ?? ''}
+                                onChange={key => setCategory(1, key || CATEGORY_PLACEHOLDER)}
+                                options={[{ value: '', label: '—' }, ...categoryOptions]}
+                            />
+                        )}
+                        {meta.categoryCount === 'many' && (
+                            <SelectField
+                                label='and (opt.)'
+                                value={condition.categories[2] ?? ''}
+                                onChange={key => setCategory(2, key || CATEGORY_PLACEHOLDER)}
+                                options={[{ value: CATEGORY_PLACEHOLDER, label: '—' }, ...categoryOptions]}
+                            />
+                        )}
+                        {balanceState ? (
+                            <>
+                                <SelectField
+                                    label='Balance mode'
+                                    value={balanceState.mode}
+                                    onChange={mode => {
+                                        const mapped = mapHistogramBalanceCondition(
+                                            mode as THistogramBalanceMode,
+                                            balanceState.tolerance || HISTOGRAM_BALANCE_DEFAULT_TOLERANCE
+                                        );
+                                        onChange({
+                                            ...condition,
+                                            type: mapped.type,
+                                            params: { ...params, ...mapped.params },
+                                        });
+                                    }}
+                                    options={BALANCE_MODE_OPTIONS}
+                                />
+                                <NumberField
+                                    label='Tolerance (ticks)'
+                                    value={balanceState.tolerance || HISTOGRAM_BALANCE_DEFAULT_TOLERANCE}
+                                    min={0}
+                                    max={100}
+                                    onChange={value => {
+                                        const mapped = mapHistogramBalanceCondition(balanceState.mode, value);
+                                        onChange({
+                                            ...condition,
+                                            type: mapped.type,
+                                            params: { ...params, ...mapped.params },
+                                        });
+                                    }}
+                                />
+                            </>
+                        ) : null}
+                        {!balanceState &&
+                            (condition.type === 'threshold_above' ||
+                                condition.type === 'threshold_below' ||
+                                condition.type === 'reach_minimum' ||
+                                condition.type === 'reach_maximum') && (
+                                <NumberField
+                                    label='%'
+                                    value={params.value ?? 50}
+                                    min={0}
+                                    max={100}
+                                    step={0.5}
+                                    onChange={value => patchParams({ value })}
+                                />
+                            )}
+                    </>
                 )}
-                {(meta.categoryCount === 2 || meta.categoryCount === 'many') && (
-                    <SelectField
-                        label={meta.categoryCount === 2 ? 'vs' : 'and'}
-                        value={condition.categories[1] ?? ''}
-                        onChange={key => setCategory(1, key || CATEGORY_PLACEHOLDER)}
-                        options={[{ value: '', label: '—' }, ...categoryOptions]}
-                    />
-                )}
-                {meta.categoryCount === 'many' && (
-                    <SelectField
-                        label='and (opt.)'
-                        value={condition.categories[2] ?? ''}
-                        onChange={key => setCategory(2, key || CATEGORY_PLACEHOLDER)}
-                        options={[{ value: CATEGORY_PLACEHOLDER, label: '—' }, ...categoryOptions]}
-                    />
-                )}
-                {condition.type === 'threshold_above' ||
-                condition.type === 'threshold_below' ||
-                condition.type === 'reach_minimum' ||
-                condition.type === 'reach_maximum' ? (
-                    <NumberField
-                        label='%'
-                        value={params.value ?? 50}
-                        min={0}
-                        max={100}
-                        step={0.5}
-                        onChange={value => patchParams({ value })}
-                    />
-                ) : null}
                 {condition.type === 'threshold_equal' ? (
                     <>
                         <NumberField
@@ -1036,7 +1291,7 @@ const ConditionRow = ({
                         />
                     </>
                 ) : null}
-                {condition.type === 'threshold_within' || condition.type === 'threshold_outside' ? (
+                {!balanceState && (condition.type === 'threshold_within' || condition.type === 'threshold_outside') ? (
                     <>
                         <NumberField
                             label='From %'
@@ -1066,7 +1321,7 @@ const ConditionRow = ({
                             onChange={value => patchParams({ lookback: Math.round(value) })}
                         />
                         <NumberField
-                            label='Min Δ%'
+                            label='Min Δ% (0 = any change)'
                             value={params.value ?? 0}
                             min={0}
                             max={100}
@@ -1279,51 +1534,9 @@ const ConditionRow = ({
                         />
                     </>
                 ) : null}
-                {condition.type === 'comparison' ? (
-                    <>
-                        <SelectField
-                            label='Operator'
-                            value={params.operator ?? 'equal'}
-                            onChange={operator =>
-                                patchParams({ operator: operator as THistogramAutomationConditionParams['operator'] })
-                            }
-                            options={[
-                                { value: 'equal', label: 'EQUAL' },
-                                { value: 'not_equal', label: 'NOT EQUAL' },
-                                { value: 'greater_than', label: 'GREATER THAN' },
-                                { value: 'greater_or_equal', label: 'GREATER OR EQUAL' },
-                                { value: 'less_than', label: 'LESS THAN' },
-                                { value: 'less_or_equal', label: 'LESS OR EQUAL' },
-                                { value: 'approaching_equality', label: 'APPROACHING EQUALITY' },
-                                { value: 'crossing_equality', label: 'CROSSING EQUALITY' },
-                                { value: 'difference_increasing', label: 'DIFFERENCE INCREASING' },
-                                { value: 'difference_decreasing', label: 'DIFFERENCE DECREASING' },
-                                { value: 'both_rising', label: 'BOTH RISING' },
-                                { value: 'both_falling', label: 'BOTH FALLING' },
-                                { value: 'opposite_directions', label: 'ONE RISING, OTHER FALLING' },
-                                { value: 'one_stable_other_moves', label: 'ONE STABLE, OTHER MOVES' },
-                            ]}
-                        />
-                        <NumberField
-                            label='± tol'
-                            value={params.tolerance ?? 1}
-                            min={0}
-                            max={100}
-                            step={0.1}
-                            onChange={value => patchParams({ tolerance: value })}
-                        />
-                        <NumberField
-                            label='Lookback'
-                            value={params.lookback ?? 1}
-                            min={1}
-                            max={200}
-                            onChange={value => patchParams({ lookback: Math.round(value) })}
-                        />
-                    </>
-                ) : null}
                 {condition.type !== 'sequence' ? (
                     <NumberField
-                        label='Hold obs'
+                        label='Hold for ticks in a row'
                         value={params.persistObservations ?? 1}
                         min={1}
                         max={200}
@@ -1343,8 +1556,8 @@ const ConditionRow = ({
                                         steps: [
                                             ...(params.steps ?? []),
                                             createDefaultHistogramAutomationCondition(
-                                                'threshold_above',
-                                                condition.categories.slice(0, 1)
+                                                'comparison',
+                                                condition.categories.slice(0, 2)
                                             ),
                                         ],
                                     })
@@ -1360,6 +1573,8 @@ const ConditionRow = ({
                                 viewCategories={viewCategories}
                                 allowSequence={false}
                                 depth={depth + 1}
+                                index={stepIndex + 1}
+                                resolveLabel={labelResolver}
                                 onChange={next =>
                                     patchParams({
                                         steps: (params.steps ?? []).map((entry, i) => (i === stepIndex ? next : entry)),
@@ -1406,13 +1621,18 @@ const GroupEditor = ({
             .filter(category => group.role === 'any' || category.role === group.role)
             .map(category => category.key);
         const fallbackCategories = viewCategories.map(category => category.key);
-        const categories = (defaultCategories.length ? defaultCategories : fallbackCategories).slice(0, 1);
+        const source = defaultCategories.length ? defaultCategories : fallbackCategories;
+        // Simple comparison by default — two live histograms, no numbers.
+        const categories = source.slice(0, 2);
+        while (categories.length < 2) categories.push(source[0] ?? '');
         onChange({
             ...group,
-            conditions: [...group.conditions, createDefaultHistogramAutomationCondition('threshold_above', categories)],
+            conditions: [...group.conditions, createDefaultHistogramAutomationCondition('comparison', categories)],
         });
     };
     const groupOutcome = evaluation?.groupOutcomes[group.id];
+    const groupResolveLabel: THistogramAutomationLabelResolver = key =>
+        viewCategories.find(category => category.key === key)?.label ?? key;
     return (
         <div className='dtl__ha-group'>
             <div className='dtl__ha-group-head'>
@@ -1438,15 +1658,23 @@ const GroupEditor = ({
                     />
                     <span className='dtl__ha-not-badge'>NOT</span>
                 </label>
-                <button type='button' className='dtl__ha-remove' onClick={onRemove} aria-label='Remove group'>
-                    ×
+                <button
+                    type='button'
+                    className='dtl__ha-remove'
+                    onClick={onRemove}
+                    aria-label='Remove group (minus)'
+                    title='Remove this condition group (−)'
+                >
+                    −
                 </button>
             </div>
-            {group.conditions.map(condition => (
+            {group.conditions.map((condition, conditionIndex) => (
                 <ConditionRow
                     key={condition.id}
                     condition={condition}
                     viewCategories={viewCategories}
+                    index={conditionIndex + 1}
+                    resolveLabel={groupResolveLabel}
                     onChange={next =>
                         onChange({
                             ...group,
@@ -1461,7 +1689,12 @@ const GroupEditor = ({
                     }
                 />
             ))}
-            <button type='button' className='dtl__ha-add' onClick={addCondition}>
+            <button
+                type='button'
+                className='dtl__ha-add'
+                onClick={addCondition}
+                title='Add another condition instance (+)'
+            >
                 + Add condition
             </button>
         </div>
@@ -1486,6 +1719,9 @@ const StrategyEditor = ({
     const [expanded, setExpanded] = useState(false);
     const spec = HISTOGRAM_AUTOMATION_TEMPLATES[strategy.template];
     const templateUnavailable = !templateAvailableForRoles(strategy.template, availableRoles, true);
+    const strategyResolveLabel: THistogramAutomationLabelResolver = key =>
+        viewCategories.find(category => category.key === key)?.label ?? key;
+    const plainSummary = describeStrategy(strategy, strategyResolveLabel);
     return (
         <div className='dtl__ha-strategy'>
             <div className='dtl__ha-strategy-head'>
@@ -1539,12 +1775,25 @@ const StrategyEditor = ({
                               ? 'PARTIAL'
                               : 'WAITING'}
                 </span>
-                <button type='button' className='dtl__ha-remove' onClick={onRemove} aria-label='Remove strategy'>
-                    ×
+                <button
+                    type='button'
+                    className='dtl__ha-remove'
+                    onClick={onRemove}
+                    aria-label='Remove strategy (minus)'
+                    title='Remove this strategy (−)'
+                >
+                    −
                 </button>
                 <button type='button' className='dtl__ha-expand' onClick={() => setExpanded(previous => !previous)}>
                     {expanded ? 'Hide' : 'Configure'}
                 </button>
+            </div>
+            <div
+                className={classNames('dtl__ha-strategy-summary', {
+                    'dtl__ha-strategy-summary--disabled': !strategy.enabled,
+                })}
+            >
+                {strategy.enabled ? plainSummary : `Disabled — will not run. ${plainSummary}`}
             </div>
             {expanded && (
                 <div className='dtl__ha-strategy-body'>
@@ -1775,6 +2024,151 @@ type TAutomationCardViewProps = {
     quotes: number[];
     decimalPlaces: number | null;
     sessionSnapshot: THistogramAutomationSessionSnapshot | null;
+    prediction: 'over' | 'under' | null;
+    effectivePredictionBarrier: number;
+    ouMajorDataSelection: MirrorBarrierSelection | null;
+    ouMirrorSelection: MirrorBarrierSelection | null;
+};
+
+// ═══ Rise/Fall tick-balance quick builder ═══
+// The beginner path for Rise/Fall automation: pick what counts as a lead
+// (how many more RISE than FALL ticks), which window watches it, and —
+// optionally — which other histograms must confirm. Produces a DISABLED
+// strategy built entirely from the standard condition vocabulary.
+const BALANCE_TEMPLATES: Record<string, THistogramAutomationTemplateId> = {
+    major: 'A',
+    confirmation: 'C',
+    'major+confirmation': 'M',
+    'confirmation+major': 'M',
+    'major+mirror': 'L',
+    'mirror+major': 'L',
+    'mirror+confirmation': 'F',
+    'confirmation+mirror': 'F',
+    'major+mirror+confirmation': 'G',
+    'major+confirmation+mirror': 'G',
+    'mirror+major+confirmation': 'G',
+    'mirror+confirmation+major': 'G',
+    'confirmation+major+mirror': 'G',
+    'confirmation+mirror+major': 'G',
+};
+
+const TickBalanceBuilder = ({
+    viewCategories,
+    availableRoles,
+    onAdd,
+}: {
+    viewCategories: TAutomationCategoryDef[];
+    availableRoles: THistogramAutomationRole[];
+    onAdd: (strategy: THistogramAutomationStrategy) => void;
+}) => {
+    const [tolerance, setTolerance] = useState<number>(HISTOGRAM_BALANCE_DEFAULT_TOLERANCE);
+    const [mode, setMode] = useState<THistogramBalanceMode>('rise_lead');
+    const [scope, setScope] = useState<'major' | 'confirmation'>('major');
+    const [confirmations, setConfirmations] = useState<THistogramAutomationRole[]>([]);
+
+    const balanceKeyFor = (role: THistogramAutomationRole): string =>
+        role === 'confirmation' ? 'rf_confirmation_balance' : 'rf_primary_balance';
+    const roleName = (role: THistogramAutomationRole): string =>
+        role === 'major' ? 'Major (primary)' : role === 'confirmation' ? 'Confirmation' : 'Mirror';
+    const confirmableRoles = (['major', 'confirmation'] as THistogramAutomationRole[]).filter(
+        role =>
+            role !== scope &&
+            availableRoles.includes(role) &&
+            viewCategories.some(category => category.key === balanceKeyFor(role))
+    );
+
+    const addBalanceStrategy = () => {
+        const roles: THistogramAutomationRole[] = [scope, ...confirmations.filter(role => role !== scope)];
+        const groups = roles.map(role => {
+            const key = balanceKeyFor(role);
+            const mapped = mapHistogramBalanceCondition(mode, tolerance);
+            const base = createDefaultHistogramAutomationCondition(mapped.type, [key]);
+            return {
+                ...createDefaultHistogramAutomationGroup(role),
+                conditions: [{ ...base, params: { ...base.params, ...mapped.params } }],
+            };
+        });
+        const template = BALANCE_TEMPLATES[roles.join('+')] ?? 'custom';
+        const modeLabel =
+            mode === 'rise_lead'
+                ? `RISE leads by ${tolerance}+ ticks`
+                : mode === 'fall_lead'
+                  ? `FALL leads by ${tolerance}+ ticks`
+                  : `Balanced within ${tolerance} ticks`;
+        const confirmLabel = roles.length > 1 ? ` + ${roles.slice(1).map(roleName).join(' + ')} confirm` : '';
+        const base = createDefaultHistogramAutomationStrategy(template);
+        onAdd({
+            ...base,
+            label: `${modeLabel}${confirmLabel}`.slice(0, 80),
+            groups,
+            enabled: false,
+        });
+    };
+
+    return (
+        <div className='dtl__ha-balance-builder'>
+            <span className='dtl__ha-balance-builder-title'>Tick balance — the easy way</span>
+            <div className='dtl__ha-hint'>
+                Counts how many more RISE than FALL ticks your window holds (no percentages needed). Everything uses the
+                same live tick data as the Rise/Fall histogram card — no assumptions about direction.
+            </div>
+            <div className='dtl__ha-row'>
+                <SelectField
+                    label='When'
+                    value={mode}
+                    onChange={next => setMode(next as THistogramBalanceMode)}
+                    options={BALANCE_MODE_OPTIONS}
+                />
+                <NumberField
+                    label='Tolerance (ticks)'
+                    value={tolerance}
+                    min={0}
+                    max={100}
+                    onChange={value => setTolerance(Math.max(0, Math.round(value)))}
+                />
+                <SelectField
+                    label='Watched window'
+                    value={scope}
+                    onChange={next => {
+                        setScope(next as 'major' | 'confirmation');
+                        setConfirmations(previous => previous.filter(role => role !== next));
+                    }}
+                    options={[
+                        { value: 'major', label: 'Major (primary) window' },
+                        { value: 'confirmation', label: 'Confirmation window' },
+                    ]}
+                />
+            </div>
+            {confirmableRoles.length > 0 && (
+                <div className='dtl__ha-row'>
+                    <span className='dtl__ha-field-label'>Optional confirmation:</span>
+                    {confirmableRoles.map(role => (
+                        <label
+                            key={role}
+                            className='dtl__ha-toggle dtl__ha-toggle--compact'
+                            title={`${roleName(role)} histogram must show the same balance`}
+                        >
+                            <input
+                                type='checkbox'
+                                checked={confirmations.includes(role)}
+                                onChange={event =>
+                                    setConfirmations(previous =>
+                                        event.target.checked
+                                            ? [...previous, role]
+                                            : previous.filter(entry => entry !== role)
+                                    )
+                                }
+                            />
+                            <span className='dtl__ha-toggle-label'>{roleName(role)} confirms</span>
+                        </label>
+                    ))}
+                </div>
+            )}
+            <button type='button' className='dtl__ha-add' onClick={addBalanceStrategy}>
+                + Add as strategy (starts disabled)
+            </button>
+        </div>
+    );
 };
 
 const AutomationCardView = ({
@@ -1792,6 +2186,10 @@ const AutomationCardView = ({
     availableRoles,
     quotes,
     sessionSnapshot,
+    prediction,
+    effectivePredictionBarrier,
+    ouMajorDataSelection,
+    ouMirrorSelection,
 }: TAutomationCardViewProps) => {
     const viewCategories = AUTOMATION_VIEW_DEFS[view].categories;
 
@@ -1804,6 +2202,19 @@ const AutomationCardView = ({
             ],
         }));
     };
+
+    const viewResolveLabel: THistogramAutomationLabelResolver = key =>
+        viewCategories.find(category => category.key === key)?.label ?? key;
+
+    // Execution-mode sentence for the end note (plain language).
+    const executionSentence =
+        settings.reEntryPolicy === 'single'
+            ? 'Single execution — one trade per qualifying signal, then the run stops and monitoring resumes.'
+            : settings.reEntryPolicy === 'recovery'
+              ? `Recovery execution — after a losing signal trade, up to ${settings.recoveryAttempts} recovery attempt${settings.recoveryAttempts === 1 ? '' : 's'} run through the same pipeline; the first win or the exhausted attempts stop the run.`
+              : settings.reEntryPolicy === 'fresh'
+                ? 'Fresh-signal execution — the loop keeps running, but every purchase needs its own qualifying signal.'
+                : 'Immediate execution — trades repeat while the strategy stays qualified.';
 
     return (
         <CollapsibleCard
@@ -1909,20 +2320,36 @@ const AutomationCardView = ({
                             hint='Qualifying strategies execute through the existing pipeline without pressing Start'
                         />
                         <SelectField
-                            label='Re-entry'
+                            label='Execution mode'
                             value={settings.reEntryPolicy}
                             onChange={reEntryPolicy => updateSettings(previous => ({ ...previous, reEntryPolicy }))}
                             options={[
-                                { value: 'single', label: 'Single trade per signal (stop after settle)' },
-                                { value: 'fresh', label: 'Fresh signal per trade (loop keeps running)' },
+                                { value: 'single', label: 'Single execution — one trade per signal' },
+                                { value: 'recovery', label: 'Recovery execution — retry after losses' },
+                                { value: 'fresh', label: 'Fresh signal per trade (continuous)' },
                                 { value: 'immediate', label: 'Immediate while qualified' },
                             ]}
                         />
+                        {settings.reEntryPolicy === 'recovery' && (
+                            <NumberField
+                                label='Recovery attempts'
+                                value={settings.recoveryAttempts}
+                                min={1}
+                                max={10}
+                                onChange={value =>
+                                    updateSettings(previous => ({
+                                        ...previous,
+                                        recoveryAttempts: Math.min(10, Math.max(1, Math.round(value))),
+                                    }))
+                                }
+                            />
+                        )}
                     </div>
                     <div className='dtl__ha-hint'>
-                        Monitoring reads the same live histogram data as the cards above. AUTO EXECUTE monitors without
-                        the Start button; with it off, trading stays fully manual. Trading always uses your existing
-                        contract, stake, duration, money management and risk settings.
+                        Monitoring starts the moment automation is enabled and reads the same live histogram data as the
+                        cards above. AUTO EXECUTE monitors without the Start button and executes only when the FULL
+                        configured strategy qualifies; with it off, trading stays fully manual. Trading always uses your
+                        existing contract, stake, duration, money management and risk settings.
                     </div>
                 </div>
 
@@ -1945,6 +2372,29 @@ const AutomationCardView = ({
                                 </span>
                             );
                         })}
+                        {view === 'over_under' && prediction && (
+                            <span className='dtl__ha-hint dtl__ha-hint--data-source'>
+                                {(() => {
+                                    const clamped = Math.max(0, Math.min(9, Math.round(effectivePredictionBarrier)));
+                                    const majorCustom =
+                                        ouMajorDataSelection &&
+                                        (ouMajorDataSelection.direction !== prediction ||
+                                            ouMajorDataSelection.barrier !== clamped);
+                                    const mirrorDefault = defaultMirrorOf(prediction, effectivePredictionBarrier);
+                                    const mirrorCustom =
+                                        ouMirrorSelection &&
+                                        (ouMirrorSelection.direction !== mirrorDefault.direction ||
+                                            ouMirrorSelection.barrier !== mirrorDefault.barrier);
+                                    const major = ouMajorDataSelection
+                                        ? `${ouMajorDataSelection.direction.toUpperCase()} ${ouMajorDataSelection.barrier}${majorCustom ? ' (custom)' : ''}`
+                                        : `${prediction.toUpperCase()} ${clamped}`;
+                                    const mirror = ouMirrorSelection
+                                        ? `${ouMirrorSelection.direction.toUpperCase()} ${ouMirrorSelection.barrier}${mirrorCustom ? ' (custom)' : ''}`
+                                        : `${mirrorDefault.direction.toUpperCase()} ${mirrorDefault.barrier}`;
+                                    return `Analysing: Major data ${major} · Mirror ${mirror} — Executing: your prediction ${prediction.toUpperCase()} ${clamped}. Custom data changes what the automation watches, never what it buys.`;
+                                })()}
+                            </span>
+                        )}
                         <span className='dtl__ha-hint'>
                             {dataKind === 'distribution'
                                 ? 'Live tool distribution snapshot — one observation per snapshot update.'
@@ -1956,6 +2406,21 @@ const AutomationCardView = ({
                 {/* Strategies. */}
                 <div className='dtl__ha-section'>
                     <span className='dtl__ha-section-title'>Strategies ({settings.strategies.length})</span>
+                    {isRiseFallView(view) && (
+                        <TickBalanceBuilder
+                            viewCategories={viewCategories}
+                            availableRoles={availableRoles}
+                            onAdd={strategy =>
+                                updateSettings(previous => ({
+                                    ...previous,
+                                    strategies:
+                                        previous.strategies.length < 24
+                                            ? [...previous.strategies, strategy]
+                                            : previous.strategies,
+                                }))
+                            }
+                        />
+                    )}
                     {settings.strategies.map((strategy, index) => (
                         <StrategyEditor
                             key={strategy.id}
@@ -2002,8 +2467,43 @@ const AutomationCardView = ({
                     )}
                     <div className='dtl__ha-hint'>
                         Strategies evaluate on every new tick observation. A strategy qualifies on its rising edge — one
-                        qualifying event per transition; a fresh event is required before the next purchase (unless
-                        re-entry is set to Immediate). Disabled strategies never influence execution.
+                        qualifying event per transition; a fresh event is required before the next purchase (unless the
+                        execution mode is Recovery or Immediate). Disabled strategies never influence execution.
+                    </div>
+                </div>
+
+                {/* END NOTE — the self-explanatory summary of everything configured. */}
+                <div className='dtl__ha-section dtl__ha-endnote'>
+                    <span className='dtl__ha-section-title'>End note — what your automation will do</span>
+                    {settings.strategies.length === 0 ? (
+                        <div className='dtl__ha-hint'>
+                            No strategies yet. Example: WHEN Major: Major OVER is EQUAL TO Major UNDER, THEN Major:
+                            Major UNDER emerged from below 30% within the last 5 ticks → trade your configured
+                            prediction. Build it with the tools above — every condition explains itself in plain
+                            language.
+                        </div>
+                    ) : (
+                        <ol className='dtl__ha-endnote-list'>
+                            {settings.strategies.map(strategy => (
+                                <li
+                                    key={strategy.id}
+                                    className={classNames('dtl__ha-endnote-item', {
+                                        'dtl__ha-endnote-item--disabled': !strategy.enabled,
+                                    })}
+                                >
+                                    <strong>{strategy.label}</strong> —{' '}
+                                    {strategy.enabled
+                                        ? describeStrategy(strategy, viewResolveLabel)
+                                        : 'disabled — will not run until you enable it.'}
+                                </li>
+                            ))}
+                        </ol>
+                    )}
+                    <div className='dtl__ha-hint'>
+                        Execution: {executionSentence} Every purchase runs through the existing Trading Lab pipeline —
+                        your contract, stake, duration, money management and risk settings always apply. Prediction
+                        barriers are handled by the other cards as always; automation only decides WHEN to press the
+                        button for you.
                     </div>
                 </div>
             </div>

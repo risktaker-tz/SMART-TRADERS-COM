@@ -387,117 +387,164 @@ export const HISTOGRAM_AUTOMATION_TEMPLATE_ORDER: THistogramAutomationTemplateId
 
 // ─── Condition metadata (drives the condition editor UI) ────────────────
 export type THistogramAutomationConditionMeta = {
+    /** Beginner-friendly label shown in the condition type dropdown. */
     label: string;
+    /** One-sentence plain-language explanation of what this condition does. */
     hint: string;
     /** How many category selections the condition needs. */
     categoryCount: 1 | 2 | 'many';
+    /** UI grouping — simple comparisons come first, numbers are optional. */
+    group: 'simple' | 'percentage' | 'movement' | 'relationship' | 'flow';
 };
+
+/** Order in which the condition groups appear in the builder — simple
+ * comparisons first so a beginner never has to touch a number. */
+export const HISTOGRAM_AUTOMATION_CONDITION_GROUP_ORDER: {
+    id: THistogramAutomationConditionMeta['group'];
+    label: string;
+}[] = [
+    { id: 'simple', label: 'Simple comparisons — no numbers needed' },
+    { id: 'percentage', label: 'Percentage levels — numbers optional' },
+    { id: 'movement', label: 'Movement — rises, falls, crossings' },
+    { id: 'relationship', label: 'Relationships — equality, gaps, stability' },
+    { id: 'flow', label: 'Flow — ordered sequences' },
+];
 
 export const HISTOGRAM_AUTOMATION_CONDITION_META: Record<
     THistogramAutomationConditionType,
     THistogramAutomationConditionMeta
 > = {
+    comparison: {
+        label: 'Simple comparison — EQUAL TO, GREATER THAN…',
+        hint: 'Compares two live histograms directly, e.g. "Major OVER EQUAL TO Major UNDER" — calculated automatically from the data, no numbers needed.',
+        categoryCount: 2,
+        group: 'simple',
+    },
     threshold_above: {
         label: 'Percentage above (A)',
-        hint: 'Latest percentage is strictly above the threshold.',
+        hint: 'Fires when this histogram’s latest percentage is higher than the % you set.',
         categoryCount: 1,
+        group: 'percentage',
     },
     threshold_below: {
         label: 'Percentage below (B)',
-        hint: 'Latest percentage is strictly below the threshold.',
+        hint: 'Fires when this histogram’s latest percentage is lower than the % you set.',
         categoryCount: 1,
+        group: 'percentage',
     },
     threshold_equal: {
         label: 'Percentage equal to (C)',
-        hint: 'Latest percentage equals the value within the tolerance.',
+        hint: 'Fires when this histogram’s percentage reaches the value you set (within the tolerance).',
         categoryCount: 1,
+        group: 'percentage',
     },
     threshold_within: {
         label: 'Percentage within range (D)',
-        hint: 'Latest percentage is inside the inclusive range.',
+        hint: 'Fires when this histogram’s percentage is between the two % values you set.',
         categoryCount: 1,
+        group: 'percentage',
     },
     threshold_outside: {
         label: 'Percentage outside range (E)',
-        hint: 'Latest percentage is outside the range.',
+        hint: 'Fires when this histogram’s percentage falls outside the two % values you set.',
         categoryCount: 1,
+        group: 'percentage',
     },
-    rising: { label: 'Rising (F)', hint: 'Percentage increased over the lookback observations.', categoryCount: 1 },
-    falling: { label: 'Falling (G)', hint: 'Percentage decreased over the lookback observations.', categoryCount: 1 },
+    rising: {
+        label: 'Rising (F)',
+        hint: 'Fires when the percentage has grown over the last few ticks — set Min Δ% to 0 (the default) to accept any rise.',
+        categoryCount: 1,
+        group: 'movement',
+    },
+    falling: {
+        label: 'Falling (G)',
+        hint: 'Fires when the percentage has dropped over the last few ticks — set Min Δ% to 0 (the default) to accept any fall.',
+        categoryCount: 1,
+        group: 'movement',
+    },
     crossing_up: {
         label: 'Crossing upward (H)',
-        hint: 'Previous observation at/below the threshold, latest above it.',
+        hint: 'Fires at the exact tick the percentage moves from at-or-below the threshold to above it.',
         categoryCount: 1,
+        group: 'movement',
     },
     crossing_down: {
         label: 'Crossing downward (I)',
-        hint: 'Previous observation at/above the threshold, latest below it.',
+        hint: 'Fires at the exact tick the percentage moves from at-or-above the threshold to below it.',
         categoryCount: 1,
+        group: 'movement',
     },
     moved_above: {
-        label: 'Moved below → above (J)',
-        hint: 'Within the lookback the percentage was below the threshold and now is above it.',
+        label: 'Emerged from below (J)',
+        hint: 'Fires when the percentage was below the threshold recently and is now above it — e.g. "emerged from below 30%".',
         categoryCount: 1,
+        group: 'movement',
     },
     moved_below: {
-        label: 'Moved above → below (K)',
-        hint: 'Within the lookback the percentage was above the threshold and now is below it.',
+        label: 'Emerged from above (K)',
+        hint: 'Fires when the percentage was above the threshold recently and is now below it.',
         categoryCount: 1,
+        group: 'movement',
     },
     approaching_equality: {
         label: 'Approaching equality (L)',
-        hint: 'Gap to the comparison category is narrowing (optionally within a proximity cap).',
+        hint: 'Fires when the gap between two histograms is shrinking — they are heading toward equality.',
         categoryCount: 2,
+        group: 'relationship',
     },
     equal_within_tolerance: {
         label: 'Categories equal (M)',
-        hint: 'All selected categories are pairwise equal within the tolerance.',
+        hint: 'Fires when two or more histograms read the same percentage (within the tolerance) at the same time.',
         categoryCount: 'many',
+        group: 'relationship',
     },
     difference_trend: {
         label: 'Difference widening/narrowing (N)',
-        hint: 'Absolute gap between two categories widens or narrows over the lookback.',
+        hint: 'Fires when the gap between two histograms is growing (widening) or shrinking (narrowing).',
         categoryCount: 2,
+        group: 'relationship',
     },
     reach_minimum: {
         label: 'Reaches minimum (O)',
-        hint: 'Latest percentage is at or below the minimum.',
+        hint: 'Fires when the percentage drops to the minimum you set or below.',
         categoryCount: 1,
+        group: 'percentage',
     },
     reach_maximum: {
         label: 'Reaches maximum (O)',
-        hint: 'Latest percentage is at or above the maximum.',
+        hint: 'Fires when the percentage climbs to the maximum you set or beyond.',
         categoryCount: 1,
+        group: 'percentage',
     },
     persist_relation: {
         label: 'Stays above/below/within (P)',
-        hint: 'The relation must hold for the configured number of consecutive observations.',
+        hint: 'Fires only after the relation has held for the chosen number of ticks in a row.',
         categoryCount: 1,
+        group: 'percentage',
     },
     change_amount: {
         label: 'Changes by amount/rate (Q)',
-        hint: 'Absolute change over the lookback reaches the amount (or rate per observation).',
+        hint: 'Fires when the percentage moved by at least the amount you set within the lookback.',
         categoryCount: 1,
+        group: 'movement',
     },
     reversal: {
         label: 'Threshold reversal (R)',
-        hint: 'Reached the threshold within the lookback and then reversed direction.',
+        hint: 'Fires when the percentage reached the threshold and then turned around — a reversal.',
         categoryCount: 1,
+        group: 'movement',
     },
     stable: {
         label: 'Stable within tolerance (S)',
-        hint: 'Highest–lowest spread over the observations stays within the tolerance.',
+        hint: 'Fires when the percentage has stayed flat (within the tolerance) for the chosen number of ticks.',
         categoryCount: 1,
+        group: 'relationship',
     },
     sequence: {
         label: 'Condition sequence (T)',
-        hint: 'Nested conditions must become true in the configured order.',
+        hint: 'Fires only after its steps became true in the exact order you arranged them.',
         categoryCount: 1,
-    },
-    comparison: {
-        label: 'Category comparison (§4)',
-        hint: 'Full two-category operator set (EQUAL, crossings, difference trend, joint movement…).',
-        categoryCount: 2,
+        group: 'flow',
     },
 };
 
@@ -536,7 +583,7 @@ export type THistogramAutomationStrategy = {
     expiry: THistogramAutomationExpiry;
 };
 
-export type THistogramAutomationReEntryPolicy = 'single' | 'fresh' | 'immediate';
+export type THistogramAutomationReEntryPolicy = 'single' | 'recovery' | 'fresh' | 'immediate';
 
 export type THistogramAutomationSettings = {
     /** Master automation switch — monitoring only starts when on. */
@@ -544,6 +591,9 @@ export type THistogramAutomationSettings = {
     /** AUTO EXECUTE — qualification triggers the existing pipeline. */
     autoExecute: boolean;
     reEntryPolicy: THistogramAutomationReEntryPolicy;
+    /** 'recovery' policy — additional attempts after a losing
+     * qualification-driven trade before the run stops (default 2). */
+    recoveryAttempts: number;
     strategies: THistogramAutomationStrategy[];
 };
 
@@ -655,6 +705,7 @@ export const createDefaultHistogramAutomationSettings = (): THistogramAutomation
     enabled: false,
     autoExecute: false,
     reEntryPolicy: 'single',
+    recoveryAttempts: 2,
     strategies: [],
 });
 
@@ -695,7 +746,8 @@ const EXPIRY_MODES = new Set<THistogramAutomationExpiryMode>([
 ]);
 const GROUP_LOGICS = new Set<THistogramAutomationGroupLogic>(['AND', 'OR', 'SEQUENCE']);
 const ROLES = new Set<THistogramAutomationRole>(['major', 'mirror', 'confirmation', 'any']);
-const RE_ENTRY_POLICIES = new Set<THistogramAutomationReEntryPolicy>(['single', 'fresh', 'immediate']);
+const RE_ENTRY_POLICIES = new Set<THistogramAutomationReEntryPolicy>(['single', 'recovery', 'fresh', 'immediate']);
+export const HISTOGRAM_AUTOMATION_RECOVERY_ATTEMPTS_MAX = 10;
 
 const sanitizeCategories = (raw: unknown): string[] => {
     if (!Array.isArray(raw)) return [];
@@ -877,6 +929,9 @@ export const normalizeHistogramAutomationSettings = (raw: unknown): THistogramAu
         reEntryPolicy: RE_ENTRY_POLICIES.has(source.reEntryPolicy as THistogramAutomationReEntryPolicy)
             ? (source.reEntryPolicy as THistogramAutomationReEntryPolicy)
             : 'single',
+        recoveryAttempts: Math.round(
+            clampNumber(source.recoveryAttempts, 2, 1, HISTOGRAM_AUTOMATION_RECOVERY_ATTEMPTS_MAX)
+        ),
         strategies,
     };
 };
@@ -1512,3 +1567,279 @@ export const templateAvailableForRoles = (
 export const isHistogramAutomationExecutionGateActive = (
     automation: THistogramAutomationSettings | undefined
 ): boolean => Boolean(automation && automation.enabled && automation.autoExecute);
+
+// ─── Tick-balance mapping (Rise/Fall quick builder ⇄ engine conditions) ─
+// The Rise/Fall automation exposes a beginner "tick balance" control: how
+// many more RISE than FALL ticks (or the reverse) count as a lead, and a
+// "balanced" mode when neither side leads. It is expressed with the
+// STANDARD condition vocabulary over the balance category (rise ticks −
+// fall ticks), so the engine needs no new evaluation branch.
+export type THistogramBalanceMode = 'rise_lead' | 'fall_lead' | 'balanced';
+
+/** Category-key marker — Rise/Fall views append a `*_balance` category
+ * whose value is (rise ticks − fall ticks) for its window. */
+export const isHistogramBalanceCategoryKey = (key: string | undefined | null): boolean =>
+    typeof key === 'string' && key.endsWith('_balance');
+
+export const HISTOGRAM_BALANCE_DEFAULT_TOLERANCE = 2;
+
+/** Map a beginner balance choice onto the standard condition shape. */
+export const mapHistogramBalanceCondition = (
+    mode: THistogramBalanceMode,
+    tolerance: number
+): { type: THistogramAutomationConditionType; params: THistogramAutomationConditionParams } => {
+    const t = Math.max(0, Math.round(tolerance));
+    if (mode === 'rise_lead') {
+        return { type: 'threshold_above', params: { value: t } };
+    }
+    if (mode === 'fall_lead') {
+        return { type: 'threshold_below', params: { value: -t } };
+    }
+    return { type: 'threshold_within', params: { value: -t, secondValue: t } };
+};
+
+/** Recover the beginner balance choice from a configured condition —
+ * null when the condition is not a balance condition. */
+export const histogramBalanceModeOfCondition = (
+    condition: THistogramAutomationCondition
+): { mode: THistogramBalanceMode; tolerance: number } | null => {
+    if (!isHistogramBalanceCategoryKey(condition.categories[0])) return null;
+    const { type, params } = condition;
+    if (type === 'threshold_above') {
+        return { mode: 'rise_lead', tolerance: Math.abs(Math.round(params.value ?? 0)) };
+    }
+    if (type === 'threshold_below') {
+        return { mode: 'fall_lead', tolerance: Math.abs(Math.round(params.value ?? 0)) };
+    }
+    if (type === 'threshold_within') {
+        const lo = Math.min(params.value ?? 0, params.secondValue ?? 0);
+        const hi = Math.max(params.value ?? 0, params.secondValue ?? 0);
+        return { mode: 'balanced', tolerance: Math.abs(Math.round(hi)) || Math.abs(Math.round(lo)) };
+    }
+    return null;
+};
+
+// ─── Plain-language descriptions (beginner-friendly, self-explanatory) ──
+export type THistogramAutomationLabelResolver = (categoryKey: string) => string;
+
+/** Fallback resolver used when the caller has no category labels. */
+export const keyAsLabelResolver: THistogramAutomationLabelResolver = (key: string) => key;
+
+const joinAnd = (parts: string[]): string => {
+    if (parts.length === 0) return '';
+    if (parts.length === 1) return parts[0];
+    return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+};
+
+const persistenceSuffix = (condition: THistogramAutomationCondition): string => {
+    const persist = Math.max(1, condition.params.persistObservations ?? 1);
+    return persist > 1 ? `, holding for ${persist} ticks in a row` : '';
+};
+
+/** One plain-language sentence per condition instance — every condition
+ * in the builder explains exactly what it does. */
+export const describeCondition = (
+    condition: THistogramAutomationCondition,
+    resolveLabel: THistogramAutomationLabelResolver = keyAsLabelResolver
+): string => {
+    const params = condition.params;
+    const a = condition.categories[0] ? resolveLabel(condition.categories[0]) : 'the selected histogram';
+    const b = condition.categories[1] ? resolveLabel(condition.categories[1]) : 'the comparison histogram';
+    const tolerance = Math.max(0, params.tolerance ?? 1);
+    let sentence: string;
+    switch (condition.type) {
+        case 'comparison': {
+            const op = params.operator ?? 'equal';
+            const map: Record<THistogramComparisonOperator, string> = {
+                equal: `${a} is EQUAL TO ${b}`,
+                not_equal: `${a} is NOT EQUAL TO ${b}`,
+                greater_than: `${a} is GREATER THAN ${b}`,
+                greater_or_equal: `${a} is GREATER THAN OR EQUAL TO ${b}`,
+                less_than: `${a} is LESS THAN ${b}`,
+                less_or_equal: `${a} is LESS THAN OR EQUAL TO ${b}`,
+                approaching_equality: `${a} is approaching equality with ${b}`,
+                crossing_equality: `${a} crosses equality with ${b}`,
+                difference_increasing: `the gap between ${a} and ${b} is widening`,
+                difference_decreasing: `the gap between ${a} and ${b} is narrowing`,
+                both_rising: `${a} and ${b} are both rising`,
+                both_falling: `${a} and ${b} are both falling`,
+                opposite_directions: `one of ${a}/${b} rises while the other falls`,
+                one_stable_other_moves: `one of ${a}/${b} stays flat while the other moves`,
+            };
+            sentence = map[op];
+            if (
+                op === 'equal' ||
+                op === 'not_equal' ||
+                op === 'greater_than' ||
+                op === 'greater_or_equal' ||
+                op === 'less_than' ||
+                op === 'less_or_equal'
+            ) {
+                sentence += tolerance > 0 ? ` (within ${tolerance}% tolerance)` : '';
+            }
+            break;
+        }
+        case 'threshold_above':
+            sentence = `${a} is above ${params.value ?? 50}%`;
+            break;
+        case 'threshold_below':
+            sentence = `${a} is below ${params.value ?? 50}%`;
+            break;
+        case 'threshold_equal':
+            sentence = `${a} is equal to ${params.value ?? 50}% (± ${tolerance})`;
+            break;
+        case 'threshold_within':
+            sentence = `${a} is between ${Math.min(params.value ?? 0, params.secondValue ?? 100)}% and ${Math.max(
+                params.value ?? 0,
+                params.secondValue ?? 100
+            )}%`;
+            break;
+        case 'threshold_outside':
+            sentence = `${a} is outside ${Math.min(params.value ?? 0, params.secondValue ?? 100)}%–${Math.max(
+                params.value ?? 0,
+                params.secondValue ?? 100
+            )}%`;
+            break;
+        case 'rising': {
+            const minChange = Math.max(0, params.value ?? 0);
+            sentence = `${a} is rising over the last ${Math.max(1, params.lookback ?? 3)} ticks${
+                minChange > 0 ? ` by more than ${minChange}%` : ''
+            }`;
+            break;
+        }
+        case 'falling': {
+            const minChange = Math.max(0, params.value ?? 0);
+            sentence = `${a} is falling over the last ${Math.max(1, params.lookback ?? 3)} ticks${
+                minChange > 0 ? ` by more than ${minChange}%` : ''
+            }`;
+            break;
+        }
+        case 'crossing_up':
+            sentence = `${a} crosses upward through ${params.threshold ?? 50}%`;
+            break;
+        case 'crossing_down':
+            sentence = `${a} crosses downward through ${params.threshold ?? 50}%`;
+            break;
+        case 'moved_above':
+            sentence = `${a} emerged from below ${params.threshold ?? 30}% within the last ${Math.max(
+                1,
+                params.lookback ?? 5
+            )} ticks`;
+            break;
+        case 'moved_below':
+            sentence = `${a} emerged from above ${params.threshold ?? 30}% within the last ${Math.max(
+                1,
+                params.lookback ?? 5
+            )} ticks`;
+            break;
+        case 'approaching_equality':
+            sentence = `the gap between ${a} and ${b} is narrowing${
+                params.proximity !== undefined ? ` (within ${params.proximity}% of equality)` : ''
+            }`;
+            break;
+        case 'equal_within_tolerance':
+            sentence = `${joinAnd(condition.categories.map(resolveLabel))} are all equal (± ${tolerance})`;
+            break;
+        case 'difference_trend':
+            sentence = `the gap between ${a} and ${b} is ${
+                params.direction === 'widening' ? 'widening' : 'narrowing'
+            } over the last ${Math.max(1, params.lookback ?? 3)} ticks`;
+            break;
+        case 'reach_minimum':
+            sentence = `${a} reaches its minimum of ${params.value ?? 50}%`;
+            break;
+        case 'reach_maximum':
+            sentence = `${a} reaches its maximum of ${params.value ?? 50}%`;
+            break;
+        case 'persist_relation': {
+            const relation = params.relation === 'below' ? 'below' : params.relation === 'within' ? 'between' : 'above';
+            const bound =
+                params.relation === 'within'
+                    ? `${Math.min(params.value ?? 0, params.secondValue ?? 100)}% and ${Math.max(
+                          params.value ?? 0,
+                          params.secondValue ?? 100
+                      )}%`
+                    : `${params.value ?? 50}%`;
+            sentence = `${a} stays ${relation} ${bound} for ${Math.max(1, params.observations ?? 3)} ticks in a row`;
+            break;
+        }
+        case 'change_amount':
+            sentence = `${a} changes by at least ${params.value ?? 1}%${
+                params.mode === 'rate' ? ' per tick' : ''
+            } within the last ${Math.max(1, params.lookback ?? 3)} ticks`;
+            break;
+        case 'reversal':
+            sentence =
+                params.direction === 'down_then_up'
+                    ? `${a} reaches ${params.threshold ?? 50}% and then turns back upward`
+                    : `${a} reaches ${params.threshold ?? 50}% and then turns back downward`;
+            break;
+        case 'stable':
+            sentence = `${a} stays stable (± ${tolerance}) for ${Math.max(2, params.observations ?? 3)} ticks`;
+            break;
+        case 'sequence':
+            sentence = `the steps fire in order: ${(params.steps ?? [])
+                .map((step, index) => `(${index + 1}) ${describeCondition(step, resolveLabel)}`)
+                .join(', then ')}`;
+            break;
+        default:
+            sentence = `${a} satisfies its condition`;
+    }
+    sentence += persistenceSuffix(condition);
+    return condition.negate ? `NOT — ${sentence}` : sentence;
+};
+
+const describeGroup = (group: THistogramAutomationGroup, resolveLabel: THistogramAutomationLabelResolver): string => {
+    const roleName =
+        group.role === 'any'
+            ? 'any histogram'
+            : group.role === 'major'
+              ? 'Major'
+              : group.role === 'mirror'
+                ? 'Mirror'
+                : 'Confirmation';
+    const enabled = group.conditions.filter(condition => condition.enabled);
+    if (!enabled.length) return `${roleName}: (no conditions)`;
+    const joiner = group.logic === 'OR' ? ' OR ' : group.logic === 'SEQUENCE' ? ', THEN ' : ' AND ';
+    const body = enabled.map(condition => describeCondition(condition, resolveLabel)).join(joiner);
+    return `${roleName}: ${group.negate ? `NOT (${body})` : body}`;
+};
+
+/** A full plain-language paragraph for a strategy — what will happen,
+ * in the user's own configuration, with no jargon. */
+export const describeStrategy = (
+    strategy: THistogramAutomationStrategy,
+    resolveLabel: THistogramAutomationLabelResolver = keyAsLabelResolver
+): string => {
+    const spec = HISTOGRAM_AUTOMATION_TEMPLATES[strategy.template] ?? HISTOGRAM_AUTOMATION_TEMPLATES.custom;
+    const enabledGroups = strategy.groups.filter(group => group.conditions.some(condition => condition.enabled));
+    if (!enabledGroups.length) {
+        return `${strategy.label} is enabled but has no conditions yet — open Configure and add at least one condition.`;
+    }
+    const confirmRole = spec.confirmRole;
+    const driverGroups = confirmRole ? enabledGroups.filter(group => group.role !== confirmRole) : enabledGroups;
+    const confirmGroup = confirmRole ? enabledGroups.find(group => group.role === confirmRole) : undefined;
+    const joiner = strategy.combine === 'OR' ? ' OR ' : strategy.combine === 'SEQUENCE' ? ', THEN ' : ' AND ';
+    const driverText = driverGroups.map(group => describeGroup(group, resolveLabel)).join(joiner);
+    const confirmText = confirmGroup
+        ? ` — confirmed by the ${confirmGroup.role === 'any' ? 'any-histogram' : confirmRole === 'major' ? 'Major' : confirmRole === 'mirror' ? 'Mirror' : 'Confirmation'} group at the same moment (${describeGroup(confirmGroup, resolveLabel)})`
+        : '';
+    const agreementText = spec.needsAgreement ? ' All participating histograms must also agree on one direction.' : '';
+    const neutralText = spec.neutralRole
+        ? ` The ${spec.neutralRole === 'major' ? 'Major' : spec.neutralRole === 'mirror' ? 'Mirror' : 'Confirmation'} histograms must stay neutral (flat) while this happens.`
+        : '';
+    const expiry = strategy.expiry;
+    const expiryText =
+        expiry.mode === 'none'
+            ? ''
+            : expiry.mode === 'observations'
+              ? ` The signal expires after ${expiry.observations} ticks.`
+              : expiry.mode === 'duration'
+                ? ` The signal expires after ${expiry.durationSeconds} seconds.`
+                : expiry.mode === 'while_qualified'
+                  ? ' The signal is cancelled as soon as the qualifying condition turns false.'
+                  : expiry.mode === 'threshold_breach'
+                    ? ' The signal is cancelled when the chosen histogram moves beyond its threshold.'
+                    : ' The signal is cancelled when the confirmation fails.';
+    return `WHEN ${driverText}${confirmText}${agreementText}${neutralText} → trade your configured prediction (contract, stake, duration and risk settings stay exactly as configured).${expiryText}`;
+};

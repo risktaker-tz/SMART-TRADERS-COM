@@ -603,7 +603,9 @@ const sameMirrorSelection = (
 // the prediction side or effective barrier changes (manual edit,
 // ranked-digit resolution, prediction flip) — "first mirror by default,
 // then leave the user to override".
-const useMirrorBarrierSelection = (
+// Lifted to the lab when the Histogram Automation card must read the SAME
+// selections — both cards then receive the identical state object.
+export const useMirrorBarrierSelection = (
     prediction: 'over' | 'under' | null | undefined,
     barrier: number
 ): { mirrorSelection: MirrorBarrierSelection | null; setMirrorSelection: (selection: MirrorBarrierSelection) => void } => {
@@ -637,7 +639,8 @@ const useMirrorBarrierSelection = (
 // survives ticks, card folds and market switches, and resets to the
 // prediction the moment the prediction side or effective barrier changes
 // (manual edit, ranked-digit resolution, prediction flip).
-const useMajorDataSelection = (
+// Lifted alongside useMirrorBarrierSelection for the automation bridge.
+export const useMajorDataSelection = (
     prediction: 'over' | 'under' | null | undefined,
     barrier: number
 ): { majorDataSelection: MirrorBarrierSelection | null; setMajorDataSelection: (selection: MirrorBarrierSelection) => void } => {
@@ -906,6 +909,11 @@ export const buildOverUnderMirrorSections = (
 // (default: the prediction itself) — the actual prediction barrier the
 // bot purchases with is never changed from the histogram.
 
+export type TBarrierSelectionState = {
+    value: MirrorBarrierSelection | null;
+    set: (selection: MirrorBarrierSelection) => void;
+};
+
 export const OverUnderHistogramCard = ({
     tickCount,
     barrier,
@@ -913,6 +921,11 @@ export const OverUnderHistogramCard = ({
     barrierRank,
     prediction,
     persistenceKey,
+    /** Controlled selection state lifted by the lab — when provided, the
+     * card mirrors it exactly so the Histogram Automation card can read
+     * the SAME Major-data / Mirror barriers the user configured. */
+    mirrorSelectionState,
+    majorDataSelectionState,
 }: {
     tickCount: number;
     barrier: number;
@@ -920,6 +933,8 @@ export const OverUnderHistogramCard = ({
     barrierRank: PercentageRank;
     prediction?: 'over' | 'under' | null;
     persistenceKey: string;
+    mirrorSelectionState?: TBarrierSelectionState;
+    majorDataSelectionState?: TBarrierSelectionState;
 }) => {
     const { quotes, decimalPlaces, isLoading, error } = useDigitAnalysisContext();
     const { status: defaultsStatus, getValue } = useTradingLabHistogramDefaults();
@@ -982,8 +997,16 @@ export const OverUnderHistogramCard = ({
         return resolved;
     }, [quotes, decimalPlaces, tickCount, barrier, barrierMode, barrierRank]);
 
-    const { mirrorSelection, setMirrorSelection } = useMirrorBarrierSelection(prediction, effectiveBarrier);
-    const { majorDataSelection, setMajorDataSelection } = useMajorDataSelection(prediction, effectiveBarrier);
+    const mirrorState = useMirrorBarrierSelection(prediction, effectiveBarrier);
+    const majorDataState = useMajorDataSelection(prediction, effectiveBarrier);
+    const mirrorSelection = mirrorSelectionState ? mirrorSelectionState.value : mirrorState.mirrorSelection;
+    const setMirrorSelection = mirrorSelectionState ? mirrorSelectionState.set : mirrorState.setMirrorSelection;
+    const majorDataSelection = majorDataSelectionState
+        ? majorDataSelectionState.value
+        : majorDataState.majorDataSelection;
+    const setMajorDataSelection = majorDataSelectionState
+        ? majorDataSelectionState.set
+        : majorDataState.setMajorDataSelection;
 
     // Independent per-section distributions, each computed from the
     // shared real-time tick stream over its OWN window — never padded,

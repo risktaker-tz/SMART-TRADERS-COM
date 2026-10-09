@@ -5596,3 +5596,105 @@
     line-height: 1.45;
     color: var(--text-less-prominent, #7a8aa0);
 }
+
+// ─── Histogram Automation — beginner-friendly refinements ───
+// Numbered condition-instance badge ("add with +, remove with −").
+.dtl__ha-condition-number {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    border-radius: 9px;
+    background: rgba(129, 140, 248, 0.16);
+    border: 1px solid rgba(129, 140, 248, 0.32);
+    color: #a5b4fc;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+// Live plain-language description of each condition instance.
+.dtl__ha-condition-desc {
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--text-general, #d6dfeb);
+    background: rgba(128, 152, 183, 0.06);
+    border-left: 2px solid rgba(129, 140, 248, 0.55);
+    padding: 3px 8px;
+    border-radius: 0 4px 4px 0;
+}
+
+// Always-visible plain-language summary under each strategy head.
+.dtl__ha-strategy-summary {
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--text-general, #d6dfeb);
+    padding: 4px 8px;
+    background: rgba(34, 197, 94, 0.05);
+    border: 1px dashed rgba(34, 197, 94, 0.25);
+    border-radius: 6px;
+
+    &--disabled {
+        color: var(--text-less-prominent, #7a8aa0);
+        background: rgba(128, 152, 183, 0.05);
+        border-color: rgba(128, 152, 183, 0.22);
+        font-style: italic;
+    }
+}
+
+// Rise/Fall tick-balance quick builder.
+.dtl__ha-balance-builder {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    border: 1px solid rgba(59, 130, 246, 0.3);
+    border-radius: 8px;
+    background: rgba(59, 130, 246, 0.06);
+}
+
+.dtl__ha-balance-builder-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: #93c5fd;
+    letter-spacing: 0.02em;
+}
+
+// Data-source note (custom data vs prediction).
+.dtl__ha-hint--data-source {
+    color: #a5b4fc;
+}
+
+// END NOTE — the self-explanatory bottom summary.
+.dtl__ha-endnote {
+    border-top: 1px solid rgba(128, 152, 183, 0.18);
+    padding-top: 10px;
+}
+
+.dtl__ha-endnote-list {
+    margin: 4px 0 6px;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.dtl__ha-endnote-item {
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--text-general, #d6dfeb);
+
+    strong {
+        color: #a5b4fc;
+    }
+
+    &--disabled {
+        color: var(--text-less-prominent, #7a8aa0);
+
+        strong {
+            color: var(--text-less-prominent, #7a8aa0);
+        }
+    }
+}

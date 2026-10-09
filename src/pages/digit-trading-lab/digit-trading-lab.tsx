@@ -354,6 +354,8 @@ import {
     OverUnderToolHistogramCard,
     RiseFallHistogramCard,
     SnapshotHistogramCard,
+    useMajorDataSelection,
+    useMirrorBarrierSelection,
 } from './distribution-histogram-card';
 // Histogram Automation Engine — card + bridge types + gate predicate.
 import HistogramAutomationCard, {
@@ -1458,6 +1460,54 @@ const DigitTradingLabInner = () => {
     const histogramAutomationRanGenerationRef = useRef<Record<DigitContractType, number | null>>(
         Object.fromEntries(CONTRACT_TYPES.map(({ value }) => [value, null])) as Record<DigitContractType, number | null>,
     );
+    // Recovery window ('recovery' re-entry policy) — per contract. After
+    // the qualification-driven trade settles as a LOSS, up to
+    // recoveryAttempts further trades pass the SAME execution gate (the
+    // user's explicit repeat-entry policy); the first winning settlement
+    // or the exhausted attempts close the window and stop the run.
+    const histogramAutomationRecoveryRef = useRef<
+        Record<
+            DigitContractType,
+            {
+                active: boolean;
+                attemptsLeft: number;
+                lastSettledProfit: number | null;
+            }
+        >
+    >(
+        Object.fromEntries(
+            CONTRACT_TYPES.map(({ value }) => [value, { active: false, attemptsLeft: 0, lastSettledProfit: null }])
+        ) as Record<DigitContractType, { active: boolean; attemptsLeft: number; lastSettledProfit: number | null }>
+    );
+
+    // Lifted Over/Under histogram selections — the Histogram Automation
+    // card must analyse the SAME data the user configured on the
+    // histogram card (Major "Data" dropdown + Mirror dropdown). A custom
+    // data selection (e.g. predicting UNDER 4 while analysing UNDER 3)
+    // drives the automation's percentages, while every trade still
+    // executes the configured prediction barrier.
+    const ouPrediction: 'over' | 'under' | null =
+        configs.over_under.prediction === 'under' ? 'under' : configs.over_under.prediction === 'over' ? 'over' : null;
+    const ouEffectiveBarrier = useMemo(() => {
+        if (!quotes.length || streamDecimalPlaces === null) return barrier;
+        const dp = streamDecimalPlaces ?? 2;
+        const relevant = quotes.slice(-tickCount);
+        if (!relevant.length) return barrier;
+        // Same digit derivation as OverUnderPanel (q.toFixed(dp).slice(-1)).
+        const digits = relevant.map(quote => Number(quote.toFixed(dp).slice(-1)));
+        let resolved = barrier;
+        if (barrierMode === 'ranked') {
+            try {
+                const ranked = getRankedDigitsFromDigits(digits, tickCount, barrierRank);
+                if (ranked && ranked.length > 0 && typeof ranked[0] === 'number') resolved = ranked[0];
+            } catch {
+                /* fall through to the manual barrier value */
+            }
+        }
+        return resolved;
+    }, [quotes, streamDecimalPlaces, tickCount, barrier, barrierMode, barrierRank]);
+    const ouMirrorSelectionState = useMirrorBarrierSelection(ouPrediction, ouEffectiveBarrier);
+    const ouMajorDataSelectionState = useMajorDataSelection(ouPrediction, ouEffectiveBarrier);
 
     const canStartHistogramAutomationContract = useCallback((ct: DigitContractType, config: ContractTypeConfig): boolean => {
         // The two scanner tools + OUP keep their own execution regimes; the
@@ -1538,6 +1588,26 @@ const DigitTradingLabInner = () => {
         const runtime = histogramAutomationRuntimeRef.current[ct];
         if (!runtime) return false;
         if (automation.reEntryPolicy === 'immediate') return runtime.liveQualified;
+        if (automation.reEntryPolicy === 'recovery') {
+            const recovery = histogramAutomationRecoveryRef.current[ct];
+            if (!recovery) return false;
+            if (runtime.signal) {
+                // The qualifying trade itself — open the recovery window
+                // (the signal trade does not count as a recovery attempt).
+                runtime.signal = null;
+                recovery.active = true;
+                recovery.attemptsLeft = automation.recoveryAttempts;
+                recovery.lastSettledProfit = null;
+                histogramAutomationRanGenerationRef.current[ct] = generation;
+                return true;
+            }
+            if (recovery.active && recovery.attemptsLeft > 0) {
+                // An explicit recovery attempt (repeat-entry policy).
+                recovery.attemptsLeft -= 1;
+                return true;
+            }
+            return false;
+        }
         const signal = runtime.signal;
         if (!signal) return false;
         const expired = (signal.expiresAtMs !== null && Date.now() > signal.expiresAtMs)
@@ -1571,6 +1641,54 @@ const DigitTradingLabInner = () => {
             stopTradingRef.current(ct);
         });
     }, [sessions]);
+
+    // 'recovery' re-entry policy — after each settled attempt: a WIN closes
+    // the window and stops the run (recovered); a LOSS schedules the next
+    // attempt through the same gate while attempts remain; exhausted
+    // attempts close the window and stop the run. A fresh qualifying
+    // signal is required before the next recovery window can open.
+    useEffect(() => {
+        CONTRACT_TYPES.forEach(({ value: ct }) => {
+            const automation = configsRef.current[ct]?.histogramAutomation;
+            if (!isHistogramAutomationExecutionGateActive(automation) || automation.reEntryPolicy !== 'recovery') {
+                // Gate off / other policy — never leave a stale recovery
+                // window that could admit a signal-less trade later.
+                const stale = histogramAutomationRecoveryRef.current[ct];
+                if (stale && (stale.active || stale.attemptsLeft > 0 || stale.lastSettledProfit !== null)) {
+                    histogramAutomationRecoveryRef.current[ct] = {
+                        active: false,
+                        attemptsLeft: 0,
+                        lastSettledProfit: null,
+                    };
+                    histogramAutomationRanGenerationRef.current[ct] = null;
+                }
+                return;
+            }
+            const recovery = histogramAutomationRecoveryRef.current[ct];
+            if (!recovery.active) return;
+            if (!runningLoopRef.current[ct] || !sessionsRef.current[ct].isRunning) {
+                // The run was stopped manually (or by trade limits) — close
+                // the window; the next purchase needs a fresh signal.
+                recovery.active = false;
+                recovery.attemptsLeft = 0;
+                histogramAutomationRanGenerationRef.current[ct] = null;
+                return;
+            }
+            if (purchaseInFlightRef.current[ct] || sessionsRef.current[ct].isWaitingForSettlement) return;
+            if ((openContractCountRef.current[ct] ?? 0) > 0) return;
+            const profit = sessionsRef.current[ct].lastProfit;
+            if (recovery.lastSettledProfit !== null && recovery.lastSettledProfit === profit) return;
+            recovery.lastSettledProfit = profit;
+            if (profit > 0 || recovery.attemptsLeft <= 0) {
+                recovery.active = false;
+                recovery.attemptsLeft = 0;
+                histogramAutomationRanGenerationRef.current[ct] = null;
+                stopTradingRef.current(ct);
+            } else {
+                scheduleFastTrade(ct, runGenerationRef.current[ct]);
+            }
+        });
+    }, [sessions, scheduleFastTrade]);
 
     // ── Entry condition refs for matches/differs ──
     // Tracks the previous digit count snapshot to detect changes
@@ -10046,6 +10164,9 @@ const DigitTradingLabInner = () => {
                             barrier={barrier}
                             barrierMode={barrierMode}
                             barrierRank={barrierRank}
+                            prediction={ouPrediction}
+                            ouMajorDataSelection={ouMajorDataSelectionState.majorDataSelection}
+                            ouMirrorSelection={ouMirrorSelectionState.mirrorSelection}
                         />
                         <OverUnderHistogramCard
                             tickCount={tickCount}
@@ -10060,6 +10181,8 @@ const DigitTradingLabInner = () => {
                                         : null
                             }
                             persistenceKey='digit_trading_lab_histogram_open.over_under'
+                            mirrorSelectionState={{ value: ouMirrorSelectionState.mirrorSelection, set: ouMirrorSelectionState.setMirrorSelection }}
+                            majorDataSelectionState={{ value: ouMajorDataSelectionState.majorDataSelection, set: ouMajorDataSelectionState.setMajorDataSelection }}
                         />
                         <TradingPanel
                             contractType='over_under'

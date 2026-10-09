@@ -8,8 +8,13 @@ import {
     createDefaultHistogramAutomationSettings,
     createDefaultHistogramAutomationStrategy,
     createHistogramAutomationEngineState,
+    describeCondition,
+    describeStrategy,
     HISTOGRAM_AUTOMATION_TEMPLATES,
+    histogramBalanceModeOfCondition,
     isHistogramAutomationExecutionGateActive,
+    isHistogramBalanceCategoryKey,
+    mapHistogramBalanceCondition,
     normalizeHistogramAutomationSettings,
     observeHistogramAutomation,
     templateAvailableForRoles,
@@ -647,5 +652,193 @@ describe('Histogram Automation Engine — gate predicate', () => {
                 autoExecute: true,
             })
         ).toBe(true);
+    });
+});
+
+describe('Histogram Automation Engine — recovery execution mode', () => {
+    test('recovery policy is accepted and recoveryAttempts defaults to 2', () => {
+        const settings = normalizeHistogramAutomationSettings({
+            reEntryPolicy: 'recovery',
+            enabled: true,
+            autoExecute: true,
+        });
+        expect(settings.reEntryPolicy).toBe('recovery');
+        expect(settings.recoveryAttempts).toBe(2);
+    });
+
+    test('recoveryAttempts is clamped to 1..10', () => {
+        expect(normalizeHistogramAutomationSettings({ recoveryAttempts: -3 }).recoveryAttempts).toBe(1);
+        expect(normalizeHistogramAutomationSettings({ recoveryAttempts: 99 }).recoveryAttempts).toBe(10);
+        expect(normalizeHistogramAutomationSettings({ recoveryAttempts: 'not-a-number' }).recoveryAttempts).toBe(2);
+    });
+
+    test('fresh and immediate policies remain valid', () => {
+        expect(normalizeHistogramAutomationSettings({ reEntryPolicy: 'fresh' }).reEntryPolicy).toBe('fresh');
+        expect(normalizeHistogramAutomationSettings({ reEntryPolicy: 'immediate' }).reEntryPolicy).toBe('immediate');
+        expect(normalizeHistogramAutomationSettings({ reEntryPolicy: 'made_up' }).reEntryPolicy).toBe('single');
+    });
+});
+
+describe('Histogram Automation Engine — tick balance mapping', () => {
+    test('mapHistogramBalanceCondition maps the three beginner modes onto standard conditions', () => {
+        const rise = mapHistogramBalanceCondition('rise_lead', 2);
+        expect(rise.type).toBe('threshold_above');
+        expect(rise.params.value).toBe(2);
+
+        const fall = mapHistogramBalanceCondition('fall_lead', 2);
+        expect(fall.type).toBe('threshold_below');
+        expect(fall.params.value).toBe(-2);
+
+        const balanced = mapHistogramBalanceCondition('balanced', 2);
+        expect(balanced.type).toBe('threshold_within');
+        expect(balanced.params.value).toBe(-2);
+        expect(balanced.params.secondValue).toBe(2);
+    });
+
+    test('balance mapping round-trips through histogramBalanceModeOfCondition', () => {
+        (
+            [
+                ['rise_lead', 2],
+                ['fall_lead', 3],
+                ['balanced', 4],
+            ] as const
+        ).forEach(([mode, tolerance]) => {
+            const mapped = mapHistogramBalanceCondition(mode, tolerance);
+            const condition = conditionOf(mapped.type, ['rf_primary_balance'], mapped.params);
+            const recovered = histogramBalanceModeOfCondition(condition);
+            expect(recovered).not.toBeNull();
+            expect(recovered?.mode).toBe(mode);
+            expect(recovered?.tolerance).toBe(tolerance);
+        });
+    });
+
+    test('non-balance conditions report no balance mode', () => {
+        expect(
+            histogramBalanceModeOfCondition(conditionOf('threshold_above', ['major_over'], { value: 5 }))
+        ).toBeNull();
+    });
+
+    test('isHistogramBalanceCategoryKey recognises balance categories only', () => {
+        expect(isHistogramBalanceCategoryKey('rf_primary_balance')).toBe(true);
+        expect(isHistogramBalanceCategoryKey('rf_confirmation_balance')).toBe(true);
+        expect(isHistogramBalanceCategoryKey('major_over')).toBe(false);
+        expect(isHistogramBalanceCategoryKey(undefined)).toBe(false);
+    });
+
+    test('rise-lead tick balance qualifies through the standard engine', () => {
+        // Window holds 5 more RISE than FALL ticks → balance = +5; a
+        // threshold_above(2) condition on the balance category qualifies.
+        const driver = makeDriver(
+            singleConditionStrategy(conditionOf('threshold_above', ['rf_primary_balance'], { value: 2 }))
+        );
+        expect(strategyEvaluation(driver.evaluate({ rf_primary_balance: 5 }))?.outcome).toBe(true);
+        expect(strategyEvaluation(driver.evaluate({ rf_primary_balance: 2 }))?.outcome).toBe(false);
+        expect(strategyEvaluation(driver.evaluate({ rf_primary_balance: -3 }))?.outcome).toBe(false);
+    });
+
+    test('balanced tolerance window qualifies symmetrically', () => {
+        const driver = makeDriver(
+            singleConditionStrategy(
+                conditionOf('threshold_within', ['rf_confirmation_balance'], { value: -2, secondValue: 2 })
+            )
+        );
+        expect(strategyEvaluation(driver.evaluate({ rf_confirmation_balance: 0 }))?.outcome).toBe(true);
+        expect(strategyEvaluation(driver.evaluate({ rf_confirmation_balance: 2 }))?.outcome).toBe(true);
+        expect(strategyEvaluation(driver.evaluate({ rf_confirmation_balance: 3 }))?.outcome).toBe(false);
+        expect(strategyEvaluation(driver.evaluate({ rf_confirmation_balance: -3 }))?.outcome).toBe(false);
+    });
+});
+
+describe('Histogram Automation Engine — plain-language descriptions', () => {
+    // Mirrors the card's resolver: category key → plain label.
+    const LABELS: Record<string, string> = {
+        major_over: 'Major OVER',
+        major_under: 'Major UNDER',
+        confirmation_even: 'Confirmation EVEN',
+    };
+    const resolve = (key: string) => LABELS[key] ?? key;
+
+    test('describeCondition explains a simple comparison without numbers', () => {
+        const sentence = describeCondition(
+            conditionOf('comparison', ['major_over', 'major_under'], { operator: 'equal', tolerance: 1 }),
+            resolve
+        );
+        expect(sentence).toContain('Major OVER is EQUAL TO Major UNDER');
+    });
+
+    test('describeCondition explains percentage thresholds and emergence', () => {
+        expect(describeCondition(conditionOf('threshold_above', ['major_under'], { value: 55 }), resolve)).toContain(
+            'Major UNDER is above 55%'
+        );
+        expect(
+            describeCondition(conditionOf('moved_above', ['major_under'], { threshold: 30, lookback: 5 }), resolve)
+        ).toContain('Major UNDER emerged from below 30%');
+    });
+
+    test('describeCondition prefixes negated conditions and persistence', () => {
+        const sentence = describeCondition(
+            conditionOf('threshold_below', ['major_over'], { value: 40 }, { negate: true }),
+            key => key
+        );
+        expect(sentence.startsWith('NOT —')).toBe(true);
+        const persisted = describeCondition(
+            conditionOf('threshold_above', ['major_over'], { value: 50, persistObservations: 3 })
+        );
+        expect(persisted).toContain('holding for 3 ticks in a row');
+    });
+
+    test('describeStrategy produces a full WHEN → trade sentence for SEQUENCE groups', () => {
+        const group = {
+            ...createDefaultHistogramAutomationGroup('major'),
+            conditions: [conditionOf('comparison', ['major_over', 'major_under'], { operator: 'equal' })],
+        };
+        const secondGroup = {
+            ...createDefaultHistogramAutomationGroup('major'),
+            conditions: [conditionOf('moved_above', ['major_under'], { threshold: 30 })],
+        };
+        const strategy = {
+            ...createDefaultHistogramAutomationStrategy('custom'),
+            label: 'Equality then emergence',
+            groups: [group, secondGroup],
+            combine: 'SEQUENCE' as const,
+            enabled: true,
+        };
+        const sentence = describeStrategy(strategy, resolve);
+        expect(sentence).toContain('WHEN');
+        expect(sentence).toContain('Major OVER is EQUAL TO Major UNDER');
+        expect(sentence).toContain(', THEN');
+        expect(sentence).toContain('Major UNDER emerged from below 30%');
+        expect(sentence).toContain('trade your configured prediction');
+    });
+
+    test('describeStrategy mentions the confirmation leg and expiry', () => {
+        const driverGroups = [
+            {
+                ...createDefaultHistogramAutomationGroup('major'),
+                conditions: [conditionOf('threshold_above', ['major_over'], { value: 60 })],
+            },
+            {
+                ...createDefaultHistogramAutomationGroup('confirmation'),
+                conditions: [conditionOf('threshold_above', ['confirmation_even'], { value: 55 })],
+            },
+        ];
+        const strategy = {
+            ...createDefaultHistogramAutomationStrategy('M'),
+            groups: driverGroups,
+            enabled: true,
+            expiry: {
+                ...createDefaultHistogramAutomationStrategy('M').expiry,
+                mode: 'observations' as const,
+                observations: 7,
+            },
+        };
+        const sentence = describeStrategy(strategy, key => key);
+        expect(sentence).toContain('confirmed by the Confirmation');
+        expect(sentence).toContain('expires after 7 ticks');
+    });
+
+    test('describeStrategy guides the user when no conditions exist', () => {
+        const strategy = { ...createDefaultHistogramAutomationStrategy('custom'), enabled: true };
+        expect(describeStrategy(strategy)).toContain('no conditions yet');
     });
 });
