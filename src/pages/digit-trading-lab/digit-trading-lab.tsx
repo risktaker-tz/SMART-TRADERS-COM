@@ -355,6 +355,15 @@ import {
     RiseFallHistogramCard,
     SnapshotHistogramCard,
 } from './distribution-histogram-card';
+// Histogram Automation Engine — card + bridge types + gate predicate.
+import HistogramAutomationCard, {
+    HistogramAutomationBridgeContext,
+    type THistogramAutomationBridge,
+} from './histogram-automation-card';
+import {
+    isHistogramAutomationExecutionGateActive,
+    type THistogramAutomationSignal,
+} from './histogram-automation-engine';
 import {
     familyHasBarrierCard,
     getNewContractDurationUnitOptions,
@@ -1428,6 +1437,140 @@ const DigitTradingLabInner = () => {
             scheduleFastTrade(ct, runGenerationRef.current[ct]);
         });
     }, [quotes, scheduleFastTrade]);
+
+    // ═══ Histogram Automation Engine — runtime bridge ═══
+    // The automation card (independent module) evaluates the engine on the
+    // shared tick stream; THIS bridge is its only execution surface.
+    // Qualification signals latch here, the fireTrade gate consumes them,
+    // and every execution still flows through the existing startTrading →
+    // fireTrade pipeline (no new WebSocket, no duplicate execution path).
+    const histogramAutomationRuntimeRef = useRef<Record<DigitContractType, {
+        obsIndex: number;
+        liveQualified: boolean;
+        signal: THistogramAutomationSignal | null;
+    }>>(
+        Object.fromEntries(
+            CONTRACT_TYPES.map(({ value }) => [value, { obsIndex: 0, liveQualified: false, signal: null }]),
+        ) as Record<DigitContractType, { obsIndex: number; liveQualified: boolean; signal: THistogramAutomationSignal | null }>,
+    );
+    // Generation of the run whose trade was qualification-driven (for the
+    // 'single' re-entry policy's post-settlement stop).
+    const histogramAutomationRanGenerationRef = useRef<Record<DigitContractType, number | null>>(
+        Object.fromEntries(CONTRACT_TYPES.map(({ value }) => [value, null])) as Record<DigitContractType, number | null>,
+    );
+
+    const canStartHistogramAutomationContract = useCallback((ct: DigitContractType, config: ContractTypeConfig): boolean => {
+        // The two scanner tools + OUP keep their own execution regimes; the
+        // histogram automation never runs alongside their auto-purchase.
+        if (ct === 'over_under_tool') return Boolean(config.prediction) && !config.overUnderAutoPurchase;
+        if (ct === 'even_odd_tool') return Boolean(config.prediction) && !config.evenOddAutoPurchase;
+        if (ct === 'advanced_over_under_pro') {
+            if (!config.prediction) return false;
+            const currentSymbol = manualSymbolRef.current || selectedMarketSymbolRef.current || chart_store?.symbol;
+            return Boolean(currentSymbol) && oupScannerSelectedSymbolRef.current === currentSymbol;
+        }
+        return hasExecutionPrediction(ct, config);
+    }, [chart_store]);
+
+    const histogramAutomationBridge = useMemo<THistogramAutomationBridge>(() => ({
+        armSignal: (ct, signal) => {
+            const config = configsRef.current[ct];
+            const automation = config?.histogramAutomation;
+            if (!automation?.enabled || !automation.autoExecute) return;
+            if (ct === 'over_under_tool' && config.overUnderAutoPurchase) {
+                emitError('Histogram Automation: Over/Under Tool auto-purchase owns execution for this tool — turn it off to use histogram automation.');
+                return;
+            }
+            if (ct === 'even_odd_tool' && config.evenOddAutoPurchase) {
+                emitError('Histogram Automation: Even/Odd Tool auto-purchase owns execution for this tool — turn it off to use histogram automation.');
+                return;
+            }
+            if (ct === 'advanced_over_under_pro' && config.oupScannerEnabled && config.oupScannerAutoExecute) {
+                emitError('Histogram Automation: the Advanced O/U Pro scanner auto-execute owns execution for this tool — turn it off to use histogram automation.');
+                return;
+            }
+            if (!canStartHistogramAutomationContract(ct, config)) {
+                emitError(`Histogram Automation: "${signal.strategyLabel}" qualified, but this contract has no usable prediction setup — configure the prediction first.`);
+                return;
+            }
+            if (!api_base?.api) {
+                emitError('Histogram Automation: trading connection is not authorized yet — signal skipped.');
+                return;
+            }
+            const runtime = histogramAutomationRuntimeRef.current[ct];
+            if (!runtime) return;
+            runtime.signal = signal;
+            // Execute through the existing pipeline — start the run if it is
+            // not running (zero-delay first trade is startTrading's own
+            // behavior), then schedule an immediate gated fireTrade.
+            if (!runningLoopRef.current[ct] || !sessionsRef.current[ct].isRunning) {
+                startTradingRef.current(ct);
+            }
+            if (runningLoopRef.current[ct]) {
+                scheduleFastTrade(ct, runGenerationRef.current[ct]);
+            }
+        },
+        getSignal: ct => histogramAutomationRuntimeRef.current[ct]?.signal ?? null,
+        expireSignal: ct => {
+            const runtime = histogramAutomationRuntimeRef.current[ct];
+            if (runtime) runtime.signal = null;
+        },
+        syncRuntime: (ct, runtimeUpdate) => {
+            const runtime = histogramAutomationRuntimeRef.current[ct];
+            if (!runtime) return;
+            runtime.obsIndex = runtimeUpdate.obsIndex;
+            runtime.liveQualified = runtimeUpdate.liveQualified;
+        },
+        getSessionSnapshot: ct => ({
+            isRunning: sessionsRef.current[ct]?.isRunning ?? false,
+            isWaitingForSettlement: sessionsRef.current[ct]?.isWaitingForSettlement ?? false,
+            purchaseInFlight: purchaseInFlightRef.current[ct] ?? false,
+            canStart: canStartHistogramAutomationContract(ct, configsRef.current[ct]),
+        }),
+    }), [canStartHistogramAutomationContract, scheduleFastTrade]);
+
+    // fireTrade-side consumption — one purchase per qualifying event. The
+    // gate is inert unless this contract's automation is enabled + AUTO
+    // EXECUTE (manual operation stays exactly as it is today).
+    const consumeHistogramAutomationQualification = useCallback((ct: DigitContractType, generation: number): boolean => {
+        const automation = configsRef.current[ct]?.histogramAutomation;
+        if (!isHistogramAutomationExecutionGateActive(automation)) return true;
+        const runtime = histogramAutomationRuntimeRef.current[ct];
+        if (!runtime) return false;
+        if (automation.reEntryPolicy === 'immediate') return runtime.liveQualified;
+        const signal = runtime.signal;
+        if (!signal) return false;
+        const expired = (signal.expiresAtMs !== null && Date.now() > signal.expiresAtMs)
+            || (signal.expiresAtObs !== null && runtime.obsIndex > signal.expiresAtObs);
+        if (expired) {
+            runtime.signal = null;
+            return false;
+        }
+        runtime.signal = null;
+        histogramAutomationRanGenerationRef.current[ct] = generation;
+        return true;
+    }, []);
+    const consumeHistogramAutomationRef = useRef(consumeHistogramAutomationQualification);
+    consumeHistogramAutomationRef.current = consumeHistogramAutomationQualification;
+
+    // 'single' re-entry policy — after the qualification-driven trade
+    // settles (and nothing else is open/in flight/armed), stop the run and
+    // return the strategy to monitoring. The next purchase then requires a
+    // fresh qualifying signal, exactly as configured.
+    useEffect(() => {
+        CONTRACT_TYPES.forEach(({ value: ct }) => {
+            const automation = configsRef.current[ct]?.histogramAutomation;
+            if (!isHistogramAutomationExecutionGateActive(automation) || automation.reEntryPolicy !== 'single') return;
+            const ranGeneration = histogramAutomationRanGenerationRef.current[ct];
+            if (ranGeneration === null || ranGeneration !== runGenerationRef.current[ct]) return;
+            if (!runningLoopRef.current[ct] || !sessionsRef.current[ct].isRunning) return;
+            if (purchaseInFlightRef.current[ct] || sessionsRef.current[ct].isWaitingForSettlement) return;
+            if ((openContractCountRef.current[ct] ?? 0) > 0) return;
+            if (histogramAutomationRuntimeRef.current[ct]?.signal) return;
+            histogramAutomationRanGenerationRef.current[ct] = null;
+            stopTradingRef.current(ct);
+        });
+    }, [sessions]);
 
     // ── Entry condition refs for matches/differs ──
     // Tracks the previous digit count snapshot to detect changes
@@ -6206,6 +6349,17 @@ const DigitTradingLabInner = () => {
             return;
         }
 
+        // ─── Histogram Automation gate ───
+        // When the Histogram Automation Engine owns execution for this
+        // contract (enabled + AUTO EXECUTE), every purchase must be backed
+        // by a fresh qualifying signal. A fireTrade without one simply
+        // returns — the automation re-arms execution when a new signal
+        // qualifies (the same early-guard pattern the scanner tools use).
+        if (!consumeHistogramAutomationRef.current(ct, generation)) {
+            if (strategyResolutionReserved) releaseStrategyReservation();
+            return;
+        }
+
         // Mark purchase in-flight
         purchaseInFlightRef.current[ct] = true;
         purchaseInFlightRunIdRef.current[ct] = runId;
@@ -9827,6 +9981,7 @@ const DigitTradingLabInner = () => {
                 : null;
 
     return (
+        <HistogramAutomationBridgeContext.Provider value={histogramAutomationBridge}>
         <div className='dtl__scroll-wrap'>
             <div className='dtl'>
                 {isLoading && (
@@ -9882,6 +10037,16 @@ const DigitTradingLabInner = () => {
                         <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
                             <Last10Digits tickCount={tickCount} />
                         </CollapsibleCard>
+                        <HistogramAutomationCard
+                            view='over_under'
+                            contractType='over_under'
+                            settings={configs.over_under.histogramAutomation}
+                            onSettingsChange={next => updateConfig('over_under', { histogramAutomation: next })}
+                            tickCount={tickCount}
+                            barrier={barrier}
+                            barrierMode={barrierMode}
+                            barrierRank={barrierRank}
+                        />
                         <OverUnderHistogramCard
                             tickCount={tickCount}
                             barrier={barrier}
@@ -10075,6 +10240,13 @@ const DigitTradingLabInner = () => {
                         <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
                             <Last10Digits tickCount={tickCount} />
                         </CollapsibleCard>
+                        <HistogramAutomationCard
+                            view='even_odd'
+                            contractType='even_odd'
+                            settings={configs.even_odd.histogramAutomation}
+                            onSettingsChange={next => updateConfig('even_odd', { histogramAutomation: next })}
+                            tickCount={tickCount}
+                        />
                         <EvenOddHistogramCard tickCount={tickCount} persistenceKey='digit_trading_lab_histogram_open.even_odd' />
                         <TradingPanel
                             contractType='even_odd'
@@ -10102,6 +10274,13 @@ const DigitTradingLabInner = () => {
                         <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
                             <Last10Digits tickCount={tickCount} />
                         </CollapsibleCard>
+                        <HistogramAutomationCard
+                            view='matches_differs'
+                            contractType='matches_differs'
+                            settings={configs.matches_differs.histogramAutomation}
+                            onSettingsChange={next => updateConfig('matches_differs', { histogramAutomation: next })}
+                            tickCount={tickCount}
+                        />
                         <MatchDiffersHistogramCard
                             tickCount={tickCount}
                             persistenceKey='digit_trading_lab_histogram_open.matches_differs'
@@ -10292,6 +10471,13 @@ const DigitTradingLabInner = () => {
                             onConfigChange={patch => updateConfig('rise_fall', patch)}
                             selectedMarketSymbol={selectedMarketSymbol}
                         />
+                        <HistogramAutomationCard
+                            view='rise_fall'
+                            contractType='rise_fall'
+                            settings={configs.rise_fall.histogramAutomation}
+                            onSettingsChange={next => updateConfig('rise_fall', { histogramAutomation: next })}
+                            tickCount={tickCount}
+                        />
                         <RiseFallHistogramCard
                             quotes={quotes}
                             tickCount={tickCount}
@@ -10324,6 +10510,13 @@ const DigitTradingLabInner = () => {
                 {contractType === 'rise_fall_tool' && (
                     <>
                         <RiseFallPanel quotes={quotes} tickCount={tickCount} />
+                        <HistogramAutomationCard
+                            view='rise_fall_tool'
+                            contractType='rise_fall_tool'
+                            settings={configs.rise_fall_tool.histogramAutomation}
+                            onSettingsChange={next => updateConfig('rise_fall_tool', { histogramAutomation: next })}
+                            tickCount={tickCount}
+                        />
                         <RiseFallHistogramCard
                             quotes={quotes}
                             tickCount={tickCount}
@@ -10569,6 +10762,13 @@ const DigitTradingLabInner = () => {
                                 window from the lab's 1,000-tick analysis
                                 setting). No digit analysis is mounted on the
                                 new contract families. */}
+                            <HistogramAutomationCard
+                                view={family}
+                                contractType={family}
+                                settings={configs[family].histogramAutomation}
+                                onSettingsChange={next => updateConfig(family, { histogramAutomation: next })}
+                                tickCount={tickCount}
+                            />
                             <RiseFallHistogramCard
                                 quotes={quotes}
                                 tickCount={tickCount}
@@ -10704,6 +10904,7 @@ const DigitTradingLabInner = () => {
                 )}
             </div>
         </div>
+        </HistogramAutomationBridgeContext.Provider>
     );
 };
 
@@ -12258,6 +12459,16 @@ const OupToolWorkspace = ({
                 {ouItems.length ? <LiveStrip items={ouItems} /> : <Text size='xs' color='less-prominent'>Waiting for market data...</Text>}
             </MatchesToolFold>
 
+            <HistogramAutomationCard
+                view='advanced_over_under_pro'
+                contractType='advanced_over_under_pro'
+                settings={config.histogramAutomation}
+                onSettingsChange={next => onConfigChange({ histogramAutomation: next })}
+                distribution={distribution}
+                ouOverBarrier={config.oupOverBarrier}
+                ouUnderBarrier={config.oupUnderBarrier}
+            />
+
             <OverUnderBarrierHistogramCard
                 sections={[
                     { key: 'over', label: 'OVER', barrier: config.oupOverBarrier },
@@ -12848,6 +13059,18 @@ const OverUnderToolWorkspace = ({
                 <OverUnderDigitDistribution distribution={distribution} latestDigit={latestDigit} />
             </CollapsibleCard>
 
+            <HistogramAutomationCard
+                view='over_under_tool'
+                contractType='over_under_tool'
+                settings={config.histogramAutomation}
+                onSettingsChange={next => onConfigChange({ histogramAutomation: next })}
+                distribution={distribution}
+                ouManualBarrier={config.overUnderManualBarrier}
+                ouAutoPurchase={Boolean(config.overUnderAutoPurchase)}
+                ouEnabledAutoBarriers={config.overUnderAutoBarriers}
+                ouLockedEligibleBarriers={lockedResult?.eligibleBarriers}
+            />
+
             <OverUnderToolHistogramCard
                 distribution={distribution}
                 tickCount={tickCount}
@@ -13215,6 +13438,14 @@ const EvenOddToolWorkspace = ({
             >
                 <EvenOddDigitDistribution distribution={distribution} latestDigit={latestDigit} scope={config.evenOddScannerScope} />
             </CollapsibleCard>
+
+            <HistogramAutomationCard
+                view='even_odd_tool'
+                contractType='even_odd_tool'
+                settings={config.histogramAutomation}
+                onSettingsChange={next => onConfigChange({ histogramAutomation: next })}
+                distribution={distribution}
+            />
 
             <SnapshotHistogramCard
                 variant='even-odd'

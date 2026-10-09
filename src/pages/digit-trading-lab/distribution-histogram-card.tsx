@@ -116,7 +116,7 @@ const HistogramEmptyState = ({ message }: { message: string }) => (
 // an explicit configuration-unavailable state instead of calculating
 // from anything other than the correct configured source.
 
-const CONFIRMATION_HISTORY_MIN = 0;
+export const CONFIRMATION_HISTORY_MIN = 0;
 // Display form of the window ceiling for labels (matches the existing
 // "Confirmation History (0 – 20,000)" convention).
 const HISTOGRAM_WINDOW_MAX_LABEL = '20,000';
@@ -131,16 +131,16 @@ const deriveHistogramStorageKey = (persistenceKey: string, prefix: string, fallb
         ? prefix + persistenceKey.slice(HISTOGRAM_OPEN_STORAGE_PREFIX.length)
         : `${persistenceKey}.${fallbackSuffix}`;
 
-const toConfirmationStorageKey = (persistenceKey: string): string =>
+export const toConfirmationStorageKey = (persistenceKey: string): string =>
     deriveHistogramStorageKey(persistenceKey, CONFIRMATION_STORAGE_PREFIX, 'confirmation_history');
 
-const toPrimaryStorageKey = (persistenceKey: string): string =>
+export const toPrimaryStorageKey = (persistenceKey: string): string =>
     deriveHistogramStorageKey(persistenceKey, PRIMARY_STORAGE_PREFIX, 'primary_window');
 
-const toOuMajorStorageKey = (persistenceKey: string): string =>
+export const toOuMajorStorageKey = (persistenceKey: string): string =>
     deriveHistogramStorageKey(persistenceKey, OU_MAJOR_STORAGE_PREFIX, 'ou_major_window');
 
-const toOuMirrorStorageKey = (persistenceKey: string): string =>
+export const toOuMirrorStorageKey = (persistenceKey: string): string =>
     deriveHistogramStorageKey(persistenceKey, OU_MIRROR_STORAGE_PREFIX, 'ou_mirror_window');
 
 export type THistogramWindowMode = 'default' | 'custom';
@@ -192,7 +192,7 @@ const readStoredWindowPreference = (storageKey: string, min: number): THistogram
 // switches. DEFAULT mode persists only the mode — never a resolved
 // default value (the confidential admin default is never written to any
 // client storage). The general history is never read or written here.
-const useHistogramWindowPreference = (
+export const useHistogramWindowPreference = (
     storageKey: string,
     min: number
 ): {
@@ -299,12 +299,12 @@ const HistogramWindowControl = ({
 // DEFAULT mode and the default source is a confidential admin-configured
 // value. No fallback: while the value is missing the section reports it
 // instead of substituting any other quantity.
-type THistogramDefaultWindowResolution =
+export type THistogramDefaultWindowResolution =
     | { kind: 'window'; window: number }
     | { kind: 'loading' }
     | { kind: 'unavailable' };
 
-const resolveHistogramDefaultWindow = (
+export const resolveHistogramDefaultWindow = (
     adminValue: number | null,
     status: TTradingLabHistogramDefaultsStatus
 ): THistogramDefaultWindowResolution => {
@@ -497,7 +497,7 @@ export type OverUnderHistogramSection = {
     chartTitle?: string;
 };
 
-const buildOverUnderBars = (counts: number[], barrier: number) => {
+export const buildOverUnderBars = (counts: number[], barrier: number) => {
     let overCount = 0;
     let underCount = 0;
     let equalCount = 0;
@@ -525,7 +525,7 @@ const ouAccentFor = (direction: 'over' | 'under') =>
 // shared stream — the same digit derivation as OverUnderPanel
 // (q.toFixed(dp).slice(-1)). Returns null when no valid tick is
 // available; the caller renders its empty state (never padded data).
-const computeDigitCounts = (
+export const computeDigitCounts = (
     quotes: number[],
     decimalPlaces: number | null,
     windowSize: number
@@ -1340,12 +1340,12 @@ export const OverUnderBarrierHistogramCard = ({
 //     selected/armed/locked market, so both sections update in real time.
 //     Neither dropdown is available in this mode.
 
-const OU_OVER_BARRIER_PREFERENCE = ['over_3', 'over_2', 'over_4'] as const;
-const OU_UNDER_BARRIER_PREFERENCE = ['under_6', 'under_7', 'under_5'] as const;
-const OU_OVER_BARRIER_DEFAULT = 3;
-const OU_UNDER_BARRIER_DEFAULT = 6;
+export const OU_OVER_BARRIER_PREFERENCE = ['over_3', 'over_2', 'over_4'] as const;
+export const OU_UNDER_BARRIER_PREFERENCE = ['under_6', 'under_7', 'under_5'] as const;
+export const OU_OVER_BARRIER_DEFAULT = 3;
+export const OU_UNDER_BARRIER_DEFAULT = 6;
 
-const pickOuSideBarrier = (
+export const pickOuSideBarrier = (
     preference: readonly string[],
     fallback: number,
     ...sources: Array<string[] | null | undefined>

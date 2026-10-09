@@ -5218,3 +5218,381 @@
     }
 }
 
+
+// ═══════════════════════════════════════════════════════════════════════
+// HISTOGRAM AUTOMATION CARD (dtl__ha-*)
+// Compact control surface for the Histogram Automation Engine. Follows the
+// existing Trading Lab card conventions (CollapsibleCard shell, the
+// shared dtl__strategy-auto-toggle switch, native selects/inputs).
+// ═══════════════════════════════════════════════════════════════════════
+.dtl__ha {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 2px 2px;
+    color: var(--text-less-prominent, #8c9bb0);
+}
+
+.dtl__ha-status-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid rgba(128, 152, 183, 0.18);
+    border-radius: 8px;
+    background: rgba(128, 152, 183, 0.06);
+}
+
+.dtl__ha-lifecycle {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+
+.dtl__ha-lifecycle-stage {
+    font-size: 10px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-less-prominent, #7a8aa0);
+    opacity: 0.55;
+
+    &--active {
+        color: var(--brand-0, #ff444f);
+        opacity: 1;
+        font-weight: 700;
+    }
+}
+
+.dtl__ha-lifecycle-arrow {
+    font-size: 10px;
+    opacity: 0.4;
+}
+
+.dtl__ha-status-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    white-space: nowrap;
+
+    &--muted {
+        background: rgba(128, 152, 183, 0.16);
+        color: var(--text-less-prominent, #8c9bb0);
+    }
+
+    &--info {
+        background: rgba(59, 130, 246, 0.16);
+        color: #60a5fa;
+    }
+
+    &--warn {
+        background: rgba(245, 158, 11, 0.16);
+        color: #f59e0b;
+    }
+
+    &--live {
+        background: rgba(34, 197, 94, 0.18);
+        color: #22c55e;
+    }
+}
+
+.dtl__ha-last-event {
+    font-size: 11px;
+    color: var(--text-general, #d6dfeb);
+
+    &--muted {
+        color: var(--text-less-prominent, #8c9bb0);
+    }
+}
+
+.dtl__ha-last-event-label {
+    color: var(--text-less-prominent, #8c9bb0);
+}
+
+.dtl__ha-last-event-conditions {
+    color: var(--text-less-prominent, #8c9bb0);
+}
+
+.dtl__ha-capability {
+    font-size: 11px;
+    color: #f59e0b;
+
+    &--info {
+        color: #60a5fa;
+    }
+}
+
+.dtl__ha-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.dtl__ha-section-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-less-prominent, #8c9bb0);
+}
+
+.dtl__ha-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px;
+}
+
+.dtl__ha-field {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 2px;
+
+    &--grow {
+        flex: 1 1 160px;
+    }
+}
+
+.dtl__ha-field-label {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-less-prominent, #8c9bb0);
+}
+
+.dtl__ha-input,
+.dtl__ha-select {
+    height: 26px;
+    padding: 0 6px;
+    border: 1px solid rgba(128, 152, 183, 0.28);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-general, #d6dfeb);
+    font-size: 12px;
+
+    &:disabled {
+        opacity: 0.45;
+    }
+}
+
+.dtl__ha-select--grow {
+    flex: 1 1 auto;
+    min-width: 140px;
+}
+
+.dtl__ha-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+
+    &--compact {
+        gap: 3px;
+    }
+}
+
+.dtl__ha-toggle-label {
+    font-size: 12px;
+    color: var(--text-general, #d6dfeb);
+}
+
+.dtl__ha-not-badge {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(244, 63, 94, 0.16);
+    color: #fb7185;
+}
+
+.dtl__ha-categories {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+
+.dtl__ha-category {
+    font-size: 10px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(128, 152, 183, 0.22);
+
+    &--available {
+        background: rgba(34, 197, 94, 0.1);
+        color: #4ade80;
+        border-color: rgba(34, 197, 94, 0.3);
+    }
+
+    &--unavailable {
+        opacity: 0.45;
+        color: var(--text-less-prominent, #8c9bb0);
+    }
+}
+
+.dtl__ha-strategy {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid rgba(128, 152, 183, 0.18);
+    border-radius: 8px;
+}
+
+.dtl__ha-strategy-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.dtl__ha-strategy-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 4px;
+    border-top: 1px dashed rgba(128, 152, 183, 0.18);
+}
+
+.dtl__ha-template-description {
+    margin: 0;
+    font-size: 11px;
+    color: var(--text-less-prominent, #8c9bb0);
+}
+
+.dtl__ha-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border: 1px dashed rgba(128, 152, 183, 0.22);
+    border-radius: 8px;
+}
+
+.dtl__ha-group-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.dtl__ha-role-badge {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 2px 8px;
+    border-radius: 999px;
+
+    &--major {
+        background: rgba(129, 140, 248, 0.16);
+        color: #818cf8;
+    }
+
+    &--mirror {
+        background: rgba(245, 158, 11, 0.16);
+        color: #f59e0b;
+    }
+
+    &--confirmation {
+        background: rgba(34, 197, 94, 0.16);
+        color: #22c55e;
+    }
+
+    &--any {
+        background: rgba(128, 152, 183, 0.16);
+        color: var(--text-less-prominent, #8c9bb0);
+    }
+}
+
+.dtl__ha-condition {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 8px;
+    border: 1px solid rgba(128, 152, 183, 0.14);
+    border-radius: 6px;
+
+    &--nested {
+        background: rgba(128, 152, 183, 0.05);
+    }
+}
+
+.dtl__ha-condition-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.dtl__ha-condition-params {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px;
+}
+
+.dtl__ha-condition-hint {
+    font-size: 10px;
+    color: var(--text-less-prominent, #7a8aa0);
+}
+
+.dtl__ha-sequence {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+}
+
+.dtl__ha-sequence-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.dtl__ha-expiry {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border: 1px dashed rgba(128, 152, 183, 0.22);
+    border-radius: 8px;
+}
+
+.dtl__ha-add,
+.dtl__ha-expand,
+.dtl__ha-remove {
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid rgba(128, 152, 183, 0.28);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-general, #d6dfeb);
+    font-size: 11px;
+    cursor: pointer;
+
+    &:disabled {
+        opacity: 0.4;
+        cursor: default;
+    }
+}
+
+.dtl__ha-remove {
+    padding: 0 8px;
+    color: #fb7185;
+    border-color: rgba(251, 113, 133, 0.3);
+}
+
+.dtl__ha-hint {
+    font-size: 10px;
+    line-height: 1.45;
+    color: var(--text-less-prominent, #7a8aa0);
+}

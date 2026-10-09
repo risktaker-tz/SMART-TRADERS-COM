@@ -30,6 +30,11 @@ import {
 } from './even-odd-tool-engine';
 import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
 import {
+    createDefaultHistogramAutomationSettings,
+    normalizeHistogramAutomationSettings,
+    type THistogramAutomationSettings,
+} from './histogram-automation-engine';
+import {
     DEFAULT_OVER_UNDER_AUTO_DURATIONS,
     DEFAULT_OVER_UNDER_BARRIERS,
     normalizeOverUnderAutoDurations,
@@ -130,6 +135,11 @@ export interface ContractTypeConfig {
     mmParam: number;
     /** Comma-separated stake values for the Stake List money-management type. Parsed at trade time with the existing stake validation rules. */
     stakeList: string;
+    /** Histogram Automation Engine settings (per contract type). All
+     * toggles are disabled by default; when enabled + AUTO EXECUTE, the
+     * existing execution pipeline only purchases on a fresh qualifying
+     * signal from the automation engine. */
+    histogramAutomation: THistogramAutomationSettings;
     cwrRecoveryMode: CwrRecoveryMode;
     cwrRecoveryMultiplier: number;
     activationTrigger: ActivationTrigger | null;
@@ -553,6 +563,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     mmType: 'none',
     mmParam: 2,
     stakeList: DEFAULT_STAKE_LIST,
+    histogramAutomation: createDefaultHistogramAutomationSettings(),
     cwrRecoveryMode: 'none',
     cwrRecoveryMultiplier: 2,
     activationTrigger: null,
@@ -3181,6 +3192,9 @@ const mergeStoredConfig = (
         ...migratedCwr,
         ...migratedCwrActivation,
         ...migratedMmActivation,
+        // Histogram Automation Engine — deep-sanitized nested settings; the
+        // defaults keep every toggle disabled (the feature is opt-in).
+        histogramAutomation: normalizeHistogramAutomationSettings(stored?.histogramAutomation),
         entryPoint: { ...DEFAULT_ENTRY_POINT, ...stored?.entryPoint },
         matchesEntryMode: stored?.matchesEntryMode === 'manual' ? 'manual' : 'ranked',
         matchesEntryDigit: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.matchesEntryDigit, 0)))),
