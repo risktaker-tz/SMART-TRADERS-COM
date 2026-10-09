@@ -5932,6 +5932,17 @@ body.dtl-card-dragging--active {
     cursor: grabbing;
 }
 
+// Magnetic repel — while a drag is active, every displaced card glides
+// to its would-be slot instead of snapping: passing a card feels like
+// pushing it aside to make room, and the dragged card's dimmed source
+// slot travels along to preview the landing spot. The offsets themselves
+// are applied imperatively by card-reorder.tsx; this rule only animates
+// them (inline FLIP/settle transitions take precedence when present).
+body.dtl-card-dragging--active .dtl__sortable {
+    transition: transform 0.24s cubic-bezier(0.22, 0.8, 0.3, 1), opacity 0.15s ease;
+    will-change: transform;
+}
+
 // Visually-hidden live region announcing the drag to screen readers.
 .dtl__card-drag-live {
     position: absolute;
@@ -6006,5 +6017,11 @@ body.dtl-card-dragging--active {
 
     .dtl__card-drag-preview-host--dropped {
         transition: none;
+    }
+
+    // Repel offsets are skipped in JS under reduced motion; keep the
+    // rule from animating anything regardless.
+    body.dtl-card-dragging--active .dtl__sortable {
+        transition: opacity 0.15s ease;
     }
 }

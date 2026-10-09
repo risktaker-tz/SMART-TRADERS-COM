@@ -18,6 +18,10 @@
 //    under the pointer (canvases redrawn, ids stripped, very tall cards
 //    height-capped with a bottom fade) so the user always sees exactly
 //    which card they are moving.
+//  • Magnetic repel: as the pointer passes a card, that card — and every
+//    card between it and the landing slot — glides aside to make room,
+//    so each position exchange is previewed live while the dragged
+//    card's dimmed source slot travels to the spot it will occupy.
 //  • On release, the exchange animates (FLIP): the dragged card glides
 //    from the pointer position into its new slot while the other cards
 //    slide out of the way — instead of snapping instantly.
@@ -80,6 +84,86 @@ export const computeCardMove = (
         if (next[index] !== order[index]) return next;
     }
     return order;
+};
+
+// ─── Magnetic repel (pure geometry, unit-tested) ────────────────────────
+
+/** Layout box of one card, captured before any repel offset is applied. */
+export type TCardGeometry = { top: number; bottom: number; height: number };
+
+/** Compute the vertical offset every visible card must slide by so the
+ * stack previews a committed move — the "magnetic repel": cards between
+ * the dragged card's old and new slots are pushed aside by exactly one
+ * slot, the dragged card's source slot travels to its landing spot, and
+ * locked/pinned cards keep their positions.
+ *
+ * `visualNow` lists the visible card ids top-to-bottom, `geometry` holds
+ * their un-transformed boxes, `permNow` is the current movable
+ * permutation and `permNext` the would-be one (null, or the same
+ * reference, when nothing would change). Collapsed cards that occupy no
+ * visual slot are ignored; the result is empty when the move cannot be
+ * previewed, which simply falls back to the drop indicator. */
+export const computeRepelDeltas = (
+    visualNow: string[],
+    geometry: Map<string, TCardGeometry>,
+    permNow: string[],
+    permNext: string[] | null
+): Map<string, number> => {
+    const deltas = new Map<string, number>();
+    if (!permNext || permNext.length === 0 || permNext === permNow) return deltas;
+    const visible = new Set(visualNow);
+    const movable = new Set(permNow);
+    const slots = visualNow.filter(id => movable.has(id));
+    // The movable slots are re-filled in the new permutation's order;
+    // ids without a visual slot (collapsed cards) are skipped.
+    const refill = permNext.filter(id => visible.has(id));
+    if (slots.length === 0 || refill.length !== slots.length) return deltas;
+    // One shared column gap — the median of the observed inter-card gaps
+    // keeps the walk robust against stray margins.
+    const gaps: number[] = [];
+    for (let index = 1; index < visualNow.length; index += 1) {
+        const previous = geometry.get(visualNow[index - 1]);
+        const current = geometry.get(visualNow[index]);
+        if (!previous || !current) continue;
+        const gap = current.top - previous.bottom;
+        if (gap >= 0 && Number.isFinite(gap)) gaps.push(gap);
+    }
+    gaps.sort((a, b) => a - b);
+    const gap = gaps.length > 0 ? gaps[Math.floor(gaps.length / 2)] : 0;
+    // Rebuild the would-be stack: non-movable cards keep their slots,
+    // the movable slots re-fill in the new permutation's order.
+    let cursor = 0;
+    const visualNext = visualNow.map(id => {
+        if (!movable.has(id)) return id;
+        const nextId = refill[cursor];
+        cursor += 1;
+        return nextId ?? id;
+    });
+    // Walk the would-be stack from the top of the column — a reorder
+    // never changes the stack's total extent, so the column keeps its
+    // starting edge — and assign each card its new top.
+    const minTop = visualNow.length > 0 ? (geometry.get(visualNow[0])?.top ?? 0) : 0;
+    const topNext = new Map<string, number>();
+    visualNext.forEach((id, index) => {
+        const box = geometry.get(id);
+        if (!box) return;
+        if (index === 0) {
+            topNext.set(id, minTop);
+            return;
+        }
+        const previousBox = geometry.get(visualNext[index - 1]);
+        const previousTop = topNext.get(visualNext[index - 1]);
+        if (!previousBox || previousTop === undefined) return; // cascade skip
+        topNext.set(id, previousTop + previousBox.height + gap);
+    });
+    visualNow.forEach(id => {
+        const box = geometry.get(id);
+        const nextTop = topNext.get(id);
+        if (!box || nextTop === undefined) return;
+        const dy = Math.round(nextTop - box.top);
+        if (Math.abs(dy) >= 1) deltas.set(id, dy);
+    });
+    return deltas;
 };
 
 // ─── Persistence (best-effort; private browsing falls back to memory) ───
@@ -257,6 +341,13 @@ export const CardReorderProvider = ({
     const flipRectsRef = useRef<Map<string, DOMRect> | null>(null);
     const flipOriginRef = useRef<TDragOrigin | null>(null);
     const previewHostRef = useRef<HTMLDivElement | null>(null);
+    // Magnetic-repel bookkeeping: the ongoing drag's un-transformed stack
+    // snapshot plus the offsets currently applied to the real cards.
+    const orderRef = useRef(order);
+    orderRef.current = order;
+    const dragVisualRef = useRef<string[] | null>(null);
+    const startGeomRef = useRef<Map<string, TCardGeometry> | null>(null);
+    const displacedRef = useRef<Map<string, number>>(new Map());
 
     const registerCard = useCallback((id: string, el: HTMLDivElement | null) => {
         if (el) cardsRef.current.set(id, el);
@@ -274,8 +365,26 @@ export const CardReorderProvider = ({
      * starts from the pointer — exactly where the preview was — so the
      * hand-off from preview to card reads as one continuous move. */
     const playFlip = useCallback((before: Map<string, DOMRect>, origin: TDragOrigin | null) => {
-        if (prefersReducedMotion()) return;
+        displacedRef.current = new Map(); // the commit owns the layout now
+        if (prefersReducedMotion()) {
+            cardsRef.current.forEach(el => {
+                if (!el.style.transform) return;
+                el.style.transition = 'none';
+                el.style.transform = '';
+                el.style.transition = '';
+            });
+            return;
+        }
         cardsRef.current.forEach((el, cardId) => {
+            // Neutralize any live drag-repel offset first: after the
+            // commit the natural layout already sits at the previewed
+            // slots, so the glide must start from the un-transformed box.
+            if (el.style.transform) {
+                el.style.transition = 'none';
+                el.style.transform = '';
+                el.getBoundingClientRect(); // flush the neutralized box
+                el.style.transition = '';
+            }
             const now = el.getBoundingClientRect();
             let dx = 0;
             let dy = 0;
@@ -314,6 +423,8 @@ export const CardReorderProvider = ({
         setDrag(null);
         document.body.classList.remove('dtl-card-dragging--active');
         pendingOriginRef.current = null;
+        dragVisualRef.current = null;
+        startGeomRef.current = null;
         const host = previewHostRef.current;
         previewHostRef.current = null;
         if (!host) return;
@@ -324,6 +435,69 @@ export const CardReorderProvider = ({
         // Fade the preview out while the real card glides into its slot.
         host.classList.add('dtl__card-drag-preview-host--dropped');
         window.setTimeout(() => host.remove(), 180);
+    }, []);
+
+    /** Snapshot the un-transformed visual stack (ids top-to-bottom plus
+     * their boxes) — the base for the repel math AND for hit-testing,
+     * whose slots must stay immune to the live offsets. Stable for the
+     * whole drag because reordering never touches the DOM or layout. */
+    const captureStartGeometry = useCallback(() => {
+        const geometry = new Map<string, TCardGeometry>();
+        const visual: { id: string; top: number }[] = [];
+        cardsRef.current.forEach((el, cardId) => {
+            const rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            geometry.set(cardId, { top: rect.top, bottom: rect.bottom, height: rect.height });
+            visual.push({ id: cardId, top: rect.top });
+        });
+        visual.sort((a, b) => a.top - b.top);
+        return { visual: visual.map(entry => entry.id), geometry };
+    }, []);
+
+    /** Apply (or clear) the repel offsets imperatively — no React state
+     * per pointermove; the glide comes from the drag-active CSS rule. */
+    const applyRepel = useCallback((deltas: Map<string, number>) => {
+        displacedRef.current.forEach((_, cardId) => {
+            if (deltas.has(cardId)) return;
+            const el = cardsRef.current.get(cardId);
+            if (el) el.style.transform = '';
+        });
+        deltas.forEach((dy, cardId) => {
+            const el = cardsRef.current.get(cardId);
+            if (!el) return;
+            el.style.transform = `translate3d(0px, ${dy}px, 0)`;
+        });
+        displacedRef.current = deltas;
+    }, []);
+
+    /** Clear the repel offsets. `smooth` glides the cards home (drag
+     * cancelled or a no-op release); otherwise the clear is instant
+     * because a committed exchange takes over the layout immediately. */
+    const settleRepel = useCallback((smooth: boolean) => {
+        const displaced = displacedRef.current;
+        displacedRef.current = new Map();
+        if (displaced.size === 0) return;
+        const reduced = prefersReducedMotion();
+        displaced.forEach((dy, cardId) => {
+            const el = cardsRef.current.get(cardId);
+            if (!el) return;
+            if (!smooth || reduced || Math.abs(dy) < 1) {
+                el.style.transition = 'none';
+                el.style.transform = '';
+                el.getBoundingClientRect(); // flush before restoring transitions
+                el.style.transition = '';
+                return;
+            }
+            // The drag-active transition rule disappears with the body
+            // class, so the glide home carries its own inline transition.
+            const token = (el.dataset.flipToken = String(Number(el.dataset.flipToken ?? '0') + 1));
+            el.style.transition = 'transform 0.2s cubic-bezier(0.22, 0.8, 0.3, 1)';
+            el.style.transform = '';
+            window.setTimeout(() => {
+                if (el.dataset.flipToken !== token) return; // superseded
+                el.style.transition = '';
+            }, 240);
+        });
     }, []);
 
     /** Wrap the persistence moveCard with exchange bookkeeping: capture
@@ -356,26 +530,34 @@ export const CardReorderProvider = ({
         playFlip(before, origin);
     }, [order, playFlip]);
 
-    /** Nearest card edge to (x, y) — the drop target and side. */
+    /** Nearest card edge to (x, y) — the drop target and side. Vertical
+     * slots come from the drag-start snapshot: those are the un-transformed
+     * layout slots, immune to the live repel offsets and their in-flight
+     * glide (a mid-transition rect would misrepresent the slot). Repel
+     * never moves cards horizontally, so the live rect answers the x-band. */
     const hitTest = useCallback((x: number, y: number, dragId: string): TDropTarget | null => {
+        const geometry = startGeomRef.current;
+        if (!geometry) return null;
         let bestId = '';
         let bestPosition: TCardDropPosition = 'before';
         let bestDist = Number.POSITIVE_INFINITY;
         cardsRef.current.forEach((el, cardId) => {
             if (cardId === dragId) return;
+            const box = geometry.get(cardId);
+            if (!box || box.height <= 0) return;
             const rect = el.getBoundingClientRect();
-            if (rect.width <= 0 || rect.height <= 0) return;
+            if (rect.width <= 0) return;
             if (x < rect.left - 80 || x > rect.right + 80) return;
             let position: TCardDropPosition;
             let dist: number;
-            if (y < rect.top) {
+            if (y < box.top) {
                 position = 'before';
-                dist = rect.top - y;
-            } else if (y > rect.bottom) {
+                dist = box.top - y;
+            } else if (y > box.bottom) {
                 position = 'after';
-                dist = y - rect.bottom;
+                dist = y - box.bottom;
             } else {
-                position = y < rect.top + rect.height / 2 ? 'before' : 'after';
+                position = y < box.top + box.height / 2 ? 'before' : 'after';
                 dist = 0;
             }
             if (dist < bestDist) {
@@ -405,12 +587,44 @@ export const CardReorderProvider = ({
             let grabOffsetY = 0;
             let previewX = 0;
             let previewY = 0;
+            let lastRepelKey = '';
             const positionPreview = (pointerX: number, pointerY: number) => {
                 const host = previewHostRef.current;
                 if (!host) return;
                 previewX = pointerX - grabOffsetX;
                 previewY = pointerY - grabOffsetY;
                 host.style.transform = `translate3d(${Math.round(previewX)}px, ${Math.round(previewY)}px, 0)`;
+            };
+
+            /** Preview the exchange live: push the cards between the
+             * dragged card's slot and the pointer aside (magnetic repel). */
+            const updateRepel = (target: TDropTarget | null) => {
+                const visual = dragVisualRef.current;
+                const geometry = startGeomRef.current;
+                if (!visual || !geometry) return;
+                const permNext = target ? computeCardMove(orderRef.current, id, target.id, target.position) : null;
+                applyRepel(computeRepelDeltas(visual, geometry, orderRef.current, permNext));
+            };
+
+            // The hit-test slots are viewport coordinates captured at drag
+            // start — re-base them when the document itself scrolls (inner
+            // containers scrolling must not shift the snapshot).
+            let lastScrollX = window.scrollX;
+            let lastScrollY = window.scrollY;
+            const rebaseOnScroll = () => {
+                const geometry = startGeomRef.current;
+                if (!geometry) return;
+                if (window.scrollX === lastScrollX && window.scrollY === lastScrollY) return;
+                lastScrollX = window.scrollX;
+                lastScrollY = window.scrollY;
+                cardsRef.current.forEach((el, cardId) => {
+                    const box = geometry.get(cardId);
+                    if (!box) return;
+                    const rect = el.getBoundingClientRect();
+                    const dy = displacedRef.current.get(cardId) ?? 0;
+                    box.top = rect.top - dy;
+                    box.bottom = box.top + box.height;
+                });
             };
 
             const finish = () => {
@@ -423,6 +637,7 @@ export const CardReorderProvider = ({
                 window.removeEventListener('pointercancel', onCancel);
                 window.removeEventListener('keydown', onKeyDown);
                 window.removeEventListener('blur', onCancel);
+                window.removeEventListener('scroll', rebaseOnScroll, { capture: true });
             };
             const start = (pointerX: number, pointerY: number) => {
                 started = true;
@@ -442,6 +657,12 @@ export const CardReorderProvider = ({
                         positionPreview(pointerX, pointerY);
                     }
                 }
+                // Snapshot the stack so the repel can preview exchanges
+                // while the user passes over the other cards.
+                const captured = captureStartGeometry();
+                dragVisualRef.current = captured.visual;
+                startGeomRef.current = captured.geometry;
+                updateRepel(null);
                 if (isTouch && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
                     try {
                         navigator.vibrate(12);
@@ -472,6 +693,13 @@ export const CardReorderProvider = ({
                 // re-render per move (only drop-target changes re-render).
                 positionPreview(move.clientX, move.clientY);
                 const target = hitTest(move.clientX, move.clientY, id);
+                // Repel only when the drop target actually changes — the
+                // CSS transition glides the cards between states.
+                const repelKey = target ? `${target.id}:${target.position}` : '';
+                if (repelKey !== lastRepelKey) {
+                    lastRepelKey = repelKey;
+                    updateRepel(target);
+                }
                 const nextTargetId = target ? target.id : null;
                 const nextPosition = target ? target.position : null;
                 setDrag(previous => {
@@ -493,7 +721,15 @@ export const CardReorderProvider = ({
                 }
                 const target = hitTest(up.clientX, up.clientY, id);
                 pendingOriginRef.current = previewHostRef.current ? { id, x: previewX, y: previewY } : null;
-                if (target) moveCardWithFlipRef.current(id, target.id, target.position);
+                const willMove =
+                    !!target && computeCardMove(orderRef.current, id, target.id, target.position) !== orderRef.current;
+                if (willMove && target) {
+                    moveCardWithFlipRef.current(id, target.id, target.position);
+                } else {
+                    // No exchange to commit — let repelled cards glide
+                    // home instead of snapping back.
+                    settleRepel(true);
+                }
                 if (isTouch && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
                     try {
                         navigator.vibrate(15);
@@ -507,7 +743,10 @@ export const CardReorderProvider = ({
             const onCancel = () => {
                 cancelled = true;
                 finish();
-                if (started) resetDrag();
+                if (started) {
+                    settleRepel(true);
+                    resetDrag();
+                }
             };
             const onKeyDown = (key: KeyboardEvent) => {
                 if (key.key === 'Escape') onCancel();
@@ -518,6 +757,7 @@ export const CardReorderProvider = ({
             window.addEventListener('pointercancel', onCancel);
             window.addEventListener('keydown', onKeyDown);
             window.addEventListener('blur', onCancel);
+            window.addEventListener('scroll', rebaseOnScroll, { capture: true, passive: true });
             if (isTouch) {
                 holdTimer = setTimeout(() => {
                     holdTimer = null;
@@ -525,7 +765,7 @@ export const CardReorderProvider = ({
                 }, HOLD_TO_DRAG_MS);
             }
         },
-        [hitTest, resetDrag]
+        [applyRepel, captureStartGeometry, hitTest, resetDrag, settleRepel]
     );
 
     useEffect(() => resetDrag, [resetDrag]);

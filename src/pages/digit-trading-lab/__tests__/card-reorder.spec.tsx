@@ -3,6 +3,7 @@ import {
     CARD_ORDER_STORAGE_KEY,
     CardReorderProvider,
     computeCardMove,
+    computeRepelDeltas,
     HOLD_TO_DRAG_MS,
     sanitizeCardOrder,
     SortableCard,
@@ -76,6 +77,62 @@ describe('card move computation', () => {
         expect(computeCardMove(order, 'analysis', 'analysis', 'before')).toBe(order);
         expect(computeCardMove(order, 'ghost', 'analysis', 'before')).toBe(order);
         expect(computeCardMove(order, 'trading', 'ghost', 'before')).toBe(order);
+    });
+});
+
+describe('magnetic repel deltas', () => {
+    const geom = (top: number, height: number) => ({ top, bottom: top + height, height });
+
+    /** pinned(0–100) gap 10 a(110–310) gap 10 b(320–520) gap 10 c(530–730) */
+    const makeGeometry = () => {
+        const map = new Map<string, ReturnType<typeof geom>>();
+        map.set('pinned', geom(0, 100));
+        map.set('a', geom(110, 200));
+        map.set('b', geom(320, 200));
+        map.set('c', geom(530, 200));
+        return map;
+    };
+    const visual = ['pinned', 'a', 'b', 'c'];
+    const perm = ['a', 'b', 'c'];
+
+    it('pushes the passed cards aside by exactly one slot', () => {
+        const next = computeCardMove(perm, 'a', 'c', 'after'); // [b, c, a]
+        const deltas = computeRepelDeltas(visual, makeGeometry(), perm, next);
+        expect(deltas.get('a')).toBe(420); // the source slot travels two slots down
+        expect(deltas.get('b')).toBe(-210); // b and c are pushed up one slot each
+        expect(deltas.get('c')).toBe(-210);
+        expect(deltas.has('pinned')).toBe(false); // locked cards keep their slot
+    });
+
+    it('pulls the passed cards aside when moving up', () => {
+        const next = computeCardMove(perm, 'c', 'a', 'before'); // [c, a, b]
+        const deltas = computeRepelDeltas(visual, makeGeometry(), perm, next);
+        expect(deltas.get('c')).toBe(-420);
+        expect(deltas.get('a')).toBe(210);
+        expect(deltas.get('b')).toBe(210);
+    });
+
+    it('lands cards exactly when heights differ', () => {
+        const map = new Map<string, ReturnType<typeof geom>>();
+        map.set('pinned', geom(0, 100));
+        map.set('tall', geom(110, 300));
+        map.set('short', geom(420, 100));
+        const deltas = computeRepelDeltas(['pinned', 'tall', 'short'], map, ['tall', 'short'], ['short', 'tall']);
+        expect(deltas.get('short')).toBe(-310);
+        expect(deltas.get('tall')).toBe(110);
+    });
+
+    it('ignores collapsed cards that occupy no visual slot', () => {
+        const map = new Map<string, ReturnType<typeof geom>>();
+        map.set('pinned', geom(0, 100));
+        map.set('b', geom(110, 200)); // 'a' is collapsed — no geometry
+        const deltas = computeRepelDeltas(['pinned', 'b'], map, ['a', 'b'], ['b', 'a']);
+        expect(deltas.size).toBe(0);
+    });
+
+    it('returns no deltas for a no-op move or missing target', () => {
+        expect(computeRepelDeltas(visual, makeGeometry(), perm, perm).size).toBe(0);
+        expect(computeRepelDeltas(visual, makeGeometry(), perm, null).size).toBe(0);
     });
 });
 
@@ -294,6 +351,169 @@ describe('live drag preview and drop exchange', () => {
             expect(document.querySelector('.dtl__card-drag-preview-host')).toBeNull();
         } finally {
             jest.useRealTimers();
+        }
+    });
+});
+
+describe('magnetic repel during drag', () => {
+    const defaults = ['card_a', 'card_b'];
+
+    const Harness = () => {
+        const { order, orderOf, moveCard } = useCardOrder('view', defaults);
+        return (
+            <CardReorderProvider order={order} orderOf={orderOf} moveCard={moveCard}>
+                <SortableCard id='card_a' title='Card A'>
+                    <div>content-a</div>
+                </SortableCard>
+                <SortableCard id='card_b' title='Card B'>
+                    <div>content-b</div>
+                </SortableCard>
+                <SortableCard id='pinned' title='Pinned' locked pinnedOrder={-1}>
+                    <div>content-pinned</div>
+                </SortableCard>
+            </CardReorderProvider>
+        );
+    };
+
+    /** RTL's pointer events carry no clientX in jsdom (no PointerEvent
+     * support) — dispatch raw MouseEvents with real coordinates. */
+    const firePointer = (target: Window | Element, type: string, x: number, y: number) => {
+        target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+    };
+
+    const clearLeftovers = () => {
+        document.querySelectorAll('.dtl__card-drag-preview-host').forEach(node => node.remove());
+    };
+
+    beforeEach(() => {
+        window.localStorage.clear();
+        clearLeftovers();
+    });
+
+    afterEach(() => {
+        clearLeftovers();
+        jest.useRealTimers();
+    });
+
+    /** Like the browser: the mocked layout box plus any live translate3d
+     * the repel has applied to the wrapper — so hit-tests against these
+     * rects prove they see through the offsets. */
+    const mockRects = () => {
+        const baseFor = (el: Element) => {
+            const sortable = el.closest('.dtl__sortable') ?? el;
+            const all = Array.from(document.querySelectorAll('.dtl__sortable'));
+            const index = all.indexOf(sortable as HTMLElement);
+            const boxes = [
+                { top: 0, height: 200 },
+                { top: 210, height: 200 },
+                { top: 420, height: 100 },
+            ];
+            const box = boxes[index] ?? boxes[2];
+            return { left: 0, right: 300, width: 300, top: box.top, height: box.height };
+        };
+        return jest.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            const base = baseFor(this);
+            const sortable = this.closest('.dtl__sortable') as HTMLElement | null;
+            const match = sortable ? /translate3d\(0px,\s*(-?[\d.]+)px/.exec(sortable.style.transform) : null;
+            const dy = match ? parseFloat(match[1]) : 0;
+            return {
+                x: base.left,
+                y: base.top + dy,
+                left: base.left,
+                top: base.top + dy,
+                right: base.right,
+                bottom: base.top + dy + base.height,
+                width: base.width,
+                height: base.height,
+                toJSON: () => ({}),
+            };
+        });
+    };
+
+    it('pushes the passed card aside while dragging and settles the exchange on release', () => {
+        jest.useFakeTimers();
+        const rectSpy = mockRects();
+        try {
+            render(<Harness />);
+            const wrapperA = screen.getByText('content-a').parentElement!;
+            const wrapperB = screen.getByText('content-b').parentElement!;
+            const handle = screen.getByRole('button', { name: /Move Card A/ });
+
+            firePointer(handle, 'pointerdown', 250, 20);
+            act(() => {
+                jest.advanceTimersByTime(HOLD_TO_DRAG_MS + 20);
+            });
+
+            // Dragging over the bottom half of card B repels it: B slides
+            // up one slot (210px) to make room while A's dimmed source
+            // slot travels down into the freed space.
+            act(() => {
+                firePointer(window, 'pointermove', 250, 320);
+            });
+            expect(wrapperB.style.transform).toBe('translate3d(0px, -210px, 0)');
+            expect(wrapperA.style.transform).toBe('translate3d(0px, 210px, 0)');
+
+            // Hovering the same spot again must not chase the displaced
+            // layout — the hit-test reads the base geometry, so the
+            // target stays put instead of oscillating.
+            act(() => {
+                firePointer(window, 'pointermove', 250, 320);
+            });
+            expect(wrapperB.style.transform).toBe('translate3d(0px, -210px, 0)');
+            expect(wrapperA.style.transform).toBe('translate3d(0px, 210px, 0)');
+
+            // Back near home: the repelled cards glide back (offsets clear).
+            act(() => {
+                firePointer(window, 'pointermove', 250, 100);
+            });
+            expect(wrapperB.style.transform).toBe('');
+            expect(wrapperA.style.transform).toBe('');
+
+            // Over B again, then release: the exchange commits and every
+            // inline offset is cleared — the committed layout owns the
+            // positions from here on.
+            act(() => {
+                firePointer(window, 'pointermove', 250, 320);
+            });
+            expect(wrapperB.style.transform).not.toBe('');
+            act(() => {
+                firePointer(window, 'pointerup', 250, 320);
+            });
+            expect(window.localStorage.getItem(CARD_ORDER_STORAGE_KEY)).toContain('"view":["card_b","card_a"]');
+            expect(wrapperA.style.transform).toBe('');
+            expect(wrapperB.style.transform).toBe('');
+        } finally {
+            rectSpy.mockRestore();
+        }
+    });
+
+    it('glides the repelled cards home when the drag is cancelled', () => {
+        jest.useFakeTimers();
+        const rectSpy = mockRects();
+        try {
+            render(<Harness />);
+            const wrapperB = screen.getByText('content-b').parentElement!;
+            const handle = screen.getByRole('button', { name: /Move Card A/ });
+
+            firePointer(handle, 'pointerdown', 250, 20);
+            act(() => {
+                jest.advanceTimersByTime(HOLD_TO_DRAG_MS + 20);
+            });
+            act(() => {
+                firePointer(window, 'pointermove', 250, 320);
+            });
+            expect(wrapperB.style.transform).toBe('translate3d(0px, -210px, 0)');
+
+            fireEvent.keyDown(window, { key: 'Escape' });
+            expect(wrapperB.style.transform).toBe('');
+            expect(window.localStorage.getItem(CARD_ORDER_STORAGE_KEY)).toBeNull();
+
+            act(() => {
+                jest.advanceTimersByTime(400);
+            });
+            expect(document.querySelector('.dtl__card-drag-preview-host')).toBeNull();
+        } finally {
+            rectSpy.mockRestore();
         }
     });
 });
