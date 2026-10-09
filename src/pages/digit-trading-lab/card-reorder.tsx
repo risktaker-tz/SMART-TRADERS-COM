@@ -257,6 +257,7 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             'histogram',
             'start_stop',
             'hedging',
+            'step_hedging',
             'trade_settings',
         ],
         titles: {
@@ -268,6 +269,7 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             histogram: 'Rise/Fall Histogram',
             start_stop: 'Start/Stop Control',
             hedging: 'Hedging (Rise + Fall)',
+            step_hedging: 'Step Index Hedging Automation',
             trade_settings: 'Trade Settings',
         },
     },

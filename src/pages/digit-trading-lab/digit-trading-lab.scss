@@ -6031,3 +6031,135 @@ body.dtl-card-dragging--active .dtl__sortable {
         transition: opacity 0.15s ease;
     }
 }
+
+// ─── Step Index Hedging Automation card ─────────────────────────────────
+// Markets-to-monitor grid, live ranking rows and the shared-window hint —
+// pure presentation, following the lab's existing field/list conventions.
+
+.dtl__step-hedging-markets {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+    gap: 0.5rem 1rem;
+    margin-bottom: 1rem;
+}
+
+.dtl__step-hedging-market {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.4rem;
+    padding: 0.2rem 0.4rem;
+    border: 1px solid var(--border-disabled);
+    border-radius: 6px;
+    background: var(--general-main-1);
+    cursor: pointer;
+
+    input[type='checkbox'] {
+        width: 1.6rem;
+        height: 1.6rem;
+        accent-color: var(--brand-red-coral);
+    }
+
+    span {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+}
+
+.dtl__step-hedging-market-action {
+    min-height: 3.2rem;
+    padding: 0 1rem;
+    cursor: pointer;
+    background: var(--general-main-1);
+    border: 1px solid var(--border-disabled);
+    border-radius: 6px;
+    color: var(--text-general);
+}
+
+.dtl__step-hedging-rows {
+    display: grid;
+    gap: 0.4rem;
+    margin-bottom: 1rem;
+}
+
+.dtl__step-hedging-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 3.2rem;
+    padding: 0.4rem 0.8rem;
+    border: 1px solid var(--border-disabled);
+    border-radius: 6px;
+    background: var(--general-main-1);
+    font-size: var(--text-size-xxs, 1.1rem);
+
+    &--top {
+        border-color: var(--brand-red-coral);
+    }
+
+    &--ready {
+        background: rgba(34, 197, 94, 0.08);
+        border-color: #22c55e;
+    }
+}
+
+.dtl__step-hedging-row-rank {
+    min-width: 1.6rem;
+    color: var(--text-less-prominent);
+    font-weight: bold;
+}
+
+.dtl__step-hedging-row-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-general);
+    font-weight: bold;
+}
+
+.dtl__step-hedging-row-percent {
+    min-width: 4.4rem;
+    text-align: right;
+    color: var(--text-general);
+    font-weight: bold;
+}
+
+.dtl__step-hedging-row-side {
+    min-width: 3.6rem;
+    color: var(--text-less-prominent);
+}
+
+.dtl__step-hedging-row-status {
+    min-width: 7.2rem;
+    color: var(--text-less-prominent);
+
+    &--threshold {
+        color: #f59e0b;
+        font-weight: bold;
+    }
+
+    &--ready {
+        color: #22c55e;
+        font-weight: bold;
+    }
+}
+
+.dtl__step-hedging-row-trend {
+    min-width: 8.4rem;
+    color: var(--text-less-prominent);
+}
+
+.dtl__step-hedging-row-live {
+    min-width: 5.6rem;
+    text-align: right;
+    color: var(--text-less-prominent);
+}
+
+@media (max-width: 600px) {
+    .dtl__step-hedging-row {
+        flex-wrap: wrap;
+        row-gap: 0.2rem;
+    }
+}

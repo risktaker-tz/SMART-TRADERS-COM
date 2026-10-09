@@ -35,6 +35,11 @@ import {
     type THistogramAutomationSettings,
 } from './histogram-automation-engine';
 import {
+    createDefaultStepIndexHedgingSettings,
+    normalizeStepIndexHedgingSettings,
+    type TStepIndexHedgingSettings,
+} from './step-index-hedging-engine';
+import {
     DEFAULT_OVER_UNDER_AUTO_DURATIONS,
     DEFAULT_OVER_UNDER_BARRIERS,
     normalizeOverUnderAutoDurations,
@@ -140,6 +145,12 @@ export interface ContractTypeConfig {
      * existing execution pipeline only purchases on a fresh qualifying
      * signal from the automation engine. */
     histogramAutomation: THistogramAutomationSettings;
+    /** Step Index Hedging Automation (Rise/Fall contract only). The
+     * standalone card below the Hedging (Rise + Fall) card. Master toggle
+     * disabled by default; when enabled + AUTO EXECUTE, the existing
+     * execution pipeline only purchases on a fresh qualifying signal from
+     * that card's confirmation-histogram monitor. */
+    stepIndexHedging: TStepIndexHedgingSettings;
     cwrRecoveryMode: CwrRecoveryMode;
     cwrRecoveryMultiplier: number;
     activationTrigger: ActivationTrigger | null;
@@ -564,6 +575,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     mmParam: 2,
     stakeList: DEFAULT_STAKE_LIST,
     histogramAutomation: createDefaultHistogramAutomationSettings(),
+    stepIndexHedging: createDefaultStepIndexHedgingSettings(),
     cwrRecoveryMode: 'none',
     cwrRecoveryMultiplier: 2,
     activationTrigger: null,
@@ -3213,6 +3225,10 @@ const mergeStoredConfig = (
         // Histogram Automation Engine — deep-sanitized nested settings; the
         // defaults keep every toggle disabled (the feature is opt-in).
         histogramAutomation: normalizeHistogramAutomationSettings(stored?.histogramAutomation),
+        // Step Index Hedging Automation — deep-sanitized nested settings;
+        // the defaults keep the master toggle disabled (opt-in) and unused
+        // contract types simply carry the disabled object harmlessly.
+        stepIndexHedging: normalizeStepIndexHedgingSettings(stored?.stepIndexHedging),
         entryPoint: { ...DEFAULT_ENTRY_POINT, ...stored?.entryPoint },
         matchesEntryMode: stored?.matchesEntryMode === 'manual' ? 'manual' : 'ranked',
         matchesEntryDigit: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.matchesEntryDigit, 0)))),

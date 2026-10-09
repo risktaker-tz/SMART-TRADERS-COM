@@ -367,6 +367,12 @@ import {
     isHistogramAutomationExecutionGateActive,
     type THistogramAutomationSignal,
 } from './histogram-automation-engine';
+// Step Index Hedging Automation — standalone card + runtime bridge types.
+import StepIndexHedgingAutomationCard, {
+    StepIndexHedgingBridgeContext,
+    type TStepIndexHedgingBridge,
+    type TStepIndexHedgingSignal,
+} from './step-index-hedging-card';
 import {
     familyHasBarrierCard,
     getNewContractDurationUnitOptions,
@@ -401,6 +407,10 @@ import {
     TRADING_PANEL_SLOT_IDS,
     useCardOrder,
 } from './card-reorder';
+// Shared form fields — the exact same styling/hint conventions as every
+// other Trading Lab card (moved verbatim out of this module so sibling
+// card modules can import them without a circular import).
+import { DropdownField, NumberField } from './form-fields';
 import './digit-trading-lab.scss';
 
 // ─── Card reordering registry ───────────────────────────────────────────
@@ -1513,6 +1523,17 @@ const DigitTradingLabInner = () => {
             CONTRACT_TYPES.map(({ value }) => [value, { active: false, tradesLeft: 0 }])
         ) as Record<DigitContractType, { active: boolean; tradesLeft: number }>
     );
+
+    // ── Step Index Hedging Automation runtime (Rise/Fall contract) ──
+    // The standalone card latches fully-qualified signals here; the
+    // fireTrade gate below consumes them (one purchase per qualifying
+    // event). Execution always flows through the existing pipeline — the
+    // latch + explicit execution symbol are the only additions.
+    const stepIndexHedgingArmedRef = useRef<TStepIndexHedgingSignal | null>(null);
+    // The armed signal's execution symbol, staged for the next gated
+    // fireTrade (the automation may arm a market that differs from the
+    // chart market while a run is already active).
+    const stepIndexExecutionSymbolRef = useRef<string | null>(null);
 
     // Lifted Over/Under histogram selections — the Histogram Automation
     // card must analyse the SAME data the user configured on the
@@ -3992,6 +4013,85 @@ const DigitTradingLabInner = () => {
             return next;
         });
     }, []);
+
+    // ── Step Index Hedging Automation bridge (Rise/Fall contract) ──
+    // The standalone card latches a fully-qualified signal here; execution
+    // flows through the EXISTING pipeline (startTrading → fireTrade → the
+    // existing Rise + Fall hedging batch or the existing one-sided
+    // purchase). Auto-execute owns the Rise/Fall direction setup while the
+    // card is enabled — the same convention the auto-executed scanners use
+    // — so the hedging mode reaches the existing hedging mechanics and the
+    // one-sided mode reaches the existing single-direction purchase.
+    const stepIndexHedgingBridge = useMemo<TStepIndexHedgingBridge>(() => ({
+        armSignal: signal => {
+            const ct: DigitContractType = 'rise_fall';
+            const config = configsRef.current[ct];
+            const automation = config?.stepIndexHedging;
+            if (!automation?.enabled || !automation.autoExecute) return;
+            if (isHistogramAutomationExecutionGateActive(config.histogramAutomation)) {
+                emitError('Step Index Hedging: Histogram Automation auto-execute owns Rise/Fall execution — turn one of them off.');
+                return;
+            }
+            if (!api_base?.api) {
+                emitError('Step Index Hedging: trading connection is not authorized yet — signal skipped.');
+                return;
+            }
+            // Latch the signal (consumed by the fireTrade gate — one purchase
+            // per qualifying event) and sync the Rise/Fall execution config to
+            // the card's chosen mode BEFORE the run starts, so
+            // hasExecutionPrediction / the hedging path read the right setup.
+            // The ref is updated synchronously first: React state updates are
+            // async, and startTrading below reads configsRef directly.
+            stepIndexHedgingArmedRef.current = signal;
+            const modePatch = automation.executionMode === 'hedging'
+                ? { riseFallHedging: true }
+                : { riseFallHedging: false, prediction: (automation.side === 'fall' ? 'fall' : 'rise') as PredictionSide };
+            configsRef.current = { ...configsRef.current, [ct]: { ...configsRef.current[ct], ...modePatch } };
+            updateConfig(ct, modePatch);
+            // Switch the chart market to the qualified step index when
+            // nothing is in flight (the same safe window the auto-executed
+            // scanners switch in). Mid-cycle the armed symbol is still
+            // executed explicitly; if NO market qualifies the user's current
+            // step index simply stays selected until one does.
+            if (
+                !runningLoopRef.current[ct] &&
+                !purchaseInFlightRef.current[ct] &&
+                !sessionsRef.current[ct].isWaitingForSettlement &&
+                selectedMarketSymbolRef.current !== signal.symbol
+            ) {
+                manualSymbolRef.current = signal.symbol;
+                selectedMarketSymbolRef.current = signal.symbol;
+                setSelectedMarketSymbol(signal.symbol);
+                chart_store?.onSymbolChange(signal.symbol);
+            }
+            // Execute through the existing pipeline — start the run if it is
+            // not running (zero-delay first trade is startTrading's own
+            // behavior), then schedule an immediate gated fireTrade.
+            if (!runningLoopRef.current[ct] || !sessionsRef.current[ct].isRunning) {
+                startTradingRef.current(ct);
+            }
+            if (runningLoopRef.current[ct]) {
+                scheduleFastTrade(ct, runGenerationRef.current[ct]);
+            }
+        },
+    }), [chart_store, scheduleFastTrade, updateConfig]);
+
+    // fireTrade-side consumption for the Step Index Hedging Automation —
+    // one purchase per qualifying event. The gate is inert unless the card
+    // is enabled + AUTO EXECUTE (manual Rise/Fall operation unchanged).
+    const consumeStepIndexHedgingQualification = useCallback((ct: DigitContractType, _generation: number): boolean => {
+        if (ct !== 'rise_fall') return true;
+        const settings = configsRef.current[ct]?.stepIndexHedging;
+        if (!settings?.enabled || !settings.autoExecute) return true;
+        const armed = stepIndexHedgingArmedRef.current;
+        if (!armed) return false;
+        stepIndexHedgingArmedRef.current = null;
+        // The next purchase executes on the ARMED market's symbol.
+        stepIndexExecutionSymbolRef.current = armed.symbol;
+        return true;
+    }, []);
+    const consumeStepIndexHedgingRef = useRef(consumeStepIndexHedgingQualification);
+    consumeStepIndexHedgingRef.current = consumeStepIndexHedgingQualification;
 
     const selectMatchesScannerMarket = useCallback((result: MatchesScannerResult) => {
         if (runningLoopRef.current.matches_tool) return;
@@ -6563,6 +6663,26 @@ const DigitTradingLabInner = () => {
         if (!consumeHistogramAutomationRef.current(ct, generation)) {
             if (strategyResolutionReserved) releaseStrategyReservation();
             return;
+        }
+
+        // ── Step Index Hedging Automation gate (Rise/Fall only) ──
+        // Inert unless that card is enabled + AUTO EXECUTE: the existing
+        // pipeline then purchases ONLY on a fresh qualifying signal from the
+        // card (one execution per qualifying event — threshold reached, one
+        // decline waited out, trend filter passed), exactly like the
+        // Histogram Automation gate above. Manual Rise/Fall trading is
+        // untouched.
+        if (!consumeStepIndexHedgingRef.current(ct, generation)) {
+            if (strategyResolutionReserved) releaseStrategyReservation();
+            return;
+        }
+        // The automation may arm a step index that differs from the chart
+        // market while a run is already active — execute on the ARMED
+        // market's symbol explicitly (the same override the scanner-driven
+        // tools use for their locked decision symbols).
+        if (ct === 'rise_fall' && stepIndexExecutionSymbolRef.current) {
+            tradeSymbol = stepIndexExecutionSymbolRef.current;
+            stepIndexExecutionSymbolRef.current = null;
         }
 
         // Mark purchase in-flight
@@ -10240,6 +10360,7 @@ const DigitTradingLabInner = () => {
 
     return (
         <HistogramAutomationBridgeContext.Provider value={histogramAutomationBridge}>
+        <StepIndexHedgingBridgeContext.Provider value={stepIndexHedgingBridge}>
         <div className='dtl__scroll-wrap'>
             <div className='dtl'>
             <CardReorderProvider order={cardOrder.order} orderOf={cardOrder.orderOf} moveCard={cardOrder.moveCard}>
@@ -10844,6 +10965,22 @@ const DigitTradingLabInner = () => {
                             renderSection='start-control'
                             wrapCard={tradingPanelCardWrapper}
                         />
+                        {/* Step Index Hedging Automation — standalone card
+                            placed by default directly below the Hedging (Rise
+                            + Fall) card. Its own movable, collapsible card in
+                            the same ordering system; the master toggle is
+                            DISABLED by default and it only ever monitors the
+                            user-selected step index markets. */}
+                        <SortableCard id='step_hedging' title='Step Index Hedging Automation'>
+                        <StepIndexHedgingAutomationCard
+                            settings={configs.rise_fall.stepIndexHedging}
+                            onSettingsChange={patch => updateConfig('rise_fall', {
+                                stepIndexHedging: { ...configs.rise_fall.stepIndexHedging, ...patch },
+                            })}
+                            selectedMarketSymbol={selectedMarketSymbol}
+                            runActive={sessions.rise_fall.isRunning}
+                        />
+                        </SortableCard>
                     </>
                 )}
                 {contractType === 'rise_fall_tool' && (
@@ -11285,6 +11422,7 @@ const DigitTradingLabInner = () => {
             </CardReorderProvider>
             </div>
         </div>
+        </StepIndexHedgingBridgeContext.Provider>
         </HistogramAutomationBridgeContext.Provider>
     );
 };
@@ -19237,96 +19375,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     );
 };
 
-// ═══════════════════════════════════════════════════════════════════
-// Reusable Form Fields
-// ═══════════════════════════════════════════════════════════════════
+// Reusable Form Fields — moved verbatim to ./form-fields.tsx so sibling
+// card modules can share them without importing the lab module (which
+// would create a circular import).
 
-const NumberField: React.FC<{
-    label?: string; value: number; onChange: (v: number) => void;
-    min: number; max?: number; step: number; disabled?: boolean; noLabel?: boolean;
-    suffix?: string; hint?: string;
-}> = ({ label, value, onChange, min, max, step, disabled, noLabel, suffix, hint }) => {
-    const [local, setLocal] = useState(value.toString());
-    useEffect(() => { setLocal(value.toString()); }, [value]);
-
-    return (
-        <div className={classNames('dtl__mm-field', { 'dtl__mm-field--nolabel': noLabel })}>
-            {!noLabel && (
-                <>
-                    <Text size='xs' color='less-prominent'>{label}</Text>
-                    {hint && <Text size='xxs' color='general' className='dtl__mm-hint'>{hint}</Text>}
-                </>
-            )}
-            <div className='dtl__mm-input-wrap'>
-                <input
-                    type='number'
-                    className='dtl__mm-input'
-                    aria-label={label}
-                    value={local}
-                    min={min} max={max} step={step}
-                    disabled={disabled}
-                    onChange={e => {
-                        const v = e.target.value;
-                        setLocal(v);
-                        if (v !== '') {
-                            const n = parseFloat(v);
-                            if (!isNaN(n) && n >= min) {
-                                const clamped = max !== undefined ? Math.min(max, n) : n;
-                                onChange(clamped);
-                            }
-                        }
-                    }}
-                    onBlur={() => setLocal(value.toString())}
-                />
-                {suffix && <span className='dtl__mm-suffix'>{suffix}</span>}
-            </div>
-        </div>
-    );
-};
-
-const DropdownField: React.FC<{
-    label?: string; value: string;
-    options: { value: string; label: string }[];
-    onChange: (v: string) => void;
-    disabled?: boolean; noLabel?: boolean; hint?: string;
-}> = ({ label, value, options, onChange, disabled, noLabel, hint }) => {
-    const [open, setOpen] = useState(false);
-    const ref = useRef<HTMLDivElement>(null);
-    useOnClickOutside(ref, () => setOpen(false));
-
-    const selectedLabel = options.find(o => o.value === value)?.label || value;
-
-    return (
-        <div className={classNames('dtl__mm-field', { 'dtl__mm-field--nolabel': noLabel })}>
-            {!noLabel && (
-                <>
-                    <Text size='xs' color='less-prominent'>{label}</Text>
-                    {hint && <Text size='xxs' color='general' className='dtl__mm-hint'>{hint}</Text>}
-                </>
-            )}
-            <div className='dtl__dropdown' ref={ref}>
-                <button
-                    className={classNames('dtl__dropdown-trigger', 'dtl__mm-dropdown-trigger', { 'dtl__dropdown-trigger--open': open })}
-                    aria-label={label}
-                    onClick={() => !disabled && setOpen(!open)}
-                    disabled={disabled}
-                >
-                    <Text size='xs' color='prominent'>{selectedLabel}</Text>
-                    <Icon icon='IcChevronDown' className={classNames('dtl__chevron', { 'dtl__chevron--open': open })} />
-                </button>
-                {open && (
-                    <div className='dtl__dropdown-menu'>
-                        {options.map(o => (
-                            <button key={o.value} className={classNames('dtl__dropdown-item', { 'dtl__dropdown-item--active': value === o.value })} onClick={() => { onChange(o.value); setOpen(false); }}>
-                                <Text size='xs' color='prominent'>{o.label}</Text>
-                            </button>
-                        ))}
-                    </div>
-                )}
-            </div>
-        </div>
-    );
-};
 
 // --------------- Main Export ---------------
 const OverUnderToolTradingControls = ({
