@@ -72,6 +72,7 @@ import {
     getCwrRecoveryDefaultParam,
     getCwrRecoveryParamHint,
     getCwrRecoveryParamLabel,
+    evaluateSessionRiskStops,
     getDerivContractType,
     getOverUnderHedgeLegStake,
     getRiseFallHedgeLegStake,
@@ -5074,15 +5075,31 @@ const DigitTradingLabInner = () => {
             strategyLegSessionsRef.current = hedgeUpdate.legSessions;
             hedgeCyclePnlRef.current = hedgeUpdate.cyclePnl;
 
-            const riskConfig: ContractTypeConfig = { ...configsRef.current[ct], mmType: 'none', activationTrigger: null };
+            // Aggregate session accounting: every settled leg's REAL
+            // result is applied to the aggregate first — never leg-by-leg
+            // with an early exit — and Take Profit / Stop Loss / trade
+            // limit are evaluated ONCE on the COMBINED settled total.
+            // Object.values iterates in settlement order, so the old
+            // per-leg early exit let whichever leg settled FIRST trip
+            // Take Profit on a partial total and mask the other leg's
+            // loss behind a "win" (or hide a winner behind an early Stop
+            // Loss). The batch is a win only when the total settled P&L
+            // of all legs is positive, regardless of settlement order or
+            // which leg is first. Money management per leg is untouched.
+            const riskConfig: ContractTypeConfig = {
+                ...configsRef.current[ct],
+                mmType: 'none',
+                activationTrigger: null,
+                takeProfit: 0,
+                stopLoss: 0,
+                tradeLimit: 0,
+            };
             let aggregate = sessionsRef.current[ct];
-            let stopReason: string | null = null;
             Object.values(settledProfits).forEach(profit => {
-                if (stopReason) return;
-                const processed = processTradeResult(profit, riskConfig, aggregate);
-                aggregate = processed.session;
-                if (processed.shouldStop) stopReason = processed.stopReason;
+                aggregate = processTradeResult(profit, riskConfig, aggregate).session;
             });
+            const batchRiskStops = evaluateSessionRiskStops(configsRef.current[ct], aggregate);
+            const stopReason: string | null = batchRiskStops.shouldStop ? batchRiskStops.stopReason : null;
             aggregate.currentStake = Object.values(hedgeUpdate.legSessions).reduce((total, leg) => total + leg.currentStake, 0);
             aggregate.isWaitingForSettlement = false;
             aggregate.isRunning = runningLoopRef.current[ct] && !stopReason;
@@ -7240,19 +7257,33 @@ const DigitTradingLabInner = () => {
                     emitError('Rise + Fall hedge timing warning: settled legs did not report identical entry and exit spots. New entries were stopped.');
                 }
 
-                // Aggregate session accounting: both legs' REAL settled
-                // results with MM disabled on the aggregate (the per-leg
-                // money management lives in the leg sessions above). This
-                // is the same pattern the strategy-builder hedge uses.
-                const rfRiskConfig: ContractTypeConfig = { ...latestConfig, mmType: 'none', activationTrigger: null };
+                // Aggregate session accounting: BOTH legs' REAL settled
+                // results are applied to the aggregate first — never
+                // leg-by-leg with an early exit — and Take Profit / Stop
+                // Loss / trade limit are evaluated ONCE on the COMBINED
+                // settled total (same combined-first architecture as the
+                // High/Low Tick hedge). A winning leg that settles first
+                // or sits at the first leg can never trip Take Profit on
+                // a partial total and mask the other leg's loss behind a
+                // "win": the hedge is a win only when the total settled
+                // P&L of both legs is positive, regardless of whether the
+                // Rise or the Fall leg won and regardless of settlement
+                // order. Per-leg money management lives in the leg
+                // sessions above and is untouched by this.
+                const rfRiskConfig: ContractTypeConfig = {
+                    ...latestConfig,
+                    mmType: 'none',
+                    activationTrigger: null,
+                    takeProfit: 0,
+                    stopLoss: 0,
+                    tradeLimit: 0,
+                };
                 let rfAggregate = sessionsRef.current[ct];
-                let rfStopReason: string | null = null;
                 [riseProfit, fallProfit].forEach(profit => {
-                    if (rfStopReason) return;
-                    const processed = processTradeResult(profit, rfRiskConfig, rfAggregate);
-                    rfAggregate = processed.session;
-                    if (processed.shouldStop) rfStopReason = processed.stopReason;
+                    rfAggregate = processTradeResult(profit, rfRiskConfig, rfAggregate).session;
                 });
+                const rfRiskStops = evaluateSessionRiskStops(latestConfig, rfAggregate);
+                const rfStopReason: string | null = rfRiskStops.shouldStop ? rfRiskStops.stopReason : null;
                 // The session's displayed stake is the next hedge's total
                 // exposure: rise leg stake + fall leg stake.
                 rfAggregate.currentStake = rfDecision.riseSession.currentStake + rfDecision.fallSession.currentStake;
@@ -7550,19 +7581,33 @@ const DigitTradingLabInner = () => {
                     emitError('Over + Under hedge timing warning: settled legs did not report identical entry and exit spots. New entries were stopped.');
                 }
 
-                // Aggregate session accounting: both legs' REAL settled
-                // results with MM disabled on the aggregate (the per-leg
-                // money management lives in the leg sessions above). This
-                // is the same pattern the Rise + Fall hedge uses.
-                const ouRiskConfig: ContractTypeConfig = { ...latestConfig, mmType: 'none', activationTrigger: null };
+                // Aggregate session accounting: BOTH legs' REAL settled
+                // results are applied to the aggregate first — never
+                // leg-by-leg with an early exit — and Take Profit / Stop
+                // Loss / trade limit are evaluated ONCE on the COMBINED
+                // settled total (same combined-first architecture as the
+                // High/Low Tick hedge). A winning leg that settles first
+                // or sits at the first leg can never trip Take Profit on
+                // a partial total and mask the other leg's loss behind a
+                // "win": the hedge is a win only when the total settled
+                // P&L of both legs is positive, regardless of whether the
+                // Over or the Under leg won and regardless of settlement
+                // order. Per-leg money management lives in the leg
+                // sessions above and is untouched by this.
+                const ouRiskConfig: ContractTypeConfig = {
+                    ...latestConfig,
+                    mmType: 'none',
+                    activationTrigger: null,
+                    takeProfit: 0,
+                    stopLoss: 0,
+                    tradeLimit: 0,
+                };
                 let ouAggregate = sessionsRef.current[ct];
-                let ouStopReason: string | null = null;
                 [overProfit, underProfit].forEach(profit => {
-                    if (ouStopReason) return;
-                    const processed = processTradeResult(profit, ouRiskConfig, ouAggregate);
-                    ouAggregate = processed.session;
-                    if (processed.shouldStop) ouStopReason = processed.stopReason;
+                    ouAggregate = processTradeResult(profit, ouRiskConfig, ouAggregate).session;
                 });
+                const ouRiskStops = evaluateSessionRiskStops(latestConfig, ouAggregate);
+                const ouStopReason: string | null = ouRiskStops.shouldStop ? ouRiskStops.stopReason : null;
                 // The session's displayed stake is the next hedge's total
                 // exposure: over leg stake + under leg stake.
                 ouAggregate.currentStake = ouDecision.overSession.currentStake + ouDecision.underSession.currentStake;

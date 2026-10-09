@@ -1458,6 +1458,39 @@ export interface TradeResultUpdate {
     mmCycleJustReset: boolean;
 }
 
+export interface SessionRiskStopEvaluation {
+    shouldStop: boolean;
+    stopReason: string | null;
+}
+
+/**
+ * Take Profit / Stop Loss / trade-limit evaluation for a session — the
+ * single source of truth shared by the single-trade path and the hedge
+ * settlement paths. Hedge cycles MUST call this ONCE on the COMBINED
+ * settled P&L (after every leg's result has been applied to the
+ * session), never leg-by-leg with an early exit: otherwise a winning
+ * leg that settles first (or sits at the first leg) can trip Take
+ * Profit on a partial total and mask the other leg's loss behind a
+ * "win" — and mirrored, a losing leg first can trip Stop Loss and mask
+ * the winner. The hedge is a win only when the total settled P&L of
+ * BOTH legs is positive, regardless of leg order or settlement order.
+ */
+export function evaluateSessionRiskStops(
+    config: ContractTypeConfig,
+    session: SessionState,
+): SessionRiskStopEvaluation {
+    if (config.takeProfit > 0 && session.sessionPnl >= config.takeProfit) {
+        return { shouldStop: true, stopReason: 'Take Profit reached' };
+    }
+    if (config.stopLoss > 0 && session.sessionPnl <= -config.stopLoss) {
+        return { shouldStop: true, stopReason: 'Stop Loss reached' };
+    }
+    if (config.tradeLimit > 0 && session.totalTrades >= config.tradeLimit) {
+        return { shouldStop: true, stopReason: 'Trade limit reached' };
+    }
+    return { shouldStop: false, stopReason: null };
+}
+
 function resetMoneyManagementCycle(
     session: SessionState,
     config: ContractTypeConfig,
@@ -1529,14 +1562,9 @@ function processCwrTradeResult(
         newSession.cwrRecoveryLevel = 1;
     }
 
-    if (config.takeProfit > 0 && newSession.sessionPnl >= config.takeProfit) {
-        return { session: newSession, shouldStop: true, stopReason: 'Take Profit reached', nextStake: config.baseStake, mmCycleJustReset };
-    }
-    if (config.stopLoss > 0 && newSession.sessionPnl <= -config.stopLoss) {
-        return { session: newSession, shouldStop: true, stopReason: 'Stop Loss reached', nextStake: config.baseStake, mmCycleJustReset };
-    }
-    if (config.tradeLimit > 0 && newSession.totalTrades >= config.tradeLimit) {
-        return { session: newSession, shouldStop: true, stopReason: 'Trade limit reached', nextStake: config.baseStake, mmCycleJustReset };
+    const riskStops = evaluateSessionRiskStops(config, newSession);
+    if (riskStops.shouldStop) {
+        return { session: newSession, shouldStop: true, stopReason: riskStops.stopReason, nextStake: config.baseStake, mmCycleJustReset };
     }
 
     if (config.resetStakeEnabled) {
@@ -1676,14 +1704,9 @@ export function processTradeResult(
         newSession.stakeListPosition = (session.stakeListPosition || 0) + 1;
     }
 
-    if (config.takeProfit > 0 && newSession.sessionPnl >= config.takeProfit) {
-        return { session: newSession, shouldStop: true, stopReason: 'Take Profit reached', nextStake: config.baseStake, mmCycleJustReset };
-    }
-    if (config.stopLoss > 0 && newSession.sessionPnl <= -config.stopLoss) {
-        return { session: newSession, shouldStop: true, stopReason: 'Stop Loss reached', nextStake: config.baseStake, mmCycleJustReset };
-    }
-    if (config.tradeLimit > 0 && newSession.totalTrades >= config.tradeLimit) {
-        return { session: newSession, shouldStop: true, stopReason: 'Trade limit reached', nextStake: config.baseStake, mmCycleJustReset };
+    const riskStops = evaluateSessionRiskStops(config, newSession);
+    if (riskStops.shouldStop) {
+        return { session: newSession, shouldStop: true, stopReason: riskStops.stopReason, nextStake: config.baseStake, mmCycleJustReset };
     }
 
     const cyclePnl = getCyclePnl(newSession);
@@ -1773,14 +1796,9 @@ export function processHedgeTradeResult(
     newSession.consecutiveWins = 0;
     newSession.consecutiveWinProfit = 0;
 
-    if (config.takeProfit > 0 && newSession.sessionPnl >= config.takeProfit) {
-        return { session: newSession, shouldStop: true, stopReason: 'Take Profit reached', nextStake: config.baseStake, mmCycleJustReset };
-    }
-    if (config.stopLoss > 0 && newSession.sessionPnl <= -config.stopLoss) {
-        return { session: newSession, shouldStop: true, stopReason: 'Stop Loss reached', nextStake: config.baseStake, mmCycleJustReset };
-    }
-    if (config.tradeLimit > 0 && newSession.totalTrades >= config.tradeLimit) {
-        return { session: newSession, shouldStop: true, stopReason: 'Trade limit reached', nextStake: config.baseStake, mmCycleJustReset };
+    const breakEvenRiskStops = evaluateSessionRiskStops(config, newSession);
+    if (breakEvenRiskStops.shouldStop) {
+        return { session: newSession, shouldStop: true, stopReason: breakEvenRiskStops.stopReason, nextStake: config.baseStake, mmCycleJustReset };
     }
 
     const cyclePnl = getCyclePnl(newSession);

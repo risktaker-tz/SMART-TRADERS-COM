@@ -4,17 +4,20 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import {
     createOverUnderHedgeLegSessions,
     DEFAULT_CONFIG,
+    DEFAULT_SESSION,
+    evaluateSessionRiskStops,
     formatOverUnderHedgeLog,
     getDerivContractType,
     getOverUnderHedgeLegStake,
     hasExecutionPrediction,
     loadAllConfigs,
     processOverUnderHedgeResult,
+    processTradeResult,
     purchaseDigitContractsBatch,
     OverUnderHedgeLegSessions,
 } from '../digit-trading-engine';
 
-import type { ContractTypeConfig } from '../digit-trading-engine';
+import type { ContractTypeConfig, SessionState } from '../digit-trading-engine';
 
 // Martingale test config — mirrors the Rise + Fall hedge spec. baseStake
 // 0.35, multiplier 2, activate after 1 loss.
@@ -408,5 +411,51 @@ describe('Trading Lab Over + Under hedge — auditable logging', () => {
         const decision = processOverUnderHedgeResult(-0.7, 0.7, martingaleConfig, freshLegs(), 0);
         expect(formatOverUnderHedgeLog(-0.7, 0.7, decision)).toContain('Result: BREAK-EVEN HEDGE');
         expect(formatOverUnderHedgeLog(-0.7, 0.7, decision)).toContain('Recovery: NONE');
+    });
+});
+
+describe('Trading Lab Over + Under hedge — combined-first risk-stop settlement (regression)', () => {
+    // Same combined-first settlement as the Rise + Fall hedge: BOTH
+    // legs' settled P&L lands in the session first and Take Profit /
+    // Stop Loss / trade limit are evaluated ONCE on the COMBINED total,
+    // so a winning Over leg (the first leg) can never declare a "win"
+    // on a hedge whose total settled P&L is still negative.
+    const tpConfig = { ...martingaleConfig, takeProfit: 1.0, stopLoss: 0, tradeLimit: 0 };
+
+    const applyBothLegsCombinedFirst = (
+        overProfit: number,
+        underProfit: number,
+        session: SessionState,
+        config: ContractTypeConfig = tpConfig,
+    ): SessionState => {
+        const riskConfig: ContractTypeConfig = {
+            ...config,
+            mmType: 'none',
+            activationTrigger: null,
+            takeProfit: 0,
+            stopLoss: 0,
+            tradeLimit: 0,
+        };
+        let aggregate = session;
+        [overProfit, underProfit].forEach(profit => {
+            aggregate = processTradeResult(profit, riskConfig, aggregate).session;
+        });
+        return aggregate;
+    };
+
+    it('a winning Over leg that alone would cross TP never declares a win while the Under leg drags the total negative', () => {
+        const combined = applyBothLegsCombinedFirst(0.95, -1.0, { ...DEFAULT_SESSION, sessionPnl: 0.5 });
+        expect(combined.sessionPnl).toBe(0.45);
+        expect(combined.wins).toBe(1);
+        expect(combined.losses).toBe(1);
+        const stops = evaluateSessionRiskStops(tpConfig, combined);
+        expect(stops.shouldStop).toBe(false);
+        expect(stops.stopReason).toBeNull();
+    });
+
+    it('mirrored: Under-wins-first settles to the identical combined session and decision', () => {
+        const underFirst = applyBothLegsCombinedFirst(-1.0, 0.95, { ...DEFAULT_SESSION, sessionPnl: 0.5 });
+        expect(underFirst.sessionPnl).toBe(0.45);
+        expect(evaluateSessionRiskStops(tpConfig, underFirst).shouldStop).toBe(false);
     });
 });

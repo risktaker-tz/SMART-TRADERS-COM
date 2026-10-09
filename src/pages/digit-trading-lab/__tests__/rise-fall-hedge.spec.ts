@@ -5,6 +5,7 @@ import {
     createRiseFallHedgeLegSessions,
     DEFAULT_CONFIG,
     DEFAULT_SESSION,
+    evaluateSessionRiskStops,
     formatRiseFallHedgeLog,
     getDerivContractType,
     getRiseFallHedgeLegStake,
@@ -18,7 +19,7 @@ import {
     saveConfig,
 } from '../digit-trading-engine';
 
-import type { ContractTypeConfig } from '../digit-trading-engine';
+import type { ContractTypeConfig, SessionState } from '../digit-trading-engine';
 
 // Martingale test config — the money-management system the spec uses for
 // its examples. baseStake 0.35, multiplier 2, activate after 1 loss.
@@ -365,6 +366,127 @@ describe('Trading Lab Rise + Fall hedge — same-entry batch enforcement (spec �
         const results = await purchaseDigitContractsBatch(legParams(), {});
         expect(results.every(r => r.error)).toBe(true);
         expect(results[0].error).toContain('different entry ticks');
+    });
+});
+
+describe('Trading Lab Rise + Fall hedge — combined-first risk-stop settlement (regression)', () => {
+    // The exact reported defect: one leg wins, the other loses, the
+    // TOTAL settled P&L is still negative — yet the old per-leg
+    // settlement flow let the winning leg trip Take Profit on the
+    // partial total (especially when the winning leg settled first or
+    // sat at the first leg) and masked the losing leg's result behind a
+    // "win". The hedge settlement now applies BOTH legs first and
+    // evaluates Take Profit / Stop Loss / trade limit ONCE on the
+    // COMBINED total — the same combined-first architecture the
+    // High/Low Tick hedge has always used. Money management per leg is
+    // NOT touched: the hedge decision matrix still decides recovery.
+    const tpConfig = { ...martingaleConfig, takeProfit: 1.00, stopLoss: 0, tradeLimit: 0 };
+
+    // Mirrors the fixed component settlement exactly: apply both legs
+    // with risk stops suppressed, then evaluate ONCE on the combined
+    // total.
+    const applyBothLegsCombinedFirst = (
+        riseProfit: number,
+        fallProfit: number,
+        session: SessionState,
+        config: ContractTypeConfig = tpConfig,
+    ): SessionState => {
+        const riskConfig: ContractTypeConfig = {
+            ...config,
+            mmType: 'none',
+            activationTrigger: null,
+            takeProfit: 0,
+            stopLoss: 0,
+            tradeLimit: 0,
+        };
+        let aggregate = session;
+        [riseProfit, fallProfit].forEach(profit => {
+            aggregate = processTradeResult(profit, riskConfig, aggregate).session;
+        });
+        return aggregate;
+    };
+
+    it('a winning Rise leg (+0.95) that alone would cross TP never declares a win while the Fall leg drags the total negative', () => {
+        // Session already +0.50; Rise wins +0.95 → +1.45 ≥ TP 1.00 (the
+        // old flow stopped here with "Take Profit reached" and skipped
+        // the Fall leg). The combined settled total is +0.45 → NO stop,
+        // no win declaration, the loss fully landed.
+        const combined = applyBothLegsCombinedFirst(0.95, -1.00, { ...DEFAULT_SESSION, sessionPnl: 0.50 });
+        expect(combined.sessionPnl).toBe(0.45);
+        expect(combined.wins).toBe(1);
+        expect(combined.losses).toBe(1);
+        const stops = evaluateSessionRiskStops(tpConfig, combined);
+        expect(stops.shouldStop).toBe(false);
+        expect(stops.stopReason).toBeNull();
+    });
+
+    it('mirrored: whichever leg holds the win, the combined decision is identical — no leg-order or settlement-order confusion', () => {
+        const riseFirst = applyBothLegsCombinedFirst(0.95, -1.00, { ...DEFAULT_SESSION, sessionPnl: 0.50 });
+        const fallFirst = applyBothLegsCombinedFirst(-1.00, 0.95, { ...DEFAULT_SESSION, sessionPnl: 0.50 });
+        expect(riseFirst.sessionPnl).toBe(fallFirst.sessionPnl);
+        expect(riseFirst.wins).toBe(fallFirst.wins);
+        expect(riseFirst.losses).toBe(fallFirst.losses);
+        expect(evaluateSessionRiskStops(tpConfig, riseFirst).shouldStop).toBe(false);
+        expect(evaluateSessionRiskStops(tpConfig, fallFirst).shouldStop).toBe(false);
+    });
+
+    it('documents the old defect: the per-leg early-exit flow DID declare Take Profit on these exact settled legs', () => {
+        // Regression mirror of the OLD flow (per-leg with early exit,
+        // TP live): the winning leg stops the batch and the losing leg
+        // never lands — a negative hedge reported as a win.
+        const oldFlowConfig: ContractTypeConfig = { ...tpConfig, mmType: 'none', activationTrigger: null };
+        let oldAggregate: SessionState = { ...DEFAULT_SESSION, sessionPnl: 0.50 };
+        let oldStop: string | null = null;
+        for (const profit of [0.95, -1.00]) {
+            if (oldStop) break;
+            const processed = processTradeResult(profit, oldFlowConfig, oldAggregate);
+            oldAggregate = processed.session;
+            if (processed.shouldStop) oldStop = processed.stopReason;
+        }
+        expect(oldStop).toBe('Take Profit reached');
+        expect(oldAggregate.sessionPnl).toBe(1.45); // the -1.00 never landed
+        // The fixed combined-first flow reports the honest total instead.
+        const combined = applyBothLegsCombinedFirst(0.95, -1.00, { ...DEFAULT_SESSION, sessionPnl: 0.50 });
+        expect(combined.sessionPnl).toBe(0.45);
+    });
+
+    it('a genuinely profitable hedge still stops at Take Profit on the combined total', () => {
+        const combined = applyBothLegsCombinedFirst(0.95, 0.20, { ...DEFAULT_SESSION, sessionPnl: 0.10 });
+        expect(combined.sessionPnl).toBe(1.25);
+        const stops = evaluateSessionRiskStops(tpConfig, combined);
+        expect(stops.shouldStop).toBe(true);
+        expect(stops.stopReason).toBe('Take Profit reached');
+    });
+
+    it('a negative combined total that crosses Stop Loss is reported as a LOSS — never as a win', () => {
+        const slConfig = { ...martingaleConfig, takeProfit: 0, stopLoss: 1.00, tradeLimit: 0 };
+        // Winning leg first (+0.35), then the loss lands: total -1.20.
+        const combined = applyBothLegsCombinedFirst(0.35, -1.55, { ...DEFAULT_SESSION, sessionPnl: 0.00 }, slConfig);
+        expect(combined.sessionPnl).toBe(-1.20);
+        const stops = evaluateSessionRiskStops(slConfig, combined);
+        expect(stops.shouldStop).toBe(true);
+        expect(stops.stopReason).toBe('Stop Loss reached');
+    });
+
+    it('the losing leg FIRST can no longer hide the winning leg behind an early Stop Loss', () => {
+        const slConfig = { ...martingaleConfig, takeProfit: 0, stopLoss: 1.00, tradeLimit: 0 };
+        // Old flow: -1.20 lands first → -1.20 ≤ -1.00 → "Stop Loss
+        // reached" and the +0.95 winner never landed. The combined total
+        // is -0.25 → no stop, both legs honestly accounted.
+        const combined = applyBothLegsCombinedFirst(-1.20, 0.95, { ...DEFAULT_SESSION, sessionPnl: 0.00 }, slConfig);
+        expect(combined.sessionPnl).toBe(-0.25);
+        expect(combined.wins).toBe(1);
+        expect(combined.losses).toBe(1);
+        expect(evaluateSessionRiskStops(slConfig, combined).shouldStop).toBe(false);
+    });
+
+    it('trade limit is evaluated on the combined settled trade count of the hedge cycle', () => {
+        const limitConfig = { ...martingaleConfig, takeProfit: 0, stopLoss: 0, tradeLimit: 5 };
+        const combined = applyBothLegsCombinedFirst(0.95, -1.00, { ...DEFAULT_SESSION, sessionPnl: 0, totalTrades: 3 });
+        expect(combined.totalTrades).toBe(5);
+        const stops = evaluateSessionRiskStops(limitConfig, combined);
+        expect(stops.shouldStop).toBe(true);
+        expect(stops.stopReason).toBe('Trade limit reached');
     });
 });
 
