@@ -8,37 +8,51 @@
 // EXISTING Trading Lab pipeline (startTrading → fireTrade) — never
 // through a new connection, purchase path or money-management change.
 //
-// Monitoring model (mirrors the lab's other auto market monitors):
+// Monitoring model (a replica of the lab's other automatic market
+// monitors — Matches/Differs/OUP scanners):
 //   • every selected market is monitored INDEPENDENTLY — its own quote
 //     buffer, its own signal state machine, its own tick subscription on
 //     the SHARED api_base WebSocket (multiple tick subscriptions on one
 //     connection — no extra sockets, no tick rate-limit pressure);
-//   • a market that has been sampled and found UNQUALIFIED is
-//     unsubscribed (its live ticks released) and re-sampled on the
-//     configurable re-scan cadence, so live subscriptions concentrate on
-//     the qualified market(s);
-//   • the market currently selected in the lab is NEVER unsubscribed —
-//     if no market qualifies, the user's step index stays selected until
-//     it qualifies, or the next available qualified market is armed for
-//     execution the moment its conditions are met;
+//   • all selected markets are subscribed ONCE when monitoring starts and
+//     stay subscribed for the monitor's lifetime — there are NO rescan
+//     cycles: no unqualified-market unsubscription, no re-sampling loop,
+//     the same principle the existing scanners follow. Only a market
+//     whose subscription attempt FAILED is retried on a slow cadence;
+//   • the market currently selected in the lab is monitored like every
+//     other selected market — if no market qualifies, the user's step
+//     index stays selected until it qualifies, or the next available
+//     qualified market is armed for execution the moment its conditions
+//     are met;
 //   • markets are ranked by qualifying percentage, highest first, always
 //     from actual live data.
 //
-// Signal semantics (see step-index-hedging-engine.ts): threshold reach
-// (default 70%) → wait for exactly ONE subsequent downward movement of
-// that same qualifying percentage (keep waiting while it keeps
-// increasing) → moving-average trend filter (default 5-minute candles,
-// bullish or bearish — configurable or disable-able) → arm. With AUTO
-// EXECUTE on, the armed signal executes WITHOUT the Start button: the
-// bridge starts the run if needed and the existing execution gate admits
-// exactly one purchase per qualifying event.
+// Toggles (independent — trades require BOTH):
+//   • ENABLE AUTOMATION — monitor-only: ranking, sequence progress and
+//     signals. It never trades by itself.
+//   • AUTO EXECUTE — when also on, a fully-armed signal executes WITHOUT
+//     the Start button (one execution per qualifying event).
+//
+// Signal semantics (see step-index-hedging-engine.ts): the user-configured
+// confirmation sequence — threshold (default 70%) first, then any order of
+// DECLINE (one strict drop of the qualifying percentage) and RETEST (back
+// at/above the threshold) steps; the default [threshold → one decline] is
+// the original one-decline strategy — completed in full, then the
+// moving-average trend filter (default 5-minute candles, bullish or
+// bearish — configurable or disable-able) → arm.
+//
+// Risk controls: a configurable WIN TARGET pauses auto-execution once the
+// automation's accumulated settled P&L reaches it; a configurable RECOVERY
+// LIMIT accepts the loss, resets stakes to the base stake and starts a
+// fresh cycle after N consecutive losing cycles (0 = unlimited).
 //
 // The card is collapsed by default, the master toggle is DISABLED by
 // default, and settings persist through the lab's existing per-contract
 // config persistence. The confirmation window follows EXACTLY whatever
 // the user configured for the Rise/Fall Histogram card's CONFIRMATION
 // section (same preference storage) — or that section's admin default
-// when left on DEFAULT. Nothing else in the lab is touched.
+// when left on DEFAULT. Instructions live behind the "?" help icon to
+// keep the card clean. Nothing else in the lab is touched.
 // ═══════════════════════════════════════════════════════════════════════
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
@@ -61,25 +75,31 @@ import { DropdownField, NumberField } from './form-fields';
 import {
     advanceStepIndexMarketSignal,
     computeRiseFallPercentages,
+    createDefaultStepIndexSequence,
     createStepIndexMarketRuntime,
     describeStepIndexHedgingSettings,
+    describeStepIndexSequence,
     evaluateStepIndexTrend,
     isStepIndexActiveSymbol,
     isStepIndexMarketOpen,
+    isStepIndexSequenceComplete,
     rankStepIndexMarkets,
     resetStepIndexMarketRuntime,
     resolveQualifyingObservation,
     STEP_INDEX_HEDGING_MA_PERIOD_MAX,
     STEP_INDEX_HEDGING_MA_PERIOD_MIN,
-    STEP_INDEX_HEDGING_RESCAN_MAX,
-    STEP_INDEX_HEDGING_RESCAN_MIN,
     STEP_INDEX_HEDGING_THRESHOLD_MAX,
     STEP_INDEX_HEDGING_THRESHOLD_MIN,
+    STEP_INDEX_RECOVERY_LIMIT_MAX,
+    STEP_INDEX_SEQUENCE_MAX_STEPS,
     STEP_INDEX_TREND_TIMEFRAME_OPTIONS,
+    STEP_INDEX_WIN_TARGET_MAX,
     stepIndexTrendAllows,
     stepIndexTrendCandleCount,
+    type TStepIndexAutomationCycleState,
     type TStepIndexHedgingSettings,
     type TStepIndexMarketRow,
+    type TStepIndexSequenceStep,
     type TStepIndexSide,
 } from './step-index-hedging-engine';
 import { type CandleData, fetchCandlesForScanner, TIMEFRAME_GRANULARITIES } from './trend-scanner-utils';
@@ -98,7 +118,8 @@ export type TStepIndexHedgingSignal = {
 
 export type TStepIndexHedgingBridge = {
     /** Latch a fresh qualifying signal for gated execution (starts the
-     * Rise/Fall run when needed — no Start button required). */
+     * Rise/Fall run when needed — no Start button required). The bridge
+     * itself re-verifies BOTH toggles before executing. */
     armSignal: (signal: TStepIndexHedgingSignal) => void;
 };
 
@@ -110,12 +131,16 @@ export const StepIndexHedgingBridgeContext = React.createContext<TStepIndexHedgi
 // configured window, or the section's admin default).
 const RF_HISTOGRAM_PERSISTENCE_KEY = 'digit_trading_lab_histogram_open.rise_fall';
 
-// ─── Monitoring constants ───────────────────────────────────────────────
+// ─── Monitoring constants (matches-scanner conventions) ─────────────────
 const SAMPLE_BATCH_CONCURRENCY = 4; // markets subscribed per batch (same as the other scanners)
 const TICK_HISTORY_FETCH_MAX = 5000; // Deriv's per-request tick history cap
-const UNSUBSCRIBE_DWELL_MS = 20000; // grace window before an unqualified market is unsubscribed
 const PUBLISH_THROTTLE_MS = 250; // ranked-list UI refresh cadence
 const DISCOVERY_REFRESH_MS = 60000; // step index market list refresh cadence
+const SUBSCRIBE_RETRY_MS = 60000; // ONLY failed subscriptions are retried — never a rescan cycle
+
+/** Mirrored automation cycle accounting (win target / recovery limit) —
+ * maintained by the lab at settlement time, displayed here. */
+export type TStepIndexCycleStatus = TStepIndexAutomationCycleState;
 
 type TMarketMonitorState = {
     symbol: string;
@@ -127,9 +152,10 @@ type TMarketMonitorState = {
     trendCandles: CandleData[];
     trendNextRefreshEpoch: number;
     trendFetchInFlight: boolean;
-    sampleReady: boolean;
     subscribed: boolean;
-    subscribedAtEpochMs: number;
+    /** Epoch ms of the last subscription ATTEMPT (retry throttling for
+     * failed subscriptions only — live subscriptions are never dropped). */
+    lastAttemptAtEpochMs: number;
     subscriptionId: string | null;
     messageSubscription: { unsubscribe?: () => void } | null;
     lastArmedAt: number | null;
@@ -158,8 +184,8 @@ const discoverStepIndexMarkets = async (): Promise<{ symbol: string; displayName
 const statusLabelFor = (row: TStepIndexMarketRow): string =>
     row.qualification === 'ready'
         ? 'READY'
-        : row.qualification === 'threshold'
-          ? 'THRESHOLD'
+        : row.sequenceStep > 0
+          ? `STEP ${Math.min(row.sequenceStep + 1, row.sequenceLength)}/${row.sequenceLength}`
           : row.percent !== null
             ? 'WATCHING'
             : 'SAMPLING';
@@ -173,16 +199,25 @@ const trendLabelFor = (state: string): string =>
             ? 'No clear MA'
             : 'MA —';
 
+const SEQUENCE_STEP_LABELS: Record<TStepIndexSequenceStep, string> = {
+    threshold: 'Threshold',
+    decline: 'Decline',
+    retest: 'Retest',
+};
+
 // ─── The card ───────────────────────────────────────────────────────────
 type TStepIndexHedgingCardProps = {
     settings: TStepIndexHedgingSettings;
     onSettingsChange: (patch: Partial<TStepIndexHedgingSettings>) => void;
-    /** The lab's currently selected market — never unsubscribed by the
-     * monitor ("keep that specific step index selected until it
+    /** The lab's currently selected market — monitored like every other
+     * selected market ("keep that specific step index selected until it
      * qualifies"). */
     selectedMarketSymbol: string;
     /** Whether a Rise/Fall run is currently active (status display). */
     runActive: boolean;
+    /** Automation cycle accounting mirrored from the lab (win target /
+     * recovery limit) — null while the automation is off. */
+    cycleStatus: TStepIndexCycleStatus | null;
 };
 
 export const StepIndexHedgingAutomationCard = ({
@@ -190,9 +225,11 @@ export const StepIndexHedgingAutomationCard = ({
     onSettingsChange,
     selectedMarketSymbol,
     runActive,
+    cycleStatus,
 }: TStepIndexHedgingCardProps) => {
     const bridge = useContext(StepIndexHedgingBridgeContext);
     const { status: defaultsStatus, getValue } = useTradingLabHistogramDefaults();
+    const [helpOpen, setHelpOpen] = useState(false);
 
     // SHARED confirmation window preference — the exact same storage key
     // the Rise/Fall Histogram card's CONFIRMATION section uses. Editing it
@@ -216,8 +253,8 @@ export const StepIndexHedgingAutomationCard = ({
     const [statusText, setStatusText] = useState('OFF');
 
     // Latest settings for per-tick reads (no monitor restart on threshold/
-    // mode/side/trend edits — the monitor lifecycle only depends on the
-    // master toggle, the selected market set and the window).
+    // mode/side/trend/sequence edits — the monitor lifecycle only depends
+    // on the master toggle, the selected market set and the window).
     const settingsRef = useRef(settings);
     settingsRef.current = settings;
     const windowRef = useRef<number | null>(confirmationWindow);
@@ -309,21 +346,18 @@ export const StepIndexHedgingAutomationCard = ({
             const histogramSettings = { executionMode: rowSettings.executionMode, side: rowSettings.side };
             const qualifying = histogram ? resolveQualifyingObservation(histogram, histogramSettings) : null;
             const trendPassed = stepIndexTrendAllows(rowSettings, state.trendState);
+            const sequenceComplete = isStepIndexSequenceComplete(state.runtime, rowSettings);
             return {
                 symbol: state.symbol,
                 displayName: state.displayName,
                 percent: qualifying?.percent ?? null,
                 side: qualifying?.side ?? null,
-                phase: state.runtime.phase,
+                sequenceStep: state.runtime.stepIndex,
+                sequenceLength: rowSettings.sequenceSteps.length,
                 trendState: state.trendState,
                 trendPassed,
-                qualification: state.runtime.signaled
-                    ? 'ready'
-                    : state.runtime.phase === 'threshold_reached' && state.runtime.declineSeen && trendPassed
-                      ? 'ready'
-                      : state.runtime.phase === 'threshold_reached'
-                        ? 'threshold'
-                        : 'none',
+                qualification:
+                    sequenceComplete && trendPassed ? 'ready' : state.runtime.stepIndex >= 1 ? 'threshold' : 'none',
                 sampleSize: histogram?.sampleSize ?? 0,
                 subscribed: state.subscribed,
                 lastArmedAt: state.lastArmedAt,
@@ -385,13 +419,14 @@ export const StepIndexHedgingAutomationCard = ({
                 state.trendState = 'unknown';
             }
 
-            // Signal machine (pure engine) — threshold → one decline → trend → arm.
+            // Signal machine (pure engine) — the user's confirmation
+            // sequence, then the trend filter, then the single arm edge.
             const histogram = computeRiseFallPercentages(state.quotes, windowTicksNow);
             const trendPassed = stepIndexTrendAllows(rowSettings, state.trendState);
             const evaluation = advanceStepIndexMarketSignal(state.runtime, histogram, rowSettings, trendPassed);
             state.runtime = evaluation.runtime;
 
-            if (evaluation.armed && bridgeRef.current && evaluation.side && evaluation.percent !== null) {
+            if (evaluation.armed && evaluation.side && evaluation.percent !== null) {
                 const signal = {
                     symbol: state.symbol,
                     displayName: state.displayName,
@@ -402,10 +437,13 @@ export const StepIndexHedgingAutomationCard = ({
                 };
                 state.lastArmedAt = signal.qualifiedAtMs;
                 state.lastArmedLabel = `${evaluation.side === 'fall' ? 'FALL' : 'RISE'} ${evaluation.percent.toFixed(1)}%`;
+                // AUTO EXECUTE executes through the bridge (which re-verifies
+                // both toggles) and resets the machine — one execution per
+                // qualifying event, the next one needs a fresh complete
+                // sequence. Monitor-only keeps the completed signal latched
+                // so READY stays visible until the monitor restarts.
                 if (rowSettings.autoExecute) {
-                    bridgeRef.current.armSignal(signal);
-                    // One execution per qualifying event — the next one needs a
-                    // fresh threshold → one-decline sequence.
+                    bridgeRef.current?.armSignal(signal);
                     state.runtime = resetStepIndexMarketRuntime();
                 }
             }
@@ -418,21 +456,6 @@ export const StepIndexHedgingAutomationCard = ({
             if (needed > 0 && state.quotes.length > needed) {
                 state.quotes.splice(0, state.quotes.length - needed);
             }
-        };
-
-        const unsubscribeMarket = (state: TMarketMonitorState) => {
-            if (!state.subscribed && !state.messageSubscription && !state.subscriptionId) return;
-            state.messageSubscription?.unsubscribe?.();
-            state.messageSubscription = null;
-            if (state.subscriptionId && api_base?.api) {
-                try {
-                    api_base.api.send({ forget: state.subscriptionId });
-                } catch {
-                    /* best-effort */
-                }
-            }
-            state.subscriptionId = null;
-            state.subscribed = false;
         };
 
         const subscribeMarket = async (symbol: string, displayName: string) => {
@@ -449,9 +472,8 @@ export const StepIndexHedgingAutomationCard = ({
                 trendCandles: [],
                 trendNextRefreshEpoch: 0,
                 trendFetchInFlight: false,
-                sampleReady: false,
                 subscribed: false,
-                subscribedAtEpochMs: Date.now(),
+                lastAttemptAtEpochMs: 0,
                 subscriptionId: null,
                 messageSubscription: null,
                 lastArmedAt: null,
@@ -459,6 +481,7 @@ export const StepIndexHedgingAutomationCard = ({
             };
             states.set(symbol, state);
             state.displayName = displayName;
+            state.lastAttemptAtEpochMs = Date.now();
 
             try {
                 const windowTicksNow = windowRef.current;
@@ -478,7 +501,6 @@ export const StepIndexHedgingAutomationCard = ({
                     Number(price)
                 );
                 state.quotes = prices.filter(price => Number.isFinite(price));
-                state.sampleReady = true;
 
                 // Step 2: live tick subscription on the shared WebSocket.
                 const subscriptionResponse: any = await api_base.api.send({ ticks: symbol, subscribe: 1 });
@@ -495,7 +517,6 @@ export const StepIndexHedgingAutomationCard = ({
                 }
                 state.subscriptionId = subscriptionId;
                 state.subscribed = true;
-                state.subscribedAtEpochMs = Date.now();
 
                 if (subscriptionResponse?.tick?.quote !== undefined) {
                     appendQuote(state, Number(subscriptionResponse.tick.quote));
@@ -515,6 +536,7 @@ export const StepIndexHedgingAutomationCard = ({
                 evaluateMarket(state);
             } catch {
                 // One unavailable market must never stop the other monitors.
+                // Its subscription is retried on the slow cadence below.
             }
         };
 
@@ -532,32 +554,18 @@ export const StepIndexHedgingAutomationCard = ({
             schedulePublish();
         };
 
-        // Housekeeping loop — the subscription discipline:
-        //   • unqualified markets are unsubscribed after the dwell window;
-        //   • the chart-selected market is NEVER unsubscribed;
-        //   • threshold-tracking (qualified) markets keep their subscription;
-        //   • unsubscribed markets are re-sampled on the re-scan cadence.
-        const housekeepingInterval = setInterval(() => {
+        // Slow safety net: ONLY a market whose subscription attempt failed
+        // (or was lost) is retried here. Qualified/unqualified state never
+        // triggers an unsubscription — there are NO rescan cycles.
+        const retryInterval = setInterval(() => {
             if (!active) return;
             const now = Date.now();
-            const rowSettings = settingsRef.current;
             states.forEach(state => {
-                if (!state.subscribed) return;
-                if (state.symbol === selectedSymbolRef.current) return; // keep the user's market
-                if (state.runtime.phase === 'threshold_reached') return; // qualified — keep tracking
-                if (now - state.subscribedAtEpochMs < UNSUBSCRIBE_DWELL_MS) return;
-                unsubscribeMarket(state);
-                schedulePublish();
+                if (state.subscribed) return;
+                if (now - state.lastAttemptAtEpochMs < SUBSCRIBE_RETRY_MS) return;
+                void subscribeMarket(state.symbol, state.displayName);
             });
-            if (rowSettings.enabled) {
-                states.forEach(state => {
-                    if (state.subscribed) return;
-                    if (now - state.subscribedAtEpochMs < rowSettings.rescanSeconds * 1000) return;
-                    state.subscribedAtEpochMs = now; // re-scan throttling per market
-                    void subscribeMarket(state.symbol, state.displayName);
-                });
-            }
-        }, 1000);
+        }, SUBSCRIBE_RETRY_MS);
 
         void startMonitoring();
 
@@ -567,7 +575,7 @@ export const StepIndexHedgingAutomationCard = ({
                 clearTimeout(publishTimer);
                 publishTimer = null;
             }
-            clearInterval(housekeepingInterval);
+            clearInterval(retryInterval);
             states.forEach(state => {
                 state.messageSubscription?.unsubscribe?.();
                 state.messageSubscription = null;
@@ -594,10 +602,10 @@ export const StepIndexHedgingAutomationCard = ({
             return;
         }
         const readyCount = rows.filter(row => row.qualification === 'ready').length;
-        const thresholdCount = rows.filter(row => row.qualification === 'threshold').length;
+        const sequenceCount = rows.filter(row => row.qualification === 'threshold').length;
         const liveCount = rows.filter(row => row.subscribed).length;
         setStatusText(
-            `MONITORING · ${liveCount} live · ${thresholdCount} at threshold · ${readyCount} ready` +
+            `MONITORING · ${liveCount} live · ${sequenceCount} in sequence · ${readyCount} ready` +
                 (runActive ? ' · run active' : '')
         );
     }, [rows, settings.enabled, runActive]);
@@ -612,6 +620,14 @@ export const StepIndexHedgingAutomationCard = ({
             next[entry.symbol] = monitored;
         });
         onSettingsChange({ markets: next });
+    };
+    const addSequenceStep = (step: TStepIndexSequenceStep) => {
+        if (settings.sequenceSteps.length >= STEP_INDEX_SEQUENCE_MAX_STEPS) return;
+        onSettingsChange({ sequenceSteps: [...settings.sequenceSteps, step] });
+    };
+    const removeSequenceStep = (index: number) => {
+        if (index <= 0) return; // the threshold step is fixed
+        onSettingsChange({ sequenceSteps: settings.sequenceSteps.filter((_, entryIndex) => entryIndex !== index) });
     };
 
     const selectedCount = discovered.filter(entry => settings.markets[entry.symbol] !== false).length;
@@ -631,6 +647,8 @@ export const StepIndexHedgingAutomationCard = ({
               ? 'Confirmation window: loading configuration…'
               : 'Confirmation window: configuration unavailable';
 
+    const sequenceMaxed = settings.sequenceSteps.length >= STEP_INDEX_SEQUENCE_MAX_STEPS;
+
     return (
         <CollapsibleCard
             title='Step Index Hedging Automation'
@@ -639,26 +657,88 @@ export const StepIndexHedgingAutomationCard = ({
             persistenceKey='digit_trading_lab_step_index_hedging_open'
         >
             <div className='dtl__mm-body'>
-                {/* Master toggle — DISABLED by default; monitoring (and any
-                    execution) only ever starts from here. */}
-                <div className='dtl__mm-reset-heading'>
-                    <div>
-                        <Text size='xs' color='prominent'>
-                            Enable Automation
+                {/* Master toggle — DISABLED by default; MONITOR-ONLY. Trades
+                    require the separate Auto Execute toggle as well. */}
+                <div className='dtl__step-hedging-toolbar'>
+                    <div className='dtl__mm-reset-heading'>
+                        <div>
+                            <Text size='xs' color='prominent'>
+                                Enable Automation
+                            </Text>
+                            <Text size='xxs' color='less-prominent'>
+                                Monitor only — watches your selected step index markets and ranks them by qualifying
+                                percentage.
+                            </Text>
+                        </div>
+                        <ToggleSwitch
+                            id='dtl-step-hedging-enabled'
+                            name='Step Index Hedging Automation'
+                            is_enabled={settings.enabled}
+                            handleToggle={() => onSettingsChange({ enabled: !settings.enabled })}
+                        />
+                    </div>
+                    <button
+                        type='button'
+                        className='dtl__step-hedging-help-toggle'
+                        aria-label='How this automation works'
+                        aria-expanded={helpOpen}
+                        onClick={() => setHelpOpen(open => !open)}
+                    >
+                        ?
+                    </button>
+                </div>
+
+                {helpOpen && (
+                    <div className='dtl__step-hedging-help'>
+                        <Text size='xxs' color='general'>
+                            <strong>How it works</strong> — every selected step index market (100–500) is monitored
+                            independently on the shared connection, live, with no rescan cycles. Markets are ranked by
+                            their qualifying percentage, highest first.
                         </Text>
-                        <Text size='xxs' color='less-prominent'>
-                            Off by default. When enabled, the bot watches your selected step index markets on the
-                            Rise/Fall confirmation histogram, ranks them by qualifying percentage, and can start trading
-                            by itself when a market fully qualifies — no Start button needed.
+                        <Text size='xxs' color='general'>
+                            <strong>Toggles</strong> — Enable Automation is monitor-only. Auto Execute starts and runs
+                            trades by itself (no Start button). A trade happens only when BOTH are on AND the full
+                            confirmation sequence is satisfied.
+                        </Text>
+                        <Text size='xxs' color='general'>
+                            <strong>Confirmation sequence</strong> — Threshold ≥ your %: the qualifying percentage
+                            (hedging: RISE or FALL, whichever is higher; one-sided: your chosen side) reaches the
+                            threshold. Decline: one strict drop of that percentage — while it keeps increasing or stays
+                            flat, the bot keeps waiting. Retest: the percentage comes back to (or above) the threshold.
+                            Steps can be mixed in any order; the default is Threshold → one decline, and reaching the
+                            threshold never trades immediately.
+                        </Text>
+                        <Text size='xxs' color='general'>
+                            <strong>Trend filter</strong> — final condition: a clear uptrend (bullish moving average) or
+                            downtrend (bearish moving average). Default 5-minute candles; timeframe, direction, period
+                            editable; the filter can be disabled. In one-sided mode you can require the exact direction.
+                        </Text>
+                        <Text size='xxs' color='general'>
+                            <strong>Risk</strong> — Win target: once the automation&apos;s accumulated profit reaches
+                            it, auto-execution pauses until you turn the automation off and on again (0 = off). Recovery
+                            limit: after this many consecutive losing cycles the loss is accepted, stakes reset to the
+                            base stake and a fresh cycle starts (0 = keep recovering). Executions reuse the existing
+                            Rise/Fall hedging (per-leg money management) or the one-sided purchase with the lab&apos;s
+                            own stake settings.
+                        </Text>
+                        <Text size='xxs' color='general'>
+                            <strong>Rows</strong> — READY: the full sequence is done and the trend filter passed. STEP
+                            a/b: the sequence is in progress. WATCHING: below the threshold. WAIT: live data not flowing
+                            yet (retried automatically). Your chart-selected market is monitored like every other
+                            selected market. The confirmation window is shared with the Rise/Fall Histogram card&apos;s
+                            CONFIRMATION section — the automation analyses exactly what you see there.
                         </Text>
                     </div>
-                    <ToggleSwitch
-                        id='dtl-step-hedging-enabled'
-                        name='Step Index Hedging Automation'
-                        is_enabled={settings.enabled}
-                        handleToggle={() => onSettingsChange({ enabled: !settings.enabled })}
-                    />
-                </div>
+                )}
+
+                {settings.enabled && cycleStatus?.winTargetReached && (
+                    <div className='dtl__step-hedging-halted'>
+                        <Text size='xxs' color='prominent'>
+                            Win target reached — auto-execution paused. Turn the automation off and on to start a new
+                            target cycle.
+                        </Text>
+                    </div>
+                )}
 
                 {settings.enabled && (
                     <>
@@ -678,7 +758,7 @@ export const StepIndexHedgingAutomationCard = ({
                             {settings.executionMode === 'one_sided' && (
                                 <DropdownField
                                     label='Trade Direction'
-                                    hint='The chosen side must reach the threshold before this direction is purchased.'
+                                    hint='The chosen side must complete the confirmation sequence before this direction is purchased.'
                                     value={settings.side}
                                     options={[
                                         { value: 'rise', label: 'Rise' },
@@ -689,7 +769,7 @@ export const StepIndexHedgingAutomationCard = ({
                             )}
                             <NumberField
                                 label='Threshold %'
-                                hint='Qualifies when the confirmation-histogram percentage reaches this level. Default 70 (editable 50–100).'
+                                hint='The confirmation percentage that starts the sequence. Default 70 (editable 50–100).'
                                 value={settings.thresholdPercent}
                                 onChange={value =>
                                     onSettingsChange({
@@ -709,28 +789,75 @@ export const StepIndexHedgingAutomationCard = ({
                             />
                         </div>
 
+                        {/* Confirmation sequence — fully configurable steps,
+                            exactly like the Strategy Builder's condition
+                            steps. Default: threshold → one decline. */}
                         <div className='dtl__mm-reset-heading'>
                             <div>
                                 <Text size='xs' color='prominent'>
-                                    Wait for one decline
+                                    Confirmation Sequence
                                 </Text>
                                 <Text size='xxs' color='less-prominent'>
-                                    Built in: when a market reaches the threshold, the bot does NOT trade immediately.
-                                    It waits for exactly ONE downward movement of that same percentage — if the
-                                    percentage keeps increasing it keeps waiting, then executes on the first decline.
+                                    {describeStepIndexSequence(settings.sequenceSteps, settings.thresholdPercent)} — a
+                                    trade only runs after every step is complete.
                                 </Text>
                             </div>
+                        </div>
+                        <div className='dtl__step-hedging-sequence'>
+                            {settings.sequenceSteps.map((step, index) => (
+                                <span
+                                    key={`${step}-${index}`}
+                                    className={classNames('dtl__step-hedging-seq-chip', {
+                                        'dtl__step-hedging-seq-chip--fixed': index === 0,
+                                    })}
+                                >
+                                    <span className='dtl__step-hedging-seq-index'>{index + 1}</span>
+                                    {step === 'threshold'
+                                        ? `Threshold ≥ ${settings.thresholdPercent}%`
+                                        : SEQUENCE_STEP_LABELS[step]}
+                                    {index > 0 && (
+                                        <button
+                                            type='button'
+                                            className='dtl__step-hedging-seq-remove'
+                                            aria-label={`Remove ${SEQUENCE_STEP_LABELS[step]} step`}
+                                            onClick={() => removeSequenceStep(index)}
+                                        >
+                                            ×
+                                        </button>
+                                    )}
+                                </span>
+                            ))}
+                        </div>
+                        <div className='dtl__matches-scanner-toggles'>
+                            <button
+                                type='button'
+                                className='dtl__mm-input dtl__step-hedging-market-action'
+                                disabled={sequenceMaxed}
+                                onClick={() => addSequenceStep('decline')}
+                            >
+                                + Decline
+                            </button>
+                            <button
+                                type='button'
+                                className='dtl__mm-input dtl__step-hedging-market-action'
+                                disabled={sequenceMaxed}
+                                onClick={() => addSequenceStep('retest')}
+                            >
+                                + Retest
+                            </button>
+                            <button
+                                type='button'
+                                className='dtl__mm-input dtl__step-hedging-market-action'
+                                onClick={() => onSettingsChange({ sequenceSteps: createDefaultStepIndexSequence() })}
+                            >
+                                Reset to default
+                            </button>
                         </div>
 
                         <div className='dtl__mm-reset-heading'>
                             <div>
                                 <Text size='xs' color='prominent'>
                                     Trend filter
-                                </Text>
-                                <Text size='xxs' color='less-prominent'>
-                                    Final condition: the market must be in a clear uptrend (bullish moving average) or
-                                    downtrend (bearish moving average). Default 5-minute candles; the timeframe,
-                                    direction and period are editable and the whole filter can be disabled.
                                 </Text>
                             </div>
                             <ToggleSwitch
@@ -789,15 +916,52 @@ export const StepIndexHedgingAutomationCard = ({
                             </div>
                         )}
 
+                        {/* Risk management — automation-level win target and
+                            recovery limit (additive to the lab's own stops). */}
+                        <div className='dtl__mm-reset-heading'>
+                            <div>
+                                <Text size='xs' color='prominent'>
+                                    Risk Management
+                                </Text>
+                            </div>
+                        </div>
+                        <div className='dtl__mm-row'>
+                            <NumberField
+                                label='Win Target'
+                                hint='Pause auto-execution once the automation accumulates this much profit. 0 = off.'
+                                value={settings.winTarget}
+                                onChange={value =>
+                                    onSettingsChange({
+                                        winTarget:
+                                            Math.round(Math.min(STEP_INDEX_WIN_TARGET_MAX, Math.max(0, value)) * 100) /
+                                            100,
+                                    })
+                                }
+                                min={0}
+                                max={STEP_INDEX_WIN_TARGET_MAX}
+                                step={1}
+                            />
+                            <NumberField
+                                label='Recovery Limit'
+                                hint='Accept the loss, reset stakes to base and start a fresh cycle after this many consecutive losing cycles. 0 = unlimited.'
+                                value={settings.recoveryLimit}
+                                onChange={value =>
+                                    onSettingsChange({
+                                        recoveryLimit: Math.round(
+                                            Math.min(STEP_INDEX_RECOVERY_LIMIT_MAX, Math.max(0, value))
+                                        ),
+                                    })
+                                }
+                                min={0}
+                                max={STEP_INDEX_RECOVERY_LIMIT_MAX}
+                                step={1}
+                            />
+                        </div>
+
                         <div className='dtl__mm-reset-heading'>
                             <div>
                                 <Text size='xs' color='prominent'>
                                     Auto Execute
-                                </Text>
-                                <Text size='xxs' color='less-prominent'>
-                                    ON by default: a fully qualified market starts the Rise/Fall run and executes by
-                                    itself (one execution per qualifying event, money management applied per event by
-                                    the existing engine). Turn OFF to monitor and rank only.
                                 </Text>
                             </div>
                             <ToggleSwitch
@@ -807,27 +971,12 @@ export const StepIndexHedgingAutomationCard = ({
                                 handleToggle={() => onSettingsChange({ autoExecute: !settings.autoExecute })}
                             />
                         </div>
+                        <Text size='xxs' color='less-prominent'>
+                            Trades run only when BOTH this toggle and Enable Automation are on, and only after the full
+                            confirmation sequence is satisfied — no Start button needed.
+                        </Text>
 
                         <div className='dtl__mm-row'>
-                            <NumberField
-                                label='Re-scan (seconds)'
-                                hint='Unqualified markets are unsubscribed and re-sampled on this cadence so live ticks stay on the qualified market(s). Default 30 (editable 10–300).'
-                                value={settings.rescanSeconds}
-                                onChange={value =>
-                                    onSettingsChange({
-                                        rescanSeconds: Math.round(
-                                            Math.min(
-                                                STEP_INDEX_HEDGING_RESCAN_MAX,
-                                                Math.max(STEP_INDEX_HEDGING_RESCAN_MIN, value)
-                                            )
-                                        ),
-                                    })
-                                }
-                                min={STEP_INDEX_HEDGING_RESCAN_MIN}
-                                max={STEP_INDEX_HEDGING_RESCAN_MAX}
-                                step={1}
-                                suffix='s'
-                            />
                             <div className='dtl__mm-field'>
                                 {/* Confirmation window — SHARED with the Rise/Fall
                                     Histogram card's CONFIRMATION section (same
@@ -880,7 +1029,7 @@ export const StepIndexHedgingAutomationCard = ({
                         </div>
 
                         {/* Markets to monitor — only the selected step index
-                            markets are analysed. */}
+                            markets are analysed, each independently. */}
                         <div className='dtl__mm-reset-heading'>
                             <div>
                                 <Text size='xs' color='prominent'>
@@ -888,7 +1037,7 @@ export const StepIndexHedgingAutomationCard = ({
                                 </Text>
                                 <Text size='xxs' color='less-prominent'>
                                     {discovered.length
-                                        ? `Only the selected step index markets are analysed (${selectedCount} of ${discovered.length} selected). Each market is monitored independently on the shared connection.`
+                                        ? `Only the selected step index markets are analysed (${selectedCount} of ${discovered.length} selected). Each market is monitored independently on the shared connection — no rescan cycles.`
                                         : 'Discovering step index markets…'}
                                 </Text>
                             </div>
@@ -978,18 +1127,12 @@ export const StepIndexHedgingAutomationCard = ({
                                             {trendLabelFor(row.trendState)}
                                         </span>
                                         <span className='dtl__step-hedging-row-live'>
-                                            {row.subscribed ? 'LIVE' : 'RE-SCAN'}
+                                            {row.subscribed ? 'LIVE' : 'WAIT'}
                                         </span>
                                     </div>
                                 ))
                             )}
                         </div>
-                        <Text size='xxs' color='less-prominent'>
-                            READY = threshold reached, one decline seen and the trend filter passed — with Auto Execute
-                            this market is executed immediately. THRESHOLD = the percentage reached the threshold and
-                            the bot is waiting for one decline. RE-SCAN rows are unsubscribed until their next
-                            re-sample; your selected market is always kept live.
-                        </Text>
                     </>
                 )}
             </div>

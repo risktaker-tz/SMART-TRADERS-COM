@@ -7,21 +7,45 @@
 // CONFIRMATION section renders, computed from the same classification
 // formula and the same user-configured window (or the same confidential
 // admin default when left on DEFAULT) — and drives a deterministic,
-// order-agnostic signal state machine per monitored step index market:
+// order-agnostic signal state machine per monitored step index market.
 //
-//   1. THRESHOLD — a market qualifies when the qualifying percentage
-//      (hedging: the higher of RISE/FALL; one-sided: the user's chosen
-//      side) reaches the configured threshold (default 70%).
-//   2. ONE-DECLINE WAIT — reaching the threshold NEVER executes
-//      immediately. The machine waits for exactly ONE subsequent downward
-//      movement of that same qualifying percentage. While the percentage
-//      keeps increasing (or stays flat) the machine keeps waiting; the
-//      first strict decline completes the wait (once — rising edge).
+// The CONFIRMATION SEQUENCE is fully user-configurable, exactly like the
+// Trading Lab Strategy Builder's condition steps:
+//
+//   1. THRESHOLD (always the first step) — a market qualifies when the
+//      qualifying percentage (hedging: the higher of RISE/FALL; one-sided:
+//      the user's chosen side) reaches the configured threshold (default
+//      70%). Reaching it NEVER executes by itself.
+//   2. Any number of DECLINE and RETEST steps in any valid order:
+//        • DECLINE — one strict downward movement of that same qualifying
+//          percentage (while it keeps increasing or stays flat the machine
+//          keeps waiting; the first decline completes the step);
+//        • RETEST — the qualifying percentage returns to (or above) the
+//          threshold.
+//      The default sequence is [THRESHOLD, DECLINE] — the original
+//      one-decline strategy, fully backward compatible. Trades only ever
+//      execute after the COMPLETE configured sequence is satisfied.
 //   3. TREND FILTER — a market may only execute when it is in a clear
 //      uptrend (bullish moving average) or downtrend (bearish moving
 //      average) on the configured candle timeframe (default 5 minutes).
 //      Hedging accepts either direction by default; the direction is
 //      fully configurable, and the whole filter can be disabled.
+//
+// TOGGLES (independent, both required for trading):
+//   • ENABLE AUTOMATION — monitor-only. It starts/stops the per-market
+//     monitoring and never trades by itself.
+//   • AUTO EXECUTE — an armed signal executes through the existing
+//     pipeline ONLY when this is also on. Trades require BOTH toggles
+//     plus the fully satisfied sequence.
+//
+// RISK CONTROLS (per automation tracking, additive to the existing
+// session stops and per-leg money management, both untouched):
+//   • WIN TARGET — when the automation's accumulated settled P&L reaches
+//     it, auto-execution pauses (the monitor keeps watching) until the
+//     user restarts the automation. 0 = disabled.
+//   • RECOVERY LIMIT — after N consecutive negative cycles without a
+//     profitable one, the loss is accepted, stakes reset to the base
+//     stake and a fresh cycle starts. 0 = keep recovering without limit.
 //
 // Execution itself never happens here: an armed signal is handed to the
 // lab runtime bridge, which executes it through the EXISTING Trading Lab
@@ -39,12 +63,17 @@ export type TStepIndexSide = 'rise' | 'fall';
 /** Required moving-average direction for the trend filter. 'any' accepts
  * a clear trend in EITHER direction (the hedging default). */
 export type TStepIndexTrendRequirement = 'any' | 'bullish' | 'bearish';
+/** One configurable confirmation-sequence step. 'threshold' is always the
+ * first step; 'decline' and 'retest' can follow in any valid order. */
+export type TStepIndexSequenceStep = 'threshold' | 'decline' | 'retest';
 
 export type TStepIndexHedgingSettings = {
-    /** Master switch — monitoring only starts when on. Default OFF. */
+    /** Master switch — MONITOR-ONLY. Starts/stops the per-market
+     * monitoring. Never trades by itself. Default OFF. */
     enabled: boolean;
-    /** AUTO EXECUTE — an armed signal starts/executes through the existing
-     * pipeline WITHOUT the Start button. Default ON (the card's purpose). */
+    /** AUTO EXECUTE — an armed signal executes through the existing
+     * pipeline only when this is ALSO on (trades require both toggles
+     * plus the fully satisfied sequence). Default OFF. */
     autoExecute: boolean;
     /** 'hedging' → the existing Rise + Fall hedge (both legs, per-leg MM);
      *  'one_sided' → a single CALL/PUT on the user's chosen side. */
@@ -53,6 +82,15 @@ export type TStepIndexHedgingSettings = {
     side: TStepIndexSide;
     /** Qualification threshold in percent (50–100). Default 70. */
     thresholdPercent: number;
+    /** The confirmation sequence. Default ['threshold', 'decline'] — the
+     * original one-decline strategy. */
+    sequenceSteps: TStepIndexSequenceStep[];
+    /** Automation win target in account currency (accumulated settled
+     * P&L at which auto-execution pauses). 0 = disabled. */
+    winTarget: number;
+    /** Consecutive negative cycles tolerated before the loss is accepted,
+     * stakes reset to base and a fresh cycle starts. 0 = unlimited. */
+    recoveryLimit: number;
     /** Trend filter master switch. Default ON. */
     trendEnabled: boolean;
     /** Candle timeframe for the moving-average trend. Default '5m'. */
@@ -64,18 +102,15 @@ export type TStepIndexHedgingSettings = {
     trendMaPeriod: number;
     /** Selected step index markets (symbol → monitored?). */
     markets: Record<string, boolean>;
-    /** Re-scan cadence (seconds) for markets that were sampled and found
-     *  unqualified (their live subscription is released). Default 30. */
-    rescanSeconds: number;
 };
 
 export const STEP_INDEX_HEDGING_THRESHOLD_MIN = 50;
 export const STEP_INDEX_HEDGING_THRESHOLD_MAX = 100;
 export const STEP_INDEX_HEDGING_MA_PERIOD_MIN = 2;
 export const STEP_INDEX_HEDGING_MA_PERIOD_MAX = 200;
-export const STEP_INDEX_HEDGING_RESCAN_MIN = 10;
-export const STEP_INDEX_HEDGING_RESCAN_MAX = 300;
-export const STEP_INDEX_HEDGING_RESCAN_DEFAULT = 30;
+export const STEP_INDEX_SEQUENCE_MAX_STEPS = 8;
+export const STEP_INDEX_WIN_TARGET_MAX = 100000;
+export const STEP_INDEX_RECOVERY_LIMIT_MAX = 100;
 
 export const STEP_INDEX_TREND_TIMEFRAME_OPTIONS: { value: TrendScannerTimeframe; label: string }[] = [
     { value: '1m', label: '1 minute' },
@@ -86,19 +121,59 @@ export const STEP_INDEX_TREND_TIMEFRAME_OPTIONS: { value: TrendScannerTimeframe;
     { value: '4h', label: '4 hours' },
 ];
 
+export const createDefaultStepIndexSequence = (): TStepIndexSequenceStep[] => ['threshold', 'decline'];
+
 export const createDefaultStepIndexHedgingSettings = (): TStepIndexHedgingSettings => ({
     enabled: false,
-    autoExecute: true,
+    autoExecute: false,
     executionMode: 'hedging',
     side: 'rise',
     thresholdPercent: 70,
+    sequenceSteps: createDefaultStepIndexSequence(),
+    winTarget: 0,
+    recoveryLimit: 0,
     trendEnabled: true,
     trendTimeframe: '5m',
     trendDirection: 'any',
     trendMaPeriod: 14,
     markets: {},
-    rescanSeconds: STEP_INDEX_HEDGING_RESCAN_DEFAULT,
 });
+
+// ─── Confirmation-sequence helpers ──────────────────────────────────────
+
+/** Sanitize a stored sequence: the first step is always 'threshold'
+ * (stored entries before the first threshold are dropped); later steps
+ * accept only 'decline'/'retest'; capped at the maximum length. Invalid,
+ * empty or threshold-less storage falls back to the default one-decline
+ * strategy (full backward compatibility). */
+export const normalizeStepIndexSequence = (stored: unknown): TStepIndexSequenceStep[] => {
+    if (!Array.isArray(stored)) return createDefaultStepIndexSequence();
+    const thresholdIndex = stored.indexOf('threshold');
+    if (thresholdIndex === -1) return createDefaultStepIndexSequence();
+    const steps: TStepIndexSequenceStep[] = ['threshold'];
+    stored.slice(thresholdIndex + 1, thresholdIndex + STEP_INDEX_SEQUENCE_MAX_STEPS).forEach(entry => {
+        if (steps.length >= STEP_INDEX_SEQUENCE_MAX_STEPS) return;
+        if (entry === 'decline' || entry === 'retest') steps.push(entry);
+    });
+    return steps;
+};
+
+const STEP_LABELS: Record<TStepIndexSequenceStep, string> = {
+    threshold: 'Threshold',
+    decline: 'Decline',
+    retest: 'Retest',
+};
+
+/** Beginner-friendly one-line description of the sequence, e.g.
+ * "Threshold ≥ 70% → one decline → one retest". */
+export const describeStepIndexSequence = (steps: TStepIndexSequenceStep[], thresholdPercent: number): string =>
+    steps
+        .map((step, index) => {
+            if (index === 0) return `${STEP_LABELS[step]} ≥ ${thresholdPercent}%`;
+            const counts = steps.slice(1, index + 1).filter(entry => entry === step).length;
+            return `one ${STEP_LABELS[step].toLowerCase()}${counts > 1 ? ` (#${counts})` : ''}`;
+        })
+        .join(' → ');
 
 // ─── Sanitization (used by the config persistence layer) ────────────────
 const clampNumber = (value: unknown, fallback: number, min: number, max: number): number => {
@@ -125,10 +200,14 @@ export const normalizeStepIndexHedgingSettings = (stored: unknown): TStepIndexHe
     );
     return {
         enabled: source.enabled === true,
-        autoExecute: source.autoExecute !== false,
+        // Monitor-only default: execution requires an explicit opt-in.
+        autoExecute: source.autoExecute === true,
         executionMode: source.executionMode === 'one_sided' ? 'one_sided' : 'hedging',
         side: source.side === 'fall' ? 'fall' : 'rise',
         thresholdPercent: Math.round(threshold * 10) / 10,
+        sequenceSteps: normalizeStepIndexSequence(source.sequenceSteps),
+        winTarget: Math.round(clampNumber(source.winTarget, 0, 0, STEP_INDEX_WIN_TARGET_MAX) * 100) / 100,
+        recoveryLimit: Math.round(clampNumber(source.recoveryLimit, 0, 0, STEP_INDEX_RECOVERY_LIMIT_MAX)),
         trendEnabled: source.trendEnabled !== false,
         trendTimeframe: STEP_INDEX_TREND_TIMEFRAME_OPTIONS.some(option => option.value === source.trendTimeframe)
             ? (source.trendTimeframe as TrendScannerTimeframe)
@@ -144,14 +223,6 @@ export const normalizeStepIndexHedgingSettings = (stored: unknown): TStepIndexHe
             )
         ),
         markets,
-        rescanSeconds: Math.round(
-            clampNumber(
-                source.rescanSeconds,
-                defaults.rescanSeconds,
-                STEP_INDEX_HEDGING_RESCAN_MIN,
-                STEP_INDEX_HEDGING_RESCAN_MAX
-            )
-        ),
     };
 };
 
@@ -161,8 +232,6 @@ export const describeStepIndexHedgingSettings = (settings: TStepIndexHedgingSett
         settings.executionMode === 'hedging'
             ? 'Hedging (Rise + Fall both legs)'
             : `One-sided (${settings.side === 'fall' ? 'Fall' : 'Rise'} only)`;
-    const sideLabel =
-        settings.executionMode === 'hedging' ? 'RISE or FALL' : settings.side === 'fall' ? 'FALL' : 'RISE';
     const trend = settings.trendEnabled
         ? `${settings.trendTimeframe} MA(${settings.trendMaPeriod}) — ${
               settings.trendDirection === 'bullish'
@@ -172,8 +241,14 @@ export const describeStepIndexHedgingSettings = (settings: TStepIndexHedgingSett
                     : 'clear trend either way'
           }`
         : 'disabled';
+    const risk = [
+        settings.winTarget > 0 ? `win target ${settings.winTarget}` : null,
+        settings.recoveryLimit > 0 ? `recovery limit ${settings.recoveryLimit}` : 'recovery unlimited',
+    ]
+        .filter(Boolean)
+        .join(', ');
     const execution = settings.autoExecute ? 'Auto-execute ON' : 'Auto-execute OFF (monitor only)';
-    return `${mode} · Trigger: ${sideLabel} ≥ ${settings.thresholdPercent}% then one decline of that percentage · Trend: ${trend} · ${execution}`;
+    return `${mode} · Trigger: ${describeStepIndexSequence(settings.sequenceSteps, settings.thresholdPercent)} · Trend: ${trend} · ${risk} · ${execution}`;
 };
 
 // ─── Confirmation histogram (same formula as the Rise/Fall card) ────────
@@ -237,24 +312,30 @@ export const resolveQualifyingObservation = (
 
 // ─── Per-market signal state machine ────────────────────────────────────
 //
-// watching → (percent ≥ threshold) → threshold_reached → (ONE strict
-// decline of the qualifying percentage AND the trend filter passing) →
-// ARMED rising edge → the card hands the signal to the bridge and resets
-// the machine, so the next execution always needs a fresh qualifying
-// sequence. The armed edge fires exactly once per sequence.
-
-export type TStepIndexMarketPhase = 'watching' | 'threshold_reached';
+// The machine walks the user's configured confirmation sequence step by
+// step against the stream of qualifying percentages:
+//
+//   step 0 ('threshold')  — percent ≥ threshold arms the sequence
+//   step N ('decline')    — one strict downward movement of the
+//                           qualifying percentage completes the step
+//                           (increases and flat movements keep waiting)
+//   step N ('retest')     — the percentage returns to ≥ threshold
+//
+// When EVERY step is complete AND the trend filter passes, the ARMED
+// rising edge fires exactly once; the caller resets the machine so the
+// next execution always needs a fresh complete sequence. Side re-keying
+// (hedging: the dominant side may flip mid-sequence) never restarts the
+// walk — the tracked percentage simply follows the qualifying side.
 
 export type TStepIndexMarketRuntime = {
-    phase: TStepIndexMarketPhase;
+    /** Index of the step currently being awaited (0 = threshold). */
+    stepIndex: number;
     /** Side currently tracked (one-sided: always the chosen side). */
     side: TStepIndexSide | null;
-    /** Previous qualifying percentage (decline detection). */
+    /** Previous qualifying percentage (decline detection + baselines). */
     previousPercent: number | null;
     /** Highest qualifying percentage observed since the threshold. */
     peakPercent: number | null;
-    /** True once exactly one downward movement has been observed. */
-    declineSeen: boolean;
     /** Latched after the armed edge — prevents a second edge in the same
      * sequence when the caller does not reset immediately. */
     signaled: boolean;
@@ -264,11 +345,10 @@ export type TStepIndexMarketRuntime = {
 };
 
 export const createStepIndexMarketRuntime = (): TStepIndexMarketRuntime => ({
-    phase: 'watching',
+    stepIndex: 0,
     side: null,
     previousPercent: null,
     peakPercent: null,
-    declineSeen: false,
     signaled: false,
     armedSide: null,
     armedPercent: null,
@@ -279,15 +359,27 @@ export type TStepIndexSignalEvaluation = {
     /** Currently tracked side + percentage (null while no data). */
     side: TStepIndexSide | null;
     percent: number | null;
+    /** True once the threshold step is satisfied (the sequence started). */
     thresholdReached: boolean;
     /** True ONLY on the armed rising edge (execute now). */
     armed: boolean;
 };
 
+export type TStepIndexSignalSettings = Pick<
+    TStepIndexHedgingSettings,
+    'executionMode' | 'side' | 'thresholdPercent' | 'sequenceSteps'
+>;
+
+/** Is the machine's sequence fully complete (all steps satisfied)? */
+export const isStepIndexSequenceComplete = (
+    runtime: TStepIndexMarketRuntime,
+    settings: Pick<TStepIndexSignalSettings, 'sequenceSteps'>
+): boolean => runtime.stepIndex >= settings.sequenceSteps.length;
+
 export const advanceStepIndexMarketSignal = (
     previous: TStepIndexMarketRuntime,
     histogram: TStepIndexHistogram | null,
-    settings: Pick<TStepIndexHedgingSettings, 'executionMode' | 'side' | 'thresholdPercent'>,
+    settings: TStepIndexSignalSettings,
     trendPassed: boolean
 ): TStepIndexSignalEvaluation => {
     if (!histogram) {
@@ -295,32 +387,44 @@ export const advanceStepIndexMarketSignal = (
             runtime: previous,
             side: previous.side,
             percent: previous.previousPercent,
-            thresholdReached: false,
+            thresholdReached: previous.stepIndex >= 1,
             armed: false,
         };
     }
     const { side, percent } = resolveQualifyingObservation(histogram, settings);
     const runtime: TStepIndexMarketRuntime = { ...previous, side };
+    const steps = settings.sequenceSteps;
 
-    if (runtime.phase === 'watching') {
+    if (runtime.stepIndex === 0) {
+        // Step 1 — the threshold. A reach never executes by itself; it
+        // only STARTS the configured sequence.
         if (percent >= settings.thresholdPercent) {
-            runtime.phase = 'threshold_reached';
+            runtime.stepIndex = Math.min(1, steps.length);
             runtime.previousPercent = percent;
             runtime.peakPercent = percent;
-            runtime.declineSeen = false;
         }
-        return { runtime, side, percent, thresholdReached: runtime.phase === 'threshold_reached', armed: false };
+        if (runtime.stepIndex === 0) {
+            return { runtime, side, percent, thresholdReached: false, armed: false };
+        }
+    } else if (runtime.stepIndex < steps.length) {
+        // Exactly ONE step may complete per observation — the next step's
+        // condition is evaluated from the NEXT observation on.
+        const currentStep = steps[runtime.stepIndex];
+        const stepCompleted =
+            currentStep === 'decline'
+                ? // One strict downward movement of the qualifying percentage.
+                  // While it increases or stays flat, keep waiting.
+                  runtime.previousPercent !== null && percent < runtime.previousPercent
+                : // Retest — the percentage returns to (or above) the threshold.
+                  percent >= settings.thresholdPercent;
+        if (stepCompleted) runtime.stepIndex = runtime.stepIndex + 1;
+        // The baseline for the next step is always the latest observation.
+        runtime.previousPercent = percent;
     }
-
-    // threshold_reached — wait for exactly ONE strict decline of the same
-    // qualifying percentage, then (trend permitting) arm once.
-    if (runtime.previousPercent !== null && percent < runtime.previousPercent) {
-        runtime.declineSeen = true;
-    }
-    runtime.previousPercent = percent;
     runtime.peakPercent = runtime.peakPercent !== null ? Math.max(runtime.peakPercent, percent) : percent;
 
-    const armed = runtime.declineSeen && trendPassed && !runtime.signaled;
+    const complete = runtime.stepIndex >= steps.length;
+    const armed = complete && trendPassed && !runtime.signaled;
     if (armed) {
         runtime.signaled = true;
         runtime.armedSide = side;
@@ -330,8 +434,78 @@ export const advanceStepIndexMarketSignal = (
 };
 
 /** Reset one market's machine after its signal was consumed — the next
- * execution requires a fresh threshold → one-decline sequence. */
+ * execution requires a fresh complete confirmation sequence. */
 export const resetStepIndexMarketRuntime = (): TStepIndexMarketRuntime => createStepIndexMarketRuntime();
+
+// ─── Automation cycle accounting (win target + recovery limit) ──────────
+//
+// Pure bookkeeping over the automation's OWN settled cycle results
+// (hedging: the combined two-leg P&L; one-sided: the single trade's P&L).
+// This is ADDITIVE to the existing session stops and per-leg money
+// management — neither is read nor modified here.
+
+export type TStepIndexAutomationCycleState = {
+    /** Accumulated settled P&L of automation-executed cycles. */
+    realizedPnl: number;
+    /** Consecutive negative cycles since the last profitable/break-even
+     * one (reset whenever a recovery limit is accepted). */
+    consecutiveNegativeCycles: number;
+    /** How many times the recovery limit has fired (diagnostics). */
+    recoveryLimitHits: number;
+    /** Latched once the win target is reached — auto-execution pauses. */
+    winTargetReached: boolean;
+};
+
+export const createStepIndexAutomationCycleState = (): TStepIndexAutomationCycleState => ({
+    realizedPnl: 0,
+    consecutiveNegativeCycles: 0,
+    recoveryLimitHits: 0,
+    winTargetReached: false,
+});
+
+export type TStepIndexAutomationCycleApplication = {
+    state: TStepIndexAutomationCycleState;
+    /** True when the recovery limit was reached without success on THIS
+     * cycle: accept the loss, reset stakes to base, start a fresh cycle. */
+    acceptedLossAndReset: boolean;
+    /** True on the observation that FIRST reached the win target. */
+    winTargetJustReached: boolean;
+};
+
+const roundCurrency = (value: number): number => Math.round(value * 100) / 100;
+
+export const applyStepIndexAutomationCycle = (
+    previous: TStepIndexAutomationCycleState,
+    cyclePnl: number,
+    settings: Pick<TStepIndexHedgingSettings, 'winTarget' | 'recoveryLimit'>
+): TStepIndexAutomationCycleApplication => {
+    const state: TStepIndexAutomationCycleState = {
+        ...previous,
+        realizedPnl: roundCurrency(previous.realizedPnl + cyclePnl),
+    };
+
+    let acceptedLossAndReset = false;
+    if (cyclePnl < 0) {
+        state.consecutiveNegativeCycles = previous.consecutiveNegativeCycles + 1;
+        const limit = Math.max(0, Math.round(settings.recoveryLimit));
+        if (limit > 0 && state.consecutiveNegativeCycles >= limit) {
+            // The limit was reached without success: accept the loss, reset
+            // the streak and start a fresh cycle (stakes return to base).
+            acceptedLossAndReset = true;
+            state.consecutiveNegativeCycles = 0;
+            state.recoveryLimitHits = previous.recoveryLimitHits + 1;
+        }
+    } else {
+        // A profitable or break-even cycle ends the negative streak.
+        state.consecutiveNegativeCycles = 0;
+    }
+
+    const target = Math.max(0, settings.winTarget);
+    const winTargetJustReached = target > 0 && !previous.winTargetReached && state.realizedPnl >= target;
+    if (winTargetJustReached) state.winTargetReached = true;
+
+    return { state, acceptedLossAndReset, winTargetJustReached };
+};
 
 // ─── Trend filter (moving average on candles) ───────────────────────────
 //
@@ -382,7 +556,10 @@ export type TStepIndexMarketRow = {
     /** Current qualifying percentage (null while sampling). */
     percent: number | null;
     side: TStepIndexSide | null;
-    phase: TStepIndexMarketPhase;
+    /** Index of the sequence step currently being awaited. */
+    sequenceStep: number;
+    /** Total steps of the configured confirmation sequence. */
+    sequenceLength: number;
     trendState: TStepIndexTrendState;
     trendPassed: boolean;
     qualification: TStepIndexMarketQualification;
