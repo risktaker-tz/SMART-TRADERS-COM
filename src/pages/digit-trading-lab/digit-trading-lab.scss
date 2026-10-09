@@ -5243,30 +5243,12 @@
     background: rgba(128, 152, 183, 0.06);
 }
 
-.dtl__ha-lifecycle {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-}
-
-.dtl__ha-lifecycle-stage {
-    font-size: 10px;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--text-less-prominent, #7a8aa0);
-    opacity: 0.55;
-
-    &--active {
-        color: var(--brand-0, #ff444f);
-        opacity: 1;
-        font-weight: 700;
-    }
-}
-
-.dtl__ha-lifecycle-arrow {
-    font-size: 10px;
-    opacity: 0.4;
+// Plain-language status line — replaces the raw lifecycle-stage strip so
+// the card opens with one self-explanatory sentence instead of jargon.
+.dtl__ha-status-line {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-general, #d6dfeb);
 }
 
 .dtl__ha-status-chip {

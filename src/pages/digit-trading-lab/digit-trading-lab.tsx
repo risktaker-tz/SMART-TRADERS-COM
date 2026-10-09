@@ -1605,9 +1605,14 @@ const DigitTradingLabInner = () => {
             const cycle = histogramAutomationCycleRef.current[ct];
             if (!cycle) return false;
             if (cycle.active && cycle.tradesLeft > 0) {
-                // An explicit back-to-back trade of the open window.
+                // An explicit back-to-back trade of the open window. Any
+                // signal latched while the window ran is cleared with it —
+                // the NEXT window may only open from a fresh post-exhaust
+                // qualification (the card re-arms on a later evaluation),
+                // never from a stale latch captured during the old window.
                 cycle.tradesLeft -= 1;
                 if (cycle.tradesLeft <= 0) cycle.active = false;
+                runtime.signal = null;
                 return true;
             }
             if (runtime.signal) {
@@ -1642,12 +1647,9 @@ const DigitTradingLabInner = () => {
         }
         const signal = runtime.signal;
         if (!signal) return false;
-        const expired = (signal.expiresAtMs !== null && Date.now() > signal.expiresAtMs)
-            || (signal.expiresAtObs !== null && runtime.obsIndex > signal.expiresAtObs);
-        if (expired) {
-            runtime.signal = null;
-            return false;
-        }
+        // No tick/clock expiry here — a signal stays valid until it executes
+        // the valid trade (sanitizeExpiry maps legacy observation/duration
+        // expiry to 'none', so a waiting signal can never silently expire).
         runtime.signal = null;
         histogramAutomationRanGenerationRef.current[ct] = generation;
         return true;
@@ -1655,25 +1657,14 @@ const DigitTradingLabInner = () => {
     const consumeHistogramAutomationRef = useRef(consumeHistogramAutomationQualification);
     consumeHistogramAutomationRef.current = consumeHistogramAutomationQualification;
 
-    // 'single' re-entry policy — after the qualification-driven trade
-    // settles (and nothing else is open/in flight/armed), stop the run and
-    // return the strategy to monitoring. The next purchase then requires a
-    // fresh qualifying signal, exactly as configured.
-    useEffect(() => {
-        CONTRACT_TYPES.forEach(({ value: ct }) => {
-            const automation = configsRef.current[ct]?.histogramAutomation;
-            if (!isHistogramAutomationExecutionGateActive(automation) || automation.reEntryPolicy !== 'single') return;
-            const ranGeneration = histogramAutomationRanGenerationRef.current[ct];
-            if (ranGeneration === null || ranGeneration !== runGenerationRef.current[ct]) return;
-            if (!runningLoopRef.current[ct] || !sessionsRef.current[ct].isRunning) return;
-            if (purchaseInFlightRef.current[ct] || sessionsRef.current[ct].isWaitingForSettlement) return;
-            if ((openContractCountRef.current[ct] ?? 0) > 0) return;
-            if (histogramAutomationRuntimeRef.current[ct]?.signal) return;
-            histogramAutomationRanGenerationRef.current[ct] = null;
-            stopTradingRef.current(ct);
-        });
-    }, [sessions]);
-
+    // The legacy 'single' policy (stop the run after one entry) has been
+    // retired — normalizeHistogramAutomationSettings migrates it to the
+    // back-to-back 'cycle', whose window NEVER stops the run by itself: the
+    // next latched qualification opens the next window, and the run keeps
+    // the session's TP/SL/trade-limit accounting intact. The window DOES
+    // close the moment the run stops for any reason (take-profit, stop-loss,
+    // trade limit, manual stop) or the gate/policy changes, so a stale
+    // window can never admit a signal-less trade later.
     // 'recovery' re-entry policy — after each settled attempt: a WIN closes
     // the window and stops the run (recovered); a LOSS schedules the next
     // attempt through the same gate while attempts remain; exhausted

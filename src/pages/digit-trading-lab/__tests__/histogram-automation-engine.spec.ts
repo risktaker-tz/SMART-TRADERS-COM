@@ -602,7 +602,8 @@ describe('Histogram Automation Engine — settings sanitization', () => {
         const settings = normalizeHistogramAutomationSettings(raw);
         expect(settings.enabled).toBe(true);
         expect(settings.autoExecute).toBe(true);
-        expect(settings.reEntryPolicy).toBe('fresh');
+        // Legacy 'fresh' migrates to the back-to-back cycle.
+        expect(settings.reEntryPolicy).toBe('cycle');
         expect(settings.strategies).toHaveLength(1);
         const strategy = settings.strategies[0];
         expect(strategy.id).toBe('s1');
@@ -610,6 +611,9 @@ describe('Histogram Automation Engine — settings sanitization', () => {
         expect(strategy.groups[0].conditions).toHaveLength(1);
         expect(strategy.groups[0].conditions[0].params.value).toBe(70);
         expect(strategy.groups[0].conditions[0].params.persistObservations).toBe(2);
+        // Legacy tick-based expiry migrates to 'none' — signals stay valid
+        // until they execute the valid trade.
+        expect(strategy.expiry.mode).toBe('none');
         expect(strategy.expiry.observations).toBe(4);
     });
 
@@ -673,10 +677,27 @@ describe('Histogram Automation Engine — recovery execution mode', () => {
         expect(normalizeHistogramAutomationSettings({ recoveryAttempts: 'not-a-number' }).recoveryAttempts).toBe(2);
     });
 
-    test('fresh and immediate policies remain valid', () => {
-        expect(normalizeHistogramAutomationSettings({ reEntryPolicy: 'fresh' }).reEntryPolicy).toBe('fresh');
+    test('legacy single/fresh policies migrate to the back-to-back cycle', () => {
+        // The one-entry-per-signal policies stopped or idled the run after a
+        // single trade (the reported auto-mode bug); they are retired.
+        expect(normalizeHistogramAutomationSettings({ reEntryPolicy: 'single' }).reEntryPolicy).toBe('cycle');
+        expect(normalizeHistogramAutomationSettings({ reEntryPolicy: 'fresh' }).reEntryPolicy).toBe('cycle');
         expect(normalizeHistogramAutomationSettings({ reEntryPolicy: 'immediate' }).reEntryPolicy).toBe('immediate');
         expect(normalizeHistogramAutomationSettings({ reEntryPolicy: 'made_up' }).reEntryPolicy).toBe('cycle');
+    });
+
+    test('default signal lifetime is none — no tick expiry during analysis', () => {
+        expect(createDefaultHistogramAutomationStrategy('custom').expiry.mode).toBe('none');
+        const migrated = normalizeHistogramAutomationSettings({
+            strategies: [
+                {
+                    id: 's1',
+                    template: 'A',
+                    expiry: { mode: 'duration', durationSeconds: 45 },
+                },
+            ],
+        });
+        expect(migrated.strategies[0].expiry.mode).toBe('none');
     });
 });
 
@@ -812,7 +833,7 @@ describe('Histogram Automation Engine — plain-language descriptions', () => {
         expect(sentence).toContain('trade your configured prediction');
     });
 
-    test('describeStrategy mentions the confirmation leg and expiry', () => {
+    test('describeStrategy mentions the confirmation leg and the signal lifetime', () => {
         const driverGroups = [
             {
                 ...createDefaultHistogramAutomationGroup('major'),
@@ -827,15 +848,19 @@ describe('Histogram Automation Engine — plain-language descriptions', () => {
             ...createDefaultHistogramAutomationStrategy('M'),
             groups: driverGroups,
             enabled: true,
-            expiry: {
-                ...createDefaultHistogramAutomationStrategy('M').expiry,
-                mode: 'observations' as const,
-                observations: 7,
-            },
         };
         const sentence = describeStrategy(strategy, key => key);
         expect(sentence).toContain('confirmed by the Confirmation');
-        expect(sentence).toContain('expires after 7 ticks');
+        // Default lifetime — the signal waits until it executes the trade.
+        expect(sentence).toContain('stays valid until it executes the trade');
+        const cancelling = describeStrategy(
+            {
+                ...strategy,
+                expiry: { ...strategy.expiry, mode: 'threshold_breach' as const },
+            },
+            key => key
+        );
+        expect(cancelling).toContain('cancelled when the chosen histogram moves beyond its threshold');
     });
 
     test('describeStrategy guides the user when no conditions exist', () => {
@@ -856,11 +881,11 @@ describe('Histogram Automation Engine — back-to-back cycle policy', () => {
         const stored = normalizeHistogramAutomationSettings({
             enabled: true,
             autoExecute: true,
-            reEntryPolicy: 'single',
+            reEntryPolicy: 'recovery',
             cycleTrades: 999,
             strategies: [],
         });
-        expect(stored.reEntryPolicy).toBe('single');
+        expect(stored.reEntryPolicy).toBe('recovery');
         expect(stored.cycleTrades).toBe(50); // clamped to the max
         const tiny = normalizeHistogramAutomationSettings({ reEntryPolicy: 'cycle', cycleTrades: 0 });
         expect(tiny.cycleTrades).toBe(1);

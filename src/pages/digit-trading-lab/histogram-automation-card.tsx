@@ -684,8 +684,12 @@ const HistogramAutomationCard = ({
                 conditionLabels: evaluation.conditionLabels,
                 qualifiedAtMs: nowMs,
                 qualifiedAtObs: obsIndex,
-                expiresAtMs: expiry.mode === 'duration' ? nowMs + expiry.durationSeconds * 1000 : null,
-                expiresAtObs: expiry.mode === 'observations' ? obsIndex + expiry.observations : null,
+                // Signals never carry tick/clock expiry — a qualifying
+                // signal stays valid until it executes the valid trade (no
+                // expiry while it waits for the pipeline). Condition-based
+                // invalidation (if configured) is checked per observation.
+                expiresAtMs: null,
+                expiresAtObs: null,
                 expiry,
                 confirmGroupId: HISTOGRAM_AUTOMATION_TEMPLATES[strategy.template]?.confirmRole
                     ? (strategy.groups.find(
@@ -701,11 +705,11 @@ const HistogramAutomationCard = ({
         (
             signal: THistogramAutomationSignal,
             evaluation: THistogramAutomationEvaluation | null,
-            values: TAutomationObservationValues,
-            obsIndex: number
+            values: TAutomationObservationValues
         ): 'EXPIRED' | 'INVALIDATED' | null => {
-            if (signal.expiresAtMs !== null && Date.now() > signal.expiresAtMs) return 'EXPIRED';
-            if (signal.expiresAtObs !== null && obsIndex > signal.expiresAtObs) return 'EXPIRED';
+            // No tick-count or wall-clock expiry — a signal stays valid
+            // until it executes the valid trade. Only the user-chosen
+            // CONDITION-based invalidation modes can cancel it.
             const expiry = signal.expiry;
             const strategyEvaluation = evaluation?.strategies.find(entry => entry.id === signal.strategyId);
             if (expiry.mode === 'while_qualified' && strategyEvaluation && !strategyEvaluation.outcome)
@@ -759,16 +763,11 @@ const HistogramAutomationCard = ({
                 liveQualified:
                     currentSettings.enabled && currentSettings.autoExecute ? lastEvaluation.liveQualified : false,
             });
-            // Armed-signal expiry (time/observation based checks run here;
-            // condition-based checks use the current evaluation below).
+            // Armed-signal invalidation (condition-based only — signals
+            // never expire by ticks or seconds while waiting).
             const armed = bridgeInstance.getSignal(contractType);
             if (armed) {
-                const expiryStatus = checkSignalExpiry(
-                    armed,
-                    lastEvaluation,
-                    observation.values,
-                    lastEvaluation.obsIndex
-                );
+                const expiryStatus = checkSignalExpiry(armed, lastEvaluation, observation.values);
                 if (expiryStatus) {
                     bridgeInstance.expireSignal(contractType, expiryStatus);
                     setSignalStatus({ status: expiryStatus, at: Date.now(), strategyLabel: armed.strategyLabel });
@@ -2104,10 +2103,10 @@ const StrategyEditor = ({
                                 </div>
                             )}
                             <div className='dtl__ha-expiry'>
-                                <span className='dtl__ha-section-title'>Signal expiry &amp; invalidation</span>
+                                <span className='dtl__ha-section-title'>Signal lifetime (optional)</span>
                                 <div className='dtl__ha-row'>
                                     <SelectField
-                                        label='Expiry'
+                                        label='Signal'
                                         value={strategy.expiry.mode}
                                         onChange={mode =>
                                             onChange({
@@ -2119,54 +2118,24 @@ const StrategyEditor = ({
                                             })
                                         }
                                         options={[
-                                            { value: 'none', label: 'No expiry' },
-                                            { value: 'observations', label: 'After N observations' },
-                                            { value: 'duration', label: 'After N seconds' },
+                                            {
+                                                value: 'none',
+                                                label: 'Valid until it executes — no expiry while waiting',
+                                            },
                                             {
                                                 value: 'while_qualified',
-                                                label: 'When the qualifying condition turns false',
+                                                label: 'Cancel if the strategy stops being true',
                                             },
                                             {
                                                 value: 'threshold_breach',
-                                                label: 'When a histogram moves beyond a threshold',
+                                                label: 'Cancel when a histogram moves beyond a threshold',
                                             },
-                                            { value: 'confirmation_fails', label: 'When confirmation fails' },
+                                            {
+                                                value: 'confirmation_fails',
+                                                label: 'Cancel when the confirmation fails',
+                                            },
                                         ]}
                                     />
-                                    {strategy.expiry.mode === 'observations' && (
-                                        <NumberField
-                                            label='Observations'
-                                            value={strategy.expiry.observations}
-                                            min={1}
-                                            max={400}
-                                            onChange={value =>
-                                                onChange({
-                                                    ...strategy,
-                                                    expiry: {
-                                                        ...strategy.expiry,
-                                                        observations: Math.max(1, Math.round(value)),
-                                                    },
-                                                })
-                                            }
-                                        />
-                                    )}
-                                    {strategy.expiry.mode === 'duration' && (
-                                        <NumberField
-                                            label='Seconds'
-                                            value={strategy.expiry.durationSeconds}
-                                            min={1}
-                                            max={86400}
-                                            onChange={value =>
-                                                onChange({
-                                                    ...strategy,
-                                                    expiry: {
-                                                        ...strategy.expiry,
-                                                        durationSeconds: Math.max(1, Math.round(value)),
-                                                    },
-                                                })
-                                            }
-                                        />
-                                    )}
                                     {strategy.expiry.mode === 'threshold_breach' && (
                                         <>
                                             <SelectField
@@ -2442,7 +2411,6 @@ const buildExampleStrategy = (view: THistogramAutomationViewId): THistogramAutom
 
 const AutomationCardView = ({
     view,
-    viewLabel,
     dataKind,
     phase,
     lastEvent,
@@ -2523,14 +2491,31 @@ const AutomationCardView = ({
     // Execution-mode sentence for the end note (plain language).
     const executionSentence =
         settings.reEntryPolicy === 'cycle'
-            ? `Back-to-back cycle — each qualification opens a window of ${settings.cycleTrades} trade${settings.cycleTrades === 1 ? '' : 's'} bought back-to-back; the window stops at your take-profit, stop-loss or trade limit, then automation returns to analysis and the next qualification starts the next window — repeating until you turn AUTO EXECUTE off.`
-            : settings.reEntryPolicy === 'single'
-              ? 'Single execution — one trade per qualifying signal, then the run stops and monitoring resumes.'
-              : settings.reEntryPolicy === 'recovery'
-                ? `Recovery execution — after a losing signal trade, up to ${settings.recoveryAttempts} recovery attempt${settings.recoveryAttempts === 1 ? '' : 's'} run through the same pipeline; the first win or the exhausted attempts stop the run.`
-                : settings.reEntryPolicy === 'fresh'
-                  ? 'Fresh-signal execution — the loop keeps running, but every purchase needs its own qualifying signal.'
-                  : 'Immediate execution — trades repeat while the strategy stays qualified.';
+            ? `Back-to-back cycle (default) — each qualification opens a window of ${settings.cycleTrades} trade${
+                  settings.cycleTrades === 1 ? '' : 's'
+              } bought back-to-back; the window stops at your take-profit, stop-loss or trade limit, then automation returns to analysis and the next qualification starts the next window — repeating until you turn AUTO EXECUTE off.`
+            : settings.reEntryPolicy === 'recovery'
+              ? `Recovery execution — after a losing signal trade, up to ${settings.recoveryAttempts} recovery attempt${
+                    settings.recoveryAttempts === 1 ? '' : 's'
+                } run through the same pipeline; the first win or the exhausted attempts stop the run.`
+              : 'Immediate execution — trades repeat while the strategy stays qualified.';
+
+    // Plain-language status — what the automation is doing right now, with
+    // no jargon (replaces the raw lifecycle-stage strip).
+    const statusSentence =
+        phase === 'DISABLED'
+            ? 'Automation is off — nothing is monitored and nothing executes.'
+            : phase === 'EXECUTING'
+              ? sessionSnapshot?.purchaseInFlight
+                  ? 'Executing — a trade is being placed through your existing pipeline.'
+                  : sessionSnapshot?.isWaitingForSettlement
+                    ? 'Settling — the open trade is finishing; the next step follows automatically.'
+                    : 'Executing — trades are running; your take-profit, stop-loss and limits apply.'
+              : phase === 'CONFIRMING'
+                ? 'Conditions qualify — waiting for the confirmation histograms to agree.'
+                : phase === 'QUALIFYING'
+                  ? 'Part of your strategy is true — waiting for the rest to qualify.'
+                  : 'Monitoring the live histograms — waiting for your strategy to qualify.';
 
     return (
         <CollapsibleCard
@@ -2548,48 +2533,9 @@ const AutomationCardView = ({
             className='dtl__histogram-automation-card'
         >
             <div className='dtl__ha'>
-                {/* Status block — the automation lifecycle at a glance. */}
+                {/* Status — one self-explanatory line + the latest events. */}
                 <div className='dtl__ha-status-block'>
-                    <div className='dtl__ha-lifecycle'>
-                        {[
-                            'IDLE',
-                            'MONITORING',
-                            'CONDITIONS QUALIFY',
-                            'CONFIRMATION',
-                            'EXECUTION',
-                            'SETTLEMENT',
-                            'REVALIDATION',
-                        ].map((stage, index, all) => (
-                            <React.Fragment key={stage}>
-                                <span
-                                    className={classNames('dtl__ha-lifecycle-stage', {
-                                        'dtl__ha-lifecycle-stage--active':
-                                            (stage === 'IDLE' && phase === 'DISABLED') ||
-                                            (stage === 'MONITORING' &&
-                                                (phase === 'MONITORING' ||
-                                                    phase === 'QUALIFYING' ||
-                                                    phase === 'CONFIRMING')) ||
-                                            (stage === 'CONDITIONS QUALIFY' &&
-                                                (phase === 'QUALIFYING' || phase === 'CONFIRMING')) ||
-                                            (stage === 'CONFIRMATION' && phase === 'CONFIRMING') ||
-                                            (stage === 'EXECUTION' &&
-                                                phase === 'EXECUTING' &&
-                                                sessionSnapshot?.purchaseInFlight) ||
-                                            (stage === 'SETTLEMENT' &&
-                                                phase === 'EXECUTING' &&
-                                                sessionSnapshot?.isWaitingForSettlement) ||
-                                            (stage === 'REVALIDATION' &&
-                                                phase === 'EXECUTING' &&
-                                                !sessionSnapshot?.purchaseInFlight &&
-                                                !sessionSnapshot?.isWaitingForSettlement),
-                                    })}
-                                >
-                                    {stage}
-                                </span>
-                                {index < all.length - 1 && <span className='dtl__ha-lifecycle-arrow'>→</span>}
-                            </React.Fragment>
-                        ))}
-                    </div>
+                    <div className='dtl__ha-status-line'>{statusSentence}</div>
                     {lastEvent && (
                         <div className='dtl__ha-last-event'>
                             <span className='dtl__ha-last-event-label'>
@@ -2613,134 +2559,21 @@ const AutomationCardView = ({
                     {capabilityWarning && <div className='dtl__ha-capability'>{capabilityWarning}</div>}
                     {gateActive && (
                         <div className='dtl__ha-capability dtl__ha-capability--info'>
-                            AUTO EXECUTE is gating this contract&apos;s purchases — every trade now requires a fresh
-                            qualifying signal and runs through the existing execution pipeline.
+                            AUTO EXECUTE is gating this contract&apos;s purchases — every trade now needs a qualifying
+                            signal and runs through the existing execution pipeline. Turn automation off to return to
+                            fully manual trading.
                         </div>
                     )}
                 </div>
 
-                {/* Automation master controls. */}
+                {/* 1 · WHEN TO TRADE — define the strategy. */}
                 <div className='dtl__ha-section'>
-                    <span className='dtl__ha-section-title'>Automation</span>
-                    <div className='dtl__ha-row'>
-                        <AutomationToggle
-                            checked={settings.enabled}
-                            onChange={next => updateSettings(previous => ({ ...previous, enabled: next }))}
-                            label='Enable automation monitoring'
-                            hint='Master switch — disabled automation never monitors and never executes'
-                        />
-                        <AutomationToggle
-                            checked={settings.autoExecute}
-                            onChange={next => updateSettings(previous => ({ ...previous, autoExecute: next }))}
-                            label='AUTO EXECUTE'
-                            hint='Qualifying strategies execute through the existing pipeline without pressing Start'
-                        />
-                        <SelectField
-                            label='Execution mode'
-                            value={settings.reEntryPolicy}
-                            onChange={reEntryPolicy => updateSettings(previous => ({ ...previous, reEntryPolicy }))}
-                            options={[
-                                { value: 'cycle', label: 'Back-to-back cycle — trade to TP/SL/limit (default)' },
-                                { value: 'single', label: 'Single execution — one trade per signal' },
-                                { value: 'recovery', label: 'Recovery execution — retry after losses' },
-                                { value: 'fresh', label: 'Fresh signal per trade (continuous)' },
-                                { value: 'immediate', label: 'Immediate while qualified' },
-                            ]}
-                        />
-                        {settings.reEntryPolicy === 'recovery' && (
-                            <NumberField
-                                label='Recovery attempts'
-                                value={settings.recoveryAttempts}
-                                min={1}
-                                max={10}
-                                onChange={value =>
-                                    updateSettings(previous => ({
-                                        ...previous,
-                                        recoveryAttempts: Math.min(10, Math.max(1, Math.round(value))),
-                                    }))
-                                }
-                            />
-                        )}
-                        {settings.reEntryPolicy === 'cycle' && (
-                            <NumberField
-                                label='Trades per cycle'
-                                value={settings.cycleTrades}
-                                min={1}
-                                max={HISTOGRAM_AUTOMATION_CYCLE_TRADES_MAX}
-                                onChange={value =>
-                                    updateSettings(previous => ({
-                                        ...previous,
-                                        cycleTrades: Math.min(
-                                            HISTOGRAM_AUTOMATION_CYCLE_TRADES_MAX,
-                                            Math.max(1, Math.round(value))
-                                        ),
-                                    }))
-                                }
-                            />
-                        )}
-                    </div>
+                    <span className='dtl__ha-section-title'>1 · When to trade — your strategy</span>
                     <div className='dtl__ha-hint'>
-                        Monitoring starts the moment automation is enabled and reads the same live histogram data as the
-                        cards above. AUTO EXECUTE monitors without the Start button and executes as soon as the FULL
-                        configured strategy qualifies — it keeps taking trades for as long as the conditions hold,
-                        governed by the execution mode; with it off, trading stays fully manual. Trading always uses
-                        your existing contract, stake, duration, money management and risk settings.
+                        Pick the histogram side to watch, press <strong>+ Add strategy</strong>, then build the
+                        sentence: every line starts with IF / AND / OR / THEN and explains itself. Add or remove lines
+                        with the + / − buttons — only the histograms this contract provides are ever offered.
                     </div>
-                </div>
-
-                {/* Read-only histogram availability. */}
-                <div className='dtl__ha-section'>
-                    <span className='dtl__ha-section-title'>Available histograms ({viewLabel})</span>
-                    <div className='dtl__ha-categories'>
-                        {viewCategories.map(category => {
-                            const roleAvailable = availableRoles.includes(category.role);
-                            return (
-                                <span
-                                    key={category.key}
-                                    className={classNames('dtl__ha-category', {
-                                        'dtl__ha-category--available': roleAvailable,
-                                        'dtl__ha-category--unavailable': !roleAvailable,
-                                    })}
-                                >
-                                    {category.label} · {category.role}
-                                    {roleAvailable ? '' : ' (no data)'}
-                                </span>
-                            );
-                        })}
-                        {view === 'over_under' && prediction && (
-                            <span className='dtl__ha-hint dtl__ha-hint--data-source'>
-                                {(() => {
-                                    const clamped = Math.max(0, Math.min(9, Math.round(effectivePredictionBarrier)));
-                                    const majorCustom =
-                                        ouMajorDataSelection &&
-                                        (ouMajorDataSelection.direction !== prediction ||
-                                            ouMajorDataSelection.barrier !== clamped);
-                                    const mirrorDefault = defaultMirrorOf(prediction, effectivePredictionBarrier);
-                                    const mirrorCustom =
-                                        ouMirrorSelection &&
-                                        (ouMirrorSelection.direction !== mirrorDefault.direction ||
-                                            ouMirrorSelection.barrier !== mirrorDefault.barrier);
-                                    const major = ouMajorDataSelection
-                                        ? `${ouMajorDataSelection.direction.toUpperCase()} ${ouMajorDataSelection.barrier}${majorCustom ? ' (custom)' : ''}`
-                                        : `${prediction.toUpperCase()} ${clamped}`;
-                                    const mirror = ouMirrorSelection
-                                        ? `${ouMirrorSelection.direction.toUpperCase()} ${ouMirrorSelection.barrier}${mirrorCustom ? ' (custom)' : ''}`
-                                        : `${mirrorDefault.direction.toUpperCase()} ${mirrorDefault.barrier}`;
-                                    return `Analysing: Major data ${major} · Mirror ${mirror} — Executing: your prediction ${prediction.toUpperCase()} ${clamped}. Custom data changes what the automation watches, never what it buys.`;
-                                })()}
-                            </span>
-                        )}
-                        <span className='dtl__ha-hint'>
-                            {dataKind === 'distribution'
-                                ? 'Live tool distribution snapshot — one observation per snapshot update.'
-                                : `Shared tick stream — ${quotes.length} ticks buffered; one observation per new tick.`}
-                        </span>
-                    </div>
-                </div>
-
-                {/* Strategies. */}
-                <div className='dtl__ha-section'>
-                    <span className='dtl__ha-section-title'>Strategies ({settings.strategies.length})</span>
                     {isRiseFallView(view) && (
                         <TickBalanceBuilder
                             viewCategories={viewCategories}
@@ -2816,16 +2649,103 @@ const AutomationCardView = ({
                         </div>
                     )}
                     <div className='dtl__ha-hint'>
-                        Strategies evaluate on every new tick. With the Back-to-back cycle mode each qualification runs
-                        its trades to your TP/SL/limit, then waits for the conditions to qualify again; Single,
-                        Recovery, Fresh and Immediate keep their one-event-per-qualification semantics. Disabled
-                        strategies never influence execution.
+                        {view === 'over_under' && prediction
+                            ? (() => {
+                                  const clamped = Math.max(0, Math.min(9, Math.round(effectivePredictionBarrier)));
+                                  const majorCustom =
+                                      ouMajorDataSelection &&
+                                      (ouMajorDataSelection.direction !== prediction ||
+                                          ouMajorDataSelection.barrier !== clamped);
+                                  const mirrorDefault = defaultMirrorOf(prediction, effectivePredictionBarrier);
+                                  const mirrorCustom =
+                                      ouMirrorSelection &&
+                                      (ouMirrorSelection.direction !== mirrorDefault.direction ||
+                                          ouMirrorSelection.barrier !== mirrorDefault.barrier);
+                                  const major = ouMajorDataSelection
+                                      ? `${ouMajorDataSelection.direction.toUpperCase()} ${ouMajorDataSelection.barrier}${majorCustom ? ' (custom)' : ''}`
+                                      : `${prediction.toUpperCase()} ${clamped}`;
+                                  const mirror = ouMirrorSelection
+                                      ? `${ouMirrorSelection.direction.toUpperCase()} ${ouMirrorSelection.barrier}${mirrorCustom ? ' (custom)' : ''}`
+                                      : `${mirrorDefault.direction.toUpperCase()} ${mirrorDefault.barrier}`;
+                                  return `Analysing: Major data ${major} · Mirror ${mirror} — Executing: your prediction ${prediction.toUpperCase()} ${clamped}. Custom data changes what the automation watches, never what it buys.`;
+                              })()
+                            : dataKind === 'distribution'
+                              ? 'Live tool distribution snapshot — one observation per snapshot update.'
+                              : `Shared tick stream — ${quotes.length} ticks buffered; one observation per new tick.`}{' '}
+                        Disabled strategies never influence execution.
                     </div>
                 </div>
 
-                {/* END NOTE — the self-explanatory summary of everything configured. */}
+                {/* 2 · HOW IT EXECUTES — the master switches. */}
+                <div className='dtl__ha-section'>
+                    <span className='dtl__ha-section-title'>2 · How it executes</span>
+                    <div className='dtl__ha-row'>
+                        <AutomationToggle
+                            checked={settings.enabled}
+                            onChange={next => updateSettings(previous => ({ ...previous, enabled: next }))}
+                            label='Enable automation monitoring'
+                            hint='Master switch — disabled automation never monitors and never executes'
+                        />
+                        <AutomationToggle
+                            checked={settings.autoExecute}
+                            onChange={next => updateSettings(previous => ({ ...previous, autoExecute: next }))}
+                            label='AUTO EXECUTE'
+                            hint='Qualifying strategies execute through the existing pipeline without pressing Start'
+                        />
+                        <SelectField
+                            label='Execution mode'
+                            value={settings.reEntryPolicy}
+                            onChange={reEntryPolicy => updateSettings(previous => ({ ...previous, reEntryPolicy }))}
+                            options={[
+                                { value: 'cycle', label: 'Back-to-back to TP/SL/limit (default)' },
+                                { value: 'recovery', label: 'Recovery — retry losses, stop on win' },
+                                { value: 'immediate', label: 'Trade while conditions hold' },
+                            ]}
+                        />
+                        {settings.reEntryPolicy === 'recovery' && (
+                            <NumberField
+                                label='Recovery attempts'
+                                value={settings.recoveryAttempts}
+                                min={1}
+                                max={10}
+                                onChange={value =>
+                                    updateSettings(previous => ({
+                                        ...previous,
+                                        recoveryAttempts: Math.min(10, Math.max(1, Math.round(value))),
+                                    }))
+                                }
+                            />
+                        )}
+                        {settings.reEntryPolicy === 'cycle' && (
+                            <NumberField
+                                label='Trades per cycle'
+                                value={settings.cycleTrades}
+                                min={1}
+                                max={HISTOGRAM_AUTOMATION_CYCLE_TRADES_MAX}
+                                onChange={value =>
+                                    updateSettings(previous => ({
+                                        ...previous,
+                                        cycleTrades: Math.min(
+                                            HISTOGRAM_AUTOMATION_CYCLE_TRADES_MAX,
+                                            Math.max(1, Math.round(value))
+                                        ),
+                                    }))
+                                }
+                            />
+                        )}
+                    </div>
+                    <div className='dtl__ha-hint'>
+                        Monitoring starts the moment automation is enabled and reads the same live histogram data as the
+                        cards above. AUTO EXECUTE monitors without the Start button and executes as soon as the FULL
+                        configured strategy qualifies — it keeps taking trades for as long as the conditions hold,
+                        governed by the execution mode; with it off, trading stays fully manual. Trading always uses
+                        your existing contract, stake, duration, money management and risk settings.
+                    </div>
+                </div>
+
+                {/* 3 · WHAT WILL HAPPEN — the self-explanatory summary. */}
                 <div className='dtl__ha-section dtl__ha-endnote'>
-                    <span className='dtl__ha-section-title'>End note — what your automation will do</span>
+                    <span className='dtl__ha-section-title'>3 · What will happen — in plain English</span>
                     {settings.strategies.length === 0 ? (
                         <div className='dtl__ha-hint'>
                             No strategies yet. The worked example: IF Major OVER is EQUAL TO Major UNDER AND Major UNDER

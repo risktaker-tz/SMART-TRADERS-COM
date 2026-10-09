@@ -588,6 +588,11 @@ export type THistogramAutomationStrategy = {
 // through the existing pipeline until it exhausts or the session's own
 // take-profit / stop-loss / trade limit stops the run, then the automation
 // returns to analysis and the next qualification opens the next window.
+//
+// 'single' and 'fresh' are LEGACY only: they paused/stopped the run after
+// one entry, which contradicts the required auto-execute behavior (trade
+// back-to-back to TP/SL/trade-limit). The sanitizer migrates both to
+// 'cycle'; they can never be produced by normalize or the UI.
 export type THistogramAutomationReEntryPolicy = 'single' | 'recovery' | 'fresh' | 'immediate' | 'cycle';
 
 export type THistogramAutomationSettings = {
@@ -630,8 +635,14 @@ export const nextHistogramAutomationId = (prefix: string): string =>
     `${prefix}_${Date.now().toString(36)}_${(automationIdCounter += 1).toString(36)}`;
 
 // ─── Factories ──────────────────────────────────────────────────────────
+// Signal lifetime — 'none' is the default and the required semantics: a
+// qualifying signal stays valid until it EXECUTES the valid trade. There is
+// no tick-count or wall-clock expiry during analysis (a signal waiting for
+// the pipeline — settlement, authorization, purchase timing — must never
+// silently expire before firing). The condition-based invalidation modes
+// stay available as explicit user choices.
 export const createDefaultHistogramAutomationExpiry = (): THistogramAutomationExpiry => ({
-    mode: 'observations',
+    mode: 'none',
     observations: 10,
     durationSeconds: 30,
     thresholdCategory: null,
@@ -868,9 +879,13 @@ const sanitizeExpiry = (raw: unknown): THistogramAutomationExpiry => {
     const fallback = createDefaultHistogramAutomationExpiry();
     if (!raw || typeof raw !== 'object') return fallback;
     const source = raw as Record<string, unknown>;
-    const mode = EXPIRY_MODES.has(source.mode as THistogramAutomationExpiryMode)
+    // 'observations' and 'duration' are LEGACY tick/clock expiry — signals
+    // must not expire during analysis (they live until they execute the
+    // valid trade), so stored configs using them migrate to 'none'.
+    const rawMode = EXPIRY_MODES.has(source.mode as THistogramAutomationExpiryMode)
         ? (source.mode as THistogramAutomationExpiryMode)
         : fallback.mode;
+    const mode = rawMode === 'observations' || rawMode === 'duration' ? 'none' : rawMode;
     return {
         mode,
         observations: Math.max(
@@ -943,9 +958,16 @@ export const normalizeHistogramAutomationSettings = (raw: unknown): THistogramAu
     return {
         enabled: source.enabled === true,
         autoExecute: source.autoExecute === true,
-        reEntryPolicy: RE_ENTRY_POLICIES.has(source.reEntryPolicy as THistogramAutomationReEntryPolicy)
-            ? (source.reEntryPolicy as THistogramAutomationReEntryPolicy)
-            : 'cycle',
+        // 'single'/'fresh' are legacy one-entry-per-signal policies that
+        // stopped or idled the run after a single trade — the reported
+        // auto-mode bug. Both migrate to the back-to-back cycle so AUTO
+        // EXECUTE always trades to TP/SL/trade-limit as configured.
+        reEntryPolicy:
+            source.reEntryPolicy === 'single' || source.reEntryPolicy === 'fresh'
+                ? 'cycle'
+                : RE_ENTRY_POLICIES.has(source.reEntryPolicy as THistogramAutomationReEntryPolicy)
+                  ? (source.reEntryPolicy as THistogramAutomationReEntryPolicy)
+                  : 'cycle',
         recoveryAttempts: Math.round(
             clampNumber(source.recoveryAttempts, 2, 1, HISTOGRAM_AUTOMATION_RECOVERY_ATTEMPTS_MAX)
         ),
@@ -1864,15 +1886,11 @@ export const describeStrategy = (
     const expiry = strategy.expiry;
     const expiryText =
         expiry.mode === 'none'
-            ? ''
-            : expiry.mode === 'observations'
-              ? ` The signal expires after ${expiry.observations} ticks.`
-              : expiry.mode === 'duration'
-                ? ` The signal expires after ${expiry.durationSeconds} seconds.`
-                : expiry.mode === 'while_qualified'
-                  ? ' The signal is cancelled as soon as the qualifying condition turns false.'
-                  : expiry.mode === 'threshold_breach'
-                    ? ' The signal is cancelled when the chosen histogram moves beyond its threshold.'
-                    : ' The signal is cancelled when the confirmation fails.';
+            ? ' The signal stays valid until it executes the trade — no tick expiry while waiting.'
+            : expiry.mode === 'while_qualified'
+              ? ' The signal is cancelled as soon as the qualifying condition turns false.'
+              : expiry.mode === 'threshold_breach'
+                ? ' The signal is cancelled when the chosen histogram moves beyond its threshold.'
+                : ' The signal is cancelled when the confirmation fails.';
     return `WHEN ${driverText}${confirmText}${agreementText}${neutralText} → trade your configured prediction (contract, stake, duration and risk settings stay exactly as configured).${expiryText}`;
 };
