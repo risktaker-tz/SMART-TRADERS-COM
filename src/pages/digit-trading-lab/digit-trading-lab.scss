@@ -5818,3 +5818,124 @@
     border-color: rgba(129, 140, 248, 0.4);
     white-space: nowrap;
 }
+
+// ═══ Card reordering (presentation only) ═══
+// Each lab card is wrapped in a .dtl__sortable flex item. Rearranging a
+// card only changes its CSS `order` — the DOM never moves, so no card
+// state, subscription or engine behavior can be affected. The wrapper is
+// itself a flex column with the same gap as the lab column, so a wrapper
+// holding several cards (tool workspaces) keeps the exact same spacing.
+.dtl__sortable {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 1.6rem;
+    min-width: 0;
+    width: 100%;
+
+    // Reserve the top-right corner so the drag handle never overlaps the
+    // card's own chevron or header actions (badges).
+    &--draggable {
+        .dtl__collapsible-card-toggle {
+            padding-right: 5.6rem;
+        }
+
+        .dtl__collapsible-card-actions {
+            padding-right: 5.6rem;
+        }
+    }
+
+    &--dragging {
+        opacity: 0.45;
+
+        .dtl__card-drag-handle {
+            opacity: 1;
+            cursor: grabbing;
+        }
+    }
+
+    // Drop indicator — an accent line in the gap above/below the target.
+    &--drop-before::before,
+    &--drop-after::after {
+        content: '';
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: 3px;
+        border-radius: 2px;
+        background: var(--brand-red-coral);
+        z-index: 50;
+        pointer-events: none;
+    }
+
+    &--drop-before::before {
+        top: -0.95rem;
+    }
+
+    &--drop-after::after {
+        bottom: -0.95rem;
+    }
+}
+
+// The grip handle — top-right corner of every movable card.
+.dtl__card-drag-handle {
+    position: absolute;
+    top: 0.8rem;
+    right: 0.8rem;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.4rem;
+    height: 2.4rem;
+    padding: 0;
+    border: 1px solid rgba(128, 152, 183, 0.35);
+    border-radius: 6px;
+    background: var(--general-section-1);
+    color: var(--text-less-prominent);
+    cursor: grab;
+    opacity: 0.55;
+    // Vertical scroll must never hijack a press on the handle —
+    // touch-and-hold starts the drag instead.
+    touch-action: none;
+    transition: opacity 0.15s ease, background-color 0.15s ease;
+
+    &:hover,
+    &:focus-visible {
+        opacity: 1;
+        background: var(--general-hover);
+        outline: none;
+    }
+
+    &:active {
+        cursor: grabbing;
+    }
+}
+
+.dtl__sortable--draggable:hover .dtl__card-drag-handle {
+    opacity: 0.9;
+}
+
+// While dragging: no accidental text selection anywhere.
+body.dtl-card-dragging--active {
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+// Floating chip that follows the pointer while dragging a card.
+.dtl__card-drag-ghost {
+    position: fixed;
+    z-index: 10000;
+    max-width: 260px;
+    padding: 0.5rem 1rem;
+    overflow: hidden;
+    border: 1px solid rgba(128, 152, 183, 0.4);
+    border-radius: 8px;
+    background: var(--general-section-1);
+    color: var(--text-prominent);
+    font-size: 1.2rem;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    pointer-events: none;
+}

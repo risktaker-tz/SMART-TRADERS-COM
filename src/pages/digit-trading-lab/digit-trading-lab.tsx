@@ -387,7 +387,228 @@ import {
 } from './new-contract-cards';
 import NewContractLiveChartCard from './new-contract-live-chart-card';
 import UnderDevelopmentBadge from './under-development-badge';
+// Card reordering — presentation-only card arrangement (drag handles,
+// per-view order persistence). The first card stays pinned; the Strategy
+// Builder view is never wrapped.
+import {
+    CardReorderProvider,
+    SortableCard,
+    useCardOrder,
+} from './card-reorder';
 import './digit-trading-lab.scss';
+
+// ─── Card reordering registry ───────────────────────────────────────────
+// Per contract view: the default card order (matching the original JSX
+// declaration order) and a human title per card id for the drag ghost /
+// aria labels. Ids are stable and unique within a view; unknown ids in a
+// saved order are dropped and missing ids are appended by the sanitizer.
+const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<string, string> }> = {
+    over_under: {
+        defaults: ['trading', 'analysis', 'digit_distribution', 'automation', 'histogram', 'start_stop', 'hedging', 'trade_settings'],
+        titles: {
+            trading: 'Over/Under Trading',
+            analysis: 'Over/Under Analysis',
+            digit_distribution: 'Live Digit Distribution',
+            automation: 'Histogram Automation',
+            histogram: 'Over/Under Histogram',
+            start_stop: 'Start/Stop Control',
+            hedging: 'Hedging (Over + Under)',
+            trade_settings: 'Trade Settings',
+        },
+    },
+    over_under_tool: {
+        defaults: ['workspace', 'trading_controls'],
+        titles: { workspace: 'Over/Under Tool Workspace', trading_controls: 'Over/Under Tool Trade Settings' },
+    },
+    even_odd_tool: {
+        defaults: ['workspace', 'trading_controls'],
+        titles: { workspace: 'Even/Odd Tool Workspace', trading_controls: 'Even/Odd Tool Trade Settings' },
+    },
+    gap_pattern_ranking: {
+        defaults: ['ranking', 'trading_controls'],
+        titles: { ranking: 'Gap Pattern Market Ranking', trading_controls: 'Gap Pattern Trading Controls' },
+    },
+    even_odd: {
+        defaults: ['trading', 'analysis', 'digit_distribution', 'automation', 'histogram', 'start_stop', 'trade_settings'],
+        titles: {
+            trading: 'Even/Odd Trading',
+            analysis: 'Even/Odd Analysis',
+            digit_distribution: 'Live Digit Distribution',
+            automation: 'Histogram Automation',
+            histogram: 'Even/Odd Histogram',
+            start_stop: 'Start/Stop Control',
+            trade_settings: 'Trade Settings',
+        },
+    },
+    matches_differs: {
+        defaults: ['analysis', 'digit_distribution', 'automation', 'histogram', 'trading'],
+        titles: {
+            analysis: 'Matches/Differs Analysis',
+            digit_distribution: 'Live Digit Distribution',
+            automation: 'Histogram Automation',
+            histogram: 'Matches/Differs Histogram',
+            trading: 'Matches/Differs Trading',
+        },
+    },
+    matches_tool: {
+        defaults: ['workspace', 'trading'],
+        titles: { workspace: 'Matches Tool Workspace', trading: 'Matches Tool Trading' },
+    },
+    differs_tool: {
+        defaults: ['workspace', 'trading'],
+        titles: { workspace: 'Differs Tool Workspace', trading: 'Differs Tool Trading' },
+    },
+    advanced_over_under_pro: {
+        defaults: ['workspace', 'trading'],
+        titles: { workspace: 'Advanced Over & Under Pro Workspace', trading: 'Advanced Over & Under Pro Trading' },
+    },
+    rise_fall: {
+        defaults: ['trading', 'analysis', 'chart', 'trend_identifier', 'automation', 'histogram', 'start_stop', 'hedging', 'trade_settings'],
+        titles: {
+            trading: 'Rise/Fall Trading',
+            analysis: 'Rise/Fall Analysis',
+            chart: 'Rise/Fall Chart',
+            trend_identifier: 'Trend Identifier',
+            automation: 'Histogram Automation',
+            histogram: 'Rise/Fall Histogram',
+            start_stop: 'Start/Stop Control',
+            hedging: 'Hedging (Rise + Fall)',
+            trade_settings: 'Trade Settings',
+        },
+    },
+    rise_fall_tool: {
+        defaults: ['analysis', 'automation', 'histogram', 'trading', 'purchase_timing'],
+        titles: {
+            analysis: 'Rise/Fall Analysis',
+            automation: 'Histogram Automation',
+            histogram: 'Rise/Fall Histogram',
+            trading: 'Rise and Fall Tool Trading',
+            purchase_timing: 'Purchase Timing',
+        },
+    },
+    only_ups_downs: {
+        defaults: ['analysis', 'chart', 'trading'],
+        titles: { analysis: 'Only Ups/Downs Analysis', chart: 'Only Ups/Downs Chart', trading: 'Only Ups/Downs Trading' },
+    },
+    high_low_tick: {
+        defaults: ['scanner', 'chart', 'markets', 'trading', 'hedging'],
+        titles: {
+            scanner: 'Auto Market Trend Scanner',
+            chart: 'High/Low Tick Chart',
+            markets: 'High/Low Tick Markets',
+            trading: 'High/Low Tick Trading',
+            hedging: 'Hedging (High + Low)',
+        },
+    },
+    multipliers: {
+        defaults: ['trading', 'multiplier_settings', 'automation', 'histogram', 'chart', 'start_stop', 'open_deal'],
+        titles: {
+            trading: 'Multipliers Trading',
+            multiplier_settings: 'Multiplier Settings',
+            automation: 'Histogram Automation',
+            histogram: 'Rise/Fall Histogram',
+            chart: 'Multipliers Chart',
+            start_stop: 'Start/Stop Control',
+            barrier_updates: 'Live Barrier Updates',
+            open_deal: 'Open deal',
+        },
+    },
+    touch_no_touch: {
+        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        titles: {
+            trading: 'Touch/No Touch Trading',
+            automation: 'Histogram Automation',
+            histogram: 'Rise/Fall Histogram',
+            chart: 'Touch/No Touch Chart',
+            start_stop: 'Start/Stop Control',
+            barrier_updates: 'Live Barrier Updates',
+            open_deal: 'Open deal',
+        },
+    },
+    vanilla_options: {
+        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        titles: {
+            trading: 'Vanilla Options Trading',
+            automation: 'Histogram Automation',
+            histogram: 'Rise/Fall Histogram',
+            chart: 'Vanilla Options Chart',
+            start_stop: 'Start/Stop Control',
+            barrier_updates: 'Live Barrier Updates',
+            open_deal: 'Open deal',
+        },
+    },
+    turbo_options: {
+        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        titles: {
+            trading: 'Turbo Options Trading',
+            automation: 'Histogram Automation',
+            histogram: 'Rise/Fall Histogram',
+            chart: 'Turbo Options Chart',
+            start_stop: 'Start/Stop Control',
+            barrier_updates: 'Live Barrier Updates',
+            open_deal: 'Open deal',
+        },
+    },
+    between_contracts: {
+        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        titles: {
+            trading: 'Ends Between / Stays Between Trading',
+            automation: 'Histogram Automation',
+            histogram: 'Rise/Fall Histogram',
+            chart: 'Ends Between / Stays Between Chart',
+            start_stop: 'Start/Stop Control',
+            barrier_updates: 'Live Barrier Updates',
+            open_deal: 'Open deal',
+        },
+    },
+    in_out_contracts: {
+        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        titles: {
+            trading: 'In/Out Trading',
+            automation: 'Histogram Automation',
+            histogram: 'Rise/Fall Histogram',
+            chart: 'In/Out Chart',
+            start_stop: 'Start/Stop Control',
+            barrier_updates: 'Live Barrier Updates',
+            open_deal: 'Open deal',
+        },
+    },
+    asian_options: {
+        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'open_deal'],
+        titles: {
+            trading: 'Asian Options Trading',
+            automation: 'Histogram Automation',
+            histogram: 'Rise/Fall Histogram',
+            chart: 'Asian Options Chart',
+            start_stop: 'Start/Stop Control',
+            barrier_updates: 'Live Barrier Updates',
+            open_deal: 'Open deal',
+        },
+    },
+    reset_call_put: {
+        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        titles: {
+            trading: 'Reset Call / Reset Put Trading',
+            automation: 'Histogram Automation',
+            histogram: 'Rise/Fall Histogram',
+            chart: 'Reset Call / Reset Put Chart',
+            start_stop: 'Start/Stop Control',
+            barrier_updates: 'Live Barrier Updates',
+            open_deal: 'Open deal',
+        },
+    },
+};
+
+// TradingPanel slot → card id (stable across every contract view).
+const TRADING_PANEL_SLOT_IDS: Record<string, string> = {
+    trading: 'trading',
+    start_control: 'start_stop',
+    hedging: 'hedging',
+    extra: 'barrier_updates',
+    trade_settings: 'trade_settings',
+};
+
+const cardTitleFor = (view: string, id: string): string => CARD_REGISTRY[view]?.titles[id] ?? id;
 
 // --------------- Types ---------------
 const CONTRACT_TYPES: { value: DigitContractType; label: string }[] = [...TRADING_LAB_CONTRACT_TYPE_OPTIONS];
@@ -10148,15 +10369,34 @@ const DigitTradingLabInner = () => {
                 ? 'Add and enable at least one strategy.'
                 : null;
 
+    // ── Card reordering (presentation only) ──
+    // Per-view card order + drag state. The Strategy Builder view has no
+    // registry entry, so nothing there is wrapped or movable.
+    const cardOrder = useCardOrder(contractType, CARD_REGISTRY[contractType]?.defaults ?? []);
+    // TradingPanel renders several of its cards as one fragment — this
+    // wrapper gives each of them its own movable card identity.
+    const tradingPanelCardWrapper = useCallback(
+        (node: React.ReactNode, slot: string) => {
+            const id = TRADING_PANEL_SLOT_IDS[slot];
+            if (!node || !id) return node;
+            return <SortableCard id={id} title={cardTitleFor(contractType, id)}>{node}</SortableCard>;
+        },
+        [contractType]
+    );
+
     return (
         <HistogramAutomationBridgeContext.Provider value={histogramAutomationBridge}>
         <div className='dtl__scroll-wrap'>
             <div className='dtl'>
+            <CardReorderProvider order={cardOrder.order} orderOf={cardOrder.orderOf} moveCard={cardOrder.moveCard}>
                 {isLoading && (
-                    <div className='dtl__loading' style={{ padding: '8px 12px', marginBottom: '4px' }}>
+                    <div className='dtl__loading' style={{ padding: '8px 12px', marginBottom: '4px', order: -2 }}>
                         <Text size='xs' color='less-prominent'>Loading market data...</Text>
                     </div>
                 )}
+                {/* The lab's first card — market/contract selection — is PINNED:
+                    it renders above every movable card and has no drag handle. */}
+                <SortableCard id='__pinned_first__' title='Trading Lab market selection' locked pinnedOrder={-1}>
                 <ConfigSection
                     contractType={contractType}
                     setContractType={setContractType}
@@ -10172,6 +10412,7 @@ const DigitTradingLabInner = () => {
                     setSettlementSoundsEnabled={setSettlementSoundsEnabled}
                     mdEntryCondition={configs.matches_differs.entryCondition}
                 />
+                </SortableCard>
 
                 {contractType === 'over_under' && (
                     <>
@@ -10179,6 +10420,7 @@ const DigitTradingLabInner = () => {
                             below the first card. Start/Stop control and
                             session stats live in their own card further
                             below, just after the histogram card. */}
+                        <SortableCard id='trading' title='Over/Under Trading'>
                         <TradingPanel
                             contractType='over_under'
                             config={configs.over_under}
@@ -10201,10 +10443,16 @@ const DigitTradingLabInner = () => {
                                 : 'Choose Over or Under first'}
                             renderSection='trading-card'
                         />
+                        </SortableCard>
+                        <SortableCard id='analysis' title='Over/Under Analysis'>
                         <OverUnderPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} barrier={barrier} />
+                        </SortableCard>
+                        <SortableCard id='digit_distribution' title='Live Digit Distribution'>
                         <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
                             <Last10Digits tickCount={tickCount} />
                         </CollapsibleCard>
+                        </SortableCard>
+                        <SortableCard id='automation' title='Histogram Automation'>
                         <HistogramAutomationCard
                             view='over_under'
                             contractType='over_under'
@@ -10218,6 +10466,8 @@ const DigitTradingLabInner = () => {
                             ouMajorDataSelection={ouMajorDataSelectionState.majorDataSelection}
                             ouMirrorSelection={ouMirrorSelectionState.mirrorSelection}
                         />
+                        </SortableCard>
+                        <SortableCard id='histogram' title='Over/Under Histogram'>
                         <OverUnderHistogramCard
                             tickCount={tickCount}
                             barrier={barrier}
@@ -10234,6 +10484,7 @@ const DigitTradingLabInner = () => {
                             mirrorSelectionState={{ value: ouMirrorSelectionState.mirrorSelection, set: ouMirrorSelectionState.setMirrorSelection }}
                             majorDataSelectionState={{ value: ouMajorDataSelectionState.majorDataSelection, set: ouMajorDataSelectionState.setMajorDataSelection }}
                         />
+                        </SortableCard>
                         <TradingPanel
                             contractType='over_under'
                             config={configs.over_under}
@@ -10255,11 +10506,13 @@ const DigitTradingLabInner = () => {
                                 ? 'Over + Under Hedging buys both sides together — no prediction needed'
                                 : 'Choose Over or Under first'}
                             renderSection='start-control'
+                            wrapCard={tradingPanelCardWrapper}
                         />
                     </>
                 )}
                 {contractType === 'over_under_tool' && (
                     <>
+                        <SortableCard id='workspace' title='Over/Under Tool Workspace'>
                         <OverUnderToolWorkspace
                             config={configs.over_under_tool}
                             tickCount={tickCount}
@@ -10297,15 +10550,19 @@ const DigitTradingLabInner = () => {
                             }}
                             onSelectScannerResult={selectOverUnderScannerResult}
                         />
+                        </SortableCard>
+                        <SortableCard id='trading_controls' title='Over/Under Tool Trade Settings'>
                         <OverUnderToolTradingControls
                             config={configs.over_under_tool}
                             session={sessions.over_under_tool}
                             updateConfig={patch => updateConfig('over_under_tool', patch)}
                         />
+                        </SortableCard>
                     </>
                 )}
                 {contractType === 'even_odd_tool' && (
                     <>
+                        <SortableCard id='workspace' title='Even/Odd Tool Workspace'>
                         <EvenOddToolWorkspace
                             config={configs.even_odd_tool}
                             tickCount={tickCount}
@@ -10343,15 +10600,19 @@ const DigitTradingLabInner = () => {
                             }}
                             onSelectScannerResult={selectEvenOddScannerResult}
                         />
+                        </SortableCard>
+                        <SortableCard id='trading_controls' title='Even/Odd Tool Trade Settings'>
                         <EvenOddToolTradingControls
                             config={configs.even_odd_tool}
                             session={sessions.even_odd_tool}
                             updateConfig={patch => updateConfig('even_odd_tool', patch)}
                         />
+                        </SortableCard>
                     </>
                 )}
                 {contractType === 'gap_pattern_ranking' && (
                     <>
+                        <SortableCard id='ranking' title='Gap Pattern Market Ranking'>
                         <GapPatternRankingPanel
                             config={configs.gap_pattern_ranking}
                             updateConfig={updateConfig}
@@ -10368,6 +10629,8 @@ const DigitTradingLabInner = () => {
                                 chart_store?.onSymbolChange(symbol);
                             }}
                         />
+                        </SortableCard>
+                        <SortableCard id='trading_controls' title='Gap Pattern Trading Controls'>
                         <GapPatternTradingControls
                             config={configs.gap_pattern_ranking}
                             session={sessions.gap_pattern_ranking}
@@ -10383,6 +10646,7 @@ const DigitTradingLabInner = () => {
                             streamSymbol={selectedMarketSymbol}
                             markets={digitMarkets}
                         />
+                        </SortableCard>
                     </>
                 )}
                 {contractType === 'even_odd' && (
@@ -10391,6 +10655,7 @@ const DigitTradingLabInner = () => {
                             below the first card. Start/Stop control and
                             session stats live in their own card further
                             below, just after the histogram card. */}
+                        <SortableCard id='trading' title='Even/Odd Trading'>
                         <TradingPanel
                             contractType='even_odd'
                             config={configs.even_odd}
@@ -10409,10 +10674,16 @@ const DigitTradingLabInner = () => {
                             serverTimeEpoch={serverTimeEpoch}
                             renderSection='trading-card'
                         />
+                        </SortableCard>
+                        <SortableCard id='analysis' title='Even/Odd Analysis'>
                         <EvenOddPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} />
+                        </SortableCard>
+                        <SortableCard id='digit_distribution' title='Live Digit Distribution'>
                         <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
                             <Last10Digits tickCount={tickCount} />
                         </CollapsibleCard>
+                        </SortableCard>
+                        <SortableCard id='automation' title='Histogram Automation'>
                         <HistogramAutomationCard
                             view='even_odd'
                             contractType='even_odd'
@@ -10420,7 +10691,10 @@ const DigitTradingLabInner = () => {
                             onSettingsChange={next => updateConfig('even_odd', { histogramAutomation: next })}
                             tickCount={tickCount}
                         />
+                        </SortableCard>
+                        <SortableCard id='histogram' title='Even/Odd Histogram'>
                         <EvenOddHistogramCard tickCount={tickCount} persistenceKey='digit_trading_lab_histogram_open.even_odd' />
+                        </SortableCard>
                         <TradingPanel
                             contractType='even_odd'
                             config={configs.even_odd}
@@ -10438,15 +10712,21 @@ const DigitTradingLabInner = () => {
                             contractInfo={activeContractRef.current.even_odd}
                             serverTimeEpoch={serverTimeEpoch}
                             renderSection='start-control'
+                            wrapCard={tradingPanelCardWrapper}
                         />
                     </>
                 )}
                 {contractType === 'matches_differs' && (
                     <>
+                        <SortableCard id='analysis' title='Matches/Differs Analysis'>
                         <MatchesDiffersPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} barrier={barrier} />
+                        </SortableCard>
+                        <SortableCard id='digit_distribution' title='Live Digit Distribution'>
                         <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
                             <Last10Digits tickCount={tickCount} />
                         </CollapsibleCard>
+                        </SortableCard>
+                        <SortableCard id='automation' title='Histogram Automation'>
                         <HistogramAutomationCard
                             view='matches_differs'
                             contractType='matches_differs'
@@ -10454,10 +10734,14 @@ const DigitTradingLabInner = () => {
                             onSettingsChange={next => updateConfig('matches_differs', { histogramAutomation: next })}
                             tickCount={tickCount}
                         />
+                        </SortableCard>
+                        <SortableCard id='histogram' title='Matches/Differs Histogram'>
                         <MatchDiffersHistogramCard
                             tickCount={tickCount}
                             persistenceKey='digit_trading_lab_histogram_open.matches_differs'
                         />
+                        </SortableCard>
+                        <SortableCard id='trading' title='Matches/Differs Trading'>
                         <TradingPanel
                             contractType='matches_differs'
                             config={configs.matches_differs}
@@ -10476,10 +10760,12 @@ const DigitTradingLabInner = () => {
                             contractInfo={activeContractRef.current.matches_differs}
                             serverTimeEpoch={serverTimeEpoch}
                         />
+                        </SortableCard>
                     </>
                 )}
                 {contractType === 'matches_tool' && (
                     <>
+                        <SortableCard id='workspace' title='Matches Tool Workspace'>
                         <MatchesToolWorkspace
                             quotes={quotes}
                             digits={streamDigits}
@@ -10497,6 +10783,8 @@ const DigitTradingLabInner = () => {
                             onConfigChange={patch => updateConfig('matches_tool', patch)}
                             onSelectScannerMarket={selectMatchesScannerMarket}
                         />
+                        </SortableCard>
+                        <SortableCard id='trading' title='Matches Tool Trading'>
                         <TradingPanel
                             contractType='matches_tool'
                             config={configs.matches_tool}
@@ -10510,11 +10798,14 @@ const DigitTradingLabInner = () => {
                             panelColor='#22c55e'
                             contractInfo={activeContractRef.current.matches_tool}
                             serverTimeEpoch={serverTimeEpoch}
+                            wrapCard={tradingPanelCardWrapper}
                         />
+                        </SortableCard>
                     </>
                 )}
                 {contractType === 'differs_tool' && (
                     <>
+                        <SortableCard id='workspace' title='Differs Tool Workspace'>
                         <DiffersToolWorkspace
                             quotes={quotes}
                             digits={streamDigits}
@@ -10533,6 +10824,8 @@ const DigitTradingLabInner = () => {
                             onConfigChange={patch => updateConfig('differs_tool', patch)}
                             onSelectScannerMarket={selectDiffersScannerMarket}
                         />
+                        </SortableCard>
+                        <SortableCard id='trading' title='Differs Tool Trading'>
                         <TradingPanel
                             contractType='differs_tool'
                             config={configs.differs_tool}
@@ -10546,11 +10839,14 @@ const DigitTradingLabInner = () => {
                             panelColor='#f87171'
                             contractInfo={activeContractRef.current.differs_tool}
                             serverTimeEpoch={serverTimeEpoch}
+                            wrapCard={tradingPanelCardWrapper}
                         />
+                        </SortableCard>
                     </>
                 )}
                 {contractType === 'advanced_over_under_pro' && (
                     <>
+                        <SortableCard id='workspace' title='Advanced Over & Under Pro Workspace'>
                         <OupToolWorkspace
                             quotes={quotes}
                             digits={streamDigits}
@@ -10570,6 +10866,8 @@ const DigitTradingLabInner = () => {
                             onConfigChange={patch => updateConfig('advanced_over_under_pro', patch)}
                             onSelectScannerMarket={selectOupScannerMarket}
                         />
+                        </SortableCard>
+                        <SortableCard id='trading' title='Advanced Over & Under Pro Trading'>
                         <TradingPanel
                             contractType='advanced_over_under_pro'
                             config={configs.advanced_over_under_pro}
@@ -10589,7 +10887,9 @@ const DigitTradingLabInner = () => {
                             toolbarContent={configs.advanced_over_under_pro.oupScannerAutoExecute && configs.advanced_over_under_pro.oupDirection === 'both'
                                 ? <div className='dtl__prediction-group'><span className='dtl__prediction-btn dtl__prediction-btn--auto'>Auto — qualified side</span></div>
                                 : undefined}
+                            wrapCard={tradingPanelCardWrapper}
                         />
+                        </SortableCard>
                     </>
                 )}
                 {contractType === 'rise_fall' && (
@@ -10598,6 +10898,7 @@ const DigitTradingLabInner = () => {
                             below the first card. Start/Stop control and
                             session stats live in their own card further
                             below, just after the histogram card. */}
+                        <SortableCard id='trading' title='Rise/Fall Trading'>
                         <TradingPanel
                             contractType='rise_fall'
                             config={configs.rise_fall}
@@ -10620,7 +10921,10 @@ const DigitTradingLabInner = () => {
                                 : 'Choose Rise or Fall first'}
                             renderSection='trading-card'
                         />
+                        </SortableCard>
+                        <SortableCard id='analysis' title='Rise/Fall Analysis'>
                         <RiseFallPanel quotes={quotes} tickCount={tickCount} />
+                        </SortableCard>
                         {/* Dedicated Trend/Chart card — the SAME official
                             Deriv SmartCharts card the new contract families
                             use (collapsed by default, no in-chart market
@@ -10628,6 +10932,7 @@ const DigitTradingLabInner = () => {
                             no Under Development badge on this pre-existing
                             family). Placed directly below Rise/Fall Analysis
                             and immediately above the Trend Identifier. */}
+                        <SortableCard id='chart' title='Rise/Fall Chart'>
                         <NewContractLiveChartCard
                             family='rise_fall'
                             contractLabel='Rise/Fall'
@@ -10639,11 +10944,15 @@ const DigitTradingLabInner = () => {
                                 )?.display_name || selectedMarketSymbol
                             }
                         />
+                        </SortableCard>
+                        <SortableCard id='trend_identifier' title='Trend Identifier'>
                         <RiseFallTrendIdentifier
                             config={configs.rise_fall}
                             onConfigChange={patch => updateConfig('rise_fall', patch)}
                             selectedMarketSymbol={selectedMarketSymbol}
                         />
+                        </SortableCard>
+                        <SortableCard id='automation' title='Histogram Automation'>
                         <HistogramAutomationCard
                             view='rise_fall'
                             contractType='rise_fall'
@@ -10651,11 +10960,14 @@ const DigitTradingLabInner = () => {
                             onSettingsChange={next => updateConfig('rise_fall', { histogramAutomation: next })}
                             tickCount={tickCount}
                         />
+                        </SortableCard>
+                        <SortableCard id='histogram' title='Rise/Fall Histogram'>
                         <RiseFallHistogramCard
                             quotes={quotes}
                             tickCount={tickCount}
                             persistenceKey='digit_trading_lab_histogram_open.rise_fall'
                         />
+                        </SortableCard>
                         <TradingPanel
                             contractType='rise_fall'
                             config={configs.rise_fall}
@@ -10677,12 +10989,16 @@ const DigitTradingLabInner = () => {
                                 ? 'Rise + Fall Hedging buys both sides together — no prediction needed'
                                 : 'Choose Rise or Fall first'}
                             renderSection='start-control'
+                            wrapCard={tradingPanelCardWrapper}
                         />
                     </>
                 )}
                 {contractType === 'rise_fall_tool' && (
                     <>
+                        <SortableCard id='analysis' title='Rise/Fall Analysis'>
                         <RiseFallPanel quotes={quotes} tickCount={tickCount} />
+                        </SortableCard>
+                        <SortableCard id='automation' title='Histogram Automation'>
                         <HistogramAutomationCard
                             view='rise_fall_tool'
                             contractType='rise_fall_tool'
@@ -10690,11 +11006,15 @@ const DigitTradingLabInner = () => {
                             onSettingsChange={next => updateConfig('rise_fall_tool', { histogramAutomation: next })}
                             tickCount={tickCount}
                         />
+                        </SortableCard>
+                        <SortableCard id='histogram' title='Rise/Fall Histogram'>
                         <RiseFallHistogramCard
                             quotes={quotes}
                             tickCount={tickCount}
                             persistenceKey='digit_trading_lab_histogram_open.rise_fall_tool'
                         />
+                        </SortableCard>
+                        <SortableCard id='trading' title='Rise and Fall Tool Trading'>
                         <TradingPanel
                             contractType='rise_fall_tool'
                             config={configs.rise_fall_tool}
@@ -10711,7 +11031,10 @@ const DigitTradingLabInner = () => {
                             panelColor='#3b82f6'
                             contractInfo={activeContractRef.current.rise_fall_tool}
                             serverTimeEpoch={serverTimeEpoch}
+                            wrapCard={tradingPanelCardWrapper}
                         />
+                        </SortableCard>
+                        <SortableCard id='purchase_timing' title='Purchase Timing'>
                         <CollapsibleCard title='Purchase Timing' defaultOpen>
                             <div className='dtl__config'>
                                 <div className='dtl__config-field'>
@@ -10761,11 +11084,14 @@ const DigitTradingLabInner = () => {
                                 )}
                             </div>
                         </CollapsibleCard>
+                        </SortableCard>
                     </>
                 )}
                 {contractType === 'only_ups_downs' && (
                     <>
+                        <SortableCard id='analysis' title='Only Ups/Downs Analysis'>
                         <OnlyUpsDownsPanel quotes={quotes} tickCount={tickCount} />
+                        </SortableCard>
                         {/* Dedicated Trend/Chart card — the SAME official
                             Deriv SmartCharts card the new contract families
                             use (collapsed by default, no in-chart market
@@ -10774,6 +11100,7 @@ const DigitTradingLabInner = () => {
                             family). Placed directly below the Only Ups/Downs
                             Analysis card and immediately above the Only
                             Ups/Downs Trading card. */}
+                        <SortableCard id='chart' title='Only Ups/Downs Chart'>
                         <NewContractLiveChartCard
                             family='only_ups_downs'
                             contractLabel='Only Ups/Downs'
@@ -10785,6 +11112,8 @@ const DigitTradingLabInner = () => {
                                 )?.display_name || selectedMarketSymbol
                             }
                         />
+                        </SortableCard>
+                        <SortableCard id='trading' title='Only Ups/Downs Trading'>
                         <TradingPanel
                             contractType='only_ups_downs'
                             config={configs.only_ups_downs}
@@ -10801,11 +11130,14 @@ const DigitTradingLabInner = () => {
                             panelColor='#f59e0b'
                             contractInfo={activeContractRef.current.only_ups_downs}
                             serverTimeEpoch={serverTimeEpoch}
+                            wrapCard={tradingPanelCardWrapper}
                         />
+                        </SortableCard>
                     </>
                 )}
                 {contractType === 'high_low_tick' && (
                     <>
+                        <SortableCard id='scanner' title='Auto Market Trend Scanner'>
                         <AutoMarketTrendScanner
                             config={configs.high_low_tick}
                             onConfigChange={patch => updateConfig('high_low_tick', patch)}
@@ -10816,6 +11148,7 @@ const DigitTradingLabInner = () => {
                             isWaitingForSettlement={sessions.high_low_tick.isWaitingForSettlement}
                             scannerResultRef={trendScannerResultRef}
                         />
+                        </SortableCard>
                         {/* Dedicated Trend/Chart card — the SAME official
                             Deriv SmartCharts card the new contract families
                             use (collapsed by default, no in-chart market
@@ -10823,6 +11156,7 @@ const DigitTradingLabInner = () => {
                             no Under Development badge on this pre-existing
                             family). Placed directly above the High/Low Tick
                             Markets card. */}
+                        <SortableCard id='chart' title='High/Low Tick Chart'>
                         <NewContractLiveChartCard
                             family='high_low_tick'
                             contractLabel='High/Low Tick'
@@ -10834,6 +11168,8 @@ const DigitTradingLabInner = () => {
                                 )?.display_name || selectedMarketSymbol
                             }
                         />
+                        </SortableCard>
+                        <SortableCard id='markets' title='High/Low Tick Markets'>
                         <HighLowTickMarketsPanel
                             config={configs.high_low_tick}
                             selectedMarketSymbol={selectedMarketSymbol}
@@ -10841,6 +11177,8 @@ const DigitTradingLabInner = () => {
                             currency={currentCurrency}
                             onSelectMarket={selectHighLowTickMarket}
                         />
+                        </SortableCard>
+                        <SortableCard id='trading' title='High/Low Tick Trading'>
                         <TradingPanel
                             contractType='high_low_tick'
                             config={configs.high_low_tick}
@@ -10862,7 +11200,9 @@ const DigitTradingLabInner = () => {
                             startHint={configs.high_low_tick.highLowTickHedging
                                 ? 'Choose a valid selected tick — hedging takes both the High and Low sides'
                                 : 'Choose High or Low and a valid selected tick'}
+                            wrapCard={tradingPanelCardWrapper}
                         />
+                        </SortableCard>
                     </>
                 )}
                 {isNewContractFamily(contractType) && (() => {
@@ -10901,6 +11241,7 @@ const DigitTradingLabInner = () => {
                             : undefined;
                     return (
                         <>
+                            <SortableCard id='trading' title={`${NEW_CONTRACT_FAMILY_LABELS[family]} Trading`}>
                             <TradingPanel
                                 contractType={family}
                                 config={familyConfig}
@@ -10919,7 +11260,9 @@ const DigitTradingLabInner = () => {
                                 hideDuration={family === 'multipliers'}
                                 renderSection='trading-card'
                             />
+                            </SortableCard>
                             {family === 'multipliers' && (
+                                <SortableCard id='multiplier_settings' title='Multiplier Settings'>
                                 <MultiplierSettingsCard
                                     {...barrierCardContext}
                                     sessionIsRunning={familySession.isRunning}
@@ -10929,12 +11272,14 @@ const DigitTradingLabInner = () => {
                                     onCancelContract={() => cancelNewContract(family)}
                                     closeBusy={newContractCloseBusy}
                                 />
+                                </SortableCard>
                             )}
                             {/* Shared price-movement analytics — the SAME
                                 Rise/Fall histogram card (price-based, default
                                 window from the lab's 1,000-tick analysis
                                 setting). No digit analysis is mounted on the
                                 new contract families. */}
+                            <SortableCard id='automation' title='Histogram Automation'>
                             <HistogramAutomationCard
                                 view={family}
                                 contractType={family}
@@ -10942,16 +11287,20 @@ const DigitTradingLabInner = () => {
                                 onSettingsChange={next => updateConfig(family, { histogramAutomation: next })}
                                 tickCount={tickCount}
                             />
+                            </SortableCard>
+                            <SortableCard id='histogram' title='Rise/Fall Histogram'>
                             <RiseFallHistogramCard
                                 quotes={quotes}
                                 tickCount={tickCount}
                                 persistenceKey={`digit_trading_lab_histogram_open.${family}`}
                             />
+                            </SortableCard>
                             {/* Dedicated Live Chart card — official Deriv
                                 SmartCharts (NOT TradingView), collapsed by
                                 default, fully interactive when unfolded.
                                 Mounted ONLY for the new contract families;
                                 the pre-existing contracts/tools are untouched. */}
+                            <SortableCard id='chart' title={`${NEW_CONTRACT_FAMILY_LABELS[family]} Chart`}>
                             <NewContractLiveChartCard
                                 family={family}
                                 contractLabel={NEW_CONTRACT_FAMILY_LABELS[family]}
@@ -10959,6 +11308,7 @@ const DigitTradingLabInner = () => {
                                 symbol={selectedMarketSymbol}
                                 symbolDisplayName={familyMarketName}
                             />
+                            </SortableCard>
                             <TradingPanel
                                 contractType={family}
                                 config={familyConfig}
@@ -10979,14 +11329,17 @@ const DigitTradingLabInner = () => {
                                 startControlExtraCard={familyHasBarrierCard(family)
                                     ? <LiveBarrierUpdatesCard {...barrierCardContext} />
                                     : undefined}
+                                wrapCard={tradingPanelCardWrapper}
                             />
                             {familySession.isRunning && newContractOpen[family]?.contractId && newContractLiveProfit !== null && (
+                                <SortableCard id='open_deal' title={`${NEW_CONTRACT_FAMILY_LABELS[family]} open deal`} locked>
                                 <div className='dtl__barrier-live-strip'>
                                     <Text size='xxs' color='less-prominent'>Open {NEW_CONTRACT_FAMILY_LABELS[family]} deal</Text>
                                     <Text size='xxs' weight='bold' style={{ color: newContractLiveProfit >= 0 ? '#22c55e' : '#f87171' }}>
                                         {newContractLiveProfit >= 0 ? '+' : ''}{newContractLiveProfit.toFixed(2)} {currentCurrency}
                                     </Text>
                                 </div>
+                                </SortableCard>
                             )}
                         </>
                     );
@@ -11075,6 +11428,7 @@ const DigitTradingLabInner = () => {
                         />
                     </>
                 )}
+            </CardReorderProvider>
             </div>
         </div>
         </HistogramAutomationBridgeContext.Provider>
@@ -17949,6 +18303,13 @@ interface TradingPanelProps {
     // Trade Settings cards, placed just below the histogram card.
     // Omitted for every other contract and tool — one intact render.
     renderSection?: 'trading-card' | 'start-control';
+    /**
+     * Presentation-only hook for card reordering: when provided, each
+     * card this panel renders is passed through it so the caller can
+     * give every card its own movable wrapper. When omitted the render
+     * output is byte-identical to before.
+     */
+    wrapCard?: (node: React.ReactNode, slot: 'trading' | 'start_control' | 'hedging' | 'extra' | 'trade_settings') => React.ReactNode;
 }
 
 const FixedEntryPointEditor: React.FC<{
@@ -18103,7 +18464,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     startTrading, stopTrading, resetSession,
     predictionOptions = [], panelLabel, panelColor, digitMarkets = [],
     contractInfo, serverTimeEpoch,
-    canStart, startHint, toolbarContent, hideDuration = false, lockExecutionMode = false, startControlExtraCard = null, renderSection,
+    canStart, startHint, toolbarContent, hideDuration = false, lockExecutionMode = false, startControlExtraCard = null, renderSection, wrapCard,
 }) => {
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDesc = getMmDescription(config.mmType);
@@ -18891,23 +19252,23 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     // below the first card), and the Start/Stop Control card, hedging
     // card and Trade Settings card are rendered together just below the
     // histogram card.
-    if (renderSection === 'trading-card') return tradingCard;
+    if (renderSection === 'trading-card') return wrapCard ? wrapCard(tradingCard, 'trading') : tradingCard;
     if (renderSection === 'start-control') {
         return (
             <>
-                {startControlCard}
-                {hedgingCard}
-                {startControlExtraCard}
-                {tradeSettingsCard}
+                {wrapCard ? wrapCard(startControlCard, 'start_control') : startControlCard}
+                {wrapCard ? wrapCard(hedgingCard, 'hedging') : hedgingCard}
+                {wrapCard ? wrapCard(startControlExtraCard, 'extra') : startControlExtraCard}
+                {wrapCard ? wrapCard(tradeSettingsCard, 'trade_settings') : tradeSettingsCard}
             </>
         );
     }
 
     return (
         <>
-            {tradingCard}
-            {hedgingCard}
-            {tradeSettingsCard}
+            {wrapCard ? wrapCard(tradingCard, 'trading') : tradingCard}
+            {wrapCard ? wrapCard(hedgingCard, 'hedging') : hedgingCard}
+            {wrapCard ? wrapCard(tradeSettingsCard, 'trade_settings') : tradeSettingsCard}
         </>
     );
 };
