@@ -54,11 +54,13 @@ import {
     describeStrategy,
     HISTOGRAM_AUTOMATION_CONDITION_GROUP_ORDER,
     HISTOGRAM_AUTOMATION_CONDITION_META,
+    HISTOGRAM_AUTOMATION_CYCLE_TRADES_MAX,
     HISTOGRAM_AUTOMATION_TEMPLATE_ORDER,
     HISTOGRAM_AUTOMATION_TEMPLATES,
     HISTOGRAM_BALANCE_DEFAULT_TOLERANCE,
     histogramBalanceModeOfCondition,
     isHistogramAutomationExecutionGateActive,
+    isHistogramAutomationLevelArmedPolicy,
     isHistogramBalanceCategoryKey,
     mapHistogramBalanceCondition,
     normalizeHistogramAutomationSettings,
@@ -662,6 +664,11 @@ const HistogramAutomationCard = ({
         strategyLabel: string;
     } | null>(null);
     const evaluationRef = useRef<THistogramAutomationEvaluation | null>(null);
+    // Back-to-back arming back-off — when armSignal refuses a cycle signal
+    // (e.g. the trading connection is not authorized yet), retrying on
+    // every tick would flood the journal with the same error. Back off for
+    // a window of observations before the next attempt.
+    const cycleArmBackoffUntilRef = useRef<number>(0);
 
     const buildSignal = useCallback(
         (
@@ -774,27 +781,76 @@ const HistogramAutomationCard = ({
         evaluationRef.current = finalEvaluation;
         lastObservationRef.current = observations[observations.length - 1] ?? null;
 
-        // Qualification events — rising edges only (one event per
-        // qualifying transition; a fresh event is required for the next
-        // purchase unless the user configured the immediate re-entry policy).
+        // Qualification events — LEVEL-ARMED policies ('cycle', 'immediate')
+        // arm whenever a strategy HOLDS, so a configuration that is already
+        // true when AUTO EXECUTE switches on starts trading immediately and
+        // a strategy that stays true keeps trading (subject to the mode's
+        // window). Event-armed policies ('single', 'fresh', 'recovery')
+        // arm on rising edges only — one event per qualifying transition;
+        // a fresh event is required for the next purchase.
         const currentSettingsNow = settingsRef.current;
+        const executeArmed = currentSettingsNow.enabled && currentSettingsNow.autoExecute;
+        const levelArmed = isHistogramAutomationLevelArmedPolicy(currentSettingsNow.reEntryPolicy);
         finalEvaluation.strategies.forEach(strategyEvaluation => {
-            if (!strategyEvaluation.justQualified) return;
             const strategy = currentSettingsNow.strategies.find(entry => entry.id === strategyEvaluation.id);
             if (!strategy) return;
-            const shouldExecute = currentSettingsNow.enabled && currentSettingsNow.autoExecute;
-            if (shouldExecute && bridge) {
-                bridge.armSignal(
-                    contractType,
-                    buildSignal(strategy, strategyEvaluation, finalEvaluation.obsIndex, Date.now())
-                );
+            if (!executeArmed || !bridge) {
+                if (strategyEvaluation.justQualified) {
+                    setLastEvent({
+                        strategyLabel: strategy.label,
+                        conditionLabels: strategyEvaluation.conditionLabels,
+                        at: Date.now(),
+                        armed: false,
+                    });
+                }
+                return;
             }
-            setLastEvent({
-                strategyLabel: strategy.label,
-                conditionLabels: strategyEvaluation.conditionLabels,
-                at: Date.now(),
-                armed: shouldExecute,
-            });
+            if (levelArmed && currentSettingsNow.reEntryPolicy === 'cycle') {
+                // Back-to-back cycles — arm whenever the strategy holds and
+                // no signal is latched. While a cycle window is open the
+                // signal waits; the gate opens the next window with it as
+                // soon as the current one exhausts.
+                if (
+                    strategyEvaluation.outcome &&
+                    !bridge.getSignal(contractType) &&
+                    finalEvaluation.obsIndex >= cycleArmBackoffUntilRef.current
+                ) {
+                    const sessionSnapshotNow = bridge.getSessionSnapshot(contractType);
+                    if (sessionSnapshotNow.canStart) {
+                        bridge.armSignal(
+                            contractType,
+                            buildSignal(strategy, strategyEvaluation, finalEvaluation.obsIndex, Date.now())
+                        );
+                        if (!bridge.getSignal(contractType)) {
+                            // armSignal refused (connection not authorized
+                            // yet) — back off before the next attempt.
+                            cycleArmBackoffUntilRef.current = finalEvaluation.obsIndex + 30;
+                        } else {
+                            setLastEvent({
+                                strategyLabel: strategy.label,
+                                conditionLabels: strategyEvaluation.conditionLabels,
+                                at: Date.now(),
+                                armed: true,
+                            });
+                        }
+                    }
+                }
+                return;
+            }
+            if (strategyEvaluation.justQualified) {
+                if (currentSettingsNow.reEntryPolicy !== 'immediate' && bridge) {
+                    bridge.armSignal(
+                        contractType,
+                        buildSignal(strategy, strategyEvaluation, finalEvaluation.obsIndex, Date.now())
+                    );
+                }
+                setLastEvent({
+                    strategyLabel: strategy.label,
+                    conditionLabels: strategyEvaluation.conditionLabels,
+                    at: Date.now(),
+                    armed: executeArmed,
+                });
+            }
         });
 
         // Display phase.
@@ -825,6 +881,24 @@ const HistogramAutomationCard = ({
         // The bridge exposes notify through armSignal failures; the simple
         // validation note is rendered inline in the capability line below.
     }, [settings.autoExecute]);
+
+    // Rising-edge re-seed — when automation (or AUTO EXECUTE) turns ON, the
+    // engine's per-strategy outcome flags may already be true from earlier
+    // monitoring. Re-seeding them to false makes the next observation a
+    // fresh rising edge for every strategy that currently holds, so a
+    // configuration that already qualifies starts trading immediately
+    // instead of silently waiting for a transition that may never come.
+    const lastActiveRef = useRef(false);
+    useEffect(() => {
+        const activeNow = settings.enabled && settings.autoExecute;
+        if (lastActiveRef.current === activeNow) return;
+        lastActiveRef.current = activeNow;
+        if (activeNow) {
+            engineRef.current.strategyStates.forEach(strategyState => {
+                strategyState.outcome = false;
+            });
+        }
+    }, [settings.enabled, settings.autoExecute]);
 
     const updateSettings = (updater: (previous: THistogramAutomationSettings) => THistogramAutomationSettings) => {
         onSettingsChange?.(normalizeHistogramAutomationSettings(updater(settingsRef.current)));
@@ -1048,6 +1122,7 @@ const ConditionRow = ({
     depth = 0,
     index,
     resolveLabel,
+    connector,
 }: {
     condition: THistogramAutomationCondition;
     viewCategories: TAutomationCategoryDef[];
@@ -1059,6 +1134,12 @@ const ConditionRow = ({
     index?: number;
     /** Category-key → plain label resolver for the live description. */
     resolveLabel?: THistogramAutomationLabelResolver;
+    /** When present, the row renders the AND/OR/THEN connector dropdown
+     * bound to the group's logic; the first row renders a fixed IF chip. */
+    connector?: {
+        value: THistogramAutomationGroupLogic;
+        onChange: (next: THistogramAutomationGroupLogic) => void;
+    };
 }) => {
     const meta = HISTOGRAM_AUTOMATION_CONDITION_META[condition.type];
     const params = condition.params;
@@ -1093,6 +1174,31 @@ const ConditionRow = ({
     return (
         <div className={classNames('dtl__ha-condition', { 'dtl__ha-condition--nested': depth > 0 })}>
             <div className='dtl__ha-condition-head'>
+                {connector ? (
+                    <select
+                        className='dtl__ha-select dtl__ha-connector'
+                        value={connector.value}
+                        title={
+                            connector.value === 'AND'
+                                ? 'This condition must ALSO hold'
+                                : connector.value === 'OR'
+                                  ? 'Either this condition or the previous one may trigger'
+                                  : 'This condition must come AFTER the previous one'
+                        }
+                        onChange={event => connector.onChange(event.target.value as THistogramAutomationGroupLogic)}
+                    >
+                        <option value='AND'>AND</option>
+                        <option value='OR'>OR</option>
+                        <option value='SEQUENCE'>THEN</option>
+                    </select>
+                ) : (
+                    <span
+                        className='dtl__ha-connector-chip'
+                        title='The strategy fires when every connected line holds (change AND/OR/THEN on the lines below)'
+                    >
+                        IF
+                    </span>
+                )}
                 <AutomationToggle
                     checked={condition.enabled}
                     onChange={next => onChange({ ...condition, enabled: next })}
@@ -1608,14 +1714,20 @@ const GroupEditor = ({
     evaluation,
     onChange,
     onRemove,
+    canRemove = true,
+    title,
 }: {
     group: THistogramAutomationGroup;
     viewCategories: TAutomationCategoryDef[];
     evaluation?: THistogramAutomationStrategyEvaluation;
     onChange: (next: THistogramAutomationGroup) => void;
     onRemove: () => void;
+    /** The primary group of the simple builder cannot be removed. */
+    canRemove?: boolean;
+    /** Plain-language heading, e.g. "Watch the Major histograms". */
+    title?: string;
 }) => {
-    const roleLabel = group.role === 'any' ? 'ANY histogram' : `${group.role.toUpperCase()} histogram`;
+    const roleLabel = group.role === 'any' ? 'ANY histogram' : `${group.role.toUpperCase()} histograms`;
     const addCondition = () => {
         const defaultCategories = viewCategories
             .filter(category => group.role === 'any' || category.role === group.role)
@@ -1637,20 +1749,10 @@ const GroupEditor = ({
         <div className='dtl__ha-group'>
             <div className='dtl__ha-group-head'>
                 <span className={classNames('dtl__ha-role-badge', `dtl__ha-role-badge--${group.role}`)}>
-                    {roleLabel}
+                    {title ?? roleLabel}
                     {groupOutcome !== undefined ? (groupOutcome ? ' · TRUE' : ' · false') : ''}
                 </span>
-                <SelectField
-                    label='Logic'
-                    value={group.logic}
-                    onChange={logic => onChange({ ...group, logic: logic as THistogramAutomationGroupLogic })}
-                    options={[
-                        { value: 'AND', label: 'AND' },
-                        { value: 'OR', label: 'OR' },
-                        { value: 'SEQUENCE', label: 'SEQUENCE (in order)' },
-                    ]}
-                />
-                <label className='dtl__ha-toggle dtl__ha-toggle--compact' title='Invert the whole group (NOT)'>
+                <label className='dtl__ha-toggle dtl__ha-toggle--compact' title='Invert the whole line group (NOT)'>
                     <input
                         type='checkbox'
                         checked={group.negate}
@@ -1658,15 +1760,17 @@ const GroupEditor = ({
                     />
                     <span className='dtl__ha-not-badge'>NOT</span>
                 </label>
-                <button
-                    type='button'
-                    className='dtl__ha-remove'
-                    onClick={onRemove}
-                    aria-label='Remove group (minus)'
-                    title='Remove this condition group (−)'
-                >
-                    −
-                </button>
+                {canRemove && (
+                    <button
+                        type='button'
+                        className='dtl__ha-remove'
+                        onClick={onRemove}
+                        aria-label='Remove group (minus)'
+                        title='Remove this condition group (−)'
+                    >
+                        −
+                    </button>
+                )}
             </div>
             {group.conditions.map((condition, conditionIndex) => (
                 <ConditionRow
@@ -1675,6 +1779,14 @@ const GroupEditor = ({
                     viewCategories={viewCategories}
                     index={conditionIndex + 1}
                     resolveLabel={groupResolveLabel}
+                    connector={
+                        conditionIndex === 0
+                            ? undefined
+                            : {
+                                  value: group.logic,
+                                  onChange: logic => onChange({ ...group, logic }),
+                              }
+                    }
                     onChange={next =>
                         onChange({
                             ...group,
@@ -1689,6 +1801,11 @@ const GroupEditor = ({
                     }
                 />
             ))}
+            {group.conditions.length === 0 && (
+                <div className='dtl__ha-hint'>
+                    No conditions yet — this line group stays false until you add at least one condition below.
+                </div>
+            )}
             <button
                 type='button'
                 className='dtl__ha-add'
@@ -1699,6 +1816,25 @@ const GroupEditor = ({
             </button>
         </div>
     );
+};
+
+// Template that matches a primary + confirmation pairing, so the
+// confirmation-aware statuses and expiry modes keep working. Pairs without
+// a standard combination stay on the custom builder (same AND semantics).
+const confirmTemplateFor = (
+    primaryRole: THistogramAutomationRole,
+    confirmRole: THistogramAutomationRole
+): THistogramAutomationTemplateId => {
+    if (primaryRole === 'major' && confirmRole === 'mirror') return 'L';
+    if (primaryRole === 'major' && confirmRole === 'confirmation') return 'M';
+    return 'custom';
+};
+
+const ROLE_TITLES: Record<THistogramAutomationRole, string> = {
+    major: 'Major',
+    mirror: 'Mirror',
+    confirmation: 'Confirmation',
+    any: 'Any',
 };
 
 const StrategyEditor = ({
@@ -1717,11 +1853,54 @@ const StrategyEditor = ({
     onRemove: () => void;
 }) => {
     const [expanded, setExpanded] = useState(false);
+    const [advancedOpen, setAdvancedOpen] = useState(false);
     const spec = HISTOGRAM_AUTOMATION_TEMPLATES[strategy.template];
     const templateUnavailable = !templateAvailableForRoles(strategy.template, availableRoles, true);
     const strategyResolveLabel: THistogramAutomationLabelResolver = key =>
         viewCategories.find(category => category.key === key)?.label ?? key;
     const plainSummary = describeStrategy(strategy, strategyResolveLabel);
+
+    // ── Confirmation leg — one friendly dropdown. The primary group is the
+    // strategy's first group; adding a confirmation appends a second group
+    // of the chosen role and (where a standard combination exists) selects
+    // the matching template so confirm-aware statuses/expiry keep working.
+    const primaryGroup = strategy.groups[0];
+    const currentConfirmRole = strategy.groups.length > 1 ? strategy.groups[1].role : null;
+    const confirmableRoles = (['major', 'mirror', 'confirmation'] as THistogramAutomationRole[]).filter(
+        role => availableRoles.includes(role) && role !== primaryGroup?.role
+    );
+    const setConfirmRole = (role: THistogramAutomationRole | null) => {
+        if (!primaryGroup) return;
+        const others = strategy.groups.slice(1).filter(group => group.id !== primaryGroup.id);
+        if (!role) {
+            onChange({ ...strategy, groups: [primaryGroup, ...others], template: 'custom', neutralRole: null });
+            return;
+        }
+        const existing = strategy.groups.find(group => group.id !== primaryGroup.id && group.role === role);
+        const confirmGroupNext = existing ?? createDefaultHistogramAutomationGroup(role);
+        const template = confirmTemplateFor(primaryGroup.role, role);
+        onChange({
+            ...strategy,
+            template,
+            combine: 'AND',
+            neutralRole: HISTOGRAM_AUTOMATION_TEMPLATES[template]?.neutralRole ?? null,
+            groups: [primaryGroup, confirmGroupNext, ...others.filter(group => group.id !== confirmGroupNext.id)],
+        });
+    };
+
+    // Templates offered in the advanced dropdown — unavailable ones are
+    // REMOVED (never greyed), so this contract type only ever lists
+    // combinations its own data can drive.
+    const advancedTemplateOptions = HISTOGRAM_AUTOMATION_TEMPLATE_ORDER.filter(
+        templateId => templateId === strategy.template || templateAvailableForRoles(templateId, availableRoles, true)
+    );
+
+    const groupTitle = (group: THistogramAutomationGroup, groupIndex: number): string => {
+        if (groupIndex === 0) return `Primary — ${ROLE_TITLES[group.role]} histograms`;
+        if (spec.confirmRole && group.role === spec.confirmRole) return `${ROLE_TITLES[group.role]} confirms`;
+        return `${ROLE_TITLES[group.role] ?? 'Any'} histograms`;
+    };
+
     return (
         <div className='dtl__ha-strategy'>
             <div className='dtl__ha-strategy-head'>
@@ -1731,30 +1910,16 @@ const StrategyEditor = ({
                     label=''
                     hint='Enable this strategy — disabled strategies never influence execution'
                 />
-                <SelectField
-                    label='Combination'
-                    value={strategy.template}
-                    onChange={template => {
-                        const nextSpec = HISTOGRAM_AUTOMATION_TEMPLATES[template];
-                        const rebuilt = createDefaultHistogramAutomationStrategy(template);
-                        onChange({
-                            ...strategy,
-                            template,
-                            label: rebuilt.label,
-                            groups: rebuilt.groups,
-                            neutralRole: nextSpec.neutralRole ?? null,
-                        });
-                    }}
-                    options={HISTOGRAM_AUTOMATION_TEMPLATE_ORDER.map(templateId => {
-                        const templateSpec = HISTOGRAM_AUTOMATION_TEMPLATES[templateId];
-                        const available = templateAvailableForRoles(templateId, availableRoles, true);
-                        return {
-                            value: templateId,
-                            label: `${templateId === 'custom' ? 'Custom' : templateId} — ${templateSpec.label}${available ? '' : ' (data unavailable here)'}`,
-                            disabled: templateId !== 'custom' && templateId !== strategy.template && !available,
-                        };
-                    })}
-                />
+                <label className='dtl__ha-field dtl__ha-field--grow dtl__ha-name-field'>
+                    <input
+                        className='dtl__ha-input'
+                        type='text'
+                        value={strategy.label}
+                        maxLength={80}
+                        aria-label='Strategy name'
+                        onChange={event => onChange({ ...strategy, label: event.target.value })}
+                    />
+                </label>
                 <span
                     className={classNames(
                         'dtl__ha-status-chip',
@@ -1797,63 +1962,20 @@ const StrategyEditor = ({
             </div>
             {expanded && (
                 <div className='dtl__ha-strategy-body'>
-                    <p className='dtl__ha-template-description'>{spec.description}</p>
-                    <div className='dtl__ha-row'>
-                        <label className='dtl__ha-field dtl__ha-field--grow'>
-                            <span className='dtl__ha-field-label'>Strategy name</span>
-                            <input
-                                className='dtl__ha-input'
-                                type='text'
-                                value={strategy.label}
-                                maxLength={80}
-                                onChange={event => onChange({ ...strategy, label: event.target.value })}
-                            />
-                        </label>
-                        <SelectField
-                            label='Group logic'
-                            value={strategy.combine}
-                            onChange={combine =>
-                                onChange({ ...strategy, combine: combine as THistogramAutomationGroupLogic })
-                            }
-                            options={[
-                                { value: 'AND', label: 'AND' },
-                                { value: 'OR', label: 'OR' },
-                                { value: 'SEQUENCE', label: 'SEQUENCE (in order)' },
-                            ]}
-                        />
-                    </div>
-                    {(spec.needsAgreement || spec.neutralRole) && (
-                        <div className='dtl__ha-row'>
-                            <NumberField
-                                label='Agreement lookback'
-                                value={strategy.agreementLookback}
-                                min={1}
-                                max={200}
-                                onChange={value =>
-                                    onChange({ ...strategy, agreementLookback: Math.max(1, Math.round(value)) })
-                                }
-                            />
-                            <NumberField
-                                label='Stability ± tol'
-                                value={strategy.stabilityTolerance}
-                                min={0}
-                                max={100}
-                                step={0.1}
-                                onChange={value => onChange({ ...strategy, stabilityTolerance: Math.max(0, value) })}
-                            />
-                            {spec.neutralRole && (
-                                <span className='dtl__ha-field-label'>
-                                    {spec.neutralRole.toUpperCase()} must remain neutral (stable)
-                                </span>
-                            )}
-                        </div>
+                    {templateUnavailable && (
+                        <p className='dtl__ha-capability'>
+                            This combination needs histogram data this section does not provide — switch it in Advanced
+                            or pick another strategy.
+                        </p>
                     )}
-                    {strategy.groups.map(group => (
+                    {strategy.groups.map((group, groupIndex) => (
                         <GroupEditor
                             key={group.id}
                             group={group}
                             viewCategories={viewCategories}
                             evaluation={evaluation}
+                            title={groupTitle(group, groupIndex)}
+                            canRemove={groupIndex > 0}
                             onChange={next =>
                                 onChange({
                                     ...strategy,
@@ -1868,140 +1990,241 @@ const StrategyEditor = ({
                             }
                         />
                     ))}
-                    <div className='dtl__ha-row'>
-                        <SelectField
-                            label='Add group role'
-                            value={'__add__'}
-                            onChange={role => {
-                                if (role === '__add__') return;
-                                onChange({
-                                    ...strategy,
-                                    groups: [
-                                        ...strategy.groups,
-                                        createDefaultHistogramAutomationGroup(role as THistogramAutomationRole),
-                                    ],
-                                });
-                            }}
-                            options={[
-                                { value: '__add__', label: '+ Add condition group…' },
-                                { value: 'major', label: 'Major' },
-                                { value: 'mirror', label: 'Mirror' },
-                                { value: 'confirmation', label: 'Confirmation' },
-                                { value: 'any', label: 'Any' },
-                            ]}
-                        />
-                    </div>
-                    <div className='dtl__ha-expiry'>
-                        <span className='dtl__ha-section-title'>Signal expiry &amp; invalidation</span>
+                    {confirmableRoles.length > 0 && (
                         <div className='dtl__ha-row'>
                             <SelectField
-                                label='Expiry'
-                                value={strategy.expiry.mode}
-                                onChange={mode =>
-                                    onChange({
-                                        ...strategy,
-                                        expiry: {
-                                            ...strategy.expiry,
-                                            mode: mode as THistogramAutomationStrategy['expiry']['mode'],
-                                        },
-                                    })
+                                label='Optional confirmation'
+                                value={currentConfirmRole ?? '__none__'}
+                                onChange={role =>
+                                    setConfirmRole(role === '__none__' ? null : (role as THistogramAutomationRole))
                                 }
                                 options={[
-                                    { value: 'none', label: 'No expiry' },
-                                    { value: 'observations', label: 'After N observations' },
-                                    { value: 'duration', label: 'After N seconds' },
-                                    { value: 'while_qualified', label: 'When the qualifying condition turns false' },
-                                    { value: 'threshold_breach', label: 'When a histogram moves beyond a threshold' },
-                                    { value: 'confirmation_fails', label: 'When confirmation fails' },
+                                    { value: '__none__', label: 'None — primary histograms only' },
+                                    ...confirmableRoles.map(role => ({
+                                        value: role,
+                                        label: `${ROLE_TITLES[role]} histograms must confirm`,
+                                    })),
                                 ]}
                             />
-                            {strategy.expiry.mode === 'observations' && (
-                                <NumberField
-                                    label='Observations'
-                                    value={strategy.expiry.observations}
-                                    min={1}
-                                    max={400}
-                                    onChange={value =>
+                        </div>
+                    )}
+                    <button
+                        type='button'
+                        className='dtl__ha-expand dtl__ha-advanced-toggle'
+                        onClick={() => setAdvancedOpen(previous => !previous)}
+                    >
+                        {advancedOpen ? '− Hide advanced' : '+ Advanced (groups, combination, expiry)'}
+                    </button>
+                    {advancedOpen && (
+                        <div className='dtl__ha-advanced'>
+                            <div className='dtl__ha-row'>
+                                <SelectField
+                                    label='Combination template'
+                                    value={strategy.template}
+                                    onChange={template => {
+                                        const nextSpec = HISTOGRAM_AUTOMATION_TEMPLATES[template];
+                                        const rebuilt = createDefaultHistogramAutomationStrategy(template);
                                         onChange({
                                             ...strategy,
-                                            expiry: {
-                                                ...strategy.expiry,
-                                                observations: Math.max(1, Math.round(value)),
-                                            },
-                                        })
-                                    }
+                                            template,
+                                            label: rebuilt.label,
+                                            groups: rebuilt.groups,
+                                            neutralRole: nextSpec.neutralRole ?? null,
+                                        });
+                                    }}
+                                    options={advancedTemplateOptions.map(templateId => ({
+                                        value: templateId,
+                                        label: `${templateId === 'custom' ? 'Custom' : templateId} — ${
+                                            HISTOGRAM_AUTOMATION_TEMPLATES[templateId].label
+                                        }`,
+                                    }))}
                                 />
-                            )}
-                            {strategy.expiry.mode === 'duration' && (
-                                <NumberField
-                                    label='Seconds'
-                                    value={strategy.expiry.durationSeconds}
-                                    min={1}
-                                    max={86400}
-                                    onChange={value =>
+                            </div>
+                            <p className='dtl__ha-template-description'>{spec.description}</p>
+                            <div className='dtl__ha-row'>
+                                <SelectField
+                                    label='Group logic'
+                                    value={strategy.combine}
+                                    onChange={combine =>
+                                        onChange({ ...strategy, combine: combine as THistogramAutomationGroupLogic })
+                                    }
+                                    options={[
+                                        { value: 'AND', label: 'AND' },
+                                        { value: 'OR', label: 'OR' },
+                                        { value: 'SEQUENCE', label: 'SEQUENCE (in order)' },
+                                    ]}
+                                />
+                                <SelectField
+                                    label='Add group role'
+                                    value={'__add__'}
+                                    onChange={role => {
+                                        if (role === '__add__') return;
                                         onChange({
                                             ...strategy,
-                                            expiry: {
-                                                ...strategy.expiry,
-                                                durationSeconds: Math.max(1, Math.round(value)),
-                                            },
-                                        })
-                                    }
+                                            groups: [
+                                                ...strategy.groups,
+                                                createDefaultHistogramAutomationGroup(role as THistogramAutomationRole),
+                                            ],
+                                        });
+                                    }}
+                                    options={[
+                                        { value: '__add__', label: '+ Add condition group…' },
+                                        ...(['major', 'mirror', 'confirmation', 'any'] as THistogramAutomationRole[])
+                                            .filter(role => availableRoles.includes(role) || role === 'any')
+                                            .map(role => ({ value: role, label: ROLE_TITLES[role] })),
+                                    ]}
                                 />
-                            )}
-                            {strategy.expiry.mode === 'threshold_breach' && (
-                                <>
-                                    <SelectField
-                                        label='Histogram'
-                                        value={strategy.expiry.thresholdCategory ?? ''}
-                                        onChange={category =>
-                                            onChange({
-                                                ...strategy,
-                                                expiry: { ...strategy.expiry, thresholdCategory: category || null },
-                                            })
+                            </div>
+                            {(spec.needsAgreement || spec.neutralRole) && (
+                                <div className='dtl__ha-row'>
+                                    <NumberField
+                                        label='Agreement lookback'
+                                        value={strategy.agreementLookback}
+                                        min={1}
+                                        max={200}
+                                        onChange={value =>
+                                            onChange({ ...strategy, agreementLookback: Math.max(1, Math.round(value)) })
                                         }
-                                        options={[
-                                            { value: '', label: '—' },
-                                            ...viewCategories.map(category => ({
-                                                value: category.key,
-                                                label: category.label,
-                                            })),
-                                        ]}
                                     />
+                                    <NumberField
+                                        label='Stability ± tol'
+                                        value={strategy.stabilityTolerance}
+                                        min={0}
+                                        max={100}
+                                        step={0.1}
+                                        onChange={value =>
+                                            onChange({ ...strategy, stabilityTolerance: Math.max(0, value) })
+                                        }
+                                    />
+                                    {spec.neutralRole && (
+                                        <span className='dtl__ha-field-label'>
+                                            {spec.neutralRole.toUpperCase()} must remain neutral (stable)
+                                        </span>
+                                    )}
+                                </div>
+                            )}
+                            <div className='dtl__ha-expiry'>
+                                <span className='dtl__ha-section-title'>Signal expiry &amp; invalidation</span>
+                                <div className='dtl__ha-row'>
                                     <SelectField
-                                        label='Direction'
-                                        value={strategy.expiry.thresholdDirection}
-                                        onChange={direction =>
+                                        label='Expiry'
+                                        value={strategy.expiry.mode}
+                                        onChange={mode =>
                                             onChange({
                                                 ...strategy,
                                                 expiry: {
                                                     ...strategy.expiry,
-                                                    thresholdDirection: direction as 'above' | 'below',
+                                                    mode: mode as THistogramAutomationStrategy['expiry']['mode'],
                                                 },
                                             })
                                         }
                                         options={[
-                                            { value: 'below', label: 'Falls below' },
-                                            { value: 'above', label: 'Rises above' },
+                                            { value: 'none', label: 'No expiry' },
+                                            { value: 'observations', label: 'After N observations' },
+                                            { value: 'duration', label: 'After N seconds' },
+                                            {
+                                                value: 'while_qualified',
+                                                label: 'When the qualifying condition turns false',
+                                            },
+                                            {
+                                                value: 'threshold_breach',
+                                                label: 'When a histogram moves beyond a threshold',
+                                            },
+                                            { value: 'confirmation_fails', label: 'When confirmation fails' },
                                         ]}
                                     />
-                                    <NumberField
-                                        label='%'
-                                        value={strategy.expiry.thresholdValue}
-                                        min={0}
-                                        max={100}
-                                        step={0.5}
-                                        onChange={value =>
-                                            onChange({
-                                                ...strategy,
-                                                expiry: { ...strategy.expiry, thresholdValue: value },
-                                            })
-                                        }
-                                    />
-                                </>
-                            )}
+                                    {strategy.expiry.mode === 'observations' && (
+                                        <NumberField
+                                            label='Observations'
+                                            value={strategy.expiry.observations}
+                                            min={1}
+                                            max={400}
+                                            onChange={value =>
+                                                onChange({
+                                                    ...strategy,
+                                                    expiry: {
+                                                        ...strategy.expiry,
+                                                        observations: Math.max(1, Math.round(value)),
+                                                    },
+                                                })
+                                            }
+                                        />
+                                    )}
+                                    {strategy.expiry.mode === 'duration' && (
+                                        <NumberField
+                                            label='Seconds'
+                                            value={strategy.expiry.durationSeconds}
+                                            min={1}
+                                            max={86400}
+                                            onChange={value =>
+                                                onChange({
+                                                    ...strategy,
+                                                    expiry: {
+                                                        ...strategy.expiry,
+                                                        durationSeconds: Math.max(1, Math.round(value)),
+                                                    },
+                                                })
+                                            }
+                                        />
+                                    )}
+                                    {strategy.expiry.mode === 'threshold_breach' && (
+                                        <>
+                                            <SelectField
+                                                label='Histogram'
+                                                value={strategy.expiry.thresholdCategory ?? ''}
+                                                onChange={category =>
+                                                    onChange({
+                                                        ...strategy,
+                                                        expiry: {
+                                                            ...strategy.expiry,
+                                                            thresholdCategory: category || null,
+                                                        },
+                                                    })
+                                                }
+                                                options={[
+                                                    { value: '', label: '—' },
+                                                    ...viewCategories.map(category => ({
+                                                        value: category.key,
+                                                        label: category.label,
+                                                    })),
+                                                ]}
+                                            />
+                                            <SelectField
+                                                label='Direction'
+                                                value={strategy.expiry.thresholdDirection}
+                                                onChange={direction =>
+                                                    onChange({
+                                                        ...strategy,
+                                                        expiry: {
+                                                            ...strategy.expiry,
+                                                            thresholdDirection: direction as 'above' | 'below',
+                                                        },
+                                                    })
+                                                }
+                                                options={[
+                                                    { value: 'below', label: 'Falls below' },
+                                                    { value: 'above', label: 'Rises above' },
+                                                ]}
+                                            />
+                                            <NumberField
+                                                label='%'
+                                                value={strategy.expiry.thresholdValue}
+                                                min={0}
+                                                max={100}
+                                                step={0.5}
+                                                onChange={value =>
+                                                    onChange({
+                                                        ...strategy,
+                                                        expiry: { ...strategy.expiry, thresholdValue: value },
+                                                    })
+                                                }
+                                            />
+                                        </>
+                                    )}
+                                </div>
+                            </div>
                         </div>
-                    </div>
+                    )}
                 </div>
             )}
         </div>
@@ -2171,6 +2394,52 @@ const TickBalanceBuilder = ({
     );
 };
 
+// ═══ Example strategy (one-click preset) ═══
+// Builds the classic "catch-up equality" pattern from the worked example:
+// IF Major OVER is EQUAL TO Major UNDER AND the UNDER histogram emerged
+// from below 30% while catching up — trade the configured prediction.
+// Other contract types get a one-line simple-comparison preset. Everything
+// the preset creates is fully editable afterwards.
+const buildExampleStrategy = (view: THistogramAutomationViewId): THistogramAutomationStrategy | null => {
+    const categories = AUTOMATION_VIEW_DEFS[view].categories;
+    const keysOf = (role: THistogramAutomationRole) =>
+        categories.filter(category => category.role === role).map(category => category.key);
+    const majorKeys = keysOf('major');
+    const mirrorKeys = keysOf('mirror');
+    const base = createDefaultHistogramAutomationStrategy('custom');
+
+    if (view === 'over_under' && majorKeys.length && mirrorKeys.length) {
+        // The worked example — IF Major OVER EQUAL TO Major UNDER AND
+        // Major UNDER emerged from below 30% (editable), trade.
+        const equalSeed = createDefaultHistogramAutomationCondition('comparison', ['major_over', 'major_under']);
+        const emergeSeed = createDefaultHistogramAutomationCondition('moved_above', ['major_under']);
+        const emergeCond = {
+            ...emergeSeed,
+            params: { ...emergeSeed.params, threshold: 30, lookback: 5 },
+        };
+        const group = {
+            ...createDefaultHistogramAutomationGroup('major'),
+            conditions: [equalSeed, emergeCond],
+        };
+        return { ...base, label: 'Catch-up equality (example)', groups: [group], enabled: false };
+    }
+
+    const pair: string[] | null =
+        majorKeys.length && mirrorKeys.length
+            ? [majorKeys[0], mirrorKeys[0]]
+            : majorKeys.length >= 2
+              ? [majorKeys[0], majorKeys[1]]
+              : categories.length >= 2
+                ? [categories[0].key, categories[1].key]
+                : null;
+    if (!pair) return null;
+    const group = {
+        ...createDefaultHistogramAutomationGroup(majorKeys.length ? 'major' : categories[0].role),
+        conditions: [createDefaultHistogramAutomationCondition('comparison', pair)],
+    };
+    return { ...base, label: 'Simple comparison (example)', groups: [group], enabled: false };
+};
+
 const AutomationCardView = ({
     view,
     viewLabel,
@@ -2192,6 +2461,7 @@ const AutomationCardView = ({
     ouMirrorSelection,
 }: TAutomationCardViewProps) => {
     const viewCategories = AUTOMATION_VIEW_DEFS[view].categories;
+    const [primaryRole, setPrimaryRole] = useState<THistogramAutomationRole>(viewCategories[0]?.role ?? 'major');
 
     const addStrategy = (template: THistogramAutomationTemplateId) => {
         updateSettings(previous => ({
@@ -2203,18 +2473,64 @@ const AutomationCardView = ({
         }));
     };
 
+    // ── Simple builder — pick the primary side, then build the strategy
+    // with +/− condition lines. One clean entry point; the A–Z combination
+    // templates stay available under Advanced for power users.
+    const addPrimarySideStrategy = (role: THistogramAutomationRole) => {
+        const categoriesForRole = viewCategories
+            .filter(category => category.role === role)
+            .map(category => category.key);
+        const fallbackCategories = viewCategories.map(category => category.key);
+        const source = categoriesForRole.length ? categoriesForRole : fallbackCategories;
+        const categories = source.slice(0, 2);
+        while (categories.length < 2) categories.push(source[0] ?? '');
+        const group = {
+            ...createDefaultHistogramAutomationGroup(role),
+            conditions: [createDefaultHistogramAutomationCondition('comparison', categories)],
+        };
+        const base = createDefaultHistogramAutomationStrategy('custom');
+        updateSettings(previous => ({
+            ...previous,
+            strategies: [
+                ...previous.strategies,
+                {
+                    ...base,
+                    label: `${ROLE_TITLES[role]} strategy`,
+                    groups: [group],
+                    enabled: false,
+                },
+            ],
+        }));
+    };
+
+    // View-specific roles for the primary-side dropdown — only the roles
+    // this contract type actually provides (never greyed, never absent).
+    const viewRoles = Array.from(new Set(viewCategories.map(category => category.role)));
+
+    // Advanced combinations dropdown — unavailable templates are REMOVED,
+    // so every entry listed here can actually run on this contract type.
+    const addableTemplates = HISTOGRAM_AUTOMATION_TEMPLATE_ORDER.filter(templateId =>
+        templateAvailableForRoles(templateId, availableRoles, true)
+    );
+
+    // ── Example strategy — one click builds the classic "catch-up
+    // equality" pattern for this contract type (fully editable after).
+    const exampleStrategy = useMemo(() => buildExampleStrategy(view), [view]);
+
     const viewResolveLabel: THistogramAutomationLabelResolver = key =>
         viewCategories.find(category => category.key === key)?.label ?? key;
 
     // Execution-mode sentence for the end note (plain language).
     const executionSentence =
-        settings.reEntryPolicy === 'single'
-            ? 'Single execution — one trade per qualifying signal, then the run stops and monitoring resumes.'
-            : settings.reEntryPolicy === 'recovery'
-              ? `Recovery execution — after a losing signal trade, up to ${settings.recoveryAttempts} recovery attempt${settings.recoveryAttempts === 1 ? '' : 's'} run through the same pipeline; the first win or the exhausted attempts stop the run.`
-              : settings.reEntryPolicy === 'fresh'
-                ? 'Fresh-signal execution — the loop keeps running, but every purchase needs its own qualifying signal.'
-                : 'Immediate execution — trades repeat while the strategy stays qualified.';
+        settings.reEntryPolicy === 'cycle'
+            ? `Back-to-back cycle — each qualification opens a window of ${settings.cycleTrades} trade${settings.cycleTrades === 1 ? '' : 's'} bought back-to-back; the window stops at your take-profit, stop-loss or trade limit, then automation returns to analysis and the next qualification starts the next window — repeating until you turn AUTO EXECUTE off.`
+            : settings.reEntryPolicy === 'single'
+              ? 'Single execution — one trade per qualifying signal, then the run stops and monitoring resumes.'
+              : settings.reEntryPolicy === 'recovery'
+                ? `Recovery execution — after a losing signal trade, up to ${settings.recoveryAttempts} recovery attempt${settings.recoveryAttempts === 1 ? '' : 's'} run through the same pipeline; the first win or the exhausted attempts stop the run.`
+                : settings.reEntryPolicy === 'fresh'
+                  ? 'Fresh-signal execution — the loop keeps running, but every purchase needs its own qualifying signal.'
+                  : 'Immediate execution — trades repeat while the strategy stays qualified.';
 
     return (
         <CollapsibleCard
@@ -2324,6 +2640,7 @@ const AutomationCardView = ({
                             value={settings.reEntryPolicy}
                             onChange={reEntryPolicy => updateSettings(previous => ({ ...previous, reEntryPolicy }))}
                             options={[
+                                { value: 'cycle', label: 'Back-to-back cycle — trade to TP/SL/limit (default)' },
                                 { value: 'single', label: 'Single execution — one trade per signal' },
                                 { value: 'recovery', label: 'Recovery execution — retry after losses' },
                                 { value: 'fresh', label: 'Fresh signal per trade (continuous)' },
@@ -2344,12 +2661,30 @@ const AutomationCardView = ({
                                 }
                             />
                         )}
+                        {settings.reEntryPolicy === 'cycle' && (
+                            <NumberField
+                                label='Trades per cycle'
+                                value={settings.cycleTrades}
+                                min={1}
+                                max={HISTOGRAM_AUTOMATION_CYCLE_TRADES_MAX}
+                                onChange={value =>
+                                    updateSettings(previous => ({
+                                        ...previous,
+                                        cycleTrades: Math.min(
+                                            HISTOGRAM_AUTOMATION_CYCLE_TRADES_MAX,
+                                            Math.max(1, Math.round(value))
+                                        ),
+                                    }))
+                                }
+                            />
+                        )}
                     </div>
                     <div className='dtl__ha-hint'>
                         Monitoring starts the moment automation is enabled and reads the same live histogram data as the
-                        cards above. AUTO EXECUTE monitors without the Start button and executes only when the FULL
-                        configured strategy qualifies; with it off, trading stays fully manual. Trading always uses your
-                        existing contract, stake, duration, money management and risk settings.
+                        cards above. AUTO EXECUTE monitors without the Start button and executes as soon as the FULL
+                        configured strategy qualifies — it keeps taking trades for as long as the conditions hold,
+                        governed by the execution mode; with it off, trading stays fully manual. Trading always uses
+                        your existing contract, stake, duration, money management and risk settings.
                     </div>
                 </div>
 
@@ -2442,33 +2777,49 @@ const AutomationCardView = ({
                         />
                     ))}
                     {settings.strategies.length < 24 && (
-                        <div className='dtl__ha-row'>
+                        <div className='dtl__ha-row dtl__ha-add-row'>
                             <SelectField
-                                label='Add strategy'
+                                label='Primary side'
+                                value={viewRoles.includes(primaryRole) ? primaryRole : (viewRoles[0] ?? 'major')}
+                                onChange={role => setPrimaryRole(role as THistogramAutomationRole)}
+                                options={viewRoles.map(role => ({ value: role, label: ROLE_TITLES[role] }))}
+                            />
+                            <button
+                                type='button'
+                                className='dtl__ha-add'
+                                onClick={() =>
+                                    addPrimarySideStrategy(
+                                        viewRoles.includes(primaryRole) ? primaryRole : (viewRoles[0] ?? 'major')
+                                    )
+                                }
+                                title='Add a new strategy (plus)'
+                            >
+                                + Add strategy
+                            </button>
+                            <SelectField
+                                label='Advanced combinations'
                                 value={'__add__'}
                                 onChange={template => {
                                     if (template === '__add__') return;
                                     addStrategy(template as THistogramAutomationTemplateId);
                                 }}
                                 options={[
-                                    { value: '__add__', label: '+ Add strategy from combination…' },
-                                    ...HISTOGRAM_AUTOMATION_TEMPLATE_ORDER.map(templateId => {
-                                        const templateSpec = HISTOGRAM_AUTOMATION_TEMPLATES[templateId];
-                                        const available = templateAvailableForRoles(templateId, availableRoles, true);
-                                        return {
-                                            value: templateId,
-                                            label: `${templateId === 'custom' ? 'Custom' : templateId} — ${templateSpec.label}${available ? '' : ' (data unavailable here)'}`,
-                                            disabled: templateId !== 'custom' && !available,
-                                        };
-                                    }),
+                                    { value: '__add__', label: 'From combination…' },
+                                    ...addableTemplates.map(templateId => ({
+                                        value: templateId,
+                                        label: `${templateId === 'custom' ? 'Custom' : templateId} — ${
+                                            HISTOGRAM_AUTOMATION_TEMPLATES[templateId].label
+                                        }`,
+                                    })),
                                 ]}
                             />
                         </div>
                     )}
                     <div className='dtl__ha-hint'>
-                        Strategies evaluate on every new tick observation. A strategy qualifies on its rising edge — one
-                        qualifying event per transition; a fresh event is required before the next purchase (unless the
-                        execution mode is Recovery or Immediate). Disabled strategies never influence execution.
+                        Strategies evaluate on every new tick. With the Back-to-back cycle mode each qualification runs
+                        its trades to your TP/SL/limit, then waits for the conditions to qualify again; Single,
+                        Recovery, Fresh and Immediate keep their one-event-per-qualification semantics. Disabled
+                        strategies never influence execution.
                     </div>
                 </div>
 
@@ -2477,10 +2828,30 @@ const AutomationCardView = ({
                     <span className='dtl__ha-section-title'>End note — what your automation will do</span>
                     {settings.strategies.length === 0 ? (
                         <div className='dtl__ha-hint'>
-                            No strategies yet. Example: WHEN Major: Major OVER is EQUAL TO Major UNDER, THEN Major:
-                            Major UNDER emerged from below 30% within the last 5 ticks → trade your configured
-                            prediction. Build it with the tools above — every condition explains itself in plain
-                            language.
+                            No strategies yet. The worked example: IF Major OVER is EQUAL TO Major UNDER AND Major UNDER
+                            emerged from below 30% within the last 5 ticks → trade your configured prediction,
+                            back-to-back to your TP/SL/limit, then wait for the pattern to qualify again.
+                            {exampleStrategy ? (
+                                <>
+                                    {' '}
+                                    <button
+                                        type='button'
+                                        className='dtl__ha-add dtl__ha-add--inline'
+                                        onClick={() =>
+                                            updateSettings(previous => ({
+                                                ...previous,
+                                                strategies:
+                                                    previous.strategies.length < 24
+                                                        ? [...previous.strategies, exampleStrategy]
+                                                        : previous.strategies,
+                                            }))
+                                        }
+                                    >
+                                        + Use the example strategy
+                                    </button>
+                                </>
+                            ) : null}{' '}
+                            Every condition you add explains itself in plain language.
                         </div>
                     ) : (
                         <ol className='dtl__ha-endnote-list'>

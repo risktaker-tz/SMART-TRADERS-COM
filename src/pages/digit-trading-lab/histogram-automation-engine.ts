@@ -583,7 +583,12 @@ export type THistogramAutomationStrategy = {
     expiry: THistogramAutomationExpiry;
 };
 
-export type THistogramAutomationReEntryPolicy = 'single' | 'recovery' | 'fresh' | 'immediate';
+// 'cycle' — the back-to-back execution loop: one qualification opens a
+// window of N consecutive trades (default 3, editable); the window runs
+// through the existing pipeline until it exhausts or the session's own
+// take-profit / stop-loss / trade limit stops the run, then the automation
+// returns to analysis and the next qualification opens the next window.
+export type THistogramAutomationReEntryPolicy = 'single' | 'recovery' | 'fresh' | 'immediate' | 'cycle';
 
 export type THistogramAutomationSettings = {
     /** Master automation switch — monitoring only starts when on. */
@@ -594,6 +599,8 @@ export type THistogramAutomationSettings = {
     /** 'recovery' policy — additional attempts after a losing
      * qualification-driven trade before the run stops (default 2). */
     recoveryAttempts: number;
+    /** 'cycle' policy — trades per back-to-back window (default 3). */
+    cycleTrades: number;
     strategies: THistogramAutomationStrategy[];
 };
 
@@ -701,11 +708,15 @@ export const createDefaultHistogramAutomationStrategy = (
     };
 };
 
+export const HISTOGRAM_AUTOMATION_CYCLE_TRADES_DEFAULT = 3;
+export const HISTOGRAM_AUTOMATION_CYCLE_TRADES_MAX = 50;
+
 export const createDefaultHistogramAutomationSettings = (): THistogramAutomationSettings => ({
     enabled: false,
     autoExecute: false,
-    reEntryPolicy: 'single',
+    reEntryPolicy: 'cycle',
     recoveryAttempts: 2,
+    cycleTrades: HISTOGRAM_AUTOMATION_CYCLE_TRADES_DEFAULT,
     strategies: [],
 });
 
@@ -746,7 +757,13 @@ const EXPIRY_MODES = new Set<THistogramAutomationExpiryMode>([
 ]);
 const GROUP_LOGICS = new Set<THistogramAutomationGroupLogic>(['AND', 'OR', 'SEQUENCE']);
 const ROLES = new Set<THistogramAutomationRole>(['major', 'mirror', 'confirmation', 'any']);
-const RE_ENTRY_POLICIES = new Set<THistogramAutomationReEntryPolicy>(['single', 'recovery', 'fresh', 'immediate']);
+const RE_ENTRY_POLICIES = new Set<THistogramAutomationReEntryPolicy>([
+    'single',
+    'recovery',
+    'fresh',
+    'immediate',
+    'cycle',
+]);
 export const HISTOGRAM_AUTOMATION_RECOVERY_ATTEMPTS_MAX = 10;
 
 const sanitizeCategories = (raw: unknown): string[] => {
@@ -928,9 +945,17 @@ export const normalizeHistogramAutomationSettings = (raw: unknown): THistogramAu
         autoExecute: source.autoExecute === true,
         reEntryPolicy: RE_ENTRY_POLICIES.has(source.reEntryPolicy as THistogramAutomationReEntryPolicy)
             ? (source.reEntryPolicy as THistogramAutomationReEntryPolicy)
-            : 'single',
+            : 'cycle',
         recoveryAttempts: Math.round(
             clampNumber(source.recoveryAttempts, 2, 1, HISTOGRAM_AUTOMATION_RECOVERY_ATTEMPTS_MAX)
+        ),
+        cycleTrades: Math.round(
+            clampNumber(
+                source.cycleTrades,
+                HISTOGRAM_AUTOMATION_CYCLE_TRADES_DEFAULT,
+                1,
+                HISTOGRAM_AUTOMATION_CYCLE_TRADES_MAX
+            )
         ),
         strategies,
     };
@@ -1567,6 +1592,14 @@ export const templateAvailableForRoles = (
 export const isHistogramAutomationExecutionGateActive = (
     automation: THistogramAutomationSettings | undefined
 ): boolean => Boolean(automation && automation.enabled && automation.autoExecute);
+
+/** Level-armed policies re-arm whenever the strategy HOLDS (not only on a
+ * fresh false→true transition), so a configuration that is already true at
+ * the moment AUTO EXECUTE switches on starts trading immediately, and a
+ * strategy that stays true keeps trading. Event-armed policies ('single',
+ * 'fresh', 'recovery') keep the one-event-per-qualification semantics. */
+export const isHistogramAutomationLevelArmedPolicy = (policy: THistogramAutomationReEntryPolicy | undefined): boolean =>
+    policy === 'immediate' || policy === 'cycle';
 
 // ─── Tick-balance mapping (Rise/Fall quick builder ⇄ engine conditions) ─
 // The Rise/Fall automation exposes a beginner "tick balance" control: how

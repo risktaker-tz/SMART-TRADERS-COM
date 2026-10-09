@@ -1479,6 +1479,19 @@ const DigitTradingLabInner = () => {
             CONTRACT_TYPES.map(({ value }) => [value, { active: false, attemptsLeft: 0, lastSettledProfit: null }])
         ) as Record<DigitContractType, { active: boolean; attemptsLeft: number; lastSettledProfit: number | null }>
     );
+    // Back-to-back cycle window ('cycle' re-entry policy) — per contract.
+    // One qualification opens a window of cycleTrades consecutive trades
+    // through the SAME gate; when the window exhausts it closes and the
+    // next latched qualification opens the next window (back to analysis
+    // between windows). The session's own take-profit / stop-loss / trade
+    // limit and any manual stop close the window immediately.
+    const histogramAutomationCycleRef = useRef<
+        Record<DigitContractType, { active: boolean; tradesLeft: number }>
+    >(
+        Object.fromEntries(
+            CONTRACT_TYPES.map(({ value }) => [value, { active: false, tradesLeft: 0 }])
+        ) as Record<DigitContractType, { active: boolean; tradesLeft: number }>
+    );
 
     // Lifted Over/Under histogram selections — the Histogram Automation
     // card must analyse the SAME data the user configured on the
@@ -1588,6 +1601,25 @@ const DigitTradingLabInner = () => {
         const runtime = histogramAutomationRuntimeRef.current[ct];
         if (!runtime) return false;
         if (automation.reEntryPolicy === 'immediate') return runtime.liveQualified;
+        if (automation.reEntryPolicy === 'cycle') {
+            const cycle = histogramAutomationCycleRef.current[ct];
+            if (!cycle) return false;
+            if (cycle.active && cycle.tradesLeft > 0) {
+                // An explicit back-to-back trade of the open window.
+                cycle.tradesLeft -= 1;
+                if (cycle.tradesLeft <= 0) cycle.active = false;
+                return true;
+            }
+            if (runtime.signal) {
+                // The qualifying trade itself — open the next window.
+                runtime.signal = null;
+                const trades = Math.max(1, Math.round(automation.cycleTrades));
+                cycle.tradesLeft = trades - 1;
+                cycle.active = cycle.tradesLeft > 0;
+                return true;
+            }
+            return false;
+        }
         if (automation.reEntryPolicy === 'recovery') {
             const recovery = histogramAutomationRecoveryRef.current[ct];
             if (!recovery) return false;
@@ -1689,6 +1721,33 @@ const DigitTradingLabInner = () => {
             }
         });
     }, [sessions, scheduleFastTrade]);
+
+    // 'cycle' re-entry policy — the back-to-back window never stops the run
+    // by itself (the next latched qualification opens the next window, and
+    // the run keeps the session's TP/SL/trade-limit accounting intact).
+    // The window DOES close the moment the run stops for any reason
+    // (take-profit, stop-loss, trade limit, manual stop) or the gate/policy
+    // changes, so a stale window can never admit a signal-less trade later.
+    useEffect(() => {
+        CONTRACT_TYPES.forEach(({ value: ct }) => {
+            const automation = configsRef.current[ct]?.histogramAutomation;
+            const cycle = histogramAutomationCycleRef.current[ct];
+            if (!cycle) return;
+            if (!isHistogramAutomationExecutionGateActive(automation) || automation.reEntryPolicy !== 'cycle') {
+                if (cycle.active || cycle.tradesLeft > 0) {
+                    cycle.active = false;
+                    cycle.tradesLeft = 0;
+                }
+                return;
+            }
+            if (!runningLoopRef.current[ct] || !sessionsRef.current[ct].isRunning) {
+                if (cycle.active || cycle.tradesLeft > 0) {
+                    cycle.active = false;
+                    cycle.tradesLeft = 0;
+                }
+            }
+        });
+    }, [sessions]);
 
     // ── Entry condition refs for matches/differs ──
     // Tracks the previous digit count snapshot to detect changes

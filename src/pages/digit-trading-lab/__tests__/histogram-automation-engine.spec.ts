@@ -13,6 +13,7 @@ import {
     HISTOGRAM_AUTOMATION_TEMPLATES,
     histogramBalanceModeOfCondition,
     isHistogramAutomationExecutionGateActive,
+    isHistogramAutomationLevelArmedPolicy,
     isHistogramBalanceCategoryKey,
     mapHistogramBalanceCondition,
     normalizeHistogramAutomationSettings,
@@ -544,7 +545,7 @@ describe('Histogram Automation Engine — settings sanitization', () => {
         expect(settings.enabled).toBe(false);
         expect(settings.autoExecute).toBe(false);
         expect(settings.strategies).toEqual([]);
-        expect(settings.reEntryPolicy).toBe('single');
+        expect(settings.reEntryPolicy).toBe('cycle');
     });
 
     test('normalize preserves valid strategies and strips unknown condition types', () => {
@@ -675,7 +676,7 @@ describe('Histogram Automation Engine — recovery execution mode', () => {
     test('fresh and immediate policies remain valid', () => {
         expect(normalizeHistogramAutomationSettings({ reEntryPolicy: 'fresh' }).reEntryPolicy).toBe('fresh');
         expect(normalizeHistogramAutomationSettings({ reEntryPolicy: 'immediate' }).reEntryPolicy).toBe('immediate');
-        expect(normalizeHistogramAutomationSettings({ reEntryPolicy: 'made_up' }).reEntryPolicy).toBe('single');
+        expect(normalizeHistogramAutomationSettings({ reEntryPolicy: 'made_up' }).reEntryPolicy).toBe('cycle');
     });
 });
 
@@ -840,5 +841,97 @@ describe('Histogram Automation Engine — plain-language descriptions', () => {
     test('describeStrategy guides the user when no conditions exist', () => {
         const strategy = { ...createDefaultHistogramAutomationStrategy('custom'), enabled: true };
         expect(describeStrategy(strategy)).toContain('no conditions yet');
+    });
+});
+
+describe('Histogram Automation Engine — back-to-back cycle policy', () => {
+    test('defaults to the back-to-back cycle with 3 trades per cycle', () => {
+        const settings = createDefaultHistogramAutomationSettings();
+        expect(settings.reEntryPolicy).toBe('cycle');
+        expect(settings.cycleTrades).toBe(3);
+        expect(settings.recoveryAttempts).toBe(2);
+    });
+
+    test('sanitize keeps a valid stored policy and clamps cycleTrades', () => {
+        const stored = normalizeHistogramAutomationSettings({
+            enabled: true,
+            autoExecute: true,
+            reEntryPolicy: 'single',
+            cycleTrades: 999,
+            strategies: [],
+        });
+        expect(stored.reEntryPolicy).toBe('single');
+        expect(stored.cycleTrades).toBe(50); // clamped to the max
+        const tiny = normalizeHistogramAutomationSettings({ reEntryPolicy: 'cycle', cycleTrades: 0 });
+        expect(tiny.cycleTrades).toBe(1);
+        const garbage = normalizeHistogramAutomationSettings({ reEntryPolicy: 'nope', cycleTrades: 'x' });
+        expect(garbage.reEntryPolicy).toBe('cycle');
+        expect(garbage.cycleTrades).toBe(3);
+    });
+
+    test('unknown settings gain the cycle fields with defaults', () => {
+        const legacy = normalizeHistogramAutomationSettings({ enabled: true, strategies: [] });
+        expect(legacy.reEntryPolicy).toBe('cycle');
+        expect(legacy.cycleTrades).toBe(3);
+    });
+
+    test('level-armed policies are exactly immediate and cycle', () => {
+        expect(isHistogramAutomationLevelArmedPolicy('cycle')).toBe(true);
+        expect(isHistogramAutomationLevelArmedPolicy('immediate')).toBe(true);
+        expect(isHistogramAutomationLevelArmedPolicy('single')).toBe(false);
+        expect(isHistogramAutomationLevelArmedPolicy('fresh')).toBe(false);
+        expect(isHistogramAutomationLevelArmedPolicy('recovery')).toBe(false);
+        expect(isHistogramAutomationLevelArmedPolicy(undefined)).toBe(false);
+    });
+
+    test('the worked example qualifies at the catch-up moment', () => {
+        // IF Major OVER is EQUAL TO Major UNDER (± 1) AND Major UNDER
+        // emerged from below 30% within the last 5 ticks.
+        const group = {
+            ...createDefaultHistogramAutomationGroup('major'),
+            logic: 'AND' as const,
+            conditions: [
+                conditionOf('comparison', ['major_over', 'major_under'], { operator: 'equal', tolerance: 1 }),
+                conditionOf('moved_above', ['major_under'], { threshold: 30, lookback: 5 }),
+            ],
+        };
+        const strategy = {
+            ...createDefaultHistogramAutomationStrategy('custom'),
+            label: 'Catch-up equality',
+            groups: [group],
+            enabled: true,
+        };
+        const driver = makeDriver({
+            ...createDefaultHistogramAutomationSettings(),
+            strategies: [strategy],
+        });
+        // Under rises from far below 30% while Over sits near 45% (one
+        // warm-up observation precedes the lookback window).
+        const underSeries = [12, 18, 24, 29, 38, 44.5];
+        const overSeries = [45, 45, 45, 45, 45, 45];
+        let evaluation: ReturnType<typeof observeHistogramAutomation> | null = null;
+        for (let i = 0; i < underSeries.length; i += 1) {
+            evaluation = driver.evaluate({ major_over: overSeries[i], major_under: underSeries[i] });
+        }
+        // At the final observation equality holds (44.5 vs 45 ± 1) AND the
+        // under histogram emerged from below 30% inside the lookback.
+        expect(evaluation && strategyEvaluation(evaluation)?.outcome).toBe(true);
+        // Once the gap widens the strategy disqualifies again.
+        const after = driver.evaluate({ major_over: 45, major_under: 30 });
+        expect(strategyEvaluation(after)?.outcome).toBe(false);
+    });
+
+    test('a strategy that stays qualified keeps reporting outcome (level-arming fuel)', () => {
+        const driver = makeDriver(
+            singleConditionStrategy(
+                conditionOf('comparison', ['major_over', 'major_under'], { operator: 'equal', tolerance: 1 })
+            )
+        );
+        driver.evaluate({ major_over: 40, major_under: 40 });
+        const second = driver.evaluate({ major_over: 40.5, major_under: 40.2 });
+        expect(strategyEvaluation(second)?.outcome).toBe(true);
+        expect(strategyEvaluation(second)?.justQualified).toBe(false); // edge already consumed
+        const third = driver.evaluate({ major_over: 40.4, major_under: 40.6 });
+        expect(strategyEvaluation(third)?.outcome).toBe(true); // still holds — level arming re-arms
     });
 });
