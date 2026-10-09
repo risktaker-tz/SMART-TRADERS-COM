@@ -12,16 +12,20 @@
 // The CONFIRMATION SEQUENCE is fully user-configurable, exactly like the
 // Trading Lab Strategy Builder's condition steps:
 //
-//   1. THRESHOLD (always the first step) — a market qualifies when the
-//      qualifying percentage (hedging: the higher of RISE/FALL; one-sided:
-//      the user's chosen side) reaches the configured threshold (default
-//      70%). Reaching it NEVER executes by itself.
-//   2. Any number of DECLINE and RETEST steps in any valid order:
+//   1. THRESHOLD REACHED (always the first step) — a market qualifies when
+//      the qualifying percentage (hedging: the higher of RISE/FALL;
+//      one-sided: the user's chosen side) reaches the configured threshold
+//      (default 73%). Reaching it NEVER executes by itself.
+//   2. Any number of DECLINE and RETEST steps, each with its own repeat
+//      count, in any valid order:
 //        • DECLINE — one strict downward movement of that same qualifying
 //          percentage (while it keeps increasing or stays flat the machine
 //          keeps waiting; the first decline completes the step);
 //        • RETEST — the qualifying percentage returns to (or above) the
 //          threshold.
+//      e.g. threshold → 1 decline → 1 retest → 1 decline, or
+//           threshold → 2 declines → 1 retest, or
+//           threshold → 1 decline → 3 retests → 1 decline.
 //      The default sequence is [THRESHOLD, DECLINE] — the original
 //      one-decline strategy, fully backward compatible. Trades only ever
 //      execute after the COMPLETE configured sequence is satisfied.
@@ -38,14 +42,21 @@
 //     pipeline ONLY when this is also on. Trades require BOTH toggles
 //     plus the fully satisfied sequence.
 //
-// RISK CONTROLS (per automation tracking, additive to the existing
-// session stops and per-leg money management, both untouched):
-//   • WIN TARGET — when the automation's accumulated settled P&L reaches
-//     it, auto-execution pauses (the monitor keeps watching) until the
-//     user restarts the automation. 0 = disabled.
-//   • RECOVERY LIMIT — after N consecutive negative cycles without a
-//     profitable one, the loss is accepted, stakes reset to the base
-//     stake and a fresh cycle starts. 0 = keep recovering without limit.
+// MONEY MANAGEMENT — nothing is invented here. Executions reuse the
+// application-wide money-management settings and the existing execution
+// pipeline (per-leg stakes for the hedge, the user's stake/MM settings,
+// session Take Profit / Stop Loss / trade limits). The only automation
+// policy on top is a FIXED single-recovery rule:
+//   • a qualifying signal executes the configured hedge ONCE;
+//   • the hedge WINS → the cycle ends and monitoring resumes for the
+//     next valid signal;
+//   • the hedge LOSES → exactly ONE immediate recovery attempt runs on
+//     the SAME market, using the existing configured money-management
+//     rules (the losing leg(s) already advanced through them);
+//   • after that recovery settles — win or lose — the cycle is over and
+//     a FRESH qualifying signal is required before any further trade.
+// The market is never switched during recovery and the single-recovery
+// limit is never exceeded.
 //
 // Execution itself never happens here: an armed signal is handed to the
 // lab runtime bridge, which executes it through the EXISTING Trading Lab
@@ -80,17 +91,13 @@ export type TStepIndexHedgingSettings = {
     executionMode: TStepIndexExecutionMode;
     /** One-sided execution direction. */
     side: TStepIndexSide;
-    /** Qualification threshold in percent (50–100). Default 70. */
+    /** Qualification threshold in percent (50–100). Default 73. */
     thresholdPercent: number;
     /** The confirmation sequence. Default ['threshold', 'decline'] — the
-     * original one-decline strategy. */
+     * original one-decline strategy. Consecutive equal entries are the
+     * step's repeat count (e.g. ['threshold', 'decline', 'decline'] =
+     * two consecutive declines). */
     sequenceSteps: TStepIndexSequenceStep[];
-    /** Automation win target in account currency (accumulated settled
-     * P&L at which auto-execution pauses). 0 = disabled. */
-    winTarget: number;
-    /** Consecutive negative cycles tolerated before the loss is accepted,
-     * stakes reset to base and a fresh cycle starts. 0 = unlimited. */
-    recoveryLimit: number;
     /** Trend filter master switch. Default ON. */
     trendEnabled: boolean;
     /** Candle timeframe for the moving-average trend. Default '5m'. */
@@ -109,8 +116,6 @@ export const STEP_INDEX_HEDGING_THRESHOLD_MAX = 100;
 export const STEP_INDEX_HEDGING_MA_PERIOD_MIN = 2;
 export const STEP_INDEX_HEDGING_MA_PERIOD_MAX = 200;
 export const STEP_INDEX_SEQUENCE_MAX_STEPS = 8;
-export const STEP_INDEX_WIN_TARGET_MAX = 100000;
-export const STEP_INDEX_RECOVERY_LIMIT_MAX = 100;
 
 export const STEP_INDEX_TREND_TIMEFRAME_OPTIONS: { value: TrendScannerTimeframe; label: string }[] = [
     { value: '1m', label: '1 minute' },
@@ -128,10 +133,8 @@ export const createDefaultStepIndexHedgingSettings = (): TStepIndexHedgingSettin
     autoExecute: false,
     executionMode: 'hedging',
     side: 'rise',
-    thresholdPercent: 70,
+    thresholdPercent: 73,
     sequenceSteps: createDefaultStepIndexSequence(),
-    winTarget: 0,
-    recoveryLimit: 0,
     trendEnabled: true,
     trendTimeframe: '5m',
     trendDirection: 'any',
@@ -164,14 +167,37 @@ const STEP_LABELS: Record<TStepIndexSequenceStep, string> = {
     retest: 'Retest',
 };
 
+/** A run of consecutive identical steps — the step's explicit repeat
+ * count (e.g. [threshold, decline, decline] → threshold ×1, decline ×2). */
+export type TStepIndexSequenceGroup = {
+    type: TStepIndexSequenceStep;
+    count: number;
+    /** Index of the group's first step in the flat array. */
+    startIndex: number;
+};
+
+/** Group the flat sequence into consecutive same-type runs so the UI and
+ * descriptions can present each step's repeat count explicitly. */
+export const groupStepIndexSequenceSteps = (steps: TStepIndexSequenceStep[]): TStepIndexSequenceGroup[] => {
+    const groups: TStepIndexSequenceGroup[] = [];
+    steps.forEach((type, index) => {
+        const last = groups[groups.length - 1];
+        if (last && last.type === type && last.startIndex + last.count === index) last.count += 1;
+        else groups.push({ type, count: 1, startIndex: index });
+    });
+    return groups;
+};
+
 /** Beginner-friendly one-line description of the sequence, e.g.
- * "Threshold ≥ 70% → one decline → one retest". */
+ * "Threshold ≥ 73% → 1 decline → 1 retest → 1 decline" — consecutive
+ * repeats are spelled out ("2 declines", "3 retests"). */
 export const describeStepIndexSequence = (steps: TStepIndexSequenceStep[], thresholdPercent: number): string =>
-    steps
-        .map((step, index) => {
-            if (index === 0) return `${STEP_LABELS[step]} ≥ ${thresholdPercent}%`;
-            const counts = steps.slice(1, index + 1).filter(entry => entry === step).length;
-            return `one ${STEP_LABELS[step].toLowerCase()}${counts > 1 ? ` (#${counts})` : ''}`;
+    groupStepIndexSequenceSteps(steps)
+        .map((group, groupIndex) => {
+            if (groupIndex === 0 && group.type === 'threshold')
+                return `${STEP_LABELS.threshold} ≥ ${thresholdPercent}%`;
+            const noun = STEP_LABELS[group.type].toLowerCase();
+            return group.count === 1 ? `1 ${noun}` : `${group.count} ${noun}s`;
         })
         .join(' → ');
 
@@ -206,8 +232,6 @@ export const normalizeStepIndexHedgingSettings = (stored: unknown): TStepIndexHe
         side: source.side === 'fall' ? 'fall' : 'rise',
         thresholdPercent: Math.round(threshold * 10) / 10,
         sequenceSteps: normalizeStepIndexSequence(source.sequenceSteps),
-        winTarget: Math.round(clampNumber(source.winTarget, 0, 0, STEP_INDEX_WIN_TARGET_MAX) * 100) / 100,
-        recoveryLimit: Math.round(clampNumber(source.recoveryLimit, 0, 0, STEP_INDEX_RECOVERY_LIMIT_MAX)),
         trendEnabled: source.trendEnabled !== false,
         trendTimeframe: STEP_INDEX_TREND_TIMEFRAME_OPTIONS.some(option => option.value === source.trendTimeframe)
             ? (source.trendTimeframe as TrendScannerTimeframe)
@@ -241,12 +265,7 @@ export const describeStepIndexHedgingSettings = (settings: TStepIndexHedgingSett
                     : 'clear trend either way'
           }`
         : 'disabled';
-    const risk = [
-        settings.winTarget > 0 ? `win target ${settings.winTarget}` : null,
-        settings.recoveryLimit > 0 ? `recovery limit ${settings.recoveryLimit}` : 'recovery unlimited',
-    ]
-        .filter(Boolean)
-        .join(', ');
+    const risk = 'losses: one immediate recovery attempt on the same market, then a fresh signal';
     const execution = settings.autoExecute ? 'Auto-execute ON' : 'Auto-execute OFF (monitor only)';
     return `${mode} · Trigger: ${describeStepIndexSequence(settings.sequenceSteps, settings.thresholdPercent)} · Trend: ${trend} · ${risk} · ${execution}`;
 };
@@ -437,74 +456,38 @@ export const advanceStepIndexMarketSignal = (
  * execution requires a fresh complete confirmation sequence. */
 export const resetStepIndexMarketRuntime = (): TStepIndexMarketRuntime => createStepIndexMarketRuntime();
 
-// ─── Automation cycle accounting (win target + recovery limit) ──────────
+// ─── Recovery gate (fixed single-attempt policy) ─────────────────────────
 //
-// Pure bookkeeping over the automation's OWN settled cycle results
-// (hedging: the combined two-leg P&L; one-sided: the single trade's P&L).
-// This is ADDITIVE to the existing session stops and per-leg money
-// management — neither is read nor modified here.
+// Pure decision over ONE settled automation cycle result (hedging: the
+// combined two-leg P&L from the existing decision matrix; one-sided: the
+// single trade's P&L). No money management lives here — stakes always
+// come from the application-wide settings through the existing pipeline:
+//
+//   cyclePnl ≥ 0          → the cycle is OVER (win or break-even);
+//                           monitoring resumes for the next valid signal.
+//   cyclePnl < 0, unused  → arm the ONE immediate recovery attempt on the
+//                           SAME market (existing MM rules decide the stake).
+//   cyclePnl < 0, used    → the recovery already ran: the cycle is OVER
+//                           regardless of the recovery's outcome — the
+//                           single-recovery limit is never exceeded and a
+//                           fresh qualifying signal is required.
 
-export type TStepIndexAutomationCycleState = {
-    /** Accumulated settled P&L of automation-executed cycles. */
-    realizedPnl: number;
-    /** Consecutive negative cycles since the last profitable/break-even
-     * one (reset whenever a recovery limit is accepted). */
-    consecutiveNegativeCycles: number;
-    /** How many times the recovery limit has fired (diagnostics). */
-    recoveryLimitHits: number;
-    /** Latched once the win target is reached — auto-execution pauses. */
-    winTargetReached: boolean;
+export type TStepIndexRecoveryDecision = {
+    /** True when this losing cycle may start its ONE immediate recovery
+     * attempt on the same market. */
+    attemptRecovery: boolean;
+    /** True when the cycle is finished (win, break-even, or the recovery
+     * already used) — a fresh qualifying signal is required before any
+     * further trade. */
+    cycleOver: boolean;
 };
 
-export const createStepIndexAutomationCycleState = (): TStepIndexAutomationCycleState => ({
-    realizedPnl: 0,
-    consecutiveNegativeCycles: 0,
-    recoveryLimitHits: 0,
-    winTargetReached: false,
-});
-
-export type TStepIndexAutomationCycleApplication = {
-    state: TStepIndexAutomationCycleState;
-    /** True when the recovery limit was reached without success on THIS
-     * cycle: accept the loss, reset stakes to base, start a fresh cycle. */
-    acceptedLossAndReset: boolean;
-    /** True on the observation that FIRST reached the win target. */
-    winTargetJustReached: boolean;
-};
-
-const roundCurrency = (value: number): number => Math.round(value * 100) / 100;
-
-export const applyStepIndexAutomationCycle = (
-    previous: TStepIndexAutomationCycleState,
+export const resolveStepIndexRecoveryDecision = (
     cyclePnl: number,
-    settings: Pick<TStepIndexHedgingSettings, 'winTarget' | 'recoveryLimit'>
-): TStepIndexAutomationCycleApplication => {
-    const state: TStepIndexAutomationCycleState = {
-        ...previous,
-        realizedPnl: roundCurrency(previous.realizedPnl + cyclePnl),
-    };
-
-    let acceptedLossAndReset = false;
-    if (cyclePnl < 0) {
-        state.consecutiveNegativeCycles = previous.consecutiveNegativeCycles + 1;
-        const limit = Math.max(0, Math.round(settings.recoveryLimit));
-        if (limit > 0 && state.consecutiveNegativeCycles >= limit) {
-            // The limit was reached without success: accept the loss, reset
-            // the streak and start a fresh cycle (stakes return to base).
-            acceptedLossAndReset = true;
-            state.consecutiveNegativeCycles = 0;
-            state.recoveryLimitHits = previous.recoveryLimitHits + 1;
-        }
-    } else {
-        // A profitable or break-even cycle ends the negative streak.
-        state.consecutiveNegativeCycles = 0;
-    }
-
-    const target = Math.max(0, settings.winTarget);
-    const winTargetJustReached = target > 0 && !previous.winTargetReached && state.realizedPnl >= target;
-    if (winTargetJustReached) state.winTargetReached = true;
-
-    return { state, acceptedLossAndReset, winTargetJustReached };
+    recoveryUsed: boolean
+): TStepIndexRecoveryDecision => {
+    const attemptRecovery = cyclePnl < 0 && !recoveryUsed;
+    return { attemptRecovery, cycleOver: !attemptRecovery };
 };
 
 // ─── Trend filter (moving average on candles) ───────────────────────────

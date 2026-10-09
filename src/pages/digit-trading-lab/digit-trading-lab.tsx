@@ -370,13 +370,12 @@ import {
 // Step Index Hedging Automation — standalone card + runtime bridge types.
 import StepIndexHedgingAutomationCard, {
     StepIndexHedgingBridgeContext,
-    type TStepIndexCycleStatus,
     type TStepIndexHedgingBridge,
     type TStepIndexHedgingSignal,
 } from './step-index-hedging-card';
 import {
-    applyStepIndexAutomationCycle,
-    createStepIndexAutomationCycleState,
+    resolveStepIndexRecoveryDecision,
+    type TStepIndexSide,
 } from './step-index-hedging-engine';
 import {
     familyHasBarrierCard,
@@ -1539,18 +1538,33 @@ const DigitTradingLabInner = () => {
     // fireTrade (the automation may arm a market that differs from the
     // chart market while a run is already active).
     const stepIndexExecutionSymbolRef = useRef<string | null>(null);
-    // The rise_fall run the automation armed (run-context id). Settlement
-    // accounting (win target / recovery limit) applies ONLY to this run,
-    // so manual hedging stays untouched. Cleared whenever the automation
-    // is disabled.
+    // The rise_fall run the automation armed (run-context id). The fixed
+    // single-recovery accounting applies ONLY to this run, so manual
+    // hedging stays untouched. Cleared whenever the automation is disabled.
     const stepIndexAutomationOwnedRunRef = useRef<string | null>(null);
-    // Automation cycle accounting — accumulated settled P&L (win target)
-    // and the consecutive-negative-cycle streak (recovery limit). Pure
-    // bookkeeping over results the existing settlement sites already
-    // computed; the session stops and per-leg MM are untouched.
-    const stepIndexAutomationCycleRef = useRef(createStepIndexAutomationCycleState());
-    const [stepIndexAutomationCycleStatus, setStepIndexAutomationCycleStatus] =
-        useState<TStepIndexCycleStatus | null>(null);
+    // Fixed single-recovery policy (the ONLY automation policy on top of
+    // the application-wide money management, which is reused untouched):
+    // a losing cycle gets EXACTLY ONE immediate recovery attempt on the
+    // SAME market with the existing configured MM rules; after that
+    // recovery settles — win or lose — the cycle is over and a fresh
+    // qualifying signal is required. The market is never switched during
+    // recovery and the single-recovery limit is never exceeded.
+    //   • stepIndexCycleRecoveryUsedRef — the current cycle already used
+    //     its one recovery attempt.
+    //   • stepIndexRecoveryPendingRef — the recovery attempt is armed and
+    //     not settled yet; fresh signals are refused while it is pending
+    //     (never switch markets during recovery).
+    //   • stepIndexLastArmedExecutionRef — the symbol/side/percent of the
+    //     automation-armed purchase this run last executed (the recovery
+    //     re-arms the SAME market/side).
+    const stepIndexCycleRecoveryUsedRef = useRef(false);
+    const stepIndexRecoveryPendingRef = useRef(false);
+    const stepIndexLastArmedExecutionRef = useRef<{
+        symbol: string;
+        displayName: string;
+        side: TStepIndexSide;
+        percent: number;
+    } | null>(null);
 
     // Lifted Over/Under histogram selections — the Histogram Automation
     // card must analyse the SAME data the user configured on the
@@ -4047,9 +4061,11 @@ const DigitTradingLabInner = () => {
             // Trades require BOTH toggles — the master toggle alone is
             // monitor-only.
             if (!automation?.enabled || !automation.autoExecute) return;
-            // Win target reached: auto-execution stays paused (monitoring
-            // continues) until the user restarts the automation.
-            if (automation.winTarget > 0 && stepIndexAutomationCycleRef.current.winTargetReached) return;
+            // A recovery attempt is in progress on its own market: fresh
+            // signals are refused until it settles — the market is NEVER
+            // switched during recovery (the recovery itself re-arms the
+            // same market through the settlement hook).
+            if (stepIndexRecoveryPendingRef.current) return;
             if (isHistogramAutomationExecutionGateActive(config.histogramAutomation)) {
                 emitError('Step Index Hedging: Histogram Automation auto-execute owns Rise/Fall execution — turn one of them off.');
                 return;
@@ -4102,19 +4118,36 @@ const DigitTradingLabInner = () => {
         },
     }), [chart_store, scheduleFastTrade, updateConfig]);
 
-    // Step Index Hedging Automation — switching the automation OFF ends the
-    // tracked cycle bookkeeping (the documented way to begin a fresh win-
-    // target cycle) and releases any run ownership.
+    // Step Index Hedging Automation — the toggles are execution safety:
+    // automatic trading is permitted ONLY while BOTH are on. When either
+    // toggle turns off, any automation-owned active run is stopped through
+    // the existing stop path (an automation-started run must never keep
+    // trading without Auto Execute), the owned-run claim is released, and
+    // the fixed-recovery tracking is reset. Manual runs are never touched.
     useEffect(() => {
-        if (configs.rise_fall.stepIndexHedging.enabled) return;
-        stepIndexAutomationCycleRef.current = createStepIndexAutomationCycleState();
-        setStepIndexAutomationCycleStatus(null);
+        const automation = configs.rise_fall.stepIndexHedging;
+        if (automation.enabled && automation.autoExecute) return;
+        const ownedRunWasActive =
+            stepIndexAutomationOwnedRunRef.current !== null
+            && runContextRef.current.rise_fall?.id === stepIndexAutomationOwnedRunRef.current;
+        stepIndexCycleRecoveryUsedRef.current = false;
+        stepIndexRecoveryPendingRef.current = false;
+        stepIndexLastArmedExecutionRef.current = null;
+        stepIndexHedgingArmedRef.current = null;
         stepIndexAutomationOwnedRunRef.current = null;
-    }, [configs.rise_fall.stepIndexHedging.enabled]);
+        if (ownedRunWasActive) {
+            stopTradingRef.current('rise_fall');
+            safeEmit('ui.log.notify', {
+                message: 'Step Index Hedging Automation: auto execute is off — the automation run was stopped. Monitoring continues (monitor-only).',
+            });
+        }
+    }, [configs.rise_fall.stepIndexHedging.enabled, configs.rise_fall.stepIndexHedging.autoExecute]);
 
     // fireTrade-side consumption for the Step Index Hedging Automation —
     // one purchase per qualifying event. The gate is inert unless the card
-    // is enabled + AUTO EXECUTE (manual Rise/Fall operation unchanged).
+    // is enabled + AUTO EXECUTE (manual Rise/Fall operation unchanged). A
+    // recovery attempt arrives through the same armed latch (same market,
+    // existing MM stakes — the fixed single-recovery policy).
     const consumeStepIndexHedgingQualification = useCallback((ct: DigitContractType, _generation: number): boolean => {
         if (ct !== 'rise_fall') return true;
         const settings = configsRef.current[ct]?.stepIndexHedging;
@@ -4124,6 +4157,16 @@ const DigitTradingLabInner = () => {
         stepIndexHedgingArmedRef.current = null;
         // The next purchase executes on the ARMED market's symbol.
         stepIndexExecutionSymbolRef.current = armed.symbol;
+        // Remember what this run last executed (the recovery re-arms the
+        // SAME market/side after a losing settlement). A fresh (non-
+        // recovery) signal always starts a NEW cycle.
+        stepIndexLastArmedExecutionRef.current = {
+            symbol: armed.symbol,
+            displayName: armed.displayName,
+            side: armed.side,
+            percent: armed.percent,
+        };
+        if (!armed.isRecovery) stepIndexCycleRecoveryUsedRef.current = false;
         return true;
     }, []);
     const consumeStepIndexHedgingRef = useRef(consumeStepIndexHedgingQualification);
@@ -7400,47 +7443,45 @@ const DigitTradingLabInner = () => {
                     fall: rfDecision.fallSession,
                 };
 
-                // ── Step Index Hedging Automation — cycle accounting ──
+                // ── Step Index Hedging Automation — fixed single-recovery
+                // policy ──
                 // Applies ONLY while the automation (both toggles on) owns
-                // THIS run. Purely additive: the decision matrix above, the
-                // per-leg money management and the session stops below are
-                // untouched for every other run.
-                //   • Win target — the automation's accumulated settled P&L
-                //     pauses auto-execution (this run stops, like the
-                //     existing Take Profit path; monitoring continues).
-                //   • Recovery limit — after N consecutive negative hedge
-                //     cycles the loss is accepted, BOTH legs reset to the
-                //     base stake and a fresh cycle starts (instead of
-                //     advancing the progression further).
+                // THIS run. Money management is NOT touched: the decision
+                // matrix above already advanced the losing leg(s) through
+                // the EXISTING application-wide MM rules — that progression
+                // IS the recovery stake — and the session stops below keep
+                // their exact semantics. The only policy added:
+                //   • combined P&L ≥ 0 (win / break-even) → the cycle is
+                //     over; monitoring resumes for the next valid signal.
+                //   • combined P&L < 0 and this cycle has not recovered yet
+                //     → arm EXACTLY ONE immediate recovery attempt on the
+                //     SAME market (deferred to the arm point below so a
+                //     stopped run never carries a stale recovery).
+                //   • combined P&L < 0 with the recovery already used → the
+                //     cycle is over regardless of the recovery's outcome;
+                //     a fresh qualifying signal is required.
                 const automationOwned =
                     runContextRef.current[ct]?.id === stepIndexAutomationOwnedRunRef.current
                     && latestConfig.stepIndexHedging?.enabled === true
                     && latestConfig.stepIndexHedging?.autoExecute === true;
+                let stepIndexRecoveryIntent: typeof stepIndexLastArmedExecutionRef.current = null;
                 if (automationOwned) {
-                    const automationSettings = latestConfig.stepIndexHedging;
-                    const cycleResult = applyStepIndexAutomationCycle(
-                        stepIndexAutomationCycleRef.current,
+                    const recoveryDecision = resolveStepIndexRecoveryDecision(
                         rfDecision.combinedPnl,
-                        automationSettings,
+                        stepIndexCycleRecoveryUsedRef.current,
                     );
-                    stepIndexAutomationCycleRef.current = cycleResult.state;
-                    setStepIndexAutomationCycleStatus({ ...cycleResult.state });
-                    if (cycleResult.acceptedLossAndReset) {
-                        riseFallHedgeLegSessionsRef.current = createRiseFallHedgeLegSessions(
-                            latestConfig,
-                            settlementBalance,
-                        );
-                        safeEmit('ui.log.notify', {
-                            message: `Step Index Hedging Automation: recovery limit (${automationSettings.recoveryLimit}) reached without success — loss accepted, stakes reset to base, fresh cycle started.`,
-                        });
-                    }
-                    if (cycleResult.winTargetJustReached) {
-                        runningLoopRef.current[ct] = false;
-                        safeEmit('ui.log.success', {
-                            message: `Step Index Hedging Automation: win target reached (+${cycleResult.state.realizedPnl.toFixed(2)}) — auto-execution paused.`,
-                        });
-                        // The existing !runningLoop path below performs the
-                        // run-panel teardown and returns.
+                    if (recoveryDecision.attemptRecovery && stepIndexLastArmedExecutionRef.current) {
+                        stepIndexCycleRecoveryUsedRef.current = true;
+                        stepIndexRecoveryIntent = stepIndexLastArmedExecutionRef.current;
+                    } else {
+                        const wasRecovering = stepIndexRecoveryPendingRef.current;
+                        stepIndexCycleRecoveryUsedRef.current = false;
+                        stepIndexRecoveryPendingRef.current = false;
+                        if (wasRecovering) {
+                            safeEmit('ui.log.notify', {
+                                message: `Step Index Hedging Automation: recovery settled on ${stepIndexLastArmedExecutionRef.current?.symbol ?? 'the market'} — cycle over, waiting for a fresh qualifying signal.`,
+                            });
+                        }
                     }
                 }
 
@@ -7511,6 +7552,29 @@ const DigitTradingLabInner = () => {
                 if (!runningLoopRef.current[ct]) {
                     try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
                     return;
+                }
+                // Arm the deferred recovery attempt — ONLY reached when the
+                // run is actually continuing (the stop checks above return
+                // first). The armed recovery is consumed by the gate exactly
+                // like a fresh signal: SAME market (explicit symbol
+                // override — never switched during recovery), stakes from
+                // the already-advanced legs (the existing MM rules), no
+                // re-qualification (immediate), and it can never exceed the
+                // single recovery attempt.
+                if (stepIndexRecoveryIntent && runningLoopRef.current[ct]) {
+                    stepIndexRecoveryPendingRef.current = true;
+                    stepIndexHedgingArmedRef.current = {
+                        symbol: stepIndexRecoveryIntent.symbol,
+                        displayName: stepIndexRecoveryIntent.displayName,
+                        side: stepIndexRecoveryIntent.side,
+                        percent: stepIndexRecoveryIntent.percent,
+                        signalKey: `step_index_hedging_recovery:${stepIndexRecoveryIntent.symbol}:${Date.now()}`,
+                        qualifiedAtMs: Date.now(),
+                        isRecovery: true,
+                    };
+                    safeEmit('ui.log.notify', {
+                        message: `Step Index Hedging Automation: hedge lost on ${stepIndexRecoveryIntent.symbol} — recovery attempt (1 of max 1) starting on the same market with the existing money-management rules.`,
+                    });
                 }
                 const rfSpeed = configsRef.current[ct].tickSpeed;
                 if (rfSpeed !== 'fast') scheduleTrade(ct, generation, getTickDelay(rfSpeed));
@@ -8502,47 +8566,64 @@ const DigitTradingLabInner = () => {
                     emitError(`Digit Lab: ${stopReason || 'Trading stopped'} — Final PnL: ${newSession.sessionPnl >= 0 ? '+' : ''}${newSession.sessionPnl.toFixed(2)}`);
                 }
 
-                // ── Step Index Hedging Automation — one-sided cycle
-                // accounting ──
+                // ── Step Index Hedging Automation — one-sided fixed
+                // single-recovery policy ──
                 // Applies ONLY while the automation (both toggles on) owns
                 // THIS rise_fall run in ONE-SIDED mode (the hedging path has
-                // its own hook above). Additive: processTradeResult above
-                // and the stake resolution below keep their exact
-                // semantics; the recovery limit patches the session's cycle
-                // state BEFORE the next stake is computed, so the fresh
-                // cycle starts from the base stake.
+                // its own hook above). Money management is NOT touched:
+                // processTradeResult above already advanced the user's MM
+                // (calculateNextStake below resolves the recovery stake from
+                // the EXISTING rules) and the session stops keep their exact
+                // semantics. The only policy added:
+                //   • profit ≥ 0 (win / break-even) → the cycle is over;
+                //     monitoring resumes for the next valid signal.
+                //   • profit < 0 and this cycle has not recovered yet → arm
+                //     EXACTLY ONE immediate recovery attempt on the SAME
+                //     market/side (never after a stop — a stopped run never
+                //     carries a stale recovery).
+                //   • profit < 0 with the recovery already used → the cycle
+                //     is over regardless of the recovery's outcome; a fresh
+                //     qualifying signal is required.
                 if (ct === 'rise_fall' && !latestConfig.riseFallHedging) {
-                    const automationSettings = latestConfig.stepIndexHedging;
                     const automationOwned =
                         runContextRef.current[ct]?.id === stepIndexAutomationOwnedRunRef.current
-                        && automationSettings?.enabled === true
-                        && automationSettings?.autoExecute === true;
+                        && latestConfig.stepIndexHedging?.enabled === true
+                        && latestConfig.stepIndexHedging?.autoExecute === true;
                     if (automationOwned) {
-                        const cycleResult = applyStepIndexAutomationCycle(
-                            stepIndexAutomationCycleRef.current,
+                        const recoveryDecision = resolveStepIndexRecoveryDecision(
                             profit,
-                            automationSettings,
+                            stepIndexCycleRecoveryUsedRef.current,
                         );
-                        stepIndexAutomationCycleRef.current = cycleResult.state;
-                        setStepIndexAutomationCycleStatus({ ...cycleResult.state });
-                        if (cycleResult.acceptedLossAndReset) {
-                            // Accept the loss: break the progression streak
-                            // and start a fresh money-management cycle —
-                            // calculateNextStake below then resolves the
-                            // base stake.
-                            newSession.consecutiveLosses = 0;
-                            newSession.mmCycleStartPnl = newSession.sessionPnl;
+                        if (
+                            recoveryDecision.attemptRecovery
+                            && stepIndexLastArmedExecutionRef.current
+                            && !mustStop
+                            && runningLoopRef.current[ct]
+                        ) {
+                            const stepIndexLastArmed = stepIndexLastArmedExecutionRef.current;
+                            stepIndexCycleRecoveryUsedRef.current = true;
+                            stepIndexRecoveryPendingRef.current = true;
+                            stepIndexHedgingArmedRef.current = {
+                                symbol: stepIndexLastArmed.symbol,
+                                displayName: stepIndexLastArmed.displayName,
+                                side: stepIndexLastArmed.side,
+                                percent: stepIndexLastArmed.percent,
+                                signalKey: `step_index_hedging_recovery:${stepIndexLastArmed.symbol}:${Date.now()}`,
+                                qualifiedAtMs: Date.now(),
+                                isRecovery: true,
+                            };
                             safeEmit('ui.log.notify', {
-                                message: `Step Index Hedging Automation: recovery limit (${automationSettings.recoveryLimit}) reached without success — loss accepted, stake reset to base, fresh cycle started.`,
+                                message: `Step Index Hedging Automation: one-sided trade lost on ${stepIndexLastArmed.symbol} — recovery attempt (1 of max 1) starting on the same market with the existing money-management rules.`,
                             });
-                        }
-                        if (cycleResult.winTargetJustReached && runningLoopRef.current[ct]) {
-                            runningLoopRef.current[ct] = false;
-                            newSession.isRunning = false;
-                            try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
-                            safeEmit('ui.log.success', {
-                                message: `Step Index Hedging Automation: win target reached (+${cycleResult.state.realizedPnl.toFixed(2)}) — auto-execution paused.`,
-                            });
+                        } else {
+                            const wasRecovering = stepIndexRecoveryPendingRef.current;
+                            stepIndexCycleRecoveryUsedRef.current = false;
+                            stepIndexRecoveryPendingRef.current = false;
+                            if (wasRecovering) {
+                                safeEmit('ui.log.notify', {
+                                    message: `Step Index Hedging Automation: recovery settled on ${stepIndexLastArmedExecutionRef.current?.symbol ?? 'the market'} — cycle over, waiting for a fresh qualifying signal.`,
+                                });
+                            }
                         }
                     }
                 }
@@ -11111,7 +11192,6 @@ const DigitTradingLabInner = () => {
                             })}
                             selectedMarketSymbol={selectedMarketSymbol}
                             runActive={sessions.rise_fall.isRunning}
-                            cycleStatus={stepIndexAutomationCycleStatus}
                         />
                         </SortableCard>
                     </>

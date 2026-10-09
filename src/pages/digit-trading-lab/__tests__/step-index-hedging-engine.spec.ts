@@ -9,12 +9,13 @@
  *     quotes; RISE/FALL/EQUAL always sum to exactly 100) and are only ever
  *     computed over the FULL configured window (no shorter-window substitute)
  *   - the signal state machine walks the FULLY CONFIGURABLE confirmation
- *     sequence: threshold (never executes by itself) → any order of decline
- *     (one strict downward movement) and retest (back at/above the threshold)
- *     steps → the armed edge fires exactly once per completed sequence and a
- *     reset requires a fresh complete sequence. The default
- *     [threshold, decline] is the original one-decline strategy — every
- *     original behavior is preserved (backward compatibility)
+ *     sequence: threshold reached (never executes by itself) → any order of
+ *     decline (one strict downward movement) and retest (back at/above the
+ *     threshold) steps, each with its own repeat count → the armed edge
+ *     fires exactly once per completed sequence and a reset requires a
+ *     fresh complete sequence. The default [threshold, decline] is the
+ *     original one-decline strategy — every original behavior is preserved
+ *     (backward compatibility)
  *   - qualification is order-agnostic and side-agnostic: hedging tracks the
  *     dominant side (either RISE or FALL reaching the threshold, whichever is
  *     higher, including side flips), one-sided mode tracks ONLY the user's
@@ -22,13 +23,16 @@
  *   - trend filter: hedging default accepts a clear trend in EITHER
  *     direction; one-sided trading can require the exact direction; the
  *     filter is disable-able; neutral/unknown trends never pass while enabled
- *   - automation cycle accounting: the win target pauses auto-execution once
- *     the accumulated settled P&L reaches it; the recovery limit accepts the
- *     loss and starts a fresh cycle after N consecutive negative cycles
+ *   - fixed single-recovery policy (the ONLY automation policy on top of
+ *     the application-wide money management, which is reused untouched):
+ *     a win/break-even cycle is over; a losing cycle arms EXACTLY ONE
+ *     immediate recovery attempt; after that recovery settles — win or
+ *     lose — the cycle is over and a fresh qualifying signal is required;
+ *     the single-recovery limit is never exceeded
  *   - ranking: highest qualifying percentage first, execution-ready markets
  *     above in-sequence markets, deterministic tiebreak
  *   - settings normalization: defaults (master OFF, auto-execute OFF —
- *     monitor-only, hedging mode, 70%, default one-decline sequence, 5m
+ *     monitor-only, hedging mode, 73%, default one-decline sequence, 5m
  *     trend, MA 14), clamps, invalid stored values, sequence sanitization
  *   - persistence round-trip through loadAllConfigs
  */
@@ -37,21 +41,21 @@ jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {}
 import { loadAllConfigs } from '../digit-trading-engine';
 import {
     advanceStepIndexMarketSignal,
-    applyStepIndexAutomationCycle,
     computeRiseFallPercentages,
     createDefaultStepIndexHedgingSettings,
     createDefaultStepIndexSequence,
-    createStepIndexAutomationCycleState,
     createStepIndexMarketRuntime,
     describeStepIndexHedgingSettings,
     describeStepIndexSequence,
     evaluateStepIndexTrend,
+    groupStepIndexSequenceSteps,
     isStepIndexSequenceComplete,
     normalizeStepIndexHedgingSettings,
     normalizeStepIndexSequence,
     rankStepIndexMarkets,
     resetStepIndexMarketRuntime,
     resolveQualifyingObservation,
+    resolveStepIndexRecoveryDecision,
     STEP_INDEX_SEQUENCE_MAX_STEPS,
     STEP_INDEX_TREND_TIMEFRAME_OPTIONS,
     stepIndexTrendAllows,
@@ -71,6 +75,12 @@ const histogramOf = (percent: number) => ({
     fallPercent: 100 - percent,
     equalPercent: 0,
 });
+
+// The signal-machine fixtures exercise the threshold boundary at 70 — the
+// user's documented example sequences. The DEFAULT threshold (73%) is
+// asserted separately in the defaults/describe/round-trip tests.
+const settingsAt70 = (overrides: Partial<ReturnType<typeof createDefaultStepIndexHedgingSettings>> = {}) =>
+    settings({ thresholdPercent: 70, ...overrides });
 
 // ── computeRiseFallPercentages ──────────────────────────────────────────
 
@@ -172,14 +182,46 @@ describe('normalizeStepIndexSequence', () => {
 });
 
 describe('describeStepIndexSequence', () => {
-    it('renders a beginner-friendly chain', () => {
-        expect(describeStepIndexSequence(['threshold', 'decline'], 70)).toBe('Threshold ≥ 70% → one decline');
-        expect(describeStepIndexSequence(['threshold', 'decline', 'retest'], 70)).toBe(
-            'Threshold ≥ 70% → one decline → one retest'
+    it('renders a beginner-friendly chain with explicit repeat counts', () => {
+        expect(describeStepIndexSequence(['threshold', 'decline'], 73)).toBe('Threshold ≥ 73% → 1 decline');
+        expect(describeStepIndexSequence(['threshold', 'decline', 'retest'], 73)).toBe(
+            'Threshold ≥ 73% → 1 decline → 1 retest'
         );
         expect(describeStepIndexSequence(['threshold', 'decline', 'decline'], 82.5)).toBe(
-            'Threshold ≥ 82.5% → one decline → one decline (#2)'
+            'Threshold ≥ 82.5% → 2 declines'
         );
+        expect(describeStepIndexSequence(['threshold', 'decline', 'retest', 'retest', 'retest', 'decline'], 73)).toBe(
+            'Threshold ≥ 73% → 1 decline → 3 retests → 1 decline'
+        );
+        expect(describeStepIndexSequence(['threshold', 'decline', 'retest', 'decline'], 73)).toBe(
+            'Threshold ≥ 73% → 1 decline → 1 retest → 1 decline'
+        );
+    });
+});
+
+describe('groupStepIndexSequenceSteps', () => {
+    it('groups consecutive identical steps into explicit repeat counts', () => {
+        expect(groupStepIndexSequenceSteps(['threshold', 'decline'])).toEqual([
+            { type: 'threshold', count: 1, startIndex: 0 },
+            { type: 'decline', count: 1, startIndex: 1 },
+        ]);
+        expect(groupStepIndexSequenceSteps(['threshold', 'decline', 'decline'])).toEqual([
+            { type: 'threshold', count: 1, startIndex: 0 },
+            { type: 'decline', count: 2, startIndex: 1 },
+        ]);
+        expect(groupStepIndexSequenceSteps(['threshold', 'decline', 'retest', 'retest', 'retest', 'decline'])).toEqual([
+            { type: 'threshold', count: 1, startIndex: 0 },
+            { type: 'decline', count: 1, startIndex: 1 },
+            { type: 'retest', count: 3, startIndex: 2 },
+            { type: 'decline', count: 1, startIndex: 5 },
+        ]);
+    });
+
+    it('keeps separate same-type runs distinct (order is preserved)', () => {
+        const groups = groupStepIndexSequenceSteps(['threshold', 'decline', 'retest', 'decline']);
+        expect(groups).toHaveLength(4);
+        expect(groups[1]).toEqual({ type: 'decline', count: 1, startIndex: 1 });
+        expect(groups[3]).toEqual({ type: 'decline', count: 1, startIndex: 3 });
     });
 });
 
@@ -188,7 +230,7 @@ describe('describeStepIndexSequence', () => {
 describe('advanceStepIndexMarketSignal — default one-decline strategy (backward compatibility)', () => {
     it('reaching the threshold does NOT arm immediately', () => {
         const runtime = createStepIndexMarketRuntime();
-        const first = advanceStepIndexMarketSignal(runtime, histogramOf(72), settings(), true);
+        const first = advanceStepIndexMarketSignal(runtime, histogramOf(72), settingsAt70(), true);
         expect(first.thresholdReached).toBe(true);
         expect(first.armed).toBe(false);
         expect(first.runtime.stepIndex).toBe(1);
@@ -199,7 +241,7 @@ describe('advanceStepIndexMarketSignal — default one-decline strategy (backwar
         let runtime = createStepIndexMarketRuntime();
         let last;
         [70, 71.4, 72.8, 75, 80].forEach(percent => {
-            last = advanceStepIndexMarketSignal(runtime, histogramOf(percent), settings(), true);
+            last = advanceStepIndexMarketSignal(runtime, histogramOf(percent), settingsAt70(), true);
             runtime = last.runtime;
             expect(last.armed).toBe(false);
         });
@@ -210,10 +252,10 @@ describe('advanceStepIndexMarketSignal — default one-decline strategy (backwar
         const runtime = advanceStepIndexMarketSignal(
             createStepIndexMarketRuntime(),
             histogramOf(70),
-            settings(),
+            settingsAt70(),
             true
         ).runtime;
-        const flat = advanceStepIndexMarketSignal(runtime, histogramOf(70), settings(), true);
+        const flat = advanceStepIndexMarketSignal(runtime, histogramOf(70), settingsAt70(), true);
         expect(flat.armed).toBe(false);
         expect(flat.runtime.stepIndex).toBe(1);
     });
@@ -222,7 +264,7 @@ describe('advanceStepIndexMarketSignal — default one-decline strategy (backwar
         let runtime = createStepIndexMarketRuntime();
         let armedResult: ReturnType<typeof advanceStepIndexMarketSignal> | null = null;
         [70, 74.2, 73.5, 73].forEach(percent => {
-            const result = advanceStepIndexMarketSignal(runtime, histogramOf(percent), settings(), true);
+            const result = advanceStepIndexMarketSignal(runtime, histogramOf(percent), settingsAt70(), true);
             runtime = result.runtime;
             if (result.armed) armedResult = result;
         });
@@ -235,7 +277,8 @@ describe('advanceStepIndexMarketSignal — default one-decline strategy (backwar
 
     it('arms only once per sequence — the edge does not repeat', () => {
         let runtime = createStepIndexMarketRuntime();
-        const fire = (percent: number) => advanceStepIndexMarketSignal(runtime, histogramOf(percent), settings(), true);
+        const fire = (percent: number) =>
+            advanceStepIndexMarketSignal(runtime, histogramOf(percent), settingsAt70(), true);
         runtime = fire(70).runtime;
         runtime = fire(71).runtime;
         const armed = fire(70.5);
@@ -248,7 +291,8 @@ describe('advanceStepIndexMarketSignal — default one-decline strategy (backwar
 
     it('after a reset the next execution needs a fresh threshold → decline sequence', () => {
         let runtime = createStepIndexMarketRuntime();
-        const fire = (percent: number) => advanceStepIndexMarketSignal(runtime, histogramOf(percent), settings(), true);
+        const fire = (percent: number) =>
+            advanceStepIndexMarketSignal(runtime, histogramOf(percent), settingsAt70(), true);
         runtime = fire(70).runtime;
         const armed = fire(69);
         runtime = armed.runtime;
@@ -276,16 +320,16 @@ describe('advanceStepIndexMarketSignal — default one-decline strategy (backwar
         const runtime = advanceStepIndexMarketSignal(
             createStepIndexMarketRuntime(),
             histogramOf(72),
-            settings(),
+            settingsAt70(),
             true
         ).runtime;
-        const collapse = advanceStepIndexMarketSignal(runtime, histogramOf(58), settings(), true);
+        const collapse = advanceStepIndexMarketSignal(runtime, histogramOf(58), settingsAt70(), true);
         expect(collapse.armed).toBe(true);
         expect(collapse.percent).toBe(58);
     });
 
     it('one-sided mode ignores the opposite side entirely', () => {
-        const oneSided = settings({ executionMode: 'one_sided', side: 'rise' });
+        const oneSided = settingsAt70({ executionMode: 'one_sided', side: 'rise' });
         // FALL at 60% — irrelevant for a Rise-only trader: no qualification.
         const fallDominant = advanceStepIndexMarketSignal(
             createStepIndexMarketRuntime(),
@@ -299,7 +343,7 @@ describe('advanceStepIndexMarketSignal — default one-decline strategy (backwar
     });
 
     it('one-sided mode tracks only the chosen side through threshold and decline', () => {
-        const oneSided = settings({ executionMode: 'one_sided', side: 'fall' });
+        const oneSided = settingsAt70({ executionMode: 'one_sided', side: 'fall' });
         let runtime = createStepIndexMarketRuntime();
         const fire = (fallPercent: number) =>
             advanceStepIndexMarketSignal(
@@ -323,7 +367,7 @@ describe('advanceStepIndexMarketSignal — default one-decline strategy (backwar
             advanceStepIndexMarketSignal(
                 runtime,
                 { sampleSize: 10, risePercent, fallPercent, equalPercent: 0 },
-                settings(),
+                settingsAt70(),
                 true
             );
         runtime = fire(70, 30).runtime; // rise qualifies
@@ -343,12 +387,12 @@ describe('advanceStepIndexMarketSignal — default one-decline strategy (backwar
     it('the trend filter gates the armed edge — a decline without trend waits for the trend', () => {
         let runtime = createStepIndexMarketRuntime();
         const fire = (percent: number, trendPassed: boolean) =>
-            advanceStepIndexMarketSignal(runtime, histogramOf(percent), settings(), trendPassed);
+            advanceStepIndexMarketSignal(runtime, histogramOf(percent), settingsAt70(), trendPassed);
         runtime = fire(71, true).runtime;
         const declinedNoTrend = fire(70.2, false);
         runtime = declinedNoTrend.runtime;
         expect(declinedNoTrend.armed).toBe(false);
-        expect(isStepIndexSequenceComplete(runtime, settings())).toBe(true);
+        expect(isStepIndexSequenceComplete(runtime, settingsAt70())).toBe(true);
         // The wait is complete — the moment the trend passes, execution fires
         // ("immediately chose the next available qualified when conditions
         // are met").
@@ -358,7 +402,7 @@ describe('advanceStepIndexMarketSignal — default one-decline strategy (backwar
 
     it('ignores null observations', () => {
         const runtime = createStepIndexMarketRuntime();
-        const result = advanceStepIndexMarketSignal(runtime, null, settings(), true);
+        const result = advanceStepIndexMarketSignal(runtime, null, settingsAt70(), true);
         expect(result.armed).toBe(false);
         expect(result.thresholdReached).toBe(false);
         expect(result.runtime).toBe(runtime);
@@ -367,7 +411,7 @@ describe('advanceStepIndexMarketSignal — default one-decline strategy (backwar
 
 describe('advanceStepIndexMarketSignal — configurable sequences', () => {
     it('a threshold-only sequence arms on the threshold itself (explicit user choice)', () => {
-        const immediate = settings({ sequenceSteps: ['threshold'] });
+        const immediate = settingsAt70({ sequenceSteps: ['threshold'] });
         const result = advanceStepIndexMarketSignal(createStepIndexMarketRuntime(), histogramOf(70.2), immediate, true);
         expect(result.armed).toBe(true);
         // Below the threshold it still never fires.
@@ -377,7 +421,7 @@ describe('advanceStepIndexMarketSignal — configurable sequences', () => {
     });
 
     it('two declines require TWO strict downward movements', () => {
-        const doubleDecline = settings({ sequenceSteps: ['threshold', 'decline', 'decline'] });
+        const doubleDecline = settingsAt70({ sequenceSteps: ['threshold', 'decline', 'decline'] });
         let runtime = createStepIndexMarketRuntime();
         const fire = (percent: number) =>
             advanceStepIndexMarketSignal(runtime, histogramOf(percent), doubleDecline, true);
@@ -395,7 +439,7 @@ describe('advanceStepIndexMarketSignal — configurable sequences', () => {
     });
 
     it('decline → retest waits for the percentage to come back to the threshold', () => {
-        const withRetest = settings({ sequenceSteps: ['threshold', 'decline', 'retest'] });
+        const withRetest = settingsAt70({ sequenceSteps: ['threshold', 'decline', 'retest'] });
         let runtime = createStepIndexMarketRuntime();
         const fire = (percent: number) => advanceStepIndexMarketSignal(runtime, histogramOf(percent), withRetest, true);
         runtime = fire(78).runtime; // threshold
@@ -411,7 +455,7 @@ describe('advanceStepIndexMarketSignal — configurable sequences', () => {
     });
 
     it('a retest completes immediately when the percentage never left the threshold', () => {
-        const withRetest = settings({ sequenceSteps: ['threshold', 'decline', 'retest'] });
+        const withRetest = settingsAt70({ sequenceSteps: ['threshold', 'decline', 'retest'] });
         let runtime = createStepIndexMarketRuntime();
         const fire = (percent: number) => advanceStepIndexMarketSignal(runtime, histogramOf(percent), withRetest, true);
         runtime = fire(80).runtime; // threshold
@@ -422,7 +466,7 @@ describe('advanceStepIndexMarketSignal — configurable sequences', () => {
     });
 
     it('mixed sequences execute only after every step completes in order', () => {
-        const mixed = settings({ sequenceSteps: ['threshold', 'decline', 'retest', 'decline'] });
+        const mixed = settingsAt70({ sequenceSteps: ['threshold', 'decline', 'retest', 'decline'] });
         let runtime = createStepIndexMarketRuntime();
         const fire = (percent: number) => advanceStepIndexMarketSignal(runtime, histogramOf(percent), mixed, true);
         runtime = fire(85).runtime; // 1: threshold
@@ -439,7 +483,7 @@ describe('advanceStepIndexMarketSignal — configurable sequences', () => {
     });
 
     it('a rise after a completed decline does not undo sequence progress', () => {
-        const doubleDecline = settings({ sequenceSteps: ['threshold', 'decline', 'decline'] });
+        const doubleDecline = settingsAt70({ sequenceSteps: ['threshold', 'decline', 'decline'] });
         let runtime = createStepIndexMarketRuntime();
         const fire = (percent: number) =>
             advanceStepIndexMarketSignal(runtime, histogramOf(percent), doubleDecline, true);
@@ -453,7 +497,7 @@ describe('advanceStepIndexMarketSignal — configurable sequences', () => {
     });
 
     it('a sequence that never crosses the threshold never progresses', () => {
-        const mixed = settings({ sequenceSteps: ['threshold', 'decline', 'retest'] });
+        const mixed = settingsAt70({ sequenceSteps: ['threshold', 'decline', 'retest'] });
         let runtime = createStepIndexMarketRuntime();
         [69.9, 40, 60].forEach(percent => {
             runtime = advanceStepIndexMarketSignal(runtime, histogramOf(percent), mixed, true).runtime;
@@ -463,7 +507,7 @@ describe('advanceStepIndexMarketSignal — configurable sequences', () => {
     });
 
     it('isStepIndexSequenceComplete mirrors the configured length', () => {
-        const mixed = settings({ sequenceSteps: ['threshold', 'decline', 'retest'] });
+        const mixed = settingsAt70({ sequenceSteps: ['threshold', 'decline', 'retest'] });
         let runtime = createStepIndexMarketRuntime();
         expect(isStepIndexSequenceComplete(runtime, mixed)).toBe(false);
         runtime = advanceStepIndexMarketSignal(runtime, histogramOf(80), mixed, true).runtime;
@@ -475,91 +519,47 @@ describe('advanceStepIndexMarketSignal — configurable sequences', () => {
     });
 });
 
-// ── Automation cycle accounting (win target + recovery limit) ───────────
+// ── Fixed single-recovery policy (no invented MM — the application-wide
+//    money management is reused untouched; this is only the cycle gate) ──
 
-describe('applyStepIndexAutomationCycle', () => {
-    it('accumulates the realized P&L and resets the negative streak on a profit', () => {
-        let state = createStepIndexAutomationCycleState();
-        state = applyStepIndexAutomationCycle(state, -2, settings()).state;
-        state = applyStepIndexAutomationCycle(state, -3, settings()).state;
-        expect(state.consecutiveNegativeCycles).toBe(2);
-        const recovered = applyStepIndexAutomationCycle(state, 5.5, settings());
-        state = recovered.state;
-        expect(state.realizedPnl).toBeCloseTo(0.5, 10);
-        expect(state.consecutiveNegativeCycles).toBe(0);
-        expect(recovered.acceptedLossAndReset).toBe(false);
+describe('resolveStepIndexRecoveryDecision', () => {
+    it('a WIN ends the cycle — monitoring resumes for the next valid signal', () => {
+        const decision = resolveStepIndexRecoveryDecision(5.5, false);
+        expect(decision.attemptRecovery).toBe(false);
+        expect(decision.cycleOver).toBe(true);
     });
 
-    it('treats break-even cycles as streak breakers, not failures', () => {
-        let state = createStepIndexAutomationCycleState();
-        state = applyStepIndexAutomationCycle(state, -2, settings()).state;
-        state = applyStepIndexAutomationCycle(state, 0, settings()).state;
-        expect(state.consecutiveNegativeCycles).toBe(0);
+    it('a break-even cycle ends the cycle without a recovery', () => {
+        const decision = resolveStepIndexRecoveryDecision(0, false);
+        expect(decision.attemptRecovery).toBe(false);
+        expect(decision.cycleOver).toBe(true);
     });
 
-    it('the recovery limit accepts the loss and starts a fresh cycle', () => {
-        const limited = settings({ recoveryLimit: 3 });
-        let state = createStepIndexAutomationCycleState();
-        let result = applyStepIndexAutomationCycle(state, -2, limited);
-        state = result.state;
-        expect(result.acceptedLossAndReset).toBe(false);
-        result = applyStepIndexAutomationCycle(state, -2, limited);
-        state = result.state;
-        expect(result.acceptedLossAndReset).toBe(false);
-        // Third consecutive negative cycle — the limit is reached without
-        // success: accept the loss, reset, fresh cycle.
-        result = applyStepIndexAutomationCycle(state, -2, limited);
-        state = result.state;
-        expect(result.acceptedLossAndReset).toBe(true);
-        expect(state.consecutiveNegativeCycles).toBe(0);
-        expect(state.recoveryLimitHits).toBe(1);
-        expect(state.realizedPnl).toBeCloseTo(-6, 10);
-        // The streak restarts from zero afterwards.
-        result = applyStepIndexAutomationCycle(state, -1, limited);
-        expect(result.acceptedLossAndReset).toBe(false);
-        expect(result.state.consecutiveNegativeCycles).toBe(1);
+    it('a LOSS arms exactly ONE immediate recovery attempt', () => {
+        const decision = resolveStepIndexRecoveryDecision(-4.2, false);
+        expect(decision.attemptRecovery).toBe(true);
+        expect(decision.cycleOver).toBe(false);
     });
 
-    it('a recovery limit of 0 never resets (unlimited progression)', () => {
-        let state = createStepIndexAutomationCycleState();
-        for (let index = 0; index < 50; index += 1) {
-            const result = applyStepIndexAutomationCycle(state, -1, settings());
-            state = result.state;
-            expect(result.acceptedLossAndReset).toBe(false);
-        }
-        expect(state.consecutiveNegativeCycles).toBe(50);
+    it('the recovery attempt never exceeds the single-recovery limit', () => {
+        // The recovery also lost — no second recovery: the cycle is over
+        // regardless of the recovery's outcome.
+        const lostRecovery = resolveStepIndexRecoveryDecision(-4.2, true);
+        expect(lostRecovery.attemptRecovery).toBe(false);
+        expect(lostRecovery.cycleOver).toBe(true);
+        const wonRecovery = resolveStepIndexRecoveryDecision(3.1, true);
+        expect(wonRecovery.attemptRecovery).toBe(false);
+        expect(wonRecovery.cycleOver).toBe(true);
     });
 
-    it('the win target latches exactly once on the crossing cycle', () => {
-        const targeted = settings({ winTarget: 10 });
-        let state = createStepIndexAutomationCycleState();
-        let result = applyStepIndexAutomationCycle(state, 6, targeted);
-        state = result.state;
-        expect(result.winTargetJustReached).toBe(false);
-        result = applyStepIndexAutomationCycle(state, 5, targeted);
-        state = result.state;
-        expect(result.winTargetJustReached).toBe(true);
-        expect(state.winTargetReached).toBe(true);
-        // Latched — further profitable cycles do not re-fire.
-        result = applyStepIndexAutomationCycle(state, 2, targeted);
-        expect(result.winTargetJustReached).toBe(false);
-        expect(result.state.winTargetReached).toBe(true);
-    });
-
-    it('a win target of 0 is disabled', () => {
-        const result = applyStepIndexAutomationCycle(createStepIndexAutomationCycleState(), 100, settings());
-        expect(result.winTargetJustReached).toBe(false);
-        expect(result.state.winTargetReached).toBe(false);
-    });
-
-    it('the win target can be crossed by the same cycle that ends a recovery streak', () => {
-        const combined = settings({ winTarget: 4, recoveryLimit: 2 });
-        let state = createStepIndexAutomationCycleState();
-        state = applyStepIndexAutomationCycle(state, -10, combined).state;
-        const result = applyStepIndexAutomationCycle(state, 16, combined);
-        expect(result.acceptedLossAndReset).toBe(false);
-        expect(result.winTargetJustReached).toBe(true);
-        expect(result.state.realizedPnl).toBeCloseTo(6, 10);
+    it('a fresh cycle (fresh-signal re-entry) can use its own recovery', () => {
+        // Cycle 1: loss → recovery → recovery lost → cycle over (used reset
+        // by the fresh-signal re-entry). Cycle 2 starts unused again.
+        expect(resolveStepIndexRecoveryDecision(-2, false).attemptRecovery).toBe(true);
+        expect(resolveStepIndexRecoveryDecision(-2, true).attemptRecovery).toBe(false);
+        // The next fresh signal starts a NEW cycle — the recovery is
+        // available exactly once more.
+        expect(resolveStepIndexRecoveryDecision(-2, false).attemptRecovery).toBe(true);
     });
 });
 
@@ -686,10 +686,8 @@ describe('settings defaults + normalization', () => {
             autoExecute: false, // monitor-only default — execution needs an explicit opt-in
             executionMode: 'hedging',
             side: 'rise',
-            thresholdPercent: 70, // default threshold 70%
+            thresholdPercent: 73, // default threshold 73%
             sequenceSteps: ['threshold', 'decline'], // the original one-decline strategy
-            winTarget: 0, // disabled
-            recoveryLimit: 0, // unlimited
             trendEnabled: true,
             trendTimeframe: '5m', // default 5-minute trend filter
             trendDirection: 'any', // clear uptrend OR downtrend
@@ -698,19 +696,13 @@ describe('settings defaults + normalization', () => {
         });
     });
 
-    it('clamps threshold, MA period, win target and recovery limit', () => {
+    it('clamps threshold and MA period', () => {
         const normalized = normalizeStepIndexHedgingSettings({
             thresholdPercent: 20,
             trendMaPeriod: 5000,
-            winTarget: 999999,
-            recoveryLimit: 5000,
         });
         expect(normalized.thresholdPercent).toBe(50);
         expect(normalized.trendMaPeriod).toBe(200);
-        expect(normalized.winTarget).toBe(100000);
-        expect(normalized.recoveryLimit).toBe(100);
-        expect(normalizeStepIndexHedgingSettings({ winTarget: -5 }).winTarget).toBe(0);
-        expect(normalizeStepIndexHedgingSettings({ recoveryLimit: -5 }).recoveryLimit).toBe(0);
     });
 
     it('preserves a disabled auto-execute and one-sided configuration', () => {
@@ -722,8 +714,6 @@ describe('settings defaults + normalization', () => {
             trendEnabled: false,
             thresholdPercent: 82.5,
             sequenceSteps: ['threshold', 'decline', 'retest'],
-            winTarget: 12.5,
-            recoveryLimit: 4,
         });
         expect(normalized.enabled).toBe(true);
         expect(normalized.autoExecute).toBe(false);
@@ -732,8 +722,6 @@ describe('settings defaults + normalization', () => {
         expect(normalized.trendEnabled).toBe(false);
         expect(normalized.thresholdPercent).toBe(82.5);
         expect(normalized.sequenceSteps).toEqual(['threshold', 'decline', 'retest']);
-        expect(normalized.winTarget).toBe(12.5);
-        expect(normalized.recoveryLimit).toBe(4);
     });
 
     it('auto-executes only when explicitly stored as true (monitor-only default)', () => {
@@ -750,16 +738,16 @@ describe('settings defaults + normalization', () => {
             trendDirection: 'diagonal',
             thresholdPercent: 'abc',
             sequenceSteps: 'junk',
-            winTarget: 'abc',
+            winTarget: 'abc', // removed field — ignored, no invented MM
+            recoveryLimit: 5000, // removed field — ignored, no invented MM
             markets: { stpRNG: false, '': true, junk: 'yes' },
         });
         expect(normalized.executionMode).toBe('hedging');
         expect(normalized.side).toBe('rise');
         expect(normalized.trendTimeframe).toBe('5m');
         expect(normalized.trendDirection).toBe('any');
-        expect(normalized.thresholdPercent).toBe(70);
+        expect(normalized.thresholdPercent).toBe(73);
         expect(normalized.sequenceSteps).toEqual(['threshold', 'decline']);
-        expect(normalized.winTarget).toBe(0);
         expect(normalized.markets).toEqual({ stpRNG: false, junk: true });
     });
 
@@ -772,7 +760,7 @@ describe('settings defaults + normalization', () => {
     it('round-trips through loadAllConfigs (master disabled by default)', () => {
         const configs = loadAllConfigs();
         expect(configs.rise_fall.stepIndexHedging.enabled).toBe(false);
-        expect(configs.rise_fall.stepIndexHedging.thresholdPercent).toBe(70);
+        expect(configs.rise_fall.stepIndexHedging.thresholdPercent).toBe(73);
         expect(configs.rise_fall.stepIndexHedging.executionMode).toBe('hedging');
         expect(configs.rise_fall.stepIndexHedging.autoExecute).toBe(false);
         expect(configs.rise_fall.stepIndexHedging.sequenceSteps).toEqual(['threshold', 'decline']);
@@ -783,11 +771,11 @@ describe('settings defaults + normalization', () => {
     it('describes the configured strategy in beginner-friendly language', () => {
         const description = describeStepIndexHedgingSettings(settings());
         expect(description).toContain('Hedging (Rise + Fall both legs)');
-        expect(description).toContain('Threshold ≥ 70%');
-        expect(description).toContain('one decline');
+        expect(description).toContain('Threshold ≥ 73%');
+        expect(description).toContain('1 decline');
         expect(description).toContain('5m MA(14)');
         expect(description).toContain('clear trend either way');
-        expect(description).toContain('recovery unlimited');
+        expect(description).toContain('one immediate recovery attempt on the same market, then a fresh signal');
         expect(description).toContain('Auto-execute OFF');
 
         const oneSided = describeStepIndexHedgingSettings(
@@ -796,16 +784,12 @@ describe('settings defaults + normalization', () => {
                 side: 'fall',
                 trendEnabled: false,
                 autoExecute: true,
-                winTarget: 25,
-                recoveryLimit: 3,
                 sequenceSteps: ['threshold', 'decline', 'retest'],
             })
         );
         expect(oneSided).toContain('One-sided (Fall only)');
-        expect(oneSided).toContain('one retest');
+        expect(oneSided).toContain('1 retest');
         expect(oneSided).toContain('disabled');
-        expect(oneSided).toContain('win target 25');
-        expect(oneSided).toContain('recovery limit 3');
         expect(oneSided).toContain('Auto-execute ON');
     });
 });

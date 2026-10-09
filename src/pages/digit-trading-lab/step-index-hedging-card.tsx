@@ -34,17 +34,24 @@
 //     the Start button (one execution per qualifying event).
 //
 // Signal semantics (see step-index-hedging-engine.ts): the user-configured
-// confirmation sequence — threshold (default 70%) first, then any order of
-// DECLINE (one strict drop of the qualifying percentage) and RETEST (back
-// at/above the threshold) steps; the default [threshold → one decline] is
-// the original one-decline strategy — completed in full, then the
-// moving-average trend filter (default 5-minute candles, bullish or
-// bearish — configurable or disable-able) → arm.
+// confirmation sequence — THRESHOLD REACHED (default 73%) first, then any
+// order of DECLINE (one strict drop of the qualifying percentage) and
+// RETEST (back at/above the threshold) steps, each with its own repeat
+// count (e.g. threshold → 1 decline → 1 retest → 1 decline); the default
+// [threshold → one decline] is the original one-decline strategy —
+// completed in full, then the moving-average trend filter (default
+// 5-minute candles, bullish or bearish — configurable or disable-able) →
+// arm.
 //
-// Risk controls: a configurable WIN TARGET pauses auto-execution once the
-// automation's accumulated settled P&L reaches it; a configurable RECOVERY
-// LIMIT accepts the loss, resets stakes to the base stake and starts a
-// fresh cycle after N consecutive losing cycles (0 = unlimited).
+// Money management — nothing is invented here: executions reuse the
+// application-wide money-management settings and the existing execution
+// pipeline. A qualifying signal executes the configured hedge once; a
+// WIN ends the cycle (monitoring resumes for the next valid signal); a
+// LOSS gets exactly ONE immediate recovery attempt on the SAME market
+// with the existing configured money-management rules; after that
+// recovery settles — win or lose — the cycle is over and a fresh
+// qualifying signal is required. The market is never switched during
+// recovery and the single-recovery limit is never exceeded.
 //
 // The card is collapsed by default, the master toggle is DISABLED by
 // default, and settings persist through the lab's existing per-contract
@@ -80,6 +87,7 @@ import {
     describeStepIndexHedgingSettings,
     describeStepIndexSequence,
     evaluateStepIndexTrend,
+    groupStepIndexSequenceSteps,
     isStepIndexActiveSymbol,
     isStepIndexMarketOpen,
     isStepIndexSequenceComplete,
@@ -90,15 +98,13 @@ import {
     STEP_INDEX_HEDGING_MA_PERIOD_MIN,
     STEP_INDEX_HEDGING_THRESHOLD_MAX,
     STEP_INDEX_HEDGING_THRESHOLD_MIN,
-    STEP_INDEX_RECOVERY_LIMIT_MAX,
     STEP_INDEX_SEQUENCE_MAX_STEPS,
     STEP_INDEX_TREND_TIMEFRAME_OPTIONS,
-    STEP_INDEX_WIN_TARGET_MAX,
     stepIndexTrendAllows,
     stepIndexTrendCandleCount,
-    type TStepIndexAutomationCycleState,
     type TStepIndexHedgingSettings,
     type TStepIndexMarketRow,
+    type TStepIndexSequenceGroup,
     type TStepIndexSequenceStep,
     type TStepIndexSide,
 } from './step-index-hedging-engine';
@@ -114,6 +120,10 @@ export type TStepIndexHedgingSignal = {
     /** Unique per qualifying event — the execution dedupe key. */
     signalKey: string;
     qualifiedAtMs: number;
+    /** True when this is the FIXED single recovery attempt the lab arms
+     * itself after a losing cycle (same market, existing MM stakes) —
+     * never a user-configured fresh signal. */
+    isRecovery?: boolean;
 };
 
 export type TStepIndexHedgingBridge = {
@@ -138,9 +148,10 @@ const PUBLISH_THROTTLE_MS = 250; // ranked-list UI refresh cadence
 const DISCOVERY_REFRESH_MS = 60000; // step index market list refresh cadence
 const SUBSCRIBE_RETRY_MS = 60000; // ONLY failed subscriptions are retried — never a rescan cycle
 
-/** Mirrored automation cycle accounting (win target / recovery limit) —
- * maintained by the lab at settlement time, displayed here. */
-export type TStepIndexCycleStatus = TStepIndexAutomationCycleState;
+/** Mirrored automation cycle accounting — REMOVED: the automation no
+ * longer keeps its own win-target/recovery-limit books. Money management
+ * is the application-wide settings through the existing pipeline, plus
+ * the fixed single-recovery policy tracked by the lab itself. */
 
 type TMarketMonitorState = {
     symbol: string;
@@ -215,9 +226,6 @@ type TStepIndexHedgingCardProps = {
     selectedMarketSymbol: string;
     /** Whether a Rise/Fall run is currently active (status display). */
     runActive: boolean;
-    /** Automation cycle accounting mirrored from the lab (win target /
-     * recovery limit) — null while the automation is off. */
-    cycleStatus: TStepIndexCycleStatus | null;
 };
 
 export const StepIndexHedgingAutomationCard = ({
@@ -225,7 +233,6 @@ export const StepIndexHedgingAutomationCard = ({
     onSettingsChange,
     selectedMarketSymbol,
     runActive,
-    cycleStatus,
 }: TStepIndexHedgingCardProps) => {
     const bridge = useContext(StepIndexHedgingBridgeContext);
     const { status: defaultsStatus, getValue } = useTradingLabHistogramDefaults();
@@ -625,9 +632,27 @@ export const StepIndexHedgingAutomationCard = ({
         if (settings.sequenceSteps.length >= STEP_INDEX_SEQUENCE_MAX_STEPS) return;
         onSettingsChange({ sequenceSteps: [...settings.sequenceSteps, step] });
     };
-    const removeSequenceStep = (index: number) => {
-        if (index <= 0) return; // the threshold step is fixed
-        onSettingsChange({ sequenceSteps: settings.sequenceSteps.filter((_, entryIndex) => entryIndex !== index) });
+    // Repeat-count controls on a consecutive same-type run: "+" extends
+    // the run by one identical step, "−" shrinks it (a run of one is
+    // removed entirely). The threshold step is fixed and never editable.
+    const incrementSequenceGroup = (group: TStepIndexSequenceGroup) => {
+        if (settings.sequenceSteps.length >= STEP_INDEX_SEQUENCE_MAX_STEPS) return;
+        const next = [...settings.sequenceSteps];
+        next.splice(group.startIndex + group.count, 0, group.type);
+        onSettingsChange({ sequenceSteps: next });
+    };
+    const decrementSequenceGroup = (group: TStepIndexSequenceGroup) => {
+        if (group.count <= 1) {
+            onSettingsChange({
+                sequenceSteps: settings.sequenceSteps.filter(
+                    (_, entryIndex) => entryIndex < group.startIndex || entryIndex >= group.startIndex + group.count
+                ),
+            });
+            return;
+        }
+        const next = [...settings.sequenceSteps];
+        next.splice(group.startIndex + group.count - 1, 1);
+        onSettingsChange({ sequenceSteps: next });
     };
 
     const selectedCount = discovered.filter(entry => settings.markets[entry.symbol] !== false).length;
@@ -701,12 +726,15 @@ export const StepIndexHedgingAutomationCard = ({
                             confirmation sequence is satisfied.
                         </Text>
                         <Text size='xxs' color='general'>
-                            <strong>Confirmation sequence</strong> — Threshold ≥ your %: the qualifying percentage
-                            (hedging: RISE or FALL, whichever is higher; one-sided: your chosen side) reaches the
-                            threshold. Decline: one strict drop of that percentage — while it keeps increasing or stays
-                            flat, the bot keeps waiting. Retest: the percentage comes back to (or above) the threshold.
-                            Steps can be mixed in any order; the default is Threshold → one decline, and reaching the
-                            threshold never trades immediately.
+                            <strong>Confirmation steps (explicit types)</strong> — 1) THRESHOLD REACHED: the qualifying
+                            percentage (hedging: RISE or FALL, whichever is higher; one-sided: your chosen side) reaches
+                            your threshold %. 2) DECLINE: one strict drop of that percentage — while it rises or stays
+                            flat, the bot keeps waiting. 3) RETEST: the percentage comes back to (or above) your
+                            threshold %. Use − / + on each step to set how many times it repeats (consecutive declines,
+                            several retests) and the buttons to add further steps in any valid order — e.g. Threshold →
+                            1 decline → 1 retest → 1 decline, or Threshold → 2 declines → 1 retest, or Threshold → 1
+                            decline → 3 retests → 1 decline. A trade runs only after EVERY step is complete; the default
+                            stays Threshold → 1 decline, and reaching the threshold never trades immediately.
                         </Text>
                         <Text size='xxs' color='general'>
                             <strong>Trend filter</strong> — final condition: a clear uptrend (bullish moving average) or
@@ -714,12 +742,14 @@ export const StepIndexHedgingAutomationCard = ({
                             editable; the filter can be disabled. In one-sided mode you can require the exact direction.
                         </Text>
                         <Text size='xxs' color='general'>
-                            <strong>Risk</strong> — Win target: once the automation&apos;s accumulated profit reaches
-                            it, auto-execution pauses until you turn the automation off and on again (0 = off). Recovery
-                            limit: after this many consecutive losing cycles the loss is accepted, stakes reset to the
-                            base stake and a fresh cycle starts (0 = keep recovering). Executions reuse the existing
-                            Rise/Fall hedging (per-leg money management) or the one-sided purchase with the lab&apos;s
-                            own stake settings.
+                            <strong>Money management</strong> — executions reuse the lab&apos;s existing
+                            money-management settings and pipeline exactly (per-leg stakes for the hedge, your stake/MM
+                            settings, session Take Profit, Stop Loss and trade limits). After a qualifying signal the
+                            configured hedge runs once: if it WINS, the cycle ends and monitoring continues for the next
+                            valid signal; if it LOSES, exactly ONE immediate recovery attempt runs on the SAME market
+                            with the same money-management rules; after that recovery settles — win or lose — the bot
+                            returns to market analysis and waits for a fresh qualifying signal. It never switches
+                            markets during recovery and never exceeds the one recovery attempt.
                         </Text>
                         <Text size='xxs' color='general'>
                             <strong>Rows</strong> — READY: the full sequence is done and the trend filter passed. STEP
@@ -727,15 +757,6 @@ export const StepIndexHedgingAutomationCard = ({
                             yet (retried automatically). Your chart-selected market is monitored like every other
                             selected market. The confirmation window is shared with the Rise/Fall Histogram card&apos;s
                             CONFIRMATION section — the automation analyses exactly what you see there.
-                        </Text>
-                    </div>
-                )}
-
-                {settings.enabled && cycleStatus?.winTargetReached && (
-                    <div className='dtl__step-hedging-halted'>
-                        <Text size='xxs' color='prominent'>
-                            Win target reached — auto-execution paused. Turn the automation off and on to start a new
-                            target cycle.
                         </Text>
                     </div>
                 )}
@@ -769,7 +790,7 @@ export const StepIndexHedgingAutomationCard = ({
                             )}
                             <NumberField
                                 label='Threshold %'
-                                hint='The confirmation percentage that starts the sequence. Default 70 (editable 50–100).'
+                                hint='The confirmation percentage that starts the sequence. Default 73 (editable 50–100).'
                                 value={settings.thresholdPercent}
                                 onChange={value =>
                                     onSettingsChange({
@@ -789,9 +810,9 @@ export const StepIndexHedgingAutomationCard = ({
                             />
                         </div>
 
-                        {/* Confirmation sequence — fully configurable steps,
-                            exactly like the Strategy Builder's condition
-                            steps. Default: threshold → one decline. */}
+                        {/* Confirmation sequence — explicit step types, each
+                            with its own repeat count (− / +), in any valid
+                            order. Default: threshold → one decline. */}
                         <div className='dtl__mm-reset-heading'>
                             <div>
                                 <Text size='xs' color='prominent'>
@@ -804,26 +825,38 @@ export const StepIndexHedgingAutomationCard = ({
                             </div>
                         </div>
                         <div className='dtl__step-hedging-sequence'>
-                            {settings.sequenceSteps.map((step, index) => (
+                            {groupStepIndexSequenceSteps(settings.sequenceSteps).map((group, groupIndex) => (
                                 <span
-                                    key={`${step}-${index}`}
+                                    key={`${group.type}-${group.startIndex}`}
                                     className={classNames('dtl__step-hedging-seq-chip', {
-                                        'dtl__step-hedging-seq-chip--fixed': index === 0,
+                                        'dtl__step-hedging-seq-chip--fixed':
+                                            groupIndex === 0 && group.type === 'threshold',
                                     })}
                                 >
-                                    <span className='dtl__step-hedging-seq-index'>{index + 1}</span>
-                                    {step === 'threshold'
+                                    <span className='dtl__step-hedging-seq-index'>{groupIndex + 1}</span>
+                                    {group.type === 'threshold' && groupIndex === 0
                                         ? `Threshold ≥ ${settings.thresholdPercent}%`
-                                        : SEQUENCE_STEP_LABELS[step]}
-                                    {index > 0 && (
-                                        <button
-                                            type='button'
-                                            className='dtl__step-hedging-seq-remove'
-                                            aria-label={`Remove ${SEQUENCE_STEP_LABELS[step]} step`}
-                                            onClick={() => removeSequenceStep(index)}
-                                        >
-                                            ×
-                                        </button>
+                                        : `${SEQUENCE_STEP_LABELS[group.type]}${group.count > 1 ? ` ×${group.count}` : ''}`}
+                                    {!(groupIndex === 0 && group.type === 'threshold') && (
+                                        <>
+                                            <button
+                                                type='button'
+                                                className='dtl__step-hedging-seq-remove'
+                                                aria-label={`Remove one ${SEQUENCE_STEP_LABELS[group.type].toLowerCase()} step`}
+                                                onClick={() => decrementSequenceGroup(group)}
+                                            >
+                                                −
+                                            </button>
+                                            <button
+                                                type='button'
+                                                className='dtl__step-hedging-seq-remove'
+                                                aria-label={`Add one ${SEQUENCE_STEP_LABELS[group.type].toLowerCase()} step`}
+                                                disabled={sequenceMaxed}
+                                                onClick={() => incrementSequenceGroup(group)}
+                                            >
+                                                +
+                                            </button>
+                                        </>
                                     )}
                                 </span>
                             ))}
@@ -916,47 +949,10 @@ export const StepIndexHedgingAutomationCard = ({
                             </div>
                         )}
 
-                        {/* Risk management — automation-level win target and
-                            recovery limit (additive to the lab's own stops). */}
-                        <div className='dtl__mm-reset-heading'>
-                            <div>
-                                <Text size='xs' color='prominent'>
-                                    Risk Management
-                                </Text>
-                            </div>
-                        </div>
-                        <div className='dtl__mm-row'>
-                            <NumberField
-                                label='Win Target'
-                                hint='Pause auto-execution once the automation accumulates this much profit. 0 = off.'
-                                value={settings.winTarget}
-                                onChange={value =>
-                                    onSettingsChange({
-                                        winTarget:
-                                            Math.round(Math.min(STEP_INDEX_WIN_TARGET_MAX, Math.max(0, value)) * 100) /
-                                            100,
-                                    })
-                                }
-                                min={0}
-                                max={STEP_INDEX_WIN_TARGET_MAX}
-                                step={1}
-                            />
-                            <NumberField
-                                label='Recovery Limit'
-                                hint='Accept the loss, reset stakes to base and start a fresh cycle after this many consecutive losing cycles. 0 = unlimited.'
-                                value={settings.recoveryLimit}
-                                onChange={value =>
-                                    onSettingsChange({
-                                        recoveryLimit: Math.round(
-                                            Math.min(STEP_INDEX_RECOVERY_LIMIT_MAX, Math.max(0, value))
-                                        ),
-                                    })
-                                }
-                                min={0}
-                                max={STEP_INDEX_RECOVERY_LIMIT_MAX}
-                                step={1}
-                            />
-                        </div>
+                        {/* Money management — the application-wide settings
+                            and pipeline are reused exactly; the automation
+                            adds only the fixed single-recovery policy (see
+                            the ? help). */}
 
                         <div className='dtl__mm-reset-heading'>
                             <div>
