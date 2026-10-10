@@ -125,7 +125,8 @@ export type THistogramAutomationViewId =
     | 'between_contracts'
     | 'in_out_contracts'
     | 'asian_options'
-    | 'reset_call_put';
+    | 'reset_call_put'
+    | 'accumulators';
 
 type TAutomationCategoryDef = {
     key: string;
@@ -256,6 +257,13 @@ export const AUTOMATION_VIEW_DEFS: Record<THistogramAutomationViewId, TAutomatio
     },
     reset_call_put: {
         label: 'Reset Call/Put',
+        dataKind: 'quotes',
+        categories: RF_CATEGORIES('rf', 'Primary', 'Confirmation'),
+    },
+    // Accumulators read the SAME price-movement math as the other new
+    // contract families (Rise/Fall histogram over the shared quotes).
+    accumulators: {
+        label: 'Accumulators',
         dataKind: 'quotes',
         categories: RF_CATEGORIES('rf', 'Primary', 'Confirmation'),
     },

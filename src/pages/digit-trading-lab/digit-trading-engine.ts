@@ -28,22 +28,17 @@ import {
     DEFAULT_EVEN_ODD_AUTO_DURATIONS,
     EvenOddToolScope,
 } from './even-odd-tool-engine';
-import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
 import {
     createDefaultHistogramAutomationSettings,
     normalizeHistogramAutomationSettings,
     type THistogramAutomationSettings,
 } from './histogram-automation-engine';
 import {
-    createDefaultStepIndexHedgingSettings,
-    normalizeStepIndexHedgingSettings,
-    type TStepIndexHedgingSettings,
-} from './step-index-hedging-engine';
-import {
     createDefaultMatchesDiffersAutomationSettings,
     normalizeMatchesDiffersAutomationSettings,
     type TMatchesDiffersAutomationSettings,
 } from './matches-differs-automation-engine';
+import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
 import {
     DEFAULT_OVER_UNDER_AUTO_DURATIONS,
     DEFAULT_OVER_UNDER_BARRIERS,
@@ -53,6 +48,11 @@ import {
     OverUnderBarrierSelection,
     OverUnderToolScope,
 } from './over-under-tool-engine';
+import {
+    createDefaultStepIndexHedgingSettings,
+    normalizeStepIndexHedgingSettings,
+    type TStepIndexHedgingSettings,
+} from './step-index-hedging-engine';
 
 // ───────────── Types ─────────────
 export type DigitContractType =
@@ -65,7 +65,8 @@ export type DigitContractType =
     // execution state and contract-specific parameters. See
     // deriv-contract-catalog.ts for the verified Deriv API rules.
     | 'multipliers' | 'touch_no_touch' | 'vanilla_options' | 'turbo_options'
-    | 'between_contracts' | 'in_out_contracts' | 'asian_options' | 'reset_call_put';
+    | 'between_contracts' | 'in_out_contracts' | 'asian_options' | 'reset_call_put'
+    | 'accumulators';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'stake_list' | 'compound_win' | 'compound_loss' | 'cwr';
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
@@ -119,7 +120,8 @@ export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'di
     // side inside the family card (e.g. Multiplier Up / Multiplier Down).
     | 'multup' | 'multdown' | 'touch' | 'notouch' | 'vanilla_call' | 'vanilla_put'
     | 'turbo_long' | 'turbo_short' | 'ends_between' | 'stays_between'
-    | 'ends_out' | 'goes_out' | 'asian_up' | 'asian_down' | 'reset_call' | 'reset_put';
+    | 'ends_out' | 'goes_out' | 'asian_up' | 'asian_down' | 'reset_call' | 'reset_put'
+    | 'accumulator';
 export type StakeMode = 'fixed' | 'percentage';
 export type EntryCondition = 'none' | 'second_least_to_least';
 export type EntryConditionMarket = string; // symbol like 'R_100' or '__auto__'
@@ -356,6 +358,13 @@ export interface ContractTypeConfig {
     multiplierTakeProfit: number;
     multiplierStopLoss: number;
     multiplierCancellation: CancellationOption;
+    // Accumulators: per-tick growth fraction (e.g. 0.03 = 3% per tick —
+    // the valid set comes from the ACCU contract's growth_rate_range in
+    // the contracts_for response) plus an optional automatic take-profit
+    // that closes the deal when the accumulated profit reaches it.
+    accumulatorGrowthRate: number;
+    accumulatorTakeProfitEnabled: boolean;
+    accumulatorTakeProfit: number;
     /**
      * ─── Rise + Fall Hedging (Rise/Fall contract only) ───
      * OFF by default. When enabled, the bot takes BOTH contract sides
@@ -703,6 +712,11 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     multiplierTakeProfit: 5,
     multiplierStopLoss: 5,
     multiplierCancellation: 'none',
+    // Accumulators — 1% growth per tick by default (the safest end of
+    // the API's growth_rate_range), take-profit OFF by default.
+    accumulatorGrowthRate: 0.01,
+    accumulatorTakeProfitEnabled: false,
+    accumulatorTakeProfit: 5,
     // Hedging is OFF by default — the bot only takes both sides when the
     // user explicitly enables it.
     highLowTickHedging: false,
@@ -830,6 +844,11 @@ const PREDICTION_TO_CONTRACT: Record<PredictionSide, string> = {
     asian_down: 'ASIAND',
     reset_call: 'RESETCALL',
     reset_put: 'RESETPUT',
+    // Accumulators: a direction-less contract — it keeps accumulating
+    // while every tick stays inside the barrier that grows by the
+    // growth rate each tick, and settles when the barrier breaks or
+    // the API's maximum ticks are reached.
+    accumulator: 'ACCU',
 };
 
 // ───────────── High/Low Tick contract helpers ─────────────
@@ -2728,6 +2747,9 @@ export function getHotProposalKey(params: DigitContractPurchaseParams): string {
         params.newContractExtras?.multiplier ?? '',
         params.newContractExtras?.limitOrder ? JSON.stringify(params.newContractExtras.limitOrder) : '',
         params.newContractExtras?.cancellation ?? '',
+        // Accumulators: distinct growth rates / take-profits must never
+        // share a pre-warmed proposal stream.
+        params.newContractExtras?.growthRate ?? '',
     ].join('|');
 }
 
@@ -3402,6 +3424,16 @@ const mergeStoredConfig = (
         multiplierCancellation: (CANCELLATION_OPTIONS as readonly string[]).includes(String(stored?.multiplierCancellation))
             ? (stored?.multiplierCancellation as CancellationOption)
             : 'none',
+        // Accumulators — only growth rates that are exact per-tick
+        // fractions in the API's verified band are restored; anything
+        // else falls back to the 1% default. Take-profit mirrors the
+        // multiplier limit-order persistence rules.
+        accumulatorGrowthRate: Number.isFinite(Number(stored?.accumulatorGrowthRate))
+            && Number(stored?.accumulatorGrowthRate) >= 0.001 && Number(stored?.accumulatorGrowthRate) <= 0.05
+            ? Number(stored?.accumulatorGrowthRate)
+            : DEFAULT_CONFIG.accumulatorGrowthRate,
+        accumulatorTakeProfitEnabled: stored?.accumulatorTakeProfitEnabled === true,
+        accumulatorTakeProfit: Math.max(0, finiteStoredNumber(stored?.accumulatorTakeProfit, DEFAULT_CONFIG.accumulatorTakeProfit)),
         // Stake List — the comma-separated sequence is persisted verbatim
         // (the user's order is the feature). Only a genuinely missing or
         // non-string stored value falls back to the default list; invalid
@@ -3525,6 +3557,11 @@ const NEW_FAMILY_CONFIG_DEFAULTS: Record<NewContractFamily, Partial<ContractType
     in_out_contracts: { purchaseDuration: 5, durationUnit: 'm', executionMode: 'continuous' },
     asian_options: { purchaseDuration: 5, durationUnit: 't', executionMode: 'continuous' },
     reset_call_put: { purchaseDuration: 10, durationUnit: 'm', executionMode: 'continuous' },
+    // Accumulators: no user duration at all (the contract runs until
+    // the growing barrier breaks or the API's maximum ticks are
+    // reached). The duration fields stay on safe defaults and are never
+    // sent in the ACCU proposal (hideDuration keeps the UI off them).
+    accumulators: { purchaseDuration: 1, durationUnit: 't', executionMode: 'continuous' },
 };
 
 const NEW_FAMILY_CONFIG_ENTRIES = (
@@ -3538,6 +3575,7 @@ const NEW_FAMILY_CONFIG_ENTRIES = (
     in_out_contracts: mergeStoredConfig(stored?.in_out_contracts as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.in_out_contracts),
     asian_options: mergeStoredConfig(stored?.asian_options as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.asian_options),
     reset_call_put: mergeStoredConfig(stored?.reset_call_put as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.reset_call_put),
+    accumulators: mergeStoredConfig(stored?.accumulators as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.accumulators),
 });
 
 export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> {

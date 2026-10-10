@@ -58,6 +58,10 @@ export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     { value: 'matches_differs', label: 'Matches/Differs' },
     { value: 'matches_tool', label: 'Matches Tool' },
     { value: 'differs_tool', label: 'Differs Tool' },
+    // Accumulators — sits exactly between the Differs Tool and
+    // Rise/Fall in the lab's contract type list. Independent card
+    // family (see deriv-contract-catalog.ts for the verified ACCU rules).
+    { value: 'accumulators', label: 'Accumulators' },
     { value: 'rise_fall', label: 'Rise/Fall' },
     { value: 'rise_fall_tool', label: 'Rise and Fall Tool' },
     { value: 'only_ups_downs', label: 'Only Ups/Downs' },

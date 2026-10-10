@@ -385,6 +385,7 @@ import MatchesDiffersHistogramAutomationCard, {
 } from './matches-differs-automation-card';
 import {
     familyHasBarrierCard,
+    formatGrowthRateLabel,
     getNewContractDurationUnitOptions,
     getNewContractFamilyDurationUnits,
     getNewContractSideSpec,
@@ -397,12 +398,15 @@ import {
     NewContractTradeExtras,
 } from './deriv-contract-catalog';
 import {
+    AccumulatorSettingsCard,
     LiveBarrierUpdatesCard,
     MultiplierSettingsCard,
     resolveNewContractPurchasePlan,
+    useAccumulatorGrowthRates,
     useNewContractAvailability,
 } from './new-contract-cards';
 import NewContractLiveChartCard from './new-contract-live-chart-card';
+import AccumulatorLiveChartCard from './accumulator-live-chart-card';
 import UnderDevelopmentBadge from './under-development-badge';
 // Card reordering — presentation-only card arrangement (drag handles,
 // per-view order persistence). The first card stays pinned; the Strategy
@@ -900,6 +904,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: { expiryEpoch: null, isTicks: true },
         asian_options: { expiryEpoch: null, isTicks: true },
         reset_call_put: { expiryEpoch: null, isTicks: true },
+        accumulators: { expiryEpoch: null, isTicks: true },
     });
     // Force re-render every second for countdown by ticking a dummy state off server_time
     const [, setCountdownTick] = useState(0);
@@ -1001,6 +1006,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: { ...DEFAULT_SESSION },
         asian_options: { ...DEFAULT_SESSION },
         reset_call_put: { ...DEFAULT_SESSION },
+        accumulators: { ...DEFAULT_SESSION },
     });
 
     // New contract families — open position tracking (multipliers are
@@ -1098,6 +1104,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: -1,
         asian_options: -1,
         reset_call_put: -1,
+        accumulators: -1,
     });
     const fastTriggerRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: 0,
@@ -1122,6 +1129,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: 0,
         asian_options: 0,
         reset_call_put: 0,
+        accumulators: 0,
     });
     const fixedEntrySmartStateRef = useRef<Partial<Record<DigitContractType, FixedEntrySmartState>>>({});
     const fixedEntryManualRevisionRef = useRef<Partial<Record<DigitContractType, number>>>({});
@@ -1160,6 +1168,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: false,
         asian_options: false,
         reset_call_put: false,
+        accumulators: false,
     });
     const continuousRecoveryAnalysisPendingRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
@@ -1184,6 +1193,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: false,
         asian_options: false,
         reset_call_put: false,
+        accumulators: false,
     });
     const continuousRecoveryAnalysisRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: -1,
@@ -1208,6 +1218,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: 0,
         asian_options: 0,
         reset_call_put: 0,
+        accumulators: 0,
     });
     const continuousStrategyExecutionRef = useRef<ContinuousStrategyExecution | null>(null);
     // Incremented on stay-on-winner loss to force the scanner useEffect to restart
@@ -1246,6 +1257,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: 0,
         asian_options: 0,
         reset_call_put: 0,
+        accumulators: 0,
     });
     const strategyNextEligibleAtRef = useRef<Record<string, number>>({});
     const strategyLastTradeTickRef = useRef<Record<string, number>>({});
@@ -1333,6 +1345,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: null,
         asian_options: null,
         reset_call_put: null,
+        accumulators: null,
     });
 
     // Running loop refs per contract type
@@ -1353,6 +1366,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: false,
         asian_options: false,
         reset_call_put: false,
+        accumulators: false,
     });
 
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
@@ -1372,6 +1386,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: 0,
         asian_options: 0,
         reset_call_put: 0,
+        accumulators: 0,
     });
     const runSequenceRef = useRef(0);
     const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
@@ -1391,6 +1406,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: null,
         asian_options: null,
         reset_call_put: null,
+        accumulators: null,
     });
     const isRunActive = useCallback((ct: DigitContractType, generation: number, runId?: string) => {
         const context = runContextRef.current[ct];
@@ -1416,6 +1432,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: null,
         asian_options: null,
         reset_call_put: null,
+        accumulators: null,
     });
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
         over_under: null,
@@ -1434,6 +1451,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: null,
         asian_options: null,
         reset_call_put: null,
+        accumulators: null,
     });
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
         over_under: new Set(),
@@ -1452,6 +1470,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: new Set(),
         asian_options: new Set(),
         reset_call_put: new Set(),
+        accumulators: new Set(),
     });
 
     const fireTradeRef = useRef<(ct: DigitContractType, generation: number) => void>(() => {});
@@ -1495,6 +1514,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: false,
         asian_options: false,
         reset_call_put: false,
+        accumulators: false,
     });
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
         over_under: null,
@@ -1513,6 +1533,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: null,
         asian_options: null,
         reset_call_put: null,
+        accumulators: null,
     });
 
     // Fast mode is driven by fresh websocket quotes. Each quote may open at
@@ -1926,6 +1947,7 @@ const DigitTradingLabInner = () => {
         in_out_contracts: null,
         asian_options: null,
         reset_call_put: null,
+        accumulators: null,
     });
     // For auto-mode: stores the resolved { symbol, barrier } when condition triggers
     const autoConditionResultRef = useRef<{ symbol: string; barrier: number } | null>(null);
@@ -4126,6 +4148,9 @@ const DigitTradingLabInner = () => {
     // New contract families — dynamic availability discovery for the
     // lab-selected market (cached contracts_for; shared across cards).
     const newContractAvailability = useNewContractAvailability(selectedMarketSymbol);
+    // Accumulators — the selected market's live growth-rate options
+    // (the ACCU contract's growth_rate_range; verified 1%–5% fallback).
+    const accumulatorGrowthRateOptions = useAccumulatorGrowthRates(selectedMarketSymbol);
 
     // Config updater — updates BOTH state AND ref immediately so fireTrade
     // always reads the latest config on the next tick, even mid-session.
@@ -8686,7 +8711,11 @@ const DigitTradingLabInner = () => {
             : '';
         const digitPrefix = isRankedBarrier ? 'ranked digit' : ['DIGITMATCH', 'DIGITDIFF'].includes(derivType) ? 'digit' : 'barrier';
         const barrierText = needsBarrier ? ` ${digitPrefix} ${currentBarrier}${rankedAnnotation}` : '';
-        const durationText = isTicks ? `${tradeDuration} tick${tradeDuration > 1 ? 's' : ''}` : `${tradeDuration} ${DURATION_UNIT_OPTIONS.find(o => o.value === durUnit)?.label || durUnit}${tradeDuration > 1 ? 's' : ''}`;
+        // Accumulators have no purchased duration — the journal reads the
+        // per-tick growth rate instead (the contract's real close rule).
+        const durationText = ct === 'accumulators'
+            ? `${formatGrowthRateLabel(config.accumulatorGrowthRate)} growth per tick`
+            : isTicks ? `${tradeDuration} tick${tradeDuration > 1 ? 's' : ''}` : `${tradeDuration} ${DURATION_UNIT_OPTIONS.find(o => o.value === durUnit)?.label || durUnit}${tradeDuration > 1 ? 's' : ''}`;
         const marketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
         const conditionText = triggeredStrategy
             ? ` — Strategy trigger: ${describeStrategy(triggeredStrategy)}`
@@ -11989,7 +12018,7 @@ const DigitTradingLabInner = () => {
                                 serverTimeEpoch={serverTimeEpoch}
                                 canStart={familySideAvailable}
                                 startHint={familyStartHint}
-                                hideDuration={family === 'multipliers'}
+                                hideDuration={family === 'multipliers' || family === 'accumulators'}
                                 renderSection='trading-card'
                             />
                             </SortableCard>
@@ -12003,6 +12032,15 @@ const DigitTradingLabInner = () => {
                                     onClosePosition={() => closeNewContractPosition(family)}
                                     onCancelContract={() => cancelNewContract(family)}
                                     closeBusy={newContractCloseBusy}
+                                />
+                                </SortableCard>
+                            )}
+                            {family === 'accumulators' && (
+                                <SortableCard id='accumulator_settings' title='Accumulator Settings'>
+                                <AccumulatorSettingsCard
+                                    {...barrierCardContext}
+                                    sessionIsRunning={familySession.isRunning}
+                                    growthRateOptions={accumulatorGrowthRateOptions}
                                 />
                                 </SortableCard>
                             )}
@@ -12030,16 +12068,31 @@ const DigitTradingLabInner = () => {
                             {/* Dedicated Live Chart card — official Deriv
                                 SmartCharts (NOT TradingView), collapsed by
                                 default, fully interactive when unfolded.
-                                Mounted ONLY for the new contract families;
-                                the pre-existing contracts/tools are untouched. */}
+                                Accumulators get their own card that renders
+                                the growing barrier pair + tick counter from
+                                the live ACCU proposal stream; every other
+                                family keeps the shared chart card. Mounted
+                                ONLY for the new contract families; the
+                                pre-existing contracts/tools are untouched. */}
                             <SortableCard id='chart' title={`${NEW_CONTRACT_FAMILY_LABELS[family]} Chart`}>
-                            <NewContractLiveChartCard
-                                family={family}
-                                contractLabel={NEW_CONTRACT_FAMILY_LABELS[family]}
-                                sideLabel={selectedSideSpec.label}
-                                symbol={selectedMarketSymbol}
-                                symbolDisplayName={familyMarketName}
-                            />
+                            {family === 'accumulators' ? (
+                                <AccumulatorLiveChartCard
+                                    symbol={selectedMarketSymbol}
+                                    symbolDisplayName={familyMarketName}
+                                    stake={familyConfig.baseStake}
+                                    growthRate={familyConfig.accumulatorGrowthRate}
+                                    takeProfit={familyConfig.accumulatorTakeProfitEnabled ? familyConfig.accumulatorTakeProfit : null}
+                                    currency={currentCurrency}
+                                />
+                            ) : (
+                                <NewContractLiveChartCard
+                                    family={family}
+                                    contractLabel={NEW_CONTRACT_FAMILY_LABELS[family]}
+                                    sideLabel={selectedSideSpec.label}
+                                    symbol={selectedMarketSymbol}
+                                    symbolDisplayName={familyMarketName}
+                                />
+                            )}
                             </SortableCard>
                             <TradingPanel
                                 contractType={family}
@@ -12056,7 +12109,7 @@ const DigitTradingLabInner = () => {
                                 serverTimeEpoch={serverTimeEpoch}
                                 canStart={familySideAvailable}
                                 startHint={familyStartHint}
-                                hideDuration={family === 'multipliers'}
+                                hideDuration={family === 'multipliers' || family === 'accumulators'}
                                 renderSection='start-control'
                                 startControlExtraCard={familyHasBarrierCard(family)
                                     ? <LiveBarrierUpdatesCard {...barrierCardContext} />

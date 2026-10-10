@@ -38,6 +38,17 @@
 //   • Contracts ≥ 24h require absolute barriers — those durations are
 //     not offered by this implementation (offsets only), so the
 //     relative-barrier representation stays exact.
+//   • ACCUMULATORS (ACCU): no duration and no user barrier at all —
+//     the contract runs until the spot breaks the growing barrier or
+//     the API's maximum ticks are reached. The proposal sends
+//     `growth_rate` (the per-tick growth fraction, e.g. 0.01–0.05 —
+//     the exact set comes from the ACCU contract's growth_rate_range
+//     in the contracts_for response) and, optionally, a
+//     `limit_order.take_profit`. The proposal response's
+//     contract_details carries the live high_barrier / low_barrier
+//     (one tick ahead of spot, recomputed on every tick as the
+//     barrier grows by the growth rate), tick_size_barrier_percentage
+//     (the ± barrier distance in %) and maximum_ticks.
 //
 // DIGIT EXCLUSION: this module contains NO digit-based logic of any
 // kind — no digit barriers, no last-digit conditions, no DIGIT*
@@ -53,7 +64,8 @@ export type NewContractFamily =
     | 'between_contracts'
     | 'in_out_contracts'
     | 'asian_options'
-    | 'reset_call_put';
+    | 'reset_call_put'
+    | 'accumulators';
 
 /** The user-facing sides (each maps 1:1 to one Deriv contract_type). */
 export type NewContractSide =
@@ -64,7 +76,8 @@ export type NewContractSide =
     | 'ends_between' | 'stays_between'
     | 'ends_out' | 'goes_out'
     | 'asian_up' | 'asian_down'
-    | 'reset_call' | 'reset_put';
+    | 'reset_call' | 'reset_put'
+    | 'accumulator';
 
 /** Official Deriv contract_type identifiers used by the new families. */
 export type NewContractDerivType =
@@ -75,7 +88,8 @@ export type NewContractDerivType =
     | 'EXPIRYRANGE' | 'RANGE'
     | 'EXPIRYMISS' | 'UPORDOWN'
     | 'ASIANU' | 'ASIAND'
-    | 'RESETCALL' | 'RESETPUT';
+    | 'RESETCALL' | 'RESETPUT'
+    | 'ACCU';
 
 const NEW_CONTRACT_DERIV_TYPES: ReadonlySet<string> = new Set<NewContractDerivType>([
     'MULTUP', 'MULTDOWN',
@@ -85,6 +99,7 @@ const NEW_CONTRACT_DERIV_TYPES: ReadonlySet<string> = new Set<NewContractDerivTy
     'EXPIRYRANGE', 'RANGE', 'EXPIRYMISS', 'UPORDOWN',
     'ASIANU', 'ASIAND',
     'RESETCALL', 'RESETPUT',
+    'ACCU',
 ]);
 
 export const isNewContractDerivType = (contractType: string): boolean =>
@@ -143,6 +158,7 @@ export const NEW_CONTRACT_FAMILY_LABELS: Record<NewContractFamily, string> = {
     in_out_contracts: 'In/Out (Ends Out / Goes Out)',
     asian_options: 'Asian Options',
     reset_call_put: 'Reset Call / Reset Put',
+    accumulators: 'Accumulators',
 };
 
 export const NEW_CONTRACT_FAMILY_PANEL_COLORS: Record<NewContractFamily, string> = {
@@ -154,6 +170,7 @@ export const NEW_CONTRACT_FAMILY_PANEL_COLORS: Record<NewContractFamily, string>
     in_out_contracts: '#a855f7',
     asian_options: '#eab308',
     reset_call_put: '#22c55e',
+    accumulators: '#d97706',
 };
 
 /** Order of sides inside each family card selector. */
@@ -166,6 +183,7 @@ export const NEW_CONTRACT_FAMILY_SIDES: Record<NewContractFamily, NewContractSid
     in_out_contracts: ['ends_out', 'goes_out'],
     asian_options: ['asian_up', 'asian_down'],
     reset_call_put: ['reset_call', 'reset_put'],
+    accumulators: ['accumulator'],
 };
 
 const offsetBarrier = (
@@ -300,7 +318,24 @@ const SIDE_SPECS: Record<NewContractSide, NewContractSideSpec> = {
         durationUnits: { m: { min: 1, max: 59 }, h: { min: 1, max: 23 } },
         omitDuration: false,
     },
+    // Accumulators: no user barrier (the barrier grows from spot by the
+    // growth rate every tick) and no user duration (the contract runs
+    // until the barrier breaks or the API's maximum ticks are reached —
+    // the exact same shape the Deriv proposal API expects for ACCU).
+    accumulator: {
+        side: 'accumulator', derivType: 'ACCU', label: 'Accumulator', family: 'accumulators',
+        barriers: [], durationUnits: {}, omitDuration: true,
+    },
 };
+
+/** Fallback growth-rate set used until the market's contracts_for
+ * response arrives (the authoritative set is the ACCU contract's
+ * growth_rate_range — verified set for every accumulator market). */
+export const FALLBACK_GROWTH_RATES = [0.01, 0.02, 0.03, 0.04, 0.05] as const;
+
+/** Percentage label for a growth-rate fraction (0.03 → "3%"). */
+export const formatGrowthRateLabel = (rate: number): string =>
+    `${Number((rate * 100).toFixed(2))}%`;
 
 export const getNewContractSideSpec = (side: NewContractSide): NewContractSideSpec => SIDE_SPECS[side];
 
@@ -417,10 +452,12 @@ export interface NewContractTradeExtras {
     barrierOffsets?: { barrier?: string; barrier2?: string };
     /** Multipliers only. */
     multiplier?: number;
-    /** Multipliers only — automatic close orders at purchase time. */
+    /** Multipliers / Accumulators — automatic close orders at purchase time. */
     limitOrder?: { take_profit?: number; stop_loss?: number };
     /** Multipliers only — purchased cancellation window. */
     cancellation?: CancellationOption;
+    /** Accumulators only — per-tick growth fraction (e.g. 0.03 = 3%/tick). */
+    growthRate?: number;
 }
 
 export interface NewContractRequestParams {
@@ -481,6 +518,20 @@ export const buildNewContractProposalRequest = (
         }
     }
 
+    // Accumulators: the growth rate is REQUIRED by the ACCU proposal —
+    // the per-tick fraction (0.01–0.05 for every accumulator market).
+    // An optional take-profit closes the deal automatically when the
+    // accumulated profit reaches the configured amount. No duration and
+    // no barrier field is ever sent (verified ACCU shape).
+    if (spec.derivType === 'ACCU') {
+        if (Number.isFinite(params.extras.growthRate) && params.extras.growthRate! > 0) {
+            request.growth_rate = params.extras.growthRate;
+        }
+        if (params.extras.limitOrder?.take_profit && Number.isFinite(params.extras.limitOrder.take_profit) && params.extras.limitOrder.take_profit! > 0) {
+            request.limit_order = { take_profit: params.extras.limitOrder.take_profit };
+        }
+    }
+
     if (subscribe) request.subscribe = 1;
     return request;
 };
@@ -534,6 +585,11 @@ export const getBarrierCardRows = (side: NewContractSide): BarrierCardRowSpec[] 
 /** True when the family displays a Live Barrier Updates card at all. */
 export const familyHasBarrierCard = (family: NewContractFamily): boolean =>
     NEW_CONTRACT_FAMILY_SIDES[family].some(side => SIDE_SPECS[side].barriers.length > 0);
+
+/** True when the family has no user duration at all (multipliers and
+ * accumulators run until their own close conditions, not a fixed expiry). */
+export const familyHasNoDuration = (family: NewContractFamily): boolean =>
+    NEW_CONTRACT_FAMILY_SIDES[family].every(side => SIDE_SPECS[side].omitDuration);
 
 /** Families whose sides take two barriers simultaneously. */
 export const familyUsesTwoBarriers = (family: NewContractFamily): boolean =>

@@ -294,4 +294,45 @@ describe('deriv contract catalog — barrier card rows and mappings', () => {
         expect(getNewContractSideSpec('turbo_long').barriers[0].signConstraint).toBe('negative');
         expect(getNewContractSideSpec('turbo_short').barriers[0].signConstraint).toBe('positive');
     });
+
+    it('builds the Accumulator request with growth_rate and an optional take-profit — and NO duration or barrier', () => {
+        const request = buildNewContractProposalRequest({
+            ...base,
+            side: 'accumulator',
+            duration: 5,
+            extras: { barrierOffsets: {}, growthRate: 0.03 },
+        });
+        expect(request.contract_type).toBe('ACCU');
+        expect(request.growth_rate).toBe(0.03);
+        expect(request.symbol).toBe('R_100');
+        expect(request.amount).toBe(10);
+        expect(request.basis).toBe('stake');
+        // ACCU proposals never carry a duration or a user barrier — the
+        // contract runs until the growing barrier breaks or the API's
+        // maximum ticks are reached.
+        expect(request.duration).toBeUndefined();
+        expect(request.duration_unit).toBeUndefined();
+        expect(request.barrier).toBeUndefined();
+        expect(request.barrier2).toBeUndefined();
+        expect(request.limit_order).toBeUndefined();
+
+        const withTp = buildNewContractProposalRequest({
+            ...base,
+            side: 'accumulator',
+            duration: 5,
+            extras: { barrierOffsets: {}, growthRate: 0.01, limitOrder: { take_profit: 7.5 } },
+        });
+        expect(withTp.growth_rate).toBe(0.01);
+        expect(withTp.limit_order).toEqual({ take_profit: 7.5 });
+    });
+
+    it('maps ACCU to the accumulator side and treats accumulators as a duration-less family', () => {
+        expect(getSideForDerivType('ACCU')).toBe('accumulator');
+        expect(isNewContractDerivType('ACCU')).toBe(true);
+        expect(getNewContractSideSpec('accumulator').derivType).toBe('ACCU');
+        expect(getNewContractSideSpec('accumulator').barriers).toEqual([]);
+        expect(getNewContractSideSpec('accumulator').omitDuration).toBe(true);
+        expect(getFamilyDerivTypes('accumulators')).toEqual(['ACCU']);
+        expect(familyHasBarrierCard('accumulators')).toBe(false);
+    });
 });

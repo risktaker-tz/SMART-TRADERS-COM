@@ -33,7 +33,9 @@ import {
     CANCELLATION_OPTIONS,
     CancellationOption,
     computeBarrierAbsolute,
+    FALLBACK_GROWTH_RATES,
     formatBarrierAbsolute,
+    formatGrowthRateLabel,
     getBarrierCardRows,
     getNewContractSideSpec,
     isValidBarrierOffset,
@@ -676,6 +678,18 @@ export const resolveNewContractPurchasePlan = (
             extras.cancellation = config.multiplierCancellation;
         }
     }
+    // Accumulators: the growth rate is REQUIRED by the ACCU proposal —
+    // always resolved from the config's per-tick fraction. When the
+    // user enabled the automatic take-profit, it rides the same
+    // limit_order field the multipliers use (take_profit only — the
+    // accumulator has no stop-loss offset).
+    if (sideSpec.derivType === 'ACCU') {
+        const growthRate = Number(config.accumulatorGrowthRate);
+        extras.growthRate = Number.isFinite(growthRate) && growthRate > 0 ? growthRate : 0.01;
+        if (config.accumulatorTakeProfitEnabled) {
+            extras.limitOrder = { take_profit: Math.max(0.1, config.accumulatorTakeProfit) };
+        }
+    }
 
     const durationUnit = config.durationUnit as 't' | 's' | 'm' | 'h' | 'd';
     const range = sideSpec.durationUnits[durationUnit];
@@ -684,4 +698,146 @@ export const resolveNewContractPurchasePlan = (
         : config.purchaseDuration;
 
     return { ok: true, extras, duration, durationUnit };
+};
+
+// ───────────── Accumulators — growth rates + settings card ─────────────
+
+/** Per-symbol growth-rate cache — one contracts_for request per market,
+ * shared across every remount of the lab (the hook itself lives at the
+ * lab's top level, so it runs even while another family is selected). */
+const accumulatorGrowthRatesCache = new Map<string, number[]>();
+
+const requestAccumulatorGrowthRates = (symbol: string): Promise<number[]> => {
+    const cached = accumulatorGrowthRatesCache.get(symbol);
+    if (cached) return Promise.resolve(cached);
+    return api_base.api
+        ?.send({ contracts_for: symbol } as Record<string, unknown>)
+        .then((response: unknown) => {
+            const available = (response as {
+                contracts_for?: { available?: { contract_type?: string; growth_rate_range?: number[] }[] };
+            })?.contracts_for?.available ?? [];
+            const accu = available.find(contract => contract?.contract_type === 'ACCU');
+            const range = Array.isArray(accu?.growth_rate_range)
+                ? accu.growth_rate_range
+                    .map(rate => Number(rate))
+                    .filter(rate => Number.isFinite(rate) && rate > 0 && rate <= 0.05)
+                : [];
+            const rates = range.length ? range : [...FALLBACK_GROWTH_RATES];
+            accumulatorGrowthRatesCache.set(symbol, rates);
+            return rates;
+        })
+        .catch(() => [...FALLBACK_GROWTH_RATES]) ?? Promise.resolve([...FALLBACK_GROWTH_RATES]);
+};
+
+/**
+ * Live growth-rate options for the selected accumulator market.
+ *
+ * The authoritative set is the ACCU contract's `growth_rate_range` in
+ * the market's `contracts_for` response (e.g. 0.01–0.05 for the
+ * continuous indices). Until the response arrives — or when the
+ * selected market offers no ACCU contract at all — the verified
+ * fallback set (1%–5%) keeps the controls usable; the purchase itself
+ * remains guarded by the availability hook, so a market without ACCU
+ * can never fire a trade.
+ */
+export const useAccumulatorGrowthRates = (symbol: string): { value: number; label: string }[] => {
+    const [rates, setRates] = useState<number[]>([...FALLBACK_GROWTH_RATES]);
+    useEffect(() => {
+        let cancelled = false;
+        if (!symbol || !api_base?.api) return undefined;
+        requestAccumulatorGrowthRates(symbol).then(resolved => {
+            if (!cancelled) setRates(resolved);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [symbol]);
+    return rates.map(rate => ({ value: rate, label: formatGrowthRateLabel(rate) }));
+};
+
+/**
+ * Accumulator Settings card — growth rate (per-tick %) and the optional
+ * automatic take-profit. Mirrors the Multiplier Settings card: the
+ * shared Trade Settings keep stake/MM/speed; this card owns ONLY the
+ * accumulator-specific parameters, every explanation sits inside its
+ * "?" hint icon, and controls lock while a run is active.
+ */
+export const AccumulatorSettingsCard: React.FC<
+    Omit<NewContractCardContext, 'spot' | 'decimalPlaces' | 'symbol' | 'symbolDisplayName' | 'availableDerivTypes'> & {
+        sessionIsRunning: boolean;
+        growthRateOptions: { value: number; label: string }[];
+    }
+> = ({ contractType, config, updateConfig, sessionIsRunning, growthRateOptions }) => {
+    const selectedGrowth = growthRateOptions.some(option => option.value === config.accumulatorGrowthRate)
+        ? config.accumulatorGrowthRate
+        : growthRateOptions[0]?.value ?? config.accumulatorGrowthRate;
+
+    return (
+        <CollapsibleCard title='Accumulator Settings' subtitle='Growth rate per tick and automatic take-profit' defaultOpen>
+            <div className='dtl__config'>
+                <div className='dtl__config-field'>
+                    <span className='dtl__mm-labelrow'>
+                        <label className='dtl__field-label'>Growth rate (per tick)</label>
+                        <QuestionHint
+                            label='Growth rate (per tick)'
+                            text='How much the payout — and the barrier around the spot — grows after every tick. The valid values come from the selected market (1%–5% on the accumulator markets).'
+                        />
+                    </span>
+                    <div className='dtl__barrier-choices'>
+                        {growthRateOptions.map(option => (
+                            <button
+                                key={option.value}
+                                type='button'
+                                disabled={sessionIsRunning}
+                                className={classNames('dtl__barrier-choice', { 'dtl__barrier-choice--active': selectedGrowth === option.value })}
+                                onClick={() => updateConfig(contractType, { accumulatorGrowthRate: option.value })}
+                            >
+                                {option.label}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+                <div className='dtl__config-field dtl__config-field--toggle'>
+                    <div className='dtl__barrier-row-heading'>
+                        <span className='dtl__mm-labelrow'>
+                            <Text size='xs' weight='bold' color='prominent'>Automatic take-profit (limit order)</Text>
+                            <QuestionHint
+                                label='Automatic take-profit (limit order)'
+                                text='Sent with the purchase as an API limit_order — the deal closes automatically the moment its accumulated profit reaches the amount below.'
+                            />
+                        </span>
+                        <ToggleSwitch
+                            id={`dtl-accu-take-profit-${contractType}`}
+                            name='Automatic take-profit'
+                            is_enabled={config.accumulatorTakeProfitEnabled}
+                            handleToggle={() => updateConfig(contractType, { accumulatorTakeProfitEnabled: !config.accumulatorTakeProfitEnabled })}
+                        />
+                    </div>
+                    {config.accumulatorTakeProfitEnabled && (
+                        <div className='dtl__config-field'>
+                            <label className='dtl__field-label'>Take Profit ($)</label>
+                            <input
+                                className='dtl__barrier-input'
+                                type='number'
+                                min={0.1}
+                                step={0.1}
+                                disabled={sessionIsRunning}
+                                value={config.accumulatorTakeProfit}
+                                onChange={event => updateConfig(contractType, { accumulatorTakeProfit: Math.max(0.1, Number(event.target.value) || 0) })}
+                            />
+                        </div>
+                    )}
+                </div>
+                <div className='dtl__config-field'>
+                    <span className='dtl__mm-labelrow'>
+                        <label className='dtl__field-label'>How Accumulators settle</label>
+                        <QuestionHint
+                            label='How Accumulators settle'
+                            text='The contract keeps accumulating while every tick stays inside the barrier that grows by the growth rate each tick. It settles the moment the spot breaks the barrier — or wins when the maximum tick count is reached. There is no fixed duration and no Up/Down side to pick.'
+                        />
+                    </span>
+                </div>
+            </div>
+        </CollapsibleCard>
+    );
 };

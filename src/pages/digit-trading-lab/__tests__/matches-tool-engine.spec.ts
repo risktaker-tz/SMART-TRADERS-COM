@@ -34,6 +34,8 @@ describe('Trading Lab Matches Tool', () => {
             'matches_differs',
             'matches_tool',
             'differs_tool',
+            // Accumulators — exactly between the Differs Tool and Rise/Fall.
+            'accumulators',
             'rise_fall',
             'rise_fall_tool',
             'only_ups_downs',
@@ -51,6 +53,16 @@ describe('Trading Lab Matches Tool', () => {
             'asian_options',
             'reset_call_put',
         ]);
+    });
+
+    it('places Accumulators immediately below the Differs Tool and above Rise/Fall', () => {
+        const values = TRADING_LAB_CONTRACT_TYPE_OPTIONS.map(option => option.value);
+        const differsIndex = values.indexOf('differs_tool');
+        const accumulatorsIndex = values.indexOf('accumulators');
+        const riseFallIndex = values.indexOf('rise_fall');
+        expect(differsIndex).toBeGreaterThanOrEqual(0);
+        expect(accumulatorsIndex).toBe(differsIndex + 1);
+        expect(riseFallIndex).toBe(accumulatorsIndex + 1);
     });
 
     it('resolves deterministic most and least ranks from one distribution snapshot', () => {
