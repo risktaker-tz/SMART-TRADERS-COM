@@ -3,6 +3,7 @@ import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import Text from '@/components/shared_ui/text';
 import { getContractTypeDisplay } from '@/constants/contract';
+import { isAccumulatorContract, isMultiplierContract } from '@/components/shared';
 import { useStore } from '@/hooks/useStore';
 import { getSymbolDisplayNameSync } from '@/utils/symbol-display-name';
 import { localize } from '@deriv-com/translations';
@@ -13,18 +14,30 @@ import ContractCard from '../shared_ui/contract-card';
 import type { TGetContractTypeDisplay } from '../shared_ui/types/common.types';
 import type { TContractInfo, TContractStore } from '../shared/utils/contract/contract-types';
 import { TSummaryCardProps } from './summary-card.types';
+import type { TContractInfo as TSummaryContractInfo } from './summary-card.types';
 
 // The shared card header/footer declare sell/mobile/cancel props that this
 // summary-card usage does not supply (they are only consumed on the
 // positions/multiplier paths). The aliases below mirror exactly the props
 // passed in this file — type-level only, runtime behavior is unchanged.
-type TSummaryCardHeaderProps = Omit<React.ComponentProps<typeof ContractCard.Header>, 'is_mobile' | 'is_sell_requested' | 'onClickSell'> &
+type TSummaryCardHeaderProps = Omit<
+    React.ComponentProps<typeof ContractCard.Header>,
+    'is_mobile' | 'is_sell_requested' | 'onClickSell'
+> &
     Partial<Pick<React.ComponentProps<typeof ContractCard.Header>, 'is_mobile' | 'is_sell_requested' | 'onClickSell'>>;
 
 const SummaryCardHeader = ContractCard.Header as unknown as React.FC<TSummaryCardHeaderProps>;
 
-type TSummaryCardFooterProps = Omit<React.ComponentProps<typeof ContractCard.Footer>, 'is_sell_requested' | 'onClickCancel' | 'onClickSell' | 'server_time'> &
-    Partial<Pick<React.ComponentProps<typeof ContractCard.Footer>, 'is_sell_requested' | 'onClickCancel' | 'onClickSell' | 'server_time'>>;
+type TSummaryCardFooterProps = Omit<
+    React.ComponentProps<typeof ContractCard.Footer>,
+    'is_sell_requested' | 'onClickCancel' | 'onClickSell' | 'server_time'
+> &
+    Partial<
+        Pick<
+            React.ComponentProps<typeof ContractCard.Footer>,
+            'is_sell_requested' | 'onClickCancel' | 'onClickSell' | 'server_time'
+        >
+    >;
 
 const SummaryCardFooter = ContractCard.Footer as unknown as React.FC<TSummaryCardFooterProps>;
 
@@ -43,20 +56,18 @@ type TSummaryCardBodyProps = Omit<
 
 const SummaryCardBody = ContractCard.Body as unknown as React.FC<TSummaryCardBodyProps>;
 
-const SummaryCard = observer(({ contract_info, is_contract_loading, is_bot_running }: TSummaryCardProps) => {
+// Shared per-contract card body: header (market + type + live countdown
+// progress slider), details body and footer — used by the primary summary
+// card AND by each additional active contract card, so every active
+// contract shows the same clear status, controls and live countdown.
+const useContractCardElements = (contract_info: TContractInfo, is_sold: boolean) => {
     const { summary_card, run_panel, ui, common } = useStore();
-    const { is_contract_completed, is_contract_inactive, is_multiplier, is_accumulator, setIsBotRunning } =
-        summary_card;
-    const { onClickSell, is_sell_requested, contract_stage } = run_panel;
+    const { is_sell_requested } = run_panel;
     const { addToast, current_focus, removeToast, setCurrentFocus } = ui;
     const { server_time } = common;
-
     const { isDesktop } = useDevice();
-
-    React.useEffect(() => {
-        const cleanup = setIsBotRunning();
-        return cleanup;
-    }, [is_contract_loading]);
+    const is_multiplier = isMultiplierContract(contract_info.contract_type);
+    const is_accumulator = isAccumulatorContract(contract_info.contract_type);
 
     const card_header = (
         <SummaryCardHeader
@@ -69,7 +80,7 @@ const SummaryCard = observer(({ contract_info, is_contract_loading, is_bot_runni
             getCardLabels={getCardLabels}
             getContractTypeDisplay={getContractTypeDisplay as unknown as TGetContractTypeDisplay}
             has_progress_slider={!is_multiplier}
-            is_sold={is_contract_completed}
+            is_sold={is_sold}
             server_time={server_time}
         />
     );
@@ -86,7 +97,7 @@ const SummaryCard = observer(({ contract_info, is_contract_loading, is_bot_runni
             is_mobile={!isDesktop}
             is_multiplier={is_multiplier}
             is_accumulator={is_accumulator}
-            is_sold={is_contract_completed}
+            is_sold={is_sold}
             removeToast={removeToast as NonNullable<typeof removeToast>}
             server_time={server_time}
             setCurrentFocus={setCurrentFocus}
@@ -99,8 +110,27 @@ const SummaryCard = observer(({ contract_info, is_contract_loading, is_bot_runni
             getCardLabels={getCardLabels}
             is_multiplier={is_multiplier}
             is_sell_requested={is_sell_requested}
-            onClickSell={onClickSell}
+            onClickSell={run_panel.onClickSell}
         />
+    );
+
+    return { card_header, card_body, card_footer, is_multiplier };
+};
+
+const SummaryCard = observer(({ contract_info, is_contract_loading, is_bot_running }: TSummaryCardProps) => {
+    const { summary_card, run_panel } = useStore();
+    const { is_contract_completed, is_contract_inactive, is_multiplier, setIsBotRunning } = summary_card;
+    const { contract_stage } = run_panel;
+    const { isDesktop } = useDevice();
+
+    React.useEffect(() => {
+        const cleanup = setIsBotRunning();
+        return cleanup;
+    }, [is_contract_loading]);
+
+    const { card_header, card_body, card_footer } = useContractCardElements(
+        (contract_info ?? {}) as TContractInfo,
+        is_contract_completed
     );
 
     const contract_el = (
@@ -149,6 +179,47 @@ const SummaryCard = observer(({ contract_info, is_contract_loading, is_bot_runni
                     {localize('. You’ll be able to track your bot’s performance here.')}
                 </Text>
             )}
+        </div>
+    );
+});
+
+// ONE card per ADDITIONAL active contract — multi-contract scenarios
+// (hedge legs, overlapping purchases) render every open contract here,
+// each with its own status, controls and precise live countdown. Settled
+// contracts leave the store's active list, so these cards track exactly
+// the contracts that are still running.
+export const SummaryActiveContractCard = observer(({ contract_info }: { contract_info: TSummaryContractInfo }) => {
+    const { isDesktop } = useDevice();
+    const { card_header, card_body, card_footer, is_multiplier } = useContractCardElements(
+        contract_info as unknown as TContractInfo,
+        !!contract_info.is_sold
+    );
+
+    return (
+        <div
+            className={classNames('db-summary-card', 'db-summary-card--additional', {
+                'db-summary-card--mobile': !isDesktop,
+            })}
+            data-testid='dt_mock_summary_active_contract_card'
+        >
+            <ContractCard
+                contract_info={contract_info as unknown as TContractInfo}
+                getCardLabels={getCardLabels}
+                is_multiplier={is_multiplier}
+                profit_loss={contract_info.profit!}
+                should_show_result_overlay={false}
+            >
+                <div
+                    className={classNames('dc-contract-card', {
+                        'dc-contract-card--green': contract_info.profit! > 0,
+                        'dc-contract-card--red': contract_info.profit! < 0,
+                    })}
+                >
+                    {card_header}
+                    {card_body}
+                    {card_footer}
+                </div>
+            </ContractCard>
         </div>
     );
 });

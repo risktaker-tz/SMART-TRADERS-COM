@@ -374,7 +374,7 @@ import StepIndexHedgingAutomationCard, {
     type TStepIndexHedgingSignal,
 } from './step-index-hedging-card';
 import {
-    resolveStepIndexRecoveryDecision,
+    resolveStepIndexCycleDecision,
     type TStepIndexSide,
 } from './step-index-hedging-engine';
 import {
@@ -769,6 +769,55 @@ const emitContract = (contractData: Record<string, unknown>) => {
     safeEmit('bot.contract', contractData);
 };
 
+// Forward ONE leg's live proposal_open_contract stream to the Summary
+// drawer so every contract of a multi-contract purchase (hedge legs,
+// strategy batches) keeps its OWN live card — status, indicative and a
+// precise continuously-updating countdown (tick progress for tick
+// durations, remaining time for seconds/minutes). No leg is merged or
+// hidden; settled emissions keep their existing exact format.
+const emitLegLiveUpdate = (params: {
+    liveContract: Record<string, unknown>;
+    contractId: string;
+    legType: string;
+    tradeSymbol: string;
+    marketName: string;
+    buyPrice: number | undefined;
+    payout: number | undefined;
+    transactionIds: { buy?: string | number } | undefined;
+    loginid: string;
+    currency: string;
+}) => {
+    const { liveContract, contractId, legType, tradeSymbol, marketName, buyPrice, payout, transactionIds, loginid, currency } = params;
+    emitContract({
+        ...liveContract,
+        id: (liveContract as any).contract_id || contractId,
+        accountID: loginid,
+        shortcode: legType,
+        contract_type: legType,
+        underlying_symbol: tradeSymbol,
+        display_name: marketName,
+        currency,
+        is_sold: false,
+        is_expired: false,
+        status: 'open',
+        buy_price: buyPrice,
+        payout,
+        profit: 0,
+        transaction_ids: transactionIds
+            ? { ...(liveContract as any).transaction_ids, buy: transactionIds.buy }
+            : (liveContract as any).transaction_ids,
+        // Keep the streamed time fields so ProgressSlider's remaining-time
+        // countdown runs continuously for seconds/minutes durations.
+        purchase_time: liveContract.purchase_time,
+        date_start: liveContract.date_start,
+        date_expiry: liveContract.date_expiry,
+        // Keep the streamed tick fields so tick-duration legs show real
+        // tick progress (any length > 1 tick).
+        tick_count: liveContract.tick_count,
+        tick_passed: liveContract.tick_passed || 0,
+    });
+};
+
 const emitContractStatus = (data: number | Record<string, unknown>) => {
     safeEmit('contract.status', data);
 };
@@ -812,9 +861,17 @@ const DigitTradingLabInner = () => {
     const { client, chart_store, run_panel, summary_card, transactions, common } = useStore();
 
     // ── Active contract expiry tracking (for countdown display) ──
-    // Maps contractType → { expiryEpoch: number | null, isTicks: boolean }
-    // Set after purchase, cleared on settlement or stop.
-    const activeContractRef = useRef<Record<DigitContractType, { expiryEpoch: number | null; isTicks: boolean }>>({
+    // Maps contractType → { expiryEpoch, isTicks, tickPassed?, tickCount? }.
+    // Set after purchase, refreshed from the live contract stream (tick
+    // progress + the server's estimated expiry), cleared on settlement or
+    // stop. Tick contracts carry their live tick progress so the countdown
+    // uses actual duration data (ticks/seconds/minutes — any length).
+    const activeContractRef = useRef<Record<DigitContractType, {
+        expiryEpoch: number | null;
+        isTicks: boolean;
+        tickPassed?: number;
+        tickCount?: number;
+    }>>({
         over_under: { expiryEpoch: null, isTicks: true },
         over_under_tool: { expiryEpoch: null, isTicks: true },
         even_odd_tool: { expiryEpoch: null, isTicks: true },
@@ -1538,33 +1595,42 @@ const DigitTradingLabInner = () => {
     // fireTrade (the automation may arm a market that differs from the
     // chart market while a run is already active).
     const stepIndexExecutionSymbolRef = useRef<string | null>(null);
-    // The rise_fall run the automation armed (run-context id). The fixed
-    // single-recovery accounting applies ONLY to this run, so manual
+    // The rise_fall run the automation armed (run-context id). The
+    // execution-cycle accounting applies ONLY to this run, so manual
     // hedging stays untouched. Cleared whenever the automation is disabled.
     const stepIndexAutomationOwnedRunRef = useRef<string | null>(null);
-    // Fixed single-recovery policy (the ONLY automation policy on top of
-    // the application-wide money management, which is reused untouched):
-    // a losing cycle gets EXACTLY ONE immediate recovery attempt on the
-    // SAME market with the existing configured MM rules; after that
-    // recovery settles — win or lose — the cycle is over and a fresh
-    // qualifying signal is required. The market is never switched during
-    // recovery and the single-recovery limit is never exceeded.
-    //   • stepIndexCycleRecoveryUsedRef — the current cycle already used
-    //     its one recovery attempt.
-    //   • stepIndexRecoveryPendingRef — the recovery attempt is armed and
-    //     not settled yet; fresh signals are refused while it is pending
-    //     (never switch markets during recovery).
+    // Execution-cycle policy (the ONLY automation policy on top of the
+    // application-wide money management, which is reused untouched):
+    // a qualifying signal runs up to N immediate trades (default 1); a
+    // WIN ends the cycle immediately; after a losing execution up to R
+    // immediate recovery attempts run on the SAME market with the
+    // existing configured MM rules (the losing leg(s) already advanced
+    // through them); after the configured attempts settle — win or lose —
+    // the cycle is over and a fresh qualifying signal is required. The
+    // market is never switched during recovery and the limits are never
+    // exceeded.
+    //   • stepIndexImmediateRemainingRef — immediate trades of the signal
+    //     that have not executed yet (trades 2..N).
+    //   • stepIndexRecoveryRemainingRef — recovery attempts still
+    //     available to the current cycle.
+    //   • stepIndexContinuationPendingRef — a continuation (immediate
+    //     trade or recovery) is armed/underway; fresh signals are refused
+    //     while it is pending (never switch markets mid-cycle).
     //   • stepIndexLastArmedExecutionRef — the symbol/side/percent of the
-    //     automation-armed purchase this run last executed (the recovery
-    //     re-arms the SAME market/side).
-    const stepIndexCycleRecoveryUsedRef = useRef(false);
-    const stepIndexRecoveryPendingRef = useRef(false);
+    //     automation-armed purchase this run last executed (continuations
+    //     re-arm the SAME market/side).
+    //   • stepIndexSkipNoteShownRef — one-time journal note while fresh
+    //     signals are refused during an open cycle.
+    const stepIndexImmediateRemainingRef = useRef(0);
+    const stepIndexRecoveryRemainingRef = useRef(0);
+    const stepIndexContinuationPendingRef = useRef(false);
     const stepIndexLastArmedExecutionRef = useRef<{
         symbol: string;
         displayName: string;
         side: TStepIndexSide;
         percent: number;
     } | null>(null);
+    const stepIndexSkipNoteShownRef = useRef(false);
 
     // Lifted Over/Under histogram selections — the Histogram Automation
     // card must analyse the SAME data the user configured on the
@@ -4061,11 +4127,20 @@ const DigitTradingLabInner = () => {
             // Trades require BOTH toggles — the master toggle alone is
             // monitor-only.
             if (!automation?.enabled || !automation.autoExecute) return;
-            // A recovery attempt is in progress on its own market: fresh
-            // signals are refused until it settles — the market is NEVER
-            // switched during recovery (the recovery itself re-arms the
-            // same market through the settlement hook).
-            if (stepIndexRecoveryPendingRef.current) return;
+            // A continuation (immediate trade or recovery) is armed or
+            // underway on its own market: fresh signals are refused until
+            // it settles — the market is NEVER switched mid-cycle (the
+            // continuation itself re-arms the same market through the
+            // settlement hook). One journal note per open cycle.
+            if (stepIndexContinuationPendingRef.current) {
+                if (!stepIndexSkipNoteShownRef.current) {
+                    stepIndexSkipNoteShownRef.current = true;
+                    safeEmit('ui.log.notify', {
+                        message: `Step Index Hedging Automation: signal on ${signal.displayName} skipped — the current execution cycle is still open on ${stepIndexLastArmedExecutionRef.current?.displayName ?? 'its market'}. A fresh signal is required after it closes.`,
+                    });
+                }
+                return;
+            }
             if (isHistogramAutomationExecutionGateActive(config.histogramAutomation)) {
                 emitError('Step Index Hedging: Histogram Automation auto-execute owns Rise/Fall execution — turn one of them off.');
                 return;
@@ -4074,6 +4149,13 @@ const DigitTradingLabInner = () => {
                 emitError('Step Index Hedging: trading connection is not authorized yet — signal skipped.');
                 return;
             }
+            // Highest-ranked eligible market first: when another signal is
+            // already latched but not consumed yet, only a STRICTLY higher
+            // qualifying percentage replaces it (same decision rule as the
+            // card's live ranking). An equal/lower signal is dropped — that
+            // market can re-qualify with a fresh sequence.
+            const latched = stepIndexHedgingArmedRef.current;
+            if (latched && !(signal.percent > latched.percent)) return;
             // Latch the signal (consumed by the fireTrade gate — one purchase
             // per qualifying event) and sync the Rise/Fall execution config to
             // the card's chosen mode BEFORE the run starts, so
@@ -4109,9 +4191,9 @@ const DigitTradingLabInner = () => {
                 startTradingRef.current(ct);
             }
             if (runningLoopRef.current[ct]) {
-                // Claim THIS run for the automation's settlement accounting
-                // (win target / recovery limit). Any later manual stop/start
-                // creates a different run id, which releases the claim.
+                // Claim THIS run for the automation's execution-cycle
+                // accounting. Any later manual stop/start creates a different
+                // run id, which releases the claim.
                 stepIndexAutomationOwnedRunRef.current = runContextRef.current[ct]?.id ?? null;
                 scheduleFastTrade(ct, runGenerationRef.current[ct]);
             }
@@ -4123,17 +4205,22 @@ const DigitTradingLabInner = () => {
     // toggle turns off, any automation-owned active run is stopped through
     // the existing stop path (an automation-started run must never keep
     // trading without Auto Execute), the owned-run claim is released, and
-    // the fixed-recovery tracking is reset. Manual runs are never touched.
+    // the execution-cycle tracking is reset. Manual runs are never touched.
+    const resetStepIndexCycleTracking = () => {
+        stepIndexImmediateRemainingRef.current = 0;
+        stepIndexRecoveryRemainingRef.current = 0;
+        stepIndexContinuationPendingRef.current = false;
+        stepIndexLastArmedExecutionRef.current = null;
+        stepIndexSkipNoteShownRef.current = false;
+        stepIndexHedgingArmedRef.current = null;
+    };
     useEffect(() => {
         const automation = configs.rise_fall.stepIndexHedging;
         if (automation.enabled && automation.autoExecute) return;
         const ownedRunWasActive =
             stepIndexAutomationOwnedRunRef.current !== null
             && runContextRef.current.rise_fall?.id === stepIndexAutomationOwnedRunRef.current;
-        stepIndexCycleRecoveryUsedRef.current = false;
-        stepIndexRecoveryPendingRef.current = false;
-        stepIndexLastArmedExecutionRef.current = null;
-        stepIndexHedgingArmedRef.current = null;
+        resetStepIndexCycleTracking();
         stepIndexAutomationOwnedRunRef.current = null;
         if (ownedRunWasActive) {
             stopTradingRef.current('rise_fall');
@@ -4145,9 +4232,14 @@ const DigitTradingLabInner = () => {
 
     // fireTrade-side consumption for the Step Index Hedging Automation —
     // one purchase per qualifying event. The gate is inert unless the card
-    // is enabled + AUTO EXECUTE (manual Rise/Fall operation unchanged). A
-    // recovery attempt arrives through the same armed latch (same market,
-    // existing MM stakes — the fixed single-recovery policy).
+    // is enabled + AUTO EXECUTE (manual Rise/Fall operation unchanged).
+    // Immediately before the purchase executes, a fresh signal is
+    // REVALIDATED against the live card data ("never execute an unqualified
+    // or stale signal"): an expired signal is dropped — no trade.
+    // Continuations (the signal's remaining immediate trades and recovery
+    // attempts) bypass revalidation — they are immediate by design. A fresh
+    // (non-continuation) signal always initializes a NEW cycle's counters
+    // from the user-configured settings.
     const consumeStepIndexHedgingQualification = useCallback((ct: DigitContractType, _generation: number): boolean => {
         if (ct !== 'rise_fall') return true;
         const settings = configsRef.current[ct]?.stepIndexHedging;
@@ -4155,18 +4247,34 @@ const DigitTradingLabInner = () => {
         const armed = stepIndexHedgingArmedRef.current;
         if (!armed) return false;
         stepIndexHedgingArmedRef.current = null;
+        // Live revalidation IMMEDIATELY before execution — stale signals
+        // (the market moved on, settings changed, data lost) never execute.
+        if (!armed.isRecovery && !armed.isImmediateContinuation && armed.revalidate && !armed.revalidate()) {
+            safeEmit('ui.log.notify', {
+                message: `Step Index Hedging Automation: signal on ${armed.displayName} expired before execution — skipped, waiting for a fresh qualifying signal.`,
+            });
+            return false;
+        }
         // The next purchase executes on the ARMED market's symbol.
         stepIndexExecutionSymbolRef.current = armed.symbol;
-        // Remember what this run last executed (the recovery re-arms the
+        // Remember what this run last executed (continuations re-arm the
         // SAME market/side after a losing settlement). A fresh (non-
-        // recovery) signal always starts a NEW cycle.
+        // continuation) signal always starts a NEW cycle with the
+        // user-configured counts: the first trade runs now; the remaining
+        // immediate trades and recovery attempts are tracked by the
+        // settlement hooks.
         stepIndexLastArmedExecutionRef.current = {
             symbol: armed.symbol,
             displayName: armed.displayName,
             side: armed.side,
             percent: armed.percent,
         };
-        if (!armed.isRecovery) stepIndexCycleRecoveryUsedRef.current = false;
+        if (!armed.isRecovery && !armed.isImmediateContinuation) {
+            stepIndexImmediateRemainingRef.current = Math.max(0, settings.tradesPerSignal - 1);
+            stepIndexRecoveryRemainingRef.current = settings.recoveryAttempts;
+            stepIndexContinuationPendingRef.current = false;
+            stepIndexSkipNoteShownRef.current = false;
+        }
         return true;
     }, []);
     const consumeStepIndexHedgingRef = useRef(consumeStepIndexHedgingQualification);
@@ -5354,6 +5462,23 @@ const DigitTradingLabInner = () => {
                     finishBatch();
                 },
                 legParams.durationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
+                // onLiveUpdate — THIS strategy leg's live stream keeps its
+                // own drawer card (status + countdown) updated continuously.
+                (liveContract: Record<string, unknown>) => {
+                    if (!isRunActive(ct, generation, runId)) return;
+                    emitLegLiveUpdate({
+                        liveContract,
+                        contractId: result.contract_id,
+                        legType: legParams.contractType,
+                        tradeSymbol: symbol,
+                        marketName,
+                        buyPrice: result.buy_price,
+                        payout: result.payout,
+                        transactionIds: result.transaction_ids,
+                        loginid: client.loginid,
+                        currency: currentCurrency,
+                    });
+                },
             );
             unsubscribe = subscription.unsubscribe;
             strategySettlementUnsubsRef.current.add(unsubscribe);
@@ -7183,6 +7308,23 @@ const DigitTradingLabInner = () => {
                         finishHedgeSettlement();
                     },
                     getSettlementPollInterval(config.tickSpeed),
+                    // onLiveUpdate — THIS leg's live stream keeps its own
+                    // drawer card (status + countdown) updated continuously.
+                    (liveContract: Record<string, unknown>) => {
+                        if (!isRunActive(ct, generation, runId)) return;
+                        emitLegLiveUpdate({
+                            liveContract,
+                            contractId: hedgeResult.contract_id,
+                            legType,
+                            tradeSymbol,
+                            marketName: hedgeMarketName,
+                            buyPrice: hedgeResult.buy_price,
+                            payout: hedgeResult.payout,
+                            transactionIds: hedgeResult.transaction_ids,
+                            loginid: client.loginid,
+                            currency: currentCurrency,
+                        });
+                    },
                 );
                 hedgeUnsubscribe = hedgeSubscription.unsubscribe;
                 strategySettlementUnsubsRef.current.add(hedgeUnsubscribe);
@@ -7443,8 +7585,7 @@ const DigitTradingLabInner = () => {
                     fall: rfDecision.fallSession,
                 };
 
-                // ── Step Index Hedging Automation — fixed single-recovery
-                // policy ──
+                // ── Step Index Hedging Automation — execution cycle ──
                 // Applies ONLY while the automation (both toggles on) owns
                 // THIS run. Money management is NOT touched: the decision
                 // matrix above already advanced the losing leg(s) through
@@ -7453,33 +7594,60 @@ const DigitTradingLabInner = () => {
                 // their exact semantics. The only policy added:
                 //   • combined P&L ≥ 0 (win / break-even) → the cycle is
                 //     over; monitoring resumes for the next valid signal.
-                //   • combined P&L < 0 and this cycle has not recovered yet
-                //     → arm EXACTLY ONE immediate recovery attempt on the
+                //   • combined P&L < 0 with immediate trades left → the next
+                //     immediate trade of the signal's configured count runs
+                //     on the SAME market (no re-qualification).
+                //   • combined P&L < 0, immediate trades used, recoveries
+                //     left → the next immediate recovery attempt runs on the
                 //     SAME market (deferred to the arm point below so a
-                //     stopped run never carries a stale recovery).
-                //   • combined P&L < 0 with the recovery already used → the
-                //     cycle is over regardless of the recovery's outcome;
-                //     a fresh qualifying signal is required.
+                //     stopped run never carries a stale continuation).
+                //   • otherwise → the configured limits are exhausted: the
+                //     cycle is over; a fresh qualifying signal is required.
                 const automationOwned =
                     runContextRef.current[ct]?.id === stepIndexAutomationOwnedRunRef.current
                     && latestConfig.stepIndexHedging?.enabled === true
                     && latestConfig.stepIndexHedging?.autoExecute === true;
-                let stepIndexRecoveryIntent: typeof stepIndexLastArmedExecutionRef.current = null;
+                let stepIndexContinuationIntent: (typeof stepIndexLastArmedExecutionRef.current) & {
+                    isRecovery: boolean;
+                    attemptNumber: number;
+                    attemptTotal: number;
+                } | null = null;
                 if (automationOwned) {
-                    const recoveryDecision = resolveStepIndexRecoveryDecision(
+                    const cycleDecision = resolveStepIndexCycleDecision(
                         rfDecision.combinedPnl,
-                        stepIndexCycleRecoveryUsedRef.current,
+                        stepIndexImmediateRemainingRef.current,
+                        stepIndexRecoveryRemainingRef.current,
                     );
-                    if (recoveryDecision.attemptRecovery && stepIndexLastArmedExecutionRef.current) {
-                        stepIndexCycleRecoveryUsedRef.current = true;
-                        stepIndexRecoveryIntent = stepIndexLastArmedExecutionRef.current;
+                    if (
+                        (cycleDecision.continueImmediate || cycleDecision.attemptRecovery)
+                        && stepIndexLastArmedExecutionRef.current
+                    ) {
+                        if (cycleDecision.continueImmediate) {
+                            stepIndexImmediateRemainingRef.current -= 1;
+                        } else {
+                            stepIndexRecoveryRemainingRef.current -= 1;
+                        }
+                        stepIndexContinuationIntent = {
+                            ...stepIndexLastArmedExecutionRef.current,
+                            isRecovery: cycleDecision.attemptRecovery,
+                            attemptNumber: cycleDecision.attemptRecovery
+                                ? latestConfig.stepIndexHedging.recoveryAttempts
+                                  - stepIndexRecoveryRemainingRef.current
+                                : latestConfig.stepIndexHedging.tradesPerSignal
+                                  - stepIndexImmediateRemainingRef.current,
+                            attemptTotal: cycleDecision.attemptRecovery
+                                ? latestConfig.stepIndexHedging.recoveryAttempts
+                                : latestConfig.stepIndexHedging.tradesPerSignal,
+                        };
                     } else {
-                        const wasRecovering = stepIndexRecoveryPendingRef.current;
-                        stepIndexCycleRecoveryUsedRef.current = false;
-                        stepIndexRecoveryPendingRef.current = false;
-                        if (wasRecovering) {
+                        const wasContinuing = stepIndexContinuationPendingRef.current;
+                        stepIndexImmediateRemainingRef.current = 0;
+                        stepIndexRecoveryRemainingRef.current = 0;
+                        stepIndexContinuationPendingRef.current = false;
+                        stepIndexSkipNoteShownRef.current = false;
+                        if (wasContinuing) {
                             safeEmit('ui.log.notify', {
-                                message: `Step Index Hedging Automation: recovery settled on ${stepIndexLastArmedExecutionRef.current?.symbol ?? 'the market'} — cycle over, waiting for a fresh qualifying signal.`,
+                                message: `Step Index Hedging Automation: cycle closed on ${stepIndexLastArmedExecutionRef.current?.symbol ?? 'the market'} — waiting for a fresh qualifying signal.`,
                             });
                         }
                     }
@@ -7553,27 +7721,31 @@ const DigitTradingLabInner = () => {
                     try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
                     return;
                 }
-                // Arm the deferred recovery attempt — ONLY reached when the
-                // run is actually continuing (the stop checks above return
-                // first). The armed recovery is consumed by the gate exactly
-                // like a fresh signal: SAME market (explicit symbol
-                // override — never switched during recovery), stakes from
-                // the already-advanced legs (the existing MM rules), no
-                // re-qualification (immediate), and it can never exceed the
-                // single recovery attempt.
-                if (stepIndexRecoveryIntent && runningLoopRef.current[ct]) {
-                    stepIndexRecoveryPendingRef.current = true;
+                // Arm the deferred continuation — ONLY reached when the run
+                // is actually continuing (the stop checks above return
+                // first). The armed continuation is consumed by the gate
+                // exactly like a fresh signal EXCEPT it bypasses live
+                // revalidation: SAME market (explicit symbol override —
+                // never switched mid-cycle), stakes from the already-
+                // advanced legs (the existing MM rules), no re-qualification
+                // (immediate), and it can never exceed the configured
+                // immediate-trade and recovery counts.
+                if (stepIndexContinuationIntent && runningLoopRef.current[ct]) {
+                    stepIndexContinuationPendingRef.current = true;
                     stepIndexHedgingArmedRef.current = {
-                        symbol: stepIndexRecoveryIntent.symbol,
-                        displayName: stepIndexRecoveryIntent.displayName,
-                        side: stepIndexRecoveryIntent.side,
-                        percent: stepIndexRecoveryIntent.percent,
-                        signalKey: `step_index_hedging_recovery:${stepIndexRecoveryIntent.symbol}:${Date.now()}`,
+                        symbol: stepIndexContinuationIntent.symbol,
+                        displayName: stepIndexContinuationIntent.displayName,
+                        side: stepIndexContinuationIntent.side,
+                        percent: stepIndexContinuationIntent.percent,
+                        signalKey: `step_index_hedging_${stepIndexContinuationIntent.isRecovery ? 'recovery' : 'immediate'}:${stepIndexContinuationIntent.symbol}:${Date.now()}`,
                         qualifiedAtMs: Date.now(),
-                        isRecovery: true,
+                        isRecovery: stepIndexContinuationIntent.isRecovery || undefined,
+                        isImmediateContinuation: !stepIndexContinuationIntent.isRecovery || undefined,
                     };
                     safeEmit('ui.log.notify', {
-                        message: `Step Index Hedging Automation: hedge lost on ${stepIndexRecoveryIntent.symbol} — recovery attempt (1 of max 1) starting on the same market with the existing money-management rules.`,
+                        message: stepIndexContinuationIntent.isRecovery
+                            ? `Step Index Hedging Automation: hedge lost on ${stepIndexContinuationIntent.symbol} — recovery attempt ${stepIndexContinuationIntent.attemptNumber} of max ${stepIndexContinuationIntent.attemptTotal} starting on the same market with the existing money-management rules.`
+                            : `Step Index Hedging Automation: hedge lost on ${stepIndexContinuationIntent.symbol} — immediate trade ${stepIndexContinuationIntent.attemptNumber} of ${stepIndexContinuationIntent.attemptTotal} starting on the same market with the existing money-management rules.`,
                     });
                 }
                 const rfSpeed = configsRef.current[ct].tickSpeed;
@@ -7619,6 +7791,23 @@ const DigitTradingLabInner = () => {
                         finishRfHedgeSettlement();
                     },
                     tradeDurationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
+                    // onLiveUpdate — THIS leg's live stream keeps its own
+                    // drawer card (status + countdown) updated continuously.
+                    (liveContract: Record<string, unknown>) => {
+                        if (!isRunActive(ct, generation, runId)) return;
+                        emitLegLiveUpdate({
+                            liveContract,
+                            contractId: rfResult.contract_id,
+                            legType,
+                            tradeSymbol,
+                            marketName: rfMarketName,
+                            buyPrice: rfResult.buy_price,
+                            payout: rfResult.payout,
+                            transactionIds: rfResult.transaction_ids,
+                            loginid: client.loginid,
+                            currency: currentCurrency,
+                        });
+                    },
                 );
                 rfUnsubscribe = rfSubscription.unsubscribe;
                 strategySettlementUnsubsRef.current.add(rfUnsubscribe);
@@ -7943,6 +8132,23 @@ const DigitTradingLabInner = () => {
                         finishOuHedgeSettlement();
                     },
                     tradeDurationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
+                    // onLiveUpdate — THIS leg's live stream keeps its own
+                    // drawer card (status + countdown) updated continuously.
+                    (liveContract: Record<string, unknown>) => {
+                        if (!isRunActive(ct, generation, runId)) return;
+                        emitLegLiveUpdate({
+                            liveContract,
+                            contractId: ouResult.contract_id,
+                            legType,
+                            tradeSymbol,
+                            marketName: ouMarketName,
+                            buyPrice: ouResult.buy_price,
+                            payout: ouResult.payout,
+                            transactionIds: ouResult.transaction_ids,
+                            loginid: client.loginid,
+                            currency: currentCurrency,
+                        });
+                    },
                 );
                 ouUnsubscribe = ouSubscription.unsubscribe;
                 strategySettlementUnsubsRef.current.add(ouUnsubscribe);
@@ -8566,62 +8772,82 @@ const DigitTradingLabInner = () => {
                     emitError(`Digit Lab: ${stopReason || 'Trading stopped'} — Final PnL: ${newSession.sessionPnl >= 0 ? '+' : ''}${newSession.sessionPnl.toFixed(2)}`);
                 }
 
-                // ── Step Index Hedging Automation — one-sided fixed
-                // single-recovery policy ──
+                // ── Step Index Hedging Automation — one-sided execution
+                // cycle ──
                 // Applies ONLY while the automation (both toggles on) owns
                 // THIS rise_fall run in ONE-SIDED mode (the hedging path has
                 // its own hook above). Money management is NOT touched:
                 // processTradeResult above already advanced the user's MM
-                // (calculateNextStake below resolves the recovery stake from
-                // the EXISTING rules) and the session stops keep their exact
-                // semantics. The only policy added:
+                // (calculateNextStake below resolves the continuation stake
+                // from the EXISTING rules) and the session stops keep their
+                // exact semantics. The only policy added:
                 //   • profit ≥ 0 (win / break-even) → the cycle is over;
                 //     monitoring resumes for the next valid signal.
-                //   • profit < 0 and this cycle has not recovered yet → arm
-                //     EXACTLY ONE immediate recovery attempt on the SAME
+                //   • profit < 0 with immediate trades left → the next
+                //     immediate trade of the signal's count runs on the SAME
+                //     market/side (no re-qualification).
+                //   • profit < 0, immediate trades used, recoveries left →
+                //     the next immediate recovery attempt runs on the SAME
                 //     market/side (never after a stop — a stopped run never
-                //     carries a stale recovery).
-                //   • profit < 0 with the recovery already used → the cycle
-                //     is over regardless of the recovery's outcome; a fresh
-                //     qualifying signal is required.
+                //     carries a stale continuation).
+                //   • otherwise → the configured limits are exhausted: the
+                //     cycle is over; a fresh qualifying signal is required.
                 if (ct === 'rise_fall' && !latestConfig.riseFallHedging) {
                     const automationOwned =
                         runContextRef.current[ct]?.id === stepIndexAutomationOwnedRunRef.current
                         && latestConfig.stepIndexHedging?.enabled === true
                         && latestConfig.stepIndexHedging?.autoExecute === true;
                     if (automationOwned) {
-                        const recoveryDecision = resolveStepIndexRecoveryDecision(
+                        const cycleDecision = resolveStepIndexCycleDecision(
                             profit,
-                            stepIndexCycleRecoveryUsedRef.current,
+                            stepIndexImmediateRemainingRef.current,
+                            stepIndexRecoveryRemainingRef.current,
                         );
                         if (
-                            recoveryDecision.attemptRecovery
+                            (cycleDecision.continueImmediate || cycleDecision.attemptRecovery)
                             && stepIndexLastArmedExecutionRef.current
                             && !mustStop
                             && runningLoopRef.current[ct]
                         ) {
                             const stepIndexLastArmed = stepIndexLastArmedExecutionRef.current;
-                            stepIndexCycleRecoveryUsedRef.current = true;
-                            stepIndexRecoveryPendingRef.current = true;
+                            let attemptNumber: number;
+                            let attemptTotal: number;
+                            if (cycleDecision.continueImmediate) {
+                                stepIndexImmediateRemainingRef.current -= 1;
+                                attemptNumber = latestConfig.stepIndexHedging.tradesPerSignal
+                                    - stepIndexImmediateRemainingRef.current;
+                                attemptTotal = latestConfig.stepIndexHedging.tradesPerSignal;
+                            } else {
+                                stepIndexRecoveryRemainingRef.current -= 1;
+                                attemptNumber = latestConfig.stepIndexHedging.recoveryAttempts
+                                    - stepIndexRecoveryRemainingRef.current;
+                                attemptTotal = latestConfig.stepIndexHedging.recoveryAttempts;
+                            }
+                            stepIndexContinuationPendingRef.current = true;
                             stepIndexHedgingArmedRef.current = {
                                 symbol: stepIndexLastArmed.symbol,
                                 displayName: stepIndexLastArmed.displayName,
                                 side: stepIndexLastArmed.side,
                                 percent: stepIndexLastArmed.percent,
-                                signalKey: `step_index_hedging_recovery:${stepIndexLastArmed.symbol}:${Date.now()}`,
+                                signalKey: `step_index_hedging_${cycleDecision.attemptRecovery ? 'recovery' : 'immediate'}:${stepIndexLastArmed.symbol}:${Date.now()}`,
                                 qualifiedAtMs: Date.now(),
-                                isRecovery: true,
+                                isRecovery: cycleDecision.attemptRecovery || undefined,
+                                isImmediateContinuation: !cycleDecision.attemptRecovery || undefined,
                             };
                             safeEmit('ui.log.notify', {
-                                message: `Step Index Hedging Automation: one-sided trade lost on ${stepIndexLastArmed.symbol} — recovery attempt (1 of max 1) starting on the same market with the existing money-management rules.`,
+                                message: cycleDecision.attemptRecovery
+                                    ? `Step Index Hedging Automation: one-sided trade lost on ${stepIndexLastArmed.symbol} — recovery attempt ${attemptNumber} of max ${attemptTotal} starting on the same market with the existing money-management rules.`
+                                    : `Step Index Hedging Automation: one-sided trade lost on ${stepIndexLastArmed.symbol} — immediate trade ${attemptNumber} of ${attemptTotal} starting on the same market with the existing money-management rules.`,
                             });
                         } else {
-                            const wasRecovering = stepIndexRecoveryPendingRef.current;
-                            stepIndexCycleRecoveryUsedRef.current = false;
-                            stepIndexRecoveryPendingRef.current = false;
-                            if (wasRecovering) {
+                            const wasContinuing = stepIndexContinuationPendingRef.current;
+                            stepIndexImmediateRemainingRef.current = 0;
+                            stepIndexRecoveryRemainingRef.current = 0;
+                            stepIndexContinuationPendingRef.current = false;
+                            stepIndexSkipNoteShownRef.current = false;
+                            if (wasContinuing) {
                                 safeEmit('ui.log.notify', {
-                                    message: `Step Index Hedging Automation: recovery settled on ${stepIndexLastArmedExecutionRef.current?.symbol ?? 'the market'} — cycle over, waiting for a fresh qualifying signal.`,
+                                    message: `Step Index Hedging Automation: cycle closed on ${stepIndexLastArmedExecutionRef.current?.symbol ?? 'the market'} — waiting for a fresh qualifying signal.`,
                                 });
                             }
                         }
@@ -9215,8 +9441,13 @@ const DigitTradingLabInner = () => {
                 }
             },
             tradeDurationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
-            // onLiveUpdate: forward real-time contract updates to summary card's ProgressSlider
-            isTicks ? undefined : (liveContract: Record<string, unknown>) => {
+            // onLiveUpdate: forward real-time contract updates to the summary
+            // drawer for BOTH duration kinds — time-based contracts keep the
+            // remaining-time/progress slider flowing, and tick contracts
+            // now stream too (tick progress + indicative + the server's
+            // estimated expiry) so their countdown updates continuously on
+            // every tick instead of freezing after purchase.
+            (liveContract: Record<string, unknown>) => {
                 if (!isRunActive(ct, generation, runId)) return;
                 emitContract({
                     ...liveContract,
@@ -9244,6 +9475,19 @@ const DigitTradingLabInner = () => {
                     tick_count: liveContract.tick_count || (isTicks ? tradeDuration : undefined),
                     tick_passed: liveContract.tick_passed || 0,
                 });
+                // Feed the lab stats-bar countdown with the ACTUAL duration
+                // data: tick contracts get their server-estimated expiry +
+                // live tick progress (ticks/seconds/minutes — any length),
+                // time contracts already carry the expiry epoch.
+                if (isTicks) {
+                    const liveExpiry = Number(liveContract.date_expiry);
+                    activeContractRef.current[ct] = {
+                        expiryEpoch: Number.isFinite(liveExpiry) && liveExpiry > 0 ? liveExpiry : activeContractRef.current[ct].expiryEpoch,
+                        isTicks: true,
+                        tickPassed: Number(liveContract.tick_passed) || 0,
+                        tickCount: Number(liveContract.tick_count) || tradeDuration,
+                    };
+                }
                 // Multipliers are open-ended: surface the live deal P/L on
                 // the card while the position runs.
                 if (ct === 'multipliers') {
@@ -9596,6 +9840,17 @@ const DigitTradingLabInner = () => {
             // so a stopped hedge cycle can never contaminate the next run.
             // The next start rebuilds both legs fresh at the base stake.
             riseFallHedgeLegSessionsRef.current = null;
+            // Step Index Hedging Automation: a manual Stop also closes any
+            // open execution cycle — a stopped run never carries a stale
+            // continuation (remaining immediate trades / recovery attempts)
+            // and fresh signals are accepted again on the next run. The
+            // automation-owned-run claim is released with the run id above.
+            stepIndexImmediateRemainingRef.current = 0;
+            stepIndexRecoveryRemainingRef.current = 0;
+            stepIndexContinuationPendingRef.current = false;
+            stepIndexSkipNoteShownRef.current = false;
+            stepIndexHedgingArmedRef.current = null;
+            stepIndexExecutionSymbolRef.current = null;
         }
         if (ct === 'over_under') {
             // Over + Under Hedging: same cleanup — drop the per-leg
@@ -15912,10 +16167,15 @@ const OnlyUpsDownsPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount:
 // ═══════════════════════════════════════════════════════════════════
 
 const ContractCountdown: React.FC<{
-    contractInfo: { expiryEpoch: number | null; isTicks: boolean };
+    contractInfo: {
+        expiryEpoch: number | null;
+        isTicks: boolean;
+        tickPassed?: number;
+        tickCount?: number;
+    };
     serverTimeEpoch: number | null;
 }> = ({ contractInfo, serverTimeEpoch }) => {
-    const { expiryEpoch, isTicks } = contractInfo;
+    const { expiryEpoch, isTicks, tickPassed, tickCount } = contractInfo;
 
     // No active contract
     if (!expiryEpoch || serverTimeEpoch === null) return null;
@@ -15932,11 +16192,20 @@ const ContractCountdown: React.FC<{
     }
 
     if (isTicks) {
-        // Tick contracts — show a pulsing "Tick" indicator (no predictable time)
+        // Tick contracts — live tick progress from the contract stream
+        // (actual duration data), plus the server's estimated expiry
+        // countdown when it is known. Updates continuously on every tick.
+        const hasProgress = typeof tickCount === 'number' && tickCount > 0;
+        const text = hasProgress ? `${Math.min(Number(tickPassed) || 0, tickCount)}/${tickCount} ticks` : 'Active';
         return (
             <div className='dtl__countdown dtl__countdown--ticks'>
                 <span className='dtl__countdown-label'>Tick</span>
-                <span className='dtl__countdown-value'>Active</span>
+                <span className='dtl__countdown-value'>
+                    {text}
+                    {hasProgress && remaining > 0 && remaining < 3600
+                        ? ` · ${formatCountdown(remaining)}`
+                        : ''}
+                </span>
             </div>
         );
     }

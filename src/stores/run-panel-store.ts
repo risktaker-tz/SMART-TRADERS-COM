@@ -5,6 +5,7 @@ import { isSafari, mobileOSDetect, standalone_routes } from '@/components/shared
 import { contract_stages, TContractStage } from '@/constants/contract-stage';
 import { run_panel } from '@/constants/run-panel';
 import { ErrorTypes, MessageTypes, observer, unrecoverable_errors } from '@/external/bot-skeleton';
+import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { getSelectedTradeType } from '@/external/bot-skeleton/scratch/utils';
 // import { journalError, switch_account_notification } from '@/utils/bot-notifications';
 import { helpers } from '@/utils/store-helpers';
@@ -676,11 +677,11 @@ export default class RunPanelStore {
                 if (this.run_id && this.saved_workspace_run_id !== this.run_id) {
                     const successful_run_id = this.run_id;
                     this.saved_workspace_run_id = successful_run_id;
-                    void Promise.resolve(
-                        this.dbot.saveRecentWorkspace({ force: true, mark_as_used: true })
-                    ).catch(() => {
-                        if (this.saved_workspace_run_id === successful_run_id) this.saved_workspace_run_id = '';
-                    });
+                    void Promise.resolve(this.dbot.saveRecentWorkspace({ force: true, mark_as_used: true })).catch(
+                        () => {
+                            if (this.saved_workspace_run_id === successful_run_id) this.saved_workspace_run_id = '';
+                        }
+                    );
                 }
                 break;
             }
@@ -701,14 +702,45 @@ export default class RunPanelStore {
         }
     };
 
-    onClickSell = () => {
+    onClickSell = (contract_id?: number) => {
         const { is_multiplier } = this.root_store.summary_card;
 
         if (is_multiplier) {
             this.setContractStage(contract_stages.IS_STOPPING);
         }
 
-        this.dbot.interpreter.bot.getInterface().sellAtMarket();
+        // Preferred path — the bot interpreter (Bot Builder contracts).
+        try {
+            const bot_interface = this.dbot.interpreter?.bot?.getInterface?.();
+            if (bot_interface) {
+                bot_interface.sellAtMarket();
+                return;
+            }
+        } catch {
+            // No interpreter/bot (e.g. Digit Trading Lab contracts) — fall
+            // through to the direct API sell below.
+        }
+        // Direct sell for contracts purchased WITHOUT a bot interpreter
+        // (Digit Trading Lab etc.): sells the requested contract, or the
+        // summary's current contract when no id was passed. Uses the real
+        // Deriv sell endpoint with real responses only.
+        const sell_target = contract_id ?? this.root_store.summary_card.contract_id;
+        if (sell_target) {
+            void api_base?.api
+                ?.send({ sell: sell_target, price: 0 })
+                .then((response: { error?: { message?: string; code?: string } }) => {
+                    if (response?.error) {
+                        this.root_store.journal.pushMessage(
+                            `Sell rejected: ${response.error.message || response.error.code || 'unknown error'}`,
+                            MessageTypes.NOTIFY,
+                            ''
+                        );
+                    }
+                })
+                .catch(() => {
+                    this.root_store.journal.pushMessage('Sell failed — network error.', MessageTypes.NOTIFY, '');
+                });
+        }
     };
 
     clear = () => {
@@ -765,7 +797,7 @@ export default class RunPanelStore {
     // Listener teardown ported from protrades; selective bot.contract unregister kept for scanner-trade-store
     unregisterBotListeners = () => {
         const { summary_card, transactions } = this.root_store;
-        
+
         observer.unregisterAll('bot.running');
         observer.unregisterAll('bot.sell');
         observer.unregisterAll('bot.stop');

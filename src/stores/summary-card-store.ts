@@ -34,6 +34,13 @@ export default class SummaryCardStore {
     is_loading = false;
     indicative_movement = '';
     profit_movement = '';
+    // EVERY contract the bot reports, newest last — keyed by contract id
+    // (matched on update, removed on settlement). Multi-contract scenarios
+    // (hedge legs, overlapping purchases) keep ONE entry per contract, so
+    // the Summary drawer can show every active contract instead of only
+    // the most recent one. The primary card keeps rendering
+    // `contract_info` exactly as before.
+    contracts: TContractInfo[] = [];
 
     validation_errors: Partial<Record<TValidationRuleIndex, string[]>> = {};
     validation_rules: TValidationRules = getValidationRules();
@@ -53,6 +60,7 @@ export default class SummaryCardStore {
     constructor(root_store: RootStore, core: TStores) {
         makeObservable(this, {
             contract_info: observable,
+            contracts: observable,
             indicative_movement: observable,
             profit_movement: observable,
             validation_errors: observable,
@@ -70,6 +78,8 @@ export default class SummaryCardStore {
             is_contract_loading: computed,
             is_contract_inactive: computed,
             is_multiplier: computed,
+            active_contracts: computed,
+            other_active_contracts: computed,
             clear: action.bound,
             clearContractUpdateConfigValues: action.bound,
             getLimitOrder: action.bound,
@@ -116,9 +126,32 @@ export default class SummaryCardStore {
         return isAccumulatorContract(this.contract_info?.contract_type);
     }
 
+    /** Every contract currently OPEN (not sold/expired), in purchase
+     * order. */
+    get active_contracts(): TContractInfo[] {
+        return this.contracts.filter(
+            contract => !contract.is_sold && !contract.is_expired && contract.status !== 'sold'
+        );
+    }
+
+    /** Open contracts OTHER than the primary one — each is rendered as its
+     * own card in the Summary drawer (multi-contract scenarios: hedge
+     * legs, overlapping purchases — no leg is merged or hidden). */
+    get other_active_contracts(): TContractInfo[] {
+        const primary_key = String(this.contract_id ?? '');
+        return this.active_contracts.filter(
+            contract =>
+                String((contract as TContractInfo).id ?? (contract as TContractInfo).contract_id ?? '') !== primary_key
+        );
+    }
+
     clear(should_unset_contract = true) {
         if (should_unset_contract) {
             this.contract_info = null;
+            // A full reset (account switch / unrecoverable error) also
+            // drops the multi-contract registry. The per-purchase
+            // clear(false) path keeps it — other legs stay listed.
+            this.contracts = [];
         }
 
         this.profit = 0;
@@ -158,6 +191,25 @@ export default class SummaryCardStore {
         const { profit } = contract;
         const indicative = getIndicativePrice(contract as ProposalOpenContract);
         this.profit = profit;
+
+        // Multi-contract registry: one entry per contract id. Open
+        // contracts are added/updated in place; a settled emission removes
+        // its entry (the result stays visible on the primary card and in
+        // Transactions). Additive — the primary card logic below is
+        // unchanged.
+        const contract_key = String((contract as TContractInfo).id ?? (contract as TContractInfo).contract_id ?? '');
+        if (contract_key) {
+            const entry_index = this.contracts.findIndex(
+                entry => String(entry.id ?? entry.contract_id ?? '') === contract_key
+            );
+            const is_open = !contract.is_sold && !contract.is_expired && contract.status !== 'sold';
+            if (is_open) {
+                if (entry_index >= 0) this.contracts[entry_index] = contract;
+                else this.contracts.push(contract);
+            } else if (entry_index >= 0) {
+                this.contracts.splice(entry_index, 1);
+            }
+        }
 
         if (this.contract_id !== contract.id) {
             this.clear(false);
@@ -267,9 +319,9 @@ export default class SummaryCardStore {
      */
     setValidationErrorMessages(propertyName: TValidationRuleIndex, messages: string[]) {
         const is_different = () =>
-            !!this.validation_errors[propertyName]!
-                .filter(x => !messages.includes(x))
-                .concat(messages.filter(x => !this.validation_errors[propertyName]!.includes(x))).length;
+            !!this.validation_errors[propertyName]!.filter(x => !messages.includes(x)).concat(
+                messages.filter(x => !this.validation_errors[propertyName]!.includes(x))
+            ).length;
         if (!this.validation_errors[propertyName] || is_different()) {
             this.validation_errors[propertyName] = messages;
         }

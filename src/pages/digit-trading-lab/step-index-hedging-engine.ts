@@ -46,17 +46,21 @@
 // application-wide money-management settings and the existing execution
 // pipeline (per-leg stakes for the hedge, the user's stake/MM settings,
 // session Take Profit / Stop Loss / trade limits). The only automation
-// policy on top is a FIXED single-recovery rule:
-//   • a qualifying signal executes the configured hedge ONCE;
-//   • the hedge WINS → the cycle ends and monitoring resumes for the
+// policy on top is the EXECUTION CYCLE, fully user-configurable with
+// application-wide money management at every step:
+//   • a qualifying signal runs up to N immediate trades (default 1) —
+//     each executed through the existing pipeline on the SAME market,
+//     one after another as each settles;
+//   • a WIN ends the cycle immediately and monitoring resumes for the
 //     next valid signal;
-//   • the hedge LOSES → exactly ONE immediate recovery attempt runs on
-//     the SAME market, using the existing configured money-management
-//     rules (the losing leg(s) already advanced through them);
-//   • after that recovery settles — win or lose — the cycle is over and
-//     a FRESH qualifying signal is required before any further trade.
-// The market is never switched during recovery and the single-recovery
-// limit is never exceeded.
+//   • after a losing execution, up to R immediate recovery attempts
+//     (default 1) run on the SAME market with the existing configured
+//     money-management rules (the losing leg(s) already advanced through
+//     them — the recovery stake IS the existing MM progression);
+//   • after the configured recoveries settle — win or lose — the cycle
+//     is over and a FRESH qualifying signal is required before any
+//     further trade. The market is never switched during recovery and
+//     the configured limits are never exceeded.
 //
 // Execution itself never happens here: an armed signal is handed to the
 // lab runtime bridge, which executes it through the EXISTING Trading Lab
@@ -93,6 +97,17 @@ export type TStepIndexHedgingSettings = {
     side: TStepIndexSide;
     /** Qualification threshold in percent (50–100). Default 73. */
     thresholdPercent: number;
+    /** Immediate trades executed per fully-qualified signal (1–10).
+     * Default 1. Every trade runs through the existing pipeline on the
+     * SAME market with the application-wide money management; a win
+     * ends the cycle before the remaining trades run. */
+    tradesPerSignal: number;
+    /** Immediate recovery attempts after a losing execution (0–10).
+     * Default 1. Each recovery runs on the SAME market with the
+     * existing application-wide money-management rules; after the
+     * configured attempts settle — win or lose — the cycle is over and
+     * a fresh qualifying signal is required. */
+    recoveryAttempts: number;
     /** The confirmation sequence. Default ['threshold', 'decline'] — the
      * original one-decline strategy. Consecutive equal entries are the
      * step's repeat count (e.g. ['threshold', 'decline', 'decline'] =
@@ -116,6 +131,8 @@ export const STEP_INDEX_HEDGING_THRESHOLD_MAX = 100;
 export const STEP_INDEX_HEDGING_MA_PERIOD_MIN = 2;
 export const STEP_INDEX_HEDGING_MA_PERIOD_MAX = 200;
 export const STEP_INDEX_SEQUENCE_MAX_STEPS = 8;
+export const STEP_INDEX_TRADES_PER_SIGNAL_MAX = 10;
+export const STEP_INDEX_RECOVERY_ATTEMPTS_MAX = 10;
 
 export const STEP_INDEX_TREND_TIMEFRAME_OPTIONS: { value: TrendScannerTimeframe; label: string }[] = [
     { value: '1m', label: '1 minute' },
@@ -134,6 +151,8 @@ export const createDefaultStepIndexHedgingSettings = (): TStepIndexHedgingSettin
     executionMode: 'hedging',
     side: 'rise',
     thresholdPercent: 73,
+    tradesPerSignal: 1,
+    recoveryAttempts: 1,
     sequenceSteps: createDefaultStepIndexSequence(),
     trendEnabled: true,
     trendTimeframe: '5m',
@@ -188,6 +207,16 @@ export const groupStepIndexSequenceSteps = (steps: TStepIndexSequenceStep[]): TS
     return groups;
 };
 
+/** Stable signature of the settings that DEFINE a qualifying signal.
+ * Any change to these (threshold, sequence order/counts, execution mode
+ * or side) invalidates every in-progress machine state — the card resets
+ * all per-market machines so qualification, ranking and execution
+ * eligibility update dynamically under the new definition. */
+export const stepIndexSignalSettingsKey = (
+    settings: Pick<TStepIndexHedgingSettings, 'thresholdPercent' | 'sequenceSteps' | 'executionMode' | 'side'>
+): string =>
+    `${settings.thresholdPercent}|${settings.sequenceSteps.join(',')}|${settings.executionMode}|${settings.side}`;
+
 /** Beginner-friendly one-line description of the sequence, e.g.
  * "Threshold ≥ 73% → 1 decline → 1 retest → 1 decline" — consecutive
  * repeats are spelled out ("2 declines", "3 retests"). */
@@ -206,6 +235,14 @@ const clampNumber = (value: unknown, fallback: number, min: number, max: number)
     const numeric = Number(value);
     if (!Number.isFinite(numeric)) return fallback;
     return Math.min(max, Math.max(min, numeric));
+};
+
+// Execution counts treat null/undefined/'' as UNSET (documented default);
+// note Number(null) === 0, which would otherwise silently disable the
+// recovery instead of keeping the configured default.
+const sanitizeCount = (value: unknown, fallback: number, min: number, max: number): number => {
+    if (value === null || value === undefined || value === '') return fallback;
+    return Math.round(clampNumber(value, fallback, min, max));
 };
 
 export const normalizeStepIndexHedgingSettings = (stored: unknown): TStepIndexHedgingSettings => {
@@ -231,6 +268,10 @@ export const normalizeStepIndexHedgingSettings = (stored: unknown): TStepIndexHe
         executionMode: source.executionMode === 'one_sided' ? 'one_sided' : 'hedging',
         side: source.side === 'fall' ? 'fall' : 'rise',
         thresholdPercent: Math.round(threshold * 10) / 10,
+        // At least ONE trade per signal; 0 recovery attempts disables the
+        // recovery (a losing cycle then simply waits for a fresh signal).
+        tradesPerSignal: sanitizeCount(source.tradesPerSignal, 1, 1, STEP_INDEX_TRADES_PER_SIGNAL_MAX),
+        recoveryAttempts: sanitizeCount(source.recoveryAttempts, 1, 0, STEP_INDEX_RECOVERY_ATTEMPTS_MAX),
         sequenceSteps: normalizeStepIndexSequence(source.sequenceSteps),
         trendEnabled: source.trendEnabled !== false,
         trendTimeframe: STEP_INDEX_TREND_TIMEFRAME_OPTIONS.some(option => option.value === source.trendTimeframe)
@@ -265,7 +306,7 @@ export const describeStepIndexHedgingSettings = (settings: TStepIndexHedgingSett
                     : 'clear trend either way'
           }`
         : 'disabled';
-    const risk = 'losses: one immediate recovery attempt on the same market, then a fresh signal';
+    const risk = `${settings.tradesPerSignal} ${settings.tradesPerSignal === 1 ? 'trade' : 'trades'} per signal · losses: up to ${settings.recoveryAttempts} immediate ${settings.recoveryAttempts === 1 ? 'recovery attempt' : 'recovery attempts'} on the same market, then a fresh signal — stakes from your existing money management`;
     const execution = settings.autoExecute ? 'Auto-execute ON' : 'Auto-execute OFF (monitor only)';
     return `${mode} · Trigger: ${describeStepIndexSequence(settings.sequenceSteps, settings.thresholdPercent)} · Trend: ${trend} · ${risk} · ${execution}`;
 };
@@ -456,38 +497,49 @@ export const advanceStepIndexMarketSignal = (
  * execution requires a fresh complete confirmation sequence. */
 export const resetStepIndexMarketRuntime = (): TStepIndexMarketRuntime => createStepIndexMarketRuntime();
 
-// ─── Recovery gate (fixed single-attempt policy) ─────────────────────────
+// ─── Execution-cycle gate (configurable counts, existing MM only) ────────
 //
-// Pure decision over ONE settled automation cycle result (hedging: the
+// Pure decision over ONE settled automation execution (hedging: the
 // combined two-leg P&L from the existing decision matrix; one-sided: the
 // single trade's P&L). No money management lives here — stakes always
 // come from the application-wide settings through the existing pipeline:
 //
-//   cyclePnl ≥ 0          → the cycle is OVER (win or break-even);
+//   settledPnl ≥ 0        → the cycle is OVER (win or break-even); the
+//                           remaining trades/recoveries never run and
 //                           monitoring resumes for the next valid signal.
-//   cyclePnl < 0, unused  → arm the ONE immediate recovery attempt on the
-//                           SAME market (existing MM rules decide the stake).
-//   cyclePnl < 0, used    → the recovery already ran: the cycle is OVER
-//                           regardless of the recovery's outcome — the
-//                           single-recovery limit is never exceeded and a
-//                           fresh qualifying signal is required.
+//   settledPnl < 0 and    → the NEXT immediate trade of the signal's
+//   immediateRemaining > 0   configured count runs (same market, no
+//                           re-qualification — it is the same signal).
+//   settledPnl < 0,       → the next immediate RECOVERY attempt runs on
+//   immediateRemaining=0,    the SAME market (existing MM rules decide
+//   recoveryRemaining > 0    the stake).
+//   otherwise             → the configured limits are exhausted: the
+//                           cycle is OVER regardless of the outcome — a
+//                           fresh qualifying signal is required. The
+//                           limits are never exceeded.
 
-export type TStepIndexRecoveryDecision = {
-    /** True when this losing cycle may start its ONE immediate recovery
-     * attempt on the same market. */
+export type TStepIndexCycleDecision = {
+    /** True when the next IMMEDIATE trade of the signal's configured
+     * trade count should run (same market, no re-qualification). */
+    continueImmediate: boolean;
+    /** True when one immediate RECOVERY attempt should run on the same
+     * market (existing application-wide MM rules decide the stake). */
     attemptRecovery: boolean;
-    /** True when the cycle is finished (win, break-even, or the recovery
-     * already used) — a fresh qualifying signal is required before any
-     * further trade. */
+    /** True when the cycle is finished (win, break-even, or the
+     * configured limits exhausted) — a fresh qualifying signal is
+     * required before any further trade. */
     cycleOver: boolean;
 };
 
-export const resolveStepIndexRecoveryDecision = (
-    cyclePnl: number,
-    recoveryUsed: boolean
-): TStepIndexRecoveryDecision => {
-    const attemptRecovery = cyclePnl < 0 && !recoveryUsed;
-    return { attemptRecovery, cycleOver: !attemptRecovery };
+export const resolveStepIndexCycleDecision = (
+    settledPnl: number,
+    immediateRemaining: number,
+    recoveryRemaining: number
+): TStepIndexCycleDecision => {
+    if (settledPnl >= 0) return { continueImmediate: false, attemptRecovery: false, cycleOver: true };
+    if (immediateRemaining > 0) return { continueImmediate: true, attemptRecovery: false, cycleOver: false };
+    if (recoveryRemaining > 0) return { continueImmediate: false, attemptRecovery: true, cycleOver: false };
+    return { continueImmediate: false, attemptRecovery: false, cycleOver: true };
 };
 
 // ─── Trend filter (moving average on candles) ───────────────────────────
@@ -531,7 +583,12 @@ export const stepIndexTrendCandleCount = (maPeriod: number): number => Math.min(
 
 // ─── Ranked market rows ─────────────────────────────────────────────────
 
-export type TStepIndexMarketQualification = 'none' | 'threshold' | 'ready';
+/** 'none' — watching for the threshold; 'threshold' — the sequence
+ * started (threshold reached); 'signal' — a complete sequence already
+ * FIRED its single arm edge (informational — not executable); 'ready' —
+ * the sequence is complete, the trend passes and the arm edge has NOT
+ * fired yet (the only genuinely executable state). */
+export type TStepIndexMarketQualification = 'none' | 'threshold' | 'signal' | 'ready';
 
 export type TStepIndexMarketRow = {
     symbol: string;
@@ -554,7 +611,7 @@ export type TStepIndexMarketRow = {
 };
 
 const qualificationTier = (row: TStepIndexMarketRow): number =>
-    row.qualification === 'ready' ? 2 : row.qualification === 'threshold' ? 1 : 0;
+    row.qualification === 'ready' ? 3 : row.qualification === 'signal' ? 2 : row.qualification === 'threshold' ? 1 : 0;
 
 /** Rank markets by qualifying percentage, highest first. Execution-ready
  * markets always rank above threshold-only markets at equal percentages,

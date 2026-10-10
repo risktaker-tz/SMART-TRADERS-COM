@@ -1,5 +1,14 @@
 @use 'components/shared/styles/devices' as *;
 
+// Additional active-contract cards (multi-contract scenarios: hedge legs,
+// overlapping purchases) stack below the primary summary card with a clear
+// visual separation — each contract keeps its own full card.
+.db-summary-card--additional {
+    margin-top: 1.6rem;
+    padding-top: 1.2rem;
+    border-top: 1px dashed var(--border-disabled);
+}
+
 .db-summary-card {
     $contract-card: &;
 

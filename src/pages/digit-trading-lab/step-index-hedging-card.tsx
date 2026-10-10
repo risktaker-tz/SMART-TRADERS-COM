@@ -45,13 +45,14 @@
 //
 // Money management — nothing is invented here: executions reuse the
 // application-wide money-management settings and the existing execution
-// pipeline. A qualifying signal executes the configured hedge once; a
-// WIN ends the cycle (monitoring resumes for the next valid signal); a
-// LOSS gets exactly ONE immediate recovery attempt on the SAME market
-// with the existing configured money-management rules; after that
-// recovery settles — win or lose — the cycle is over and a fresh
-// qualifying signal is required. The market is never switched during
-// recovery and the single-recovery limit is never exceeded.
+// pipeline. A qualifying signal runs the configured number of immediate
+// trades (default 1); a WIN ends the cycle (monitoring resumes for the
+// next valid signal); a LOSS gets up to the configured number of
+// immediate recovery attempts on the SAME market with the existing
+// configured money-management rules; after those settle — win or lose —
+// the cycle is over and a fresh qualifying signal is required. The
+// market is never switched during recovery and the configured limits
+// are never exceeded.
 //
 // The card is collapsed by default, the master toggle is DISABLED by
 // default, and settings persist through the lab's existing per-contract
@@ -98,8 +99,11 @@ import {
     STEP_INDEX_HEDGING_MA_PERIOD_MIN,
     STEP_INDEX_HEDGING_THRESHOLD_MAX,
     STEP_INDEX_HEDGING_THRESHOLD_MIN,
+    STEP_INDEX_RECOVERY_ATTEMPTS_MAX,
     STEP_INDEX_SEQUENCE_MAX_STEPS,
+    STEP_INDEX_TRADES_PER_SIGNAL_MAX,
     STEP_INDEX_TREND_TIMEFRAME_OPTIONS,
+    stepIndexSignalSettingsKey,
     stepIndexTrendAllows,
     stepIndexTrendCandleCount,
     type TStepIndexHedgingSettings,
@@ -120,10 +124,19 @@ export type TStepIndexHedgingSignal = {
     /** Unique per qualifying event — the execution dedupe key. */
     signalKey: string;
     qualifiedAtMs: number;
-    /** True when this is the FIXED single recovery attempt the lab arms
-     * itself after a losing cycle (same market, existing MM stakes) —
-     * never a user-configured fresh signal. */
+    /** True when this is a recovery attempt the lab arms itself after a
+     * losing execution (same market, existing MM stakes) — one of the
+     * user-configured recovery attempts, never a fresh signal. */
     isRecovery?: boolean;
+    /** True when this is one of the signal's remaining IMMEDIATE trades
+     * (trades 2..N of the configured per-signal count — same market, no
+     * re-qualification). */
+    isImmediateContinuation?: boolean;
+    /** Live eligibility revalidation, evaluated by the lab IMMEDIATELY
+     * before the purchase executes ("never execute an unqualified or
+     * stale signal"). False → the signal is dropped, never executed.
+     * Continuations/recoveries bypass it (immediate by design). */
+    revalidate?: () => boolean;
 };
 
 export type TStepIndexHedgingBridge = {
@@ -195,11 +208,13 @@ const discoverStepIndexMarkets = async (): Promise<{ symbol: string; displayName
 const statusLabelFor = (row: TStepIndexMarketRow): string =>
     row.qualification === 'ready'
         ? 'READY'
-        : row.sequenceStep > 0
-          ? `STEP ${Math.min(row.sequenceStep + 1, row.sequenceLength)}/${row.sequenceLength}`
-          : row.percent !== null
-            ? 'WATCHING'
-            : 'SAMPLING';
+        : row.qualification === 'signal'
+          ? 'SIGNAL'
+          : row.sequenceStep > 0
+            ? `STEP ${Math.min(row.sequenceStep + 1, row.sequenceLength)}/${row.sequenceLength}`
+            : row.percent !== null
+              ? 'WATCHING'
+              : 'SAMPLING';
 
 const trendLabelFor = (state: string): string =>
     state === 'bullish'
@@ -274,6 +289,18 @@ export const StepIndexHedgingAutomationCard = ({
     const monitorSettingsKey = `${settings.trendEnabled}|${settings.trendTimeframe}|${settings.trendMaPeriod}`;
     const monitorSettingsKeyRef = useRef(monitorSettingsKey);
     monitorSettingsKeyRef.current = monitorSettingsKey;
+
+    // Signal-definition changes (threshold / sequence order+counts /
+    // execution mode / side) INVALIDATE every in-progress machine state:
+    // stale progress under the old definition would show false
+    // READY/qualified statuses and could even arm instantly under a
+    // shortened sequence. The monitor registers a reset hook; the effect
+    // below fires it whenever the definition key changes — every market
+    // restarts from WATCHING and re-qualifies dynamically under the new
+    // settings (qualification, ranking and eligibility all follow).
+    const signalDefinitionKey = stepIndexSignalSettingsKey(settings);
+    const signalResetRef = useRef<(() => void) | null>(null);
+    const firstSignalDefinitionRef = useRef(true);
 
     // ── Discovery ──
     useEffect(() => {
@@ -363,8 +390,18 @@ export const StepIndexHedgingAutomationCard = ({
                 sequenceLength: rowSettings.sequenceSteps.length,
                 trendState: state.trendState,
                 trendPassed,
+                // READY is reserved for the genuinely executable state:
+                // sequence complete, trend passing, arm edge not fired.
+                // A complete machine whose edge already fired (monitor-only
+                // latch) reports SIGNAL — informational, never executable.
                 qualification:
-                    sequenceComplete && trendPassed ? 'ready' : state.runtime.stepIndex >= 1 ? 'threshold' : 'none',
+                    sequenceComplete && trendPassed
+                        ? state.runtime.signaled
+                            ? 'signal'
+                            : 'ready'
+                        : state.runtime.stepIndex >= 1
+                          ? 'threshold'
+                          : 'none',
                 sampleSize: histogram?.sampleSize ?? 0,
                 subscribed: state.subscribed,
                 lastArmedAt: state.lastArmedAt,
@@ -434,13 +471,33 @@ export const StepIndexHedgingAutomationCard = ({
             state.runtime = evaluation.runtime;
 
             if (evaluation.armed && evaluation.side && evaluation.percent !== null) {
+                const qualifiedAtMs = Date.now();
+                // Live revalidation for the lab: evaluated IMMEDIATELY before
+                // the purchase executes. The signal stays valid only while
+                //   • the signal-definition settings are unchanged,
+                //   • this arm is still the market's latest (no newer signal
+                //     replaced it),
+                //   • no fresh threshold crossing started since the arm (the
+                //     entry premise is intact — a re-cross means the market
+                //     moved on to a new sequence),
+                //   • the market still streams live data and the trend still
+                //     passes. Otherwise the signal is STALE — dropped.
+                const signalSettingsKey = stepIndexSignalSettingsKey(settingsRef.current);
+                const revalidate = (): boolean =>
+                    state.subscribed &&
+                    state.lastArmedAt === qualifiedAtMs &&
+                    state.runtime.stepIndex === 0 &&
+                    stepIndexSignalSettingsKey(settingsRef.current) === signalSettingsKey &&
+                    computeRiseFallPercentages(state.quotes, windowRef.current ?? 0) !== null &&
+                    stepIndexTrendAllows(settingsRef.current, state.trendState);
                 const signal = {
                     symbol: state.symbol,
                     displayName: state.displayName,
                     side: evaluation.side,
                     percent: evaluation.percent,
-                    signalKey: `step_index_hedging:${state.symbol}:${Date.now()}`,
-                    qualifiedAtMs: Date.now(),
+                    signalKey: `step_index_hedging:${state.symbol}:${qualifiedAtMs}`,
+                    qualifiedAtMs,
+                    revalidate,
                 };
                 state.lastArmedAt = signal.qualifiedAtMs;
                 state.lastArmedLabel = `${evaluation.side === 'fall' ? 'FALL' : 'RISE'} ${evaluation.percent.toFixed(1)}%`;
@@ -448,7 +505,8 @@ export const StepIndexHedgingAutomationCard = ({
                 // both toggles) and resets the machine — one execution per
                 // qualifying event, the next one needs a fresh complete
                 // sequence. Monitor-only keeps the completed signal latched
-                // so READY stays visible until the monitor restarts.
+                // as SIGNAL (informational) until the monitor restarts or
+                // the signal definition changes.
                 if (rowSettings.autoExecute) {
                     bridgeRef.current?.armSignal(signal);
                     state.runtime = resetStepIndexMarketRuntime();
@@ -576,8 +634,19 @@ export const StepIndexHedgingAutomationCard = ({
 
         void startMonitoring();
 
+        // Registered so a signal-definition change (threshold / sequence /
+        // mode / side) can invalidate every machine without restarting the
+        // monitors or the subscriptions.
+        signalResetRef.current = () => {
+            states.forEach(state => {
+                state.runtime = createStepIndexMarketRuntime();
+            });
+            schedulePublish();
+        };
+
         return () => {
             active = false;
+            signalResetRef.current = null;
             if (publishTimer) {
                 clearTimeout(publishTimer);
                 publishTimer = null;
@@ -601,6 +670,18 @@ export const StepIndexHedgingAutomationCard = ({
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [settings.enabled, selectedSymbolsKey, discoveredKey, windowReady, bridgeReady]);
+
+    // Signal-definition changes reset every market's machine (see the
+    // signalDefinitionKey note above) — qualification, ranking and
+    // execution eligibility then update dynamically under the new
+    // settings. The mount is skipped (nothing to invalidate yet).
+    useEffect(() => {
+        if (firstSignalDefinitionRef.current) {
+            firstSignalDefinitionRef.current = false;
+            return;
+        }
+        signalResetRef.current?.();
+    }, [signalDefinitionKey]);
 
     // Status line.
     useEffect(() => {
@@ -744,19 +825,29 @@ export const StepIndexHedgingAutomationCard = ({
                         <Text size='xxs' color='general'>
                             <strong>Money management</strong> — executions reuse the lab&apos;s existing
                             money-management settings and pipeline exactly (per-leg stakes for the hedge, your stake/MM
-                            settings, session Take Profit, Stop Loss and trade limits). After a qualifying signal the
-                            configured hedge runs once: if it WINS, the cycle ends and monitoring continues for the next
-                            valid signal; if it LOSES, exactly ONE immediate recovery attempt runs on the SAME market
-                            with the same money-management rules; after that recovery settles — win or lose — the bot
-                            returns to market analysis and waits for a fresh qualifying signal. It never switches
-                            markets during recovery and never exceeds the one recovery attempt.
+                            settings, session Take Profit, Stop Loss and trade limits). Nothing new is invented here.
+                            One qualified signal runs the Trades per Signal immediate trades (default 1): if a trade
+                            WINS, the cycle ends immediately and monitoring continues for the next valid signal; if a
+                            trade LOSES, up to Recovery Attempts immediate recoveries run on the SAME market with the
+                            same money-management rules; after those settle — win or lose — the bot returns to market
+                            analysis and waits for a fresh qualifying signal. It never switches markets during recovery
+                            and never exceeds the configured limits.
                         </Text>
                         <Text size='xxs' color='general'>
-                            <strong>Rows</strong> — READY: the full sequence is done and the trend filter passed. STEP
-                            a/b: the sequence is in progress. WATCHING: below the threshold. WAIT: live data not flowing
-                            yet (retried automatically). Your chart-selected market is monitored like every other
-                            selected market. The confirmation window is shared with the Rise/Fall Histogram card&apos;s
-                            CONFIRMATION section — the automation analyses exactly what you see there.
+                            <strong>Fresh signals only</strong> — before any purchase the bot re-validates the signal
+                            against the live data and skips it if the market moved on (stale signals never execute).
+                            When several markets qualify, the highest-ranked one executes first. Changing the threshold,
+                            sequence, mode or direction resets every market so qualification, ranking and eligibility
+                            follow the new settings immediately.
+                        </Text>
+                        <Text size='xxs' color='general'>
+                            <strong>Rows</strong> — READY: the full sequence is done, the trend filter passed and the
+                            signal has not fired yet (executable). SIGNAL: a complete sequence already fired here
+                            (informational). STEP a/b: the sequence is in progress. WATCHING: below the threshold. WAIT:
+                            live data not flowing yet (retried automatically). Your chart-selected market is monitored
+                            like every other selected market. The confirmation window is shared with the Rise/Fall
+                            Histogram card&apos;s CONFIRMATION section — the automation analyses exactly what you see
+                            there.
                         </Text>
                     </div>
                 )}
@@ -951,8 +1042,46 @@ export const StepIndexHedgingAutomationCard = ({
 
                         {/* Money management — the application-wide settings
                             and pipeline are reused exactly; the automation
-                            adds only the fixed single-recovery policy (see
+                            adds only the configurable execution counts (see
                             the ? help). */}
+
+                        {/* Execution counts — how many immediate trades one
+                            qualified signal runs, and how many immediate
+                            recovery attempts follow a loss. Stakes always
+                            come from the application-wide money management
+                            through the existing pipeline. */}
+                        <div className='dtl__mm-row'>
+                            <NumberField
+                                label='Trades per Signal'
+                                hint='Immediate trades executed on the qualified market per signal. Default 1 (editable 1–10). A win ends the cycle before the remaining trades run.'
+                                value={settings.tradesPerSignal}
+                                onChange={value =>
+                                    onSettingsChange({
+                                        tradesPerSignal: Math.round(
+                                            Math.min(STEP_INDEX_TRADES_PER_SIGNAL_MAX, Math.max(1, value))
+                                        ),
+                                    })
+                                }
+                                min={1}
+                                max={STEP_INDEX_TRADES_PER_SIGNAL_MAX}
+                                step={1}
+                            />
+                            <NumberField
+                                label='Recovery Attempts'
+                                hint='Immediate recovery attempts on the SAME market after a loss. Default 1 (editable 0–10; 0 disables). Stakes follow your existing money management.'
+                                value={settings.recoveryAttempts}
+                                onChange={value =>
+                                    onSettingsChange({
+                                        recoveryAttempts: Math.round(
+                                            Math.min(STEP_INDEX_RECOVERY_ATTEMPTS_MAX, Math.max(0, value))
+                                        ),
+                                    })
+                                }
+                                min={0}
+                                max={STEP_INDEX_RECOVERY_ATTEMPTS_MAX}
+                                step={1}
+                            />
+                        </div>
 
                         <div className='dtl__mm-reset-heading'>
                             <div>
@@ -1100,6 +1229,7 @@ export const StepIndexHedgingAutomationCard = ({
                                         className={classNames('dtl__step-hedging-row', {
                                             'dtl__step-hedging-row--top': index === 0,
                                             'dtl__step-hedging-row--ready': row.qualification === 'ready',
+                                            'dtl__step-hedging-row--signal': row.qualification === 'signal',
                                         })}
                                     >
                                         <span className='dtl__step-hedging-row-rank'>{index + 1}</span>
@@ -1115,6 +1245,7 @@ export const StepIndexHedgingAutomationCard = ({
                                                 'dtl__step-hedging-row-status--ready': row.qualification === 'ready',
                                                 'dtl__step-hedging-row-status--threshold':
                                                     row.qualification === 'threshold',
+                                                'dtl__step-hedging-row-status--signal': row.qualification === 'signal',
                                             })}
                                         >
                                             {statusLabelFor(row)}

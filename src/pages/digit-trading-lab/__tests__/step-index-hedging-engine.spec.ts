@@ -23,14 +23,17 @@
  *   - trend filter: hedging default accepts a clear trend in EITHER
  *     direction; one-sided trading can require the exact direction; the
  *     filter is disable-able; neutral/unknown trends never pass while enabled
- *   - fixed single-recovery policy (the ONLY automation policy on top of
- *     the application-wide money management, which is reused untouched):
- *     a win/break-even cycle is over; a losing cycle arms EXACTLY ONE
- *     immediate recovery attempt; after that recovery settles — win or
- *     lose — the cycle is over and a fresh qualifying signal is required;
- *     the single-recovery limit is never exceeded
+ *   - execution-cycle policy (the ONLY automation policy on top of the
+ *     application-wide money management, which is reused untouched): a
+ *     win/break-even settlement is over; a losing settlement runs the
+ *     signal's remaining immediate trades first, then the configured
+ *     immediate recovery attempts — all on the SAME market; after the
+ *     configured limits settle the cycle is over and a fresh qualifying
+ *     signal is required; the limits are never exceeded
  *   - ranking: highest qualifying percentage first, execution-ready markets
- *     above in-sequence markets, deterministic tiebreak
+ *     above fired-signal/ in-sequence markets, deterministic tiebreak
+ *   - the signal-definition key (threshold / sequence / mode / side) whose
+ *     change invalidates every machine so qualification updates dynamically
  *   - settings normalization: defaults (master OFF, auto-execute OFF —
  *     monitor-only, hedging mode, 73%, default one-decline sequence, 5m
  *     trend, MA 14), clamps, invalid stored values, sequence sanitization
@@ -55,9 +58,10 @@ import {
     rankStepIndexMarkets,
     resetStepIndexMarketRuntime,
     resolveQualifyingObservation,
-    resolveStepIndexRecoveryDecision,
+    resolveStepIndexCycleDecision,
     STEP_INDEX_SEQUENCE_MAX_STEPS,
     STEP_INDEX_TREND_TIMEFRAME_OPTIONS,
+    stepIndexSignalSettingsKey,
     stepIndexTrendAllows,
     stepIndexTrendCandleCount,
     type TStepIndexMarketRow,
@@ -519,47 +523,108 @@ describe('advanceStepIndexMarketSignal — configurable sequences', () => {
     });
 });
 
-// ── Fixed single-recovery policy (no invented MM — the application-wide
+// ── Execution-cycle policy (no invented MM — the application-wide
 //    money management is reused untouched; this is only the cycle gate) ──
 
-describe('resolveStepIndexRecoveryDecision', () => {
-    it('a WIN ends the cycle — monitoring resumes for the next valid signal', () => {
-        const decision = resolveStepIndexRecoveryDecision(5.5, false);
+describe('resolveStepIndexCycleDecision', () => {
+    it('a WIN ends the cycle — remaining trades/recoveries never run', () => {
+        const decision = resolveStepIndexCycleDecision(5.5, 2, 3);
+        expect(decision.continueImmediate).toBe(false);
         expect(decision.attemptRecovery).toBe(false);
         expect(decision.cycleOver).toBe(true);
     });
 
-    it('a break-even cycle ends the cycle without a recovery', () => {
-        const decision = resolveStepIndexRecoveryDecision(0, false);
+    it('a break-even settlement ends the cycle without continuation', () => {
+        const decision = resolveStepIndexCycleDecision(0, 2, 3);
+        expect(decision.continueImmediate).toBe(false);
         expect(decision.attemptRecovery).toBe(false);
         expect(decision.cycleOver).toBe(true);
     });
 
-    it('a LOSS arms exactly ONE immediate recovery attempt', () => {
-        const decision = resolveStepIndexRecoveryDecision(-4.2, false);
+    it('a LOSS runs the NEXT immediate trade of the signal count first', () => {
+        const decision = resolveStepIndexCycleDecision(-4.2, 2, 3);
+        expect(decision.continueImmediate).toBe(true);
+        expect(decision.attemptRecovery).toBe(false);
+        expect(decision.cycleOver).toBe(false);
+    });
+
+    it('after the immediate trades are used, a recovery attempt runs', () => {
+        const decision = resolveStepIndexCycleDecision(-4.2, 0, 2);
+        expect(decision.continueImmediate).toBe(false);
         expect(decision.attemptRecovery).toBe(true);
         expect(decision.cycleOver).toBe(false);
     });
 
-    it('the recovery attempt never exceeds the single-recovery limit', () => {
-        // The recovery also lost — no second recovery: the cycle is over
-        // regardless of the recovery's outcome.
-        const lostRecovery = resolveStepIndexRecoveryDecision(-4.2, true);
-        expect(lostRecovery.attemptRecovery).toBe(false);
-        expect(lostRecovery.cycleOver).toBe(true);
-        const wonRecovery = resolveStepIndexRecoveryDecision(3.1, true);
-        expect(wonRecovery.attemptRecovery).toBe(false);
+    it('exhausted limits end the cycle — fresh qualifying signal required', () => {
+        // A lost recovery never exceeds the configured attempts.
+        const afterLastRecovery = resolveStepIndexCycleDecision(-4.2, 0, 0);
+        expect(afterLastRecovery.attemptRecovery).toBe(false);
+        expect(afterLastRecovery.cycleOver).toBe(true);
+        // A won recovery also closes the cycle.
+        const wonRecovery = resolveStepIndexCycleDecision(3.1, 0, 0);
         expect(wonRecovery.cycleOver).toBe(true);
     });
 
-    it('a fresh cycle (fresh-signal re-entry) can use its own recovery', () => {
-        // Cycle 1: loss → recovery → recovery lost → cycle over (used reset
-        // by the fresh-signal re-entry). Cycle 2 starts unused again.
-        expect(resolveStepIndexRecoveryDecision(-2, false).attemptRecovery).toBe(true);
-        expect(resolveStepIndexRecoveryDecision(-2, true).attemptRecovery).toBe(false);
-        // The next fresh signal starts a NEW cycle — the recovery is
-        // available exactly once more.
-        expect(resolveStepIndexRecoveryDecision(-2, false).attemptRecovery).toBe(true);
+    it('the DEFAULT counts (1 trade, 1 recovery) reproduce the original single-recovery policy', () => {
+        // Fresh loss with the default counts → exactly one recovery.
+        const firstLoss = resolveStepIndexCycleDecision(-4.2, 0, 1);
+        expect(firstLoss.attemptRecovery).toBe(true);
+        expect(firstLoss.cycleOver).toBe(false);
+        // The recovery also lost — no second recovery: cycle over.
+        const lostRecovery = resolveStepIndexCycleDecision(-4.2, 0, 0);
+        expect(lostRecovery.attemptRecovery).toBe(false);
+        expect(lostRecovery.cycleOver).toBe(true);
+    });
+
+    it('a fresh cycle (fresh-signal re-entry) gets its own counts', () => {
+        // Cycle 1: loss → immediate → recovery → exhausted → cycle over.
+        expect(resolveStepIndexCycleDecision(-2, 0, 1).attemptRecovery).toBe(true);
+        expect(resolveStepIndexCycleDecision(-2, 0, 0).cycleOver).toBe(true);
+        // The next fresh signal re-initializes the counters (the lab does
+        // this on consumption) — the counts are available exactly once more.
+        expect(resolveStepIndexCycleDecision(-2, 0, 1).attemptRecovery).toBe(true);
+    });
+
+    it('0 recovery attempts disables recovery (loss simply waits for a fresh signal)', () => {
+        const decision = resolveStepIndexCycleDecision(-4.2, 0, 0);
+        expect(decision.attemptRecovery).toBe(false);
+        expect(decision.cycleOver).toBe(true);
+    });
+});
+
+// ── Signal-definition key (dynamic threshold/sequence re-qualification) ──
+
+describe('stepIndexSignalSettingsKey', () => {
+    it('changes when the threshold changes (dynamic re-qualification)', () => {
+        expect(stepIndexSignalSettingsKey(settings({ thresholdPercent: 73 }))).not.toBe(
+            stepIndexSignalSettingsKey(settings({ thresholdPercent: 80 }))
+        );
+    });
+
+    it('changes when the sequence order or repeat counts change', () => {
+        expect(stepIndexSignalSettingsKey(settings({ sequenceSteps: ['threshold', 'decline'] }))).not.toBe(
+            stepIndexSignalSettingsKey(settings({ sequenceSteps: ['threshold', 'decline', 'decline'] }))
+        );
+        expect(stepIndexSignalSettingsKey(settings({ sequenceSteps: ['threshold', 'decline', 'retest'] }))).not.toBe(
+            stepIndexSignalSettingsKey(settings({ sequenceSteps: ['threshold', 'retest', 'decline'] }))
+        );
+    });
+
+    it('changes when the execution mode or side changes', () => {
+        expect(stepIndexSignalSettingsKey(settings({ executionMode: 'hedging' }))).not.toBe(
+            stepIndexSignalSettingsKey(settings({ executionMode: 'one_sided' }))
+        );
+        expect(stepIndexSignalSettingsKey(settings({ executionMode: 'one_sided', side: 'rise' }))).not.toBe(
+            stepIndexSignalSettingsKey(settings({ executionMode: 'one_sided', side: 'fall' }))
+        );
+    });
+
+    it('is stable for settings that do not define the signal (trend, markets, toggles)', () => {
+        const base = stepIndexSignalSettingsKey(settings());
+        expect(stepIndexSignalSettingsKey(settings({ trendEnabled: false }))).toBe(base);
+        expect(stepIndexSignalSettingsKey(settings({ trendMaPeriod: 50 }))).toBe(base);
+        expect(stepIndexSignalSettingsKey(settings({ enabled: true, autoExecute: true }))).toBe(base);
+        expect(stepIndexSignalSettingsKey(settings({ markets: { stpRNG: true } }))).toBe(base);
     });
 });
 
@@ -651,12 +716,13 @@ describe('rankStepIndexMarkets', () => {
         expect(ranked.map(entry => entry.symbol)).toEqual(['B', 'C', 'A']);
     });
 
-    it('execution-ready markets rank above in-sequence markets', () => {
+    it('execution-ready markets rank above fired-signal and in-sequence markets', () => {
         const ranked = rankStepIndexMarkets([
             row({ symbol: 'A', percent: 80, qualification: 'threshold' }),
             row({ symbol: 'B', percent: 70.1, qualification: 'ready' }),
+            row({ symbol: 'C', percent: 95, qualification: 'signal' }), // already fired — informational
         ]);
-        expect(ranked[0].symbol).toBe('B');
+        expect(ranked.map(entry => entry.symbol)).toEqual(['B', 'C', 'A']);
     });
 
     it('breaks percentage ties deterministically by symbol', () => {
@@ -687,6 +753,8 @@ describe('settings defaults + normalization', () => {
             executionMode: 'hedging',
             side: 'rise',
             thresholdPercent: 73, // default threshold 73%
+            tradesPerSignal: 1, // one immediate trade per qualified signal
+            recoveryAttempts: 1, // one immediate recovery after a loss
             sequenceSteps: ['threshold', 'decline'], // the original one-decline strategy
             trendEnabled: true,
             trendTimeframe: '5m', // default 5-minute trend filter
@@ -696,13 +764,23 @@ describe('settings defaults + normalization', () => {
         });
     });
 
-    it('clamps threshold and MA period', () => {
+    it('clamps threshold, MA period and the execution counts', () => {
         const normalized = normalizeStepIndexHedgingSettings({
             thresholdPercent: 20,
             trendMaPeriod: 5000,
+            tradesPerSignal: 99,
+            recoveryAttempts: -5,
         });
         expect(normalized.thresholdPercent).toBe(50);
         expect(normalized.trendMaPeriod).toBe(200);
+        expect(normalized.tradesPerSignal).toBe(10); // capped at the max
+        expect(normalized.recoveryAttempts).toBe(0); // floored at the min (0 disables recovery)
+    });
+
+    it('normalizes non-numeric execution counts to the documented defaults', () => {
+        const normalized = normalizeStepIndexHedgingSettings({ tradesPerSignal: 'abc', recoveryAttempts: null });
+        expect(normalized.tradesPerSignal).toBe(1);
+        expect(normalized.recoveryAttempts).toBe(1);
     });
 
     it('preserves a disabled auto-execute and one-sided configuration', () => {
@@ -775,7 +853,9 @@ describe('settings defaults + normalization', () => {
         expect(description).toContain('1 decline');
         expect(description).toContain('5m MA(14)');
         expect(description).toContain('clear trend either way');
-        expect(description).toContain('one immediate recovery attempt on the same market, then a fresh signal');
+        expect(description).toContain('1 trade per signal');
+        expect(description).toContain('up to 1 immediate recovery attempt on the same market, then a fresh signal');
+        expect(description).toContain('existing money management');
         expect(description).toContain('Auto-execute OFF');
 
         const oneSided = describeStepIndexHedgingSettings(
@@ -785,11 +865,15 @@ describe('settings defaults + normalization', () => {
                 trendEnabled: false,
                 autoExecute: true,
                 sequenceSteps: ['threshold', 'decline', 'retest'],
+                tradesPerSignal: 2,
+                recoveryAttempts: 3,
             })
         );
         expect(oneSided).toContain('One-sided (Fall only)');
         expect(oneSided).toContain('1 retest');
         expect(oneSided).toContain('disabled');
+        expect(oneSided).toContain('2 trades per signal');
+        expect(oneSided).toContain('up to 3 immediate recovery attempts');
         expect(oneSided).toContain('Auto-execute ON');
     });
 });
