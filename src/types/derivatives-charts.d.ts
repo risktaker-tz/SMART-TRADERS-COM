@@ -32,6 +32,13 @@ declare module '@deriv-com/derivatives-charts' {
         getMarketsOrder?: (symbols: any[]) => string[];
         isLive?: boolean;
         leftMargin?: number;
+        // Chart lifecycle / behaviour props supported by the installed
+        // @deriv-com/derivatives-charts runtime (verified against the
+        // shipped bundle) — used by the Trading Lab's accumulator chart.
+        clearChart?: boolean;
+        isVerticalScrollEnabled?: boolean;
+        maxTick?: number;
+        onSettingsChange?: (settings: Record<string, unknown>) => void;
     }
 
     export interface ChartTitleProps {

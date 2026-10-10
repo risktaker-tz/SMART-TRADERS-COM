@@ -3575,7 +3575,17 @@ const NEW_FAMILY_CONFIG_ENTRIES = (
     in_out_contracts: mergeStoredConfig(stored?.in_out_contracts as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.in_out_contracts),
     asian_options: mergeStoredConfig(stored?.asian_options as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.asian_options),
     reset_call_put: mergeStoredConfig(stored?.reset_call_put as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.reset_call_put),
-    accumulators: mergeStoredConfig(stored?.accumulators as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.accumulators),
+    accumulators: (() => {
+        const accumulatorConfig = mergeStoredConfig(stored?.accumulators as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.accumulators);
+        // Accumulators carry NO money management — the zip-faithful
+        // control set is the growth rate + optional take-profit (the
+        // Accumulator Settings card) and the stake (Trade Settings).
+        // Pin the stored selection to 'none' so a stale MM choice from
+        // before the MM area was removed can never silently drive
+        // accumulator stakes.
+        accumulatorConfig.mmType = 'none';
+        return accumulatorConfig;
+    })(),
 });
 
 export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> {

@@ -209,6 +209,34 @@ describe('Trading Lab settlement sounds', () => {
     });
 });
 
+describe('Accumulator configuration — zip-faithful fixed stake', () => {
+    it('loads accumulators with no money management and the verified accumulator defaults', () => {
+        localStorage.removeItem('digit_trading_lab_config');
+        const config = loadAllConfigs().accumulators;
+        expect(config.mmType).toBe('none');
+        expect(config.accumulatorGrowthRate).toBe(0.01);
+        expect(config.accumulatorTakeProfitEnabled).toBe(false);
+        expect(config.accumulatorTakeProfit).toBe(5);
+        expect(config.purchaseDuration).toBe(1);
+        expect(config.durationUnit).toBe('t');
+        expect(config.executionMode).toBe('continuous');
+    });
+
+    it('pins a stale stored money-management selection to none — accumulator stakes can never be MM-driven', () => {
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                accumulators: { mmType: 'martingale', mmParam: 2, accumulatorGrowthRate: 0.03 },
+            })
+        );
+        const config = loadAllConfigs().accumulators;
+        expect(config.mmType).toBe('none');
+        // The stored accumulator-specific settings survive untouched.
+        expect(config.accumulatorGrowthRate).toBe(0.03);
+        localStorage.removeItem('digit_trading_lab_config');
+    });
+});
+
 describe('Trading Lab defaults migration v2', () => {
     const readBlob = (): Record<string, any> =>
         JSON.parse(localStorage.getItem('digit_trading_lab_config') || '{}');

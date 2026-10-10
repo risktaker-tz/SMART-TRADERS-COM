@@ -47,7 +47,7 @@ import {
 } from './deriv-contract-catalog';
 import { ContractTypeConfig, DigitContractType, getMarketContractTypes } from './digit-trading-engine';
 // Hint cleanliness — the "?" hint icon shared by the whole Trading Lab.
-import { QuestionHint } from './form-fields';
+import { DropdownField, QuestionHint } from './form-fields';
 import UnderDevelopmentBadge from './under-development-badge';
 
 // ───────────── Shared prop types ─────────────
@@ -700,7 +700,7 @@ export const resolveNewContractPurchasePlan = (
     return { ok: true, extras, duration, durationUnit };
 };
 
-// ───────────── Accumulators — growth rates + settings card ─────────────
+// ───────────── Accumulators — settings card (zip-faithful) ─────────────
 
 /** Per-symbol growth-rate cache — one contracts_for request per market,
  * shared across every remount of the lab (the hook itself lives at the
@@ -755,88 +755,270 @@ export const useAccumulatorGrowthRates = (symbol: string): { value: number; labe
     return rates.map(rate => ({ value: rate, label: formatGrowthRateLabel(rate) }));
 };
 
+/** One ACCU proposal push, narrowed to the fields the contract info
+ * summary reads — the same response shape the standalone Accumulators
+ * app maps in its proposal hook. */
+type AccumulatorSettingsProposalMessage = {
+    proposal?: {
+        id?: string;
+        contract_details?: {
+            maximum_payout?: number | string;
+            maximum_ticks?: number | string;
+            tick_size_barrier_percentage?: string | number;
+        };
+        validation_params?: {
+            payout?: { max?: string };
+            max_ticks?: number | string;
+        };
+    };
+    subscription?: { id?: string };
+    msg_type?: string;
+};
+
+interface AccumulatorContractSummary {
+    hasProposal: boolean;
+    maxPayout: number;
+    maxTicks: number;
+    barrierPercentage: string;
+}
+
+const EMPTY_CONTRACT_SUMMARY: AccumulatorContractSummary = {
+    hasProposal: false,
+    maxPayout: 0,
+    maxTicks: 0,
+    barrierPercentage: '',
+};
+
 /**
- * Accumulator Settings card — growth rate (per-tick %) and the optional
- * automatic take-profit. Mirrors the Multiplier Settings card: the
- * shared Trade Settings keep stake/MM/speed; this card owns ONLY the
- * accumulator-specific parameters, every explanation sits inside its
- * "?" hint icon, and controls lock while a run is active.
+ * Accumulator Settings card — the zip-faithful accumulator controls.
+ *
+ * The standalone Accumulators app's trade controls are allocated
+ * exactly like this across the lab:
+ *   • Accumulator Settings (this card) — Growth rate (per-tick %, the
+ *     market's own growth_rate_range) + the optional Take profit
+ *     (empty = no limit) + the contract info summary that proposal
+ *     stream reports (Max. payout / Barrier / Max. duration);
+ *   • Trade Settings (the first card) — the Stake;
+ *   • Accumulators Chart — the live chart with the growing barriers.
+ * There is NO money management anywhere in the Accumulator layout.
+ * Every explanation sits inside its "?" hint icon, controls lock while
+ * a run is active, and the preview proposal stream is fully released
+ * (listener + server forget) when the card collapses or unmounts.
  */
 export const AccumulatorSettingsCard: React.FC<
-    Omit<NewContractCardContext, 'spot' | 'decimalPlaces' | 'symbol' | 'symbolDisplayName' | 'availableDerivTypes'> & {
+    Omit<NewContractCardContext, 'spot' | 'decimalPlaces' | 'symbolDisplayName' | 'availableDerivTypes'> & {
         sessionIsRunning: boolean;
         growthRateOptions: { value: number; label: string }[];
     }
-> = ({ contractType, config, updateConfig, sessionIsRunning, growthRateOptions }) => {
+> = ({ contractType, config, updateConfig, symbol, currency, sessionIsRunning, growthRateOptions }) => {
     const selectedGrowth = growthRateOptions.some(option => option.value === config.accumulatorGrowthRate)
         ? config.accumulatorGrowthRate
         : growthRateOptions[0]?.value ?? config.accumulatorGrowthRate;
 
+    // The take-profit input is a free optional field exactly like the
+    // standalone app's: EMPTY means "no limit". Local string state
+    // keeps typing smooth (an empty intermediate state is valid), and
+    // the config mirrors it with the same payload rule the app uses —
+    // only a positive value rides the purchase as limit_order.take_profit.
+    const [takeProfitInput, setTakeProfitInput] = useState(() =>
+        config.accumulatorTakeProfitEnabled && config.accumulatorTakeProfit > 0
+            ? String(config.accumulatorTakeProfit)
+            : '');
+    const lastPushedTakeProfitRef = useRef<string | null>(null);
+    useEffect(() => {
+        const serialized = config.accumulatorTakeProfitEnabled && config.accumulatorTakeProfit > 0
+            ? String(config.accumulatorTakeProfit)
+            : '';
+        // Our own echo — keep the user's raw typing (e.g. the trailing
+        // zero in "0.50") instead of snapping to the serialized number.
+        if (lastPushedTakeProfitRef.current === serialized) return;
+        setTakeProfitInput(serialized);
+    }, [config.accumulatorTakeProfitEnabled, config.accumulatorTakeProfit]);
+
+    const handleTakeProfitChange = (raw: string) => {
+        setTakeProfitInput(raw);
+        const trimmed = raw.trim();
+        const parsed = parseFloat(trimmed);
+        if (!trimmed || !Number.isFinite(parsed) || parsed <= 0) {
+            lastPushedTakeProfitRef.current = '';
+            updateConfig(contractType, { accumulatorTakeProfitEnabled: false });
+            return;
+        }
+        lastPushedTakeProfitRef.current = String(parsed);
+        updateConfig(contractType, { accumulatorTakeProfitEnabled: true, accumulatorTakeProfit: parsed });
+    };
+
+    // ── ACCU proposal preview stream — the contract info summary ──
+    // The same subscribed-proposal semantics as the standalone app:
+    // rebuilt whenever a relevant parameter changes, first response
+    // mapped immediately, follow-up pushes filtered by subscription id,
+    // and fully released on cleanup (message listener unsubscribed +
+    // server subscription forgotten). A closed market or an
+    // accumulator-less symbol simply leaves the summary empty.
+    const [summary, setSummary] = useState<AccumulatorContractSummary>(EMPTY_CONTRACT_SUMMARY);
+    useEffect(() => {
+        const api = api_base?.api;
+        if (!api || !symbol || !Number.isFinite(config.baseStake) || config.baseStake <= 0
+            || !Number.isFinite(config.accumulatorGrowthRate) || config.accumulatorGrowthRate <= 0) {
+            setSummary(EMPTY_CONTRACT_SUMMARY);
+            return undefined;
+        }
+        let cancelled = false;
+        let subscriptionId: string | null = null;
+        let messageSubscription: { unsubscribe?: () => void } | null = null;
+
+        setSummary(EMPTY_CONTRACT_SUMMARY);
+
+        const handleProposal = (payload: AccumulatorSettingsProposalMessage) => {
+            if (cancelled) return;
+            const proposal = payload?.proposal;
+            if (!proposal) return;
+            const details = proposal.contract_details;
+            const maxPayout = Number(details?.maximum_payout ?? proposal.validation_params?.payout?.max ?? 0);
+            const maxTicks = Number(details?.maximum_ticks ?? proposal.validation_params?.max_ticks ?? 0);
+            setSummary({
+                hasProposal: true,
+                maxPayout: Number.isFinite(maxPayout) ? maxPayout : 0,
+                maxTicks: Number.isFinite(maxTicks) ? maxTicks : 0,
+                barrierPercentage: details?.tick_size_barrier_percentage !== undefined
+                    ? `±${details.tick_size_barrier_percentage}`
+                    : '',
+            });
+        };
+
+        const start = async () => {
+            try {
+                const request: Record<string, unknown> = {
+                    proposal: 1,
+                    amount: config.baseStake,
+                    basis: 'stake',
+                    contract_type: 'ACCU',
+                    currency,
+                    symbol,
+                    growth_rate: config.accumulatorGrowthRate,
+                    subscribe: 1,
+                };
+                if (config.accumulatorTakeProfitEnabled && config.accumulatorTakeProfit > 0) {
+                    request.limit_order = { take_profit: config.accumulatorTakeProfit };
+                }
+                const first = await api.send(request) as AccumulatorSettingsProposalMessage;
+                if (cancelled) return;
+                handleProposal(first);
+                subscriptionId = first?.subscription?.id ?? null;
+                if (subscriptionId) {
+                    messageSubscription = api.onMessage()?.subscribe(({ data }: { data: AccumulatorSettingsProposalMessage }) => {
+                        if (cancelled || data?.msg_type !== 'proposal') return;
+                        if (subscriptionId && data?.subscription?.id !== subscriptionId) return;
+                        handleProposal(data);
+                    }) ?? null;
+                }
+            } catch {
+                // A closed market or an accumulator-less symbol simply
+                // leaves the summary empty — the card keeps working.
+                if (!cancelled) setSummary(EMPTY_CONTRACT_SUMMARY);
+            }
+        };
+        start();
+
+        return () => {
+            cancelled = true;
+            messageSubscription?.unsubscribe?.();
+            messageSubscription = null;
+            if (subscriptionId && api_base?.api) {
+                try { api_base.api.send({ forget: subscriptionId }); } catch { /* best-effort */ }
+            }
+            subscriptionId = null;
+        };
+    }, [symbol, currency, config.baseStake, config.accumulatorGrowthRate, config.accumulatorTakeProfitEnabled, config.accumulatorTakeProfit]);
+
     return (
-        <CollapsibleCard title='Accumulator Settings' subtitle='Growth rate per tick and automatic take-profit' defaultOpen>
+        <CollapsibleCard title='Accumulator Settings' subtitle='Growth rate per tick and the optional take-profit' defaultOpen>
             <div className='dtl__config'>
+                {/* Growth rate — the market's own growth_rate_range, one
+                    per-tick percentage the stake and the barrier grow by. */}
                 <div className='dtl__config-field'>
                     <span className='dtl__mm-labelrow'>
-                        <label className='dtl__field-label'>Growth rate (per tick)</label>
+                        <label className='dtl__field-label'>Growth rate</label>
                         <QuestionHint
-                            label='Growth rate (per tick)'
-                            text='How much the payout — and the barrier around the spot — grows after every tick. The valid values come from the selected market (1%–5% on the accumulator markets).'
+                            label='Growth rate'
+                            text='Your stake grows by the selected percentage for each tick that stays within the barrier range.'
                         />
                     </span>
-                    <div className='dtl__barrier-choices'>
-                        {growthRateOptions.map(option => (
-                            <button
-                                key={option.value}
-                                type='button'
-                                disabled={sessionIsRunning}
-                                className={classNames('dtl__barrier-choice', { 'dtl__barrier-choice--active': selectedGrowth === option.value })}
-                                onClick={() => updateConfig(contractType, { accumulatorGrowthRate: option.value })}
-                            >
-                                {option.label}
-                            </button>
-                        ))}
+                    <DropdownField
+                        label=''
+                        value={String(selectedGrowth)}
+                        options={growthRateOptions.map(option => ({ value: String(option.value), label: option.label }))}
+                        onChange={value => updateConfig(contractType, { accumulatorGrowthRate: Number(value) })}
+                        disabled={sessionIsRunning}
+                        noLabel
+                    />
+                </div>
+                {/* Take profit — optional: empty means no limit. */}
+                <div className='dtl__config-field'>
+                    <span className='dtl__mm-labelrow'>
+                        <label className='dtl__field-label'>Take profit</label>
+                        <QuestionHint
+                            label='Take profit'
+                            text='The contract closes automatically when your profit reaches this amount. Leave empty for no limit.'
+                        />
+                    </span>
+                    <div className='dtl__mm-input-wrap'>
+                        <input
+                            className='dtl__mm-input'
+                            type='number'
+                            aria-label='Take profit'
+                            placeholder='-'
+                            min={0}
+                            step={0.01}
+                            disabled={sessionIsRunning}
+                            value={takeProfitInput}
+                            onChange={event => handleTakeProfitChange(event.target.value)}
+                            onKeyDown={event => {
+                                if (['e', 'E', '+', '-'].includes(event.key)) event.preventDefault();
+                            }}
+                        />
+                        <span className='dtl__mm-suffix'>{currency}</span>
                     </div>
                 </div>
-                <div className='dtl__config-field dtl__config-field--toggle'>
-                    <div className='dtl__barrier-row-heading'>
-                        <span className='dtl__mm-labelrow'>
-                            <Text size='xs' weight='bold' color='prominent'>Automatic take-profit (limit order)</Text>
-                            <QuestionHint
-                                label='Automatic take-profit (limit order)'
-                                text='Sent with the purchase as an API limit_order — the deal closes automatically the moment its accumulated profit reaches the amount below.'
-                            />
-                        </span>
-                        <ToggleSwitch
-                            id={`dtl-accu-take-profit-${contractType}`}
-                            name='Automatic take-profit'
-                            is_enabled={config.accumulatorTakeProfitEnabled}
-                            handleToggle={() => updateConfig(contractType, { accumulatorTakeProfitEnabled: !config.accumulatorTakeProfitEnabled })}
-                        />
-                    </div>
-                    {config.accumulatorTakeProfitEnabled && (
-                        <div className='dtl__config-field'>
-                            <label className='dtl__field-label'>Take Profit ($)</label>
-                            <input
-                                className='dtl__barrier-input'
-                                type='number'
-                                min={0.1}
-                                step={0.1}
-                                disabled={sessionIsRunning}
-                                value={config.accumulatorTakeProfit}
-                                onChange={event => updateConfig(contractType, { accumulatorTakeProfit: Math.max(0.1, Number(event.target.value) || 0) })}
-                            />
+                {/* Contract info summary — skeleton while waiting for the
+                    proposal, then the live contract terms. */}
+                {!summary.hasProposal ? (
+                    <div className='dtl__accu-proposal dtl__accu-proposal--skeleton' aria-hidden>
+                        <div className='dtl__accu-proposal-row'>
+                            <span className='dtl__accu-skeleton dtl__accu-skeleton--w-lg' />
+                            <span className='dtl__accu-skeleton dtl__accu-skeleton--w-md' />
                         </div>
-                    )}
-                </div>
-                <div className='dtl__config-field'>
-                    <span className='dtl__mm-labelrow'>
-                        <label className='dtl__field-label'>How Accumulators settle</label>
-                        <QuestionHint
-                            label='How Accumulators settle'
-                            text='The contract keeps accumulating while every tick stays inside the barrier that grows by the growth rate each tick. It settles the moment the spot breaks the barrier — or wins when the maximum tick count is reached. There is no fixed duration and no Up/Down side to pick.'
-                        />
-                    </span>
-                </div>
+                        <div className='dtl__accu-proposal-row'>
+                            <span className='dtl__accu-skeleton dtl__accu-skeleton--w-md' />
+                            <span className='dtl__accu-skeleton dtl__accu-skeleton--w-sm' />
+                        </div>
+                        <div className='dtl__accu-proposal-row'>
+                            <span className='dtl__accu-skeleton dtl__accu-skeleton--w-xl' />
+                            <span className='dtl__accu-skeleton dtl__accu-skeleton--w-md' />
+                        </div>
+                    </div>
+                ) : (
+                    <div className='dtl__accu-proposal'>
+                        <div className='dtl__accu-proposal-row'>
+                            <span className='dtl__accu-proposal-label'>Max. payout</span>
+                            <span className='dtl__accu-proposal-value'>
+                                {summary.maxPayout.toFixed(2)} {currency}
+                            </span>
+                        </div>
+                        {summary.barrierPercentage && (
+                            <div className='dtl__accu-proposal-row'>
+                                <span className='dtl__accu-proposal-label'>Barrier</span>
+                                <span className='dtl__accu-proposal-value'>{summary.barrierPercentage}</span>
+                            </div>
+                        )}
+                        {summary.maxTicks > 0 && (
+                            <div className='dtl__accu-proposal-row'>
+                                <span className='dtl__accu-proposal-label'>Max. duration</span>
+                                <span className='dtl__accu-proposal-value'>{summary.maxTicks} ticks</span>
+                            </div>
+                        )}
+                    </div>
+                )}
             </div>
         </CollapsibleCard>
     );

@@ -1,31 +1,40 @@
 // ═══════════════════════════════════════════════════════════════════
-// Accumulators Live Chart card — official Deriv SmartCharts
+// Accumulators Chart card — byte-for-byte the standalone app's chart
 // ═══════════════════════════════════════════════════════════════════
-// The Accumulators card's dedicated live chart. Identical mounting
-// rules to the other Trading Lab live charts (@deriv-com/derivatives-
-// charts — the official Deriv chart, NOT TradingView), plus the three
-// things that make an accumulator chart read like Deriv's own:
+// The Accumulators card's dedicated live chart, rebuilt to match the
+// standalone Accumulators app (github.com/risktaker-tz/Accumulators)
+// exactly — the same official Deriv SmartCharts (@deriv-com/
+// derivatives-charts), the same composition, the same behavior — with
+// the lab's own ids, connection and feed:
 //
+//   • TICK CHART — chart type "line" and granularity 0 (ticks) by
+//     default, user-changeable from the same chart-mode toolbar the
+//     standalone app renders (chart type, studies, views, draw tools,
+//     share — the desktop-only parts gated exactly like the app does).
+//   • THE APP'S SYMBOL PICKER — the chart's built-in ChartTitle market
+//     browser sits on top, exactly like the app's chart; picking a
+//     market goes through the lab's shared symbol store, so the lab's
+//     own Market Selection, tick streams and engines all follow the
+//     same switch (nothing can drift out of sync).
 //   • LIVE BARRIERS ACCORDING TO THE PERCENTAGE GROWTH — the card
 //     subscribes to the real ACCU proposal stream for the selected
 //     market (the lab's own connection and app id) and renders the
-//     upper/lower barrier pair on every tick. The barriers grow by the
+//     upper/lower barrier pair on every tick with the app's exact
+//     barrier configuration (BETWEEN shade, non-draggable, offscreen
+//     indicators hidden, price label shown). The barriers grow by the
 //     selected growth rate after each tick exactly as the API computes
 //     them, so the two lines visibly fan out as the growth compounds.
-//     Like Deriv's own widget, the displayed barriers are the PREVIOUS
-//     tick's pair (the current spot is judged against them) and turn
-//     red the moment the spot touches or crosses either line.
-//   • HISTORY COUNTS — a live tick counter (ticks observed on the
-//     proposal stream out of the contract's maximum ticks) plus the
-//     growth rate and the exact ± barrier distance in percent that the
-//     API reports, so the user can read the contract's progress at a
-//     glance before purchasing.
-//   • LIVE CHART — the tick chart itself stays fully interactive
-//     (chart type, granularity, studies, draw tools); the market can
-//     only be changed from the lab's own Market Selection above.
+//     Like the app, the displayed barriers are the PREVIOUS tick's
+//     pair (the current spot is judged against them) and turn red the
+//     moment the spot touches or crosses either line.
+//   • THE APP'S MOUNT GUARD — SmartCharts is mounted one commit after
+//     the wrapper, the same deferred-mount guard the standalone app
+//     uses to rule out the blank-canvas race.
 //
-// The subscription is rebuilt whenever the market, stake, growth rate
-// or take-profit changes, and is fully released (listener + server
+// The card owns nothing else — no market read-out, no tick counter
+// strip: the standalone app's chart area is exactly the chart. The
+// subscription is rebuilt whenever the market, stake, growth rate or
+// take-profit changes, and is fully released (listener + server
 // forget) on collapse/unmount — no stream of any kind outlives the
 // card. A closed or accumulator-less market simply shows the chart
 // without barrier lines; purchases are guarded separately by the
@@ -33,15 +42,13 @@
 // ═══════════════════════════════════════════════════════════════════
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import Text from '@/components/shared_ui/text';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import chart_api from '@/external/bot-skeleton/services/api/chart-api';
 import { useStore } from '@/hooks/useStore';
 import ToolbarWidgets from '@/pages/chart/toolbar-widgets';
-import { SmartChart } from '@deriv-com/derivatives-charts';
+import { ChartTitle, SmartChart } from '@deriv-com/derivatives-charts';
 import { useDevice } from '@deriv-com/ui';
 import CollapsibleCard from './collapsible-card';
-import { formatGrowthRateLabel } from './deriv-contract-catalog';
 import UnderDevelopmentBadge from './under-development-badge';
 import '@deriv-com/derivatives-charts/dist/smartcharts.css';
 
@@ -67,57 +74,43 @@ type TApiError = {
     };
 };
 
-/** One ACCU proposal push, narrowed to the fields this card reads. */
+/** One ACCU proposal push, narrowed to the barrier fields this card
+ * renders — the same response shape the standalone app maps. */
 type AccumulatorProposalMessage = {
     proposal?: {
         id?: string;
-        ask_price?: number | string;
-        payout?: number | string;
         spot?: number | string;
         spot_time?: number | string;
         date_start?: number | string;
         contract_details?: {
             high_barrier?: string | number;
             low_barrier?: string | number;
-            maximum_payout?: number | string;
-            maximum_ticks?: number | string;
-            tick_size_barrier_percentage?: string | number;
         };
     };
     subscription?: { id?: string };
     msg_type?: string;
 };
 
-interface AccumulatorPreviewState {
+interface AccumulatorBarrierState {
     highBarrier: string;
     lowBarrier: string;
     hasCrossedBarrier: boolean;
-    maximumTicks: number;
-    barrierPercentage: string;
-    payout: number | null;
-    askPrice: number | null;
-    ticksObserved: number;
 }
 
-const EMPTY_PREVIEW: AccumulatorPreviewState = {
+const EMPTY_BARRIERS: AccumulatorBarrierState = {
     highBarrier: '',
     lowBarrier: '',
     hasCrossedBarrier: false,
-    maximumTicks: 0,
-    barrierPercentage: '',
-    payout: null,
-    askPrice: null,
-    ticksObserved: 0,
 };
 
-// Deriv's own accumulator barrier colours — green while the spot is
-// inside the growing pair, red the moment it touches or crosses either.
+// The standalone app's own accumulator barrier colours — green while
+// the spot is inside the growing pair, red the moment it touches or
+// crosses either line.
 const BARRIER_COLOR_SAFE = '#008832';
 const BARRIER_COLOR_CROSSED = '#cc2e3d';
 
 const AccumulatorLiveChartCard: React.FC<AccumulatorLiveChartCardProps> = ({
     symbol,
-    symbolDisplayName,
     stake,
     growthRate,
     takeProfit,
@@ -136,7 +129,7 @@ const AccumulatorLiveChartCard: React.FC<AccumulatorLiveChartCardProps> = ({
     const [apiReady, setApiReady] = useState(() => Boolean(chart_api?.api));
     const subscriptionIdRef = useRef<string | null>(null);
     const messageSubscriptionRef = useRef<{ unsubscribe?: () => void } | null>(null);
-    const [preview, setPreview] = useState<AccumulatorPreviewState>(EMPTY_PREVIEW);
+    const [barriers, setBarriers] = useState<AccumulatorBarrierState>(EMPTY_BARRIERS);
 
     useEffect(() => {
         if (apiReady) return undefined;
@@ -149,24 +142,24 @@ const AccumulatorLiveChartCard: React.FC<AccumulatorLiveChartCardProps> = ({
     // ── ACCU proposal preview stream ──
     // Rebuilt on every relevant parameter change; fully released on
     // cleanup (message listener unsubscribed + server subscription
-    // forgotten). Barriers follow the study-verified delayed-display
-    // rule: the pair shown on the chart is the PREVIOUS tick's pair,
-    // because the current spot is judged against those barriers.
+    // forgotten). Barriers follow the standalone app's verified
+    // delayed-display rule: the pair shown on the chart is the
+    // PREVIOUS tick's pair, because the current spot is judged against
+    // those barriers — and it turns red the moment the spot touches or
+    // crosses either of them.
     useEffect(() => {
         const api = api_base?.api;
         if (!apiReady || !api || !symbol || !Number.isFinite(stake) || stake <= 0
             || !Number.isFinite(growthRate) || growthRate <= 0) {
-            setPreview(EMPTY_PREVIEW);
+            setBarriers(EMPTY_BARRIERS);
             return undefined;
         }
         let cancelled = false;
         let subscriptionId: string | null = null;
         let messageSubscription: { unsubscribe?: () => void } | null = null;
         let previousBarriers: { high: string; low: string } | null = null;
-        let lastSpotTime: number | null = null;
-        let ticksObserved = 0;
 
-        setPreview(EMPTY_PREVIEW);
+        setBarriers(EMPTY_BARRIERS);
 
         const handleProposal = (payload: AccumulatorProposalMessage) => {
             if (cancelled) return;
@@ -185,25 +178,10 @@ const AccumulatorLiveChartCard: React.FC<AccumulatorLiveChartCardProps> = ({
             const hasCrossedBarrier = Number.isFinite(spot) && Number.isFinite(highNum) && Number.isFinite(lowNum)
                 && (spot >= highNum || spot <= lowNum);
 
-            // History count: one tick per distinct spot_time on the stream.
-            const spotTime = Number(proposal.spot_time ?? proposal.date_start ?? 0);
-            if (Number.isFinite(spotTime) && spotTime > 0 && spotTime !== lastSpotTime) {
-                lastSpotTime = spotTime;
-                ticksObserved += 1;
-            }
-
-            const maximumTicks = Number(details?.maximum_ticks);
-            setPreview({
+            setBarriers({
                 highBarrier: displayedHigh,
                 lowBarrier: displayedLow,
                 hasCrossedBarrier,
-                maximumTicks: Number.isFinite(maximumTicks) ? maximumTicks : 0,
-                barrierPercentage: details?.tick_size_barrier_percentage !== undefined
-                    ? `±${details.tick_size_barrier_percentage}%`
-                    : '',
-                payout: Number.isFinite(Number(proposal.payout)) ? Number(proposal.payout) : null,
-                askPrice: Number.isFinite(Number(proposal.ask_price)) ? Number(proposal.ask_price) : null,
-                ticksObserved,
             });
         };
 
@@ -236,7 +214,7 @@ const AccumulatorLiveChartCard: React.FC<AccumulatorLiveChartCardProps> = ({
             } catch {
                 // A closed market or an accumulator-less symbol simply
                 // leaves the preview empty — the chart keeps running.
-                if (!cancelled) setPreview(EMPTY_PREVIEW);
+                if (!cancelled) setBarriers(EMPTY_BARRIERS);
             }
         };
         start();
@@ -299,25 +277,52 @@ const AccumulatorLiveChartCard: React.FC<AccumulatorLiveChartCardProps> = ({
         [releaseSubscription],
     );
 
-    // The growing barrier pair — only rendered while the proposal
-    // stream reports live barriers for the current parameters.
-    const barrierLines = preview.highBarrier && preview.lowBarrier
+    // The growing barrier pair — the standalone app's exact barrier
+    // configuration, only rendered while the proposal stream reports
+    // live barriers for the current parameters. Green while the spot is
+    // inside, red the moment it touches or crosses either line.
+    const barrierColor = barriers.hasCrossedBarrier ? BARRIER_COLOR_CROSSED : BARRIER_COLOR_SAFE;
+    const barrierLines = barriers.highBarrier && barriers.lowBarrier
         ? [{
             shade: 'BETWEEN',
-            high: preview.highBarrier,
-            low: preview.lowBarrier,
+            high: barriers.highBarrier,
+            low: barriers.lowBarrier,
             relative: false,
-            color: preview.hasCrossedBarrier ? BARRIER_COLOR_CROSSED : BARRIER_COLOR_SAFE,
+            draggable: false,
+            hideBarrierLine: false,
+            hideOffscreenBarrier: true,
+            hideOffscreenLine: true,
+            hidePriceLabel: false,
+            color: barrierColor,
+            shadeColor: barrierColor,
         }]
         : [];
 
+    // The app's built-in market browser: picking a symbol goes through
+    // the lab's shared symbol store — the same switch the app performs
+    // — so the lab's Market Selection, tick streams and engines all
+    // follow it and nothing can drift out of sync.
+    const handleChartSymbolChange = useCallback((nextSymbol: string) => {
+        const chartStore = store?.chart_store;
+        if (!chartStore || !nextSymbol || nextSymbol === chartStore.symbol) return;
+        chartStore.onSymbolChange(nextSymbol);
+    }, [store]);
+
+    // Deferred SmartCharts mounting — the standalone app's mount guard:
+    // SmartChart is committed one render after the wrapper so the
+    // chart's constructor never races a detached DOM node.
+    const [isReadyToMount, setIsReadyToMount] = useState(false);
+    useEffect(() => {
+        setIsReadyToMount(true);
+    }, []);
+
     return (
         <CollapsibleCard
-            title='Accumulator Live Chart'
+            title='Accumulators Chart'
             subtitle={
                 <>
                     <span>{contractLabel}</span>{' '}
-                    {showDevBadge && <UnderDevelopmentBadge />} — live ticks, growing barriers and the tick counter
+                    {showDevBadge && <UnderDevelopmentBadge />} — live ticks with the growing barrier pair
                 </>
             }
             defaultOpen={false}
@@ -325,65 +330,44 @@ const AccumulatorLiveChartCard: React.FC<AccumulatorLiveChartCardProps> = ({
             className='dtl__section--live-chart'
         >
             <div className='dtl__live-chart'>
-                <div className='dtl__live-chart-head'>
-                    <div className='dtl__barrier-meta-row'>
-                        <Text size='xxs' color='less-prominent'>Selected Market</Text>
-                        <Text size='xxs' weight='bold'>
-                            {symbol ? `${symbolDisplayName || symbol} (${symbol})` : '—'}
-                        </Text>
-                    </div>
-                    <div className='dtl__barrier-meta-row'>
-                        <Text size='xxs' color='less-prominent'>Growth Rate</Text>
-                        <Text size='xxs' weight='bold'>
-                            {Number.isFinite(growthRate) && growthRate > 0 ? `${formatGrowthRateLabel(growthRate)} / tick` : '—'}
-                        </Text>
-                    </div>
-                </div>
-                <div className='dtl__barrier-live-strip'>
-                    <Text size='xxs' color='less-prominent'>Ticks</Text>
-                    <Text size='xxs' weight='bold'>
-                        {preview.maximumTicks > 0 ? `${preview.ticksObserved} / ${preview.maximumTicks}` : `${preview.ticksObserved}`}
-                    </Text>
-                    <Text size='xxs' color='less-prominent'>Barrier</Text>
-                    <Text size='xxs' weight='bold' style={{ color: preview.hasCrossedBarrier ? BARRIER_COLOR_CROSSED : undefined }}>
-                        {preview.barrierPercentage || '—'}
-                    </Text>
-                    <Text size='xxs' color='less-prominent'>Payout</Text>
-                    <Text size='xxs' weight='bold'>
-                        {preview.payout !== null ? `${preview.payout.toFixed(2)} ${currency}` : '—'}
-                    </Text>
-                </div>
                 <div className='dtl__live-chart-frame' dir='ltr'>
-                    {apiReady && symbol ? (
+                    {isReadyToMount && apiReady && symbol ? (
                         <SmartChart
                             id='dtl-accu-live-chart'
-                            key={`dtl-accu-live-chart-${symbol}`}
+                            // Stable instance key — the chart switches
+                            // markets through its `symbol` prop exactly
+                            // like the standalone app's chart and the
+                            // app's own chart page (no remount on
+                            // market change).
+                            key='dtl-accu-live-chart'
                             barriers={barrierLines}
                             chartType={chartType}
                             granularity={granularity}
                             symbol={symbol}
                             isMobile={isMobile}
                             isLive
-                            showLastDigitStats={false}
+                            isConnectionOpened={apiReady && Boolean(chart_api?.api)}
                             chartControlsWidgets={null}
+                            chartStatusListener={() => { /* the chart's own status is informational only */ }}
+                            stateChangeListener={() => { /* the chart's own lifecycle is informational only */ }}
+                            onSettingsChange={() => { /* settings live in the card's environment */ }}
+                            clearChart={false}
                             enabledChartFooter={false}
                             enabledNavigationWidget={!isMobile}
-                            // No in-chart market button — the market is
-                            // selected from the lab's Market Selection above.
-                            topWidgets={() => null}
-                            leftMargin={80}
+                            isVerticalScrollEnabled={false}
+                            maxTick={isMobile ? (granularity === 0 ? 8 : 24) : undefined}
                             settings={{
-                                assetInformation: false,
-                                countdown: true,
-                                isHighestLowestMarkerEnabled: false,
                                 language: 'en',
-                                position: 'bottom',
+                                isHighestLowestMarkerEnabled: false,
                                 theme: isDarkMode ? 'dark' : 'light',
                             }}
                             requestAPI={requestAPI}
                             requestForget={() => undefined}
                             requestForgetStream={() => undefined}
                             requestSubscribe={requestSubscribe}
+                            // The standalone app's top widget: the chart's
+                            // own market browser.
+                            topWidgets={() => <ChartTitle onChange={handleChartSymbolChange} />}
                             toolbarWidget={() => (
                                 <ToolbarWidgets
                                     updateChartType={setChartType}

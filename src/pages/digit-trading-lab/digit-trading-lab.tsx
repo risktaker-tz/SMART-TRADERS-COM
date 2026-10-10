@@ -12048,7 +12048,12 @@ const DigitTradingLabInner = () => {
                                 Rise/Fall histogram card (price-based, default
                                 window from the lab's 1,000-tick analysis
                                 setting). No digit analysis is mounted on the
-                                new contract families. */}
+                                new contract families. Accumulators are the
+                                one exception: their zip-faithful layout is
+                                ONLY Accumulator Settings + Accumulators
+                                Chart + Trade Settings — no histogram and no
+                                histogram automation of any kind. */}
+                            {family !== 'accumulators' && (
                             <SortableCard id='automation' title='Histogram Automation'>
                             <HistogramAutomationCard
                                 view={family}
@@ -12058,6 +12063,8 @@ const DigitTradingLabInner = () => {
                                 tickCount={tickCount}
                             />
                             </SortableCard>
+                            )}
+                            {family !== 'accumulators' && (
                             <SortableCard id='histogram' title='Rise/Fall Histogram'>
                             <RiseFallHistogramCard
                                 quotes={quotes}
@@ -12065,15 +12072,18 @@ const DigitTradingLabInner = () => {
                                 persistenceKey={`digit_trading_lab_histogram_open.${family}`}
                             />
                             </SortableCard>
+                            )}
                             {/* Dedicated Live Chart card — official Deriv
                                 SmartCharts (NOT TradingView), collapsed by
                                 default, fully interactive when unfolded.
-                                Accumulators get their own card that renders
-                                the growing barrier pair + tick counter from
-                                the live ACCU proposal stream; every other
-                                family keeps the shared chart card. Mounted
-                                ONLY for the new contract families; the
-                                pre-existing contracts/tools are untouched. */}
+                                Accumulators get their own card — the
+                                standalone app's chart byte for byte: the
+                                growing barrier pair from the live ACCU
+                                proposal stream plus the app's own market
+                                browser; every other family keeps the
+                                shared chart card. Mounted ONLY for the
+                                new contract families; the pre-existing
+                                contracts/tools are untouched. */}
                             <SortableCard id='chart' title={`${NEW_CONTRACT_FAMILY_LABELS[family]} Chart`}>
                             {family === 'accumulators' ? (
                                 <AccumulatorLiveChartCard
@@ -19744,7 +19754,15 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                         />
                     </div>
 
-                    {/* MM Strategy + Parameter */}
+                    {/* MM Strategy + Parameter — Accumulators carry NO money
+                        management of any kind: their zip-faithful control
+                        set is the growth rate + optional take-profit (in
+                        the Accumulator Settings card) and the stake (here).
+                        The whole MM area is therefore never rendered for
+                        them, and the engine pins their stored mmType to
+                        'none' so a stale stored selection can never drive
+                        accumulator stakes either. */}
+                    {contractType !== 'accumulators' && (
                     <div className='dtl__mm-row'>
                         <DropdownField
                             label='Money Management'
@@ -19848,9 +19866,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             </>
                         )}
                     </div>
+                    )}
 
                     {/* Activation levels (shown when MM is not None) */}
-                    {config.mmType !== 'none' && (
+                    {contractType !== 'accumulators' && config.mmType !== 'none' && (
                         <div className='dtl__mm-row dtl__mm-row--activation'>
                             <div className='dtl__mm-field dtl__mm-field--full'>
                                 <span className='dtl__mm-labelrow'>
@@ -19919,7 +19938,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             </div>
                         </div>
                     )}
-                    {config.mmType !== 'none' && (
+                    {contractType !== 'accumulators' && config.mmType !== 'none' && (
                         <div className='dtl__mm-row dtl__mm-row--activation'>
                             <div className='dtl__mm-field dtl__mm-field--full'>
                                 <div className='dtl__mm-reset-heading'>
