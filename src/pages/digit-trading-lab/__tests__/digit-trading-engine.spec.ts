@@ -3,6 +3,7 @@ jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {}
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import {
     applyTradingLabDefaultsV2,
+    applyTradingLabDefaultsV3,
     calculateNextStake,
     canOpenBeforeSettlement,
     checkBarrierCountCondition,
@@ -214,7 +215,9 @@ describe('Accumulator configuration — zip-faithful fixed stake', () => {
         localStorage.removeItem('digit_trading_lab_config');
         const config = loadAllConfigs().accumulators;
         expect(config.mmType).toBe('none');
-        expect(config.accumulatorGrowthRate).toBe(0.01);
+        // The standalone app's canonical default growth — 3% per tick —
+        // drives the chart's growing barriers unless the user changes it.
+        expect(config.accumulatorGrowthRate).toBe(0.03);
         expect(config.accumulatorTakeProfitEnabled).toBe(false);
         expect(config.accumulatorTakeProfit).toBe(5);
         expect(config.purchaseDuration).toBe(1);
@@ -234,6 +237,61 @@ describe('Accumulator configuration — zip-faithful fixed stake', () => {
         // The stored accumulator-specific settings survive untouched.
         expect(config.accumulatorGrowthRate).toBe(0.03);
         localStorage.removeItem('digit_trading_lab_config');
+    });
+});
+
+describe('Trading Lab defaults migration v3 — Accumulators default growth 1% → 3%', () => {
+    const readBlob = (): Record<string, any> =>
+        JSON.parse(localStorage.getItem('digit_trading_lab_config') || '{}');
+
+    it('flips the old implicit 1% default to 3% exactly once and writes the marker', () => {
+        localStorage.clear();
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            accumulators: { accumulatorGrowthRate: 0.01, mmType: 'none' },
+        }));
+        const configs = loadAllConfigs();
+        // The chart's growing barriers follow the standalone app's
+        // canonical 3% per tick unless the user changes it.
+        expect(configs.accumulators.accumulatorGrowthRate).toBe(0.03);
+        expect(readBlob().accumulators.accumulatorGrowthRate).toBe(0.03);
+        expect(readBlob().dtl_defaults_v3_applied).toBe(true);
+    });
+
+    it('preserves every explicitly-chosen growth rate other than the old default', () => {
+        localStorage.clear();
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            accumulators: { accumulatorGrowthRate: 0.05 },
+        }));
+        expect(loadAllConfigs().accumulators.accumulatorGrowthRate).toBe(0.05);
+        expect(readBlob().accumulators.accumulatorGrowthRate).toBe(0.05);
+        expect(readBlob().dtl_defaults_v3_applied).toBe(true);
+    });
+
+    it('never re-flips after the marker exists — re-choosing 1% sticks', () => {
+        localStorage.clear();
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            accumulators: { accumulatorGrowthRate: 0.01 },
+        }));
+        loadAllConfigs(); // first run flips 0.01 → 0.03 + marks
+        // The user deliberately re-chooses 1% afterwards.
+        const blob = readBlob();
+        blob.accumulators.accumulatorGrowthRate = 0.01;
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify(blob));
+        expect(loadAllConfigs().accumulators.accumulatorGrowthRate).toBe(0.01);
+    });
+
+    it('records the marker for a fresh install without touching anything', () => {
+        localStorage.clear();
+        const configs = loadAllConfigs();
+        expect(configs.accumulators.accumulatorGrowthRate).toBe(0.03);
+        expect(readBlob().dtl_defaults_v3_applied).toBe(true);
+    });
+
+    it('leaves malformed storage untouched without throwing', () => {
+        localStorage.clear();
+        localStorage.setItem('digit_trading_lab_config', '{ this is not JSON }');
+        expect(() => applyTradingLabDefaultsV3()).not.toThrow();
+        expect(localStorage.getItem('digit_trading_lab_config')).toBe('{ this is not JSON }');
     });
 });
 

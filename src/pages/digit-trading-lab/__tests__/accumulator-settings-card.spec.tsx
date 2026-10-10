@@ -98,10 +98,11 @@ describe('Accumulator Settings card — zip-faithful controls', () => {
     it('writes the selected growth rate fraction', () => {
         const updateConfig = jest.fn();
         renderCard({ updateConfig });
-        // Open the dropdown (the trigger shows the selected label) and pick 3%.
-        fireEvent.click(screen.getByText('1%'));
+        // The default growth is 3% — open the dropdown (the trigger shows
+        // the selected label) and pick 1%.
         fireEvent.click(screen.getByText('3%'));
-        expect(updateConfig).toHaveBeenCalledWith('accumulators', { accumulatorGrowthRate: 0.03 });
+        fireEvent.click(screen.getByText('1%'));
+        expect(updateConfig).toHaveBeenCalledWith('accumulators', { accumulatorGrowthRate: 0.01 });
     });
 
     it('renders the optional take-profit input with the placeholder and currency suffix', () => {

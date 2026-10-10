@@ -712,9 +712,11 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     multiplierTakeProfit: 5,
     multiplierStopLoss: 5,
     multiplierCancellation: 'none',
-    // Accumulators — 1% growth per tick by default (the safest end of
-    // the API's growth_rate_range), take-profit OFF by default.
-    accumulatorGrowthRate: 0.01,
+    // Accumulators — 3% growth per tick by default (the middle of the
+    // API's growth_rate_range and the standalone app's canonical
+    // percentage — the chart's growing barriers follow this selection
+    // and the user can always change it), take-profit OFF by default.
+    accumulatorGrowthRate: 0.03,
     accumulatorTakeProfitEnabled: false,
     accumulatorTakeProfit: 5,
     // Hedging is OFF by default — the bot only takes both sides when the
@@ -3426,7 +3428,7 @@ const mergeStoredConfig = (
             : 'none',
         // Accumulators — only growth rates that are exact per-tick
         // fractions in the API's verified band are restored; anything
-        // else falls back to the 1% default. Take-profit mirrors the
+        // else falls back to the 3% default. Take-profit mirrors the
         // multiplier limit-order persistence rules.
         accumulatorGrowthRate: Number.isFinite(Number(stored?.accumulatorGrowthRate))
             && Number(stored?.accumulatorGrowthRate) >= 0.001 && Number(stored?.accumulatorGrowthRate) <= 0.05
@@ -3542,6 +3544,40 @@ export function applyTradingLabDefaultsV2(): void {
     }
 }
 
+// ───────────── Defaults migration v3 (one-time) ─────────────
+// The Accumulators' default growth rate moved to the standalone app's
+// canonical 3% per tick (0.03) — the percentage the chart's growing
+// barriers follow. Every accumulator config saved before that revision
+// carries 0.01 strictly because 1% was the old shipped default (never a
+// deliberate choice), so it flips to 0.03 exactly once per browser.
+// Any other stored rate (0.02 / 0.04 / 0.05) was explicitly picked from
+// the dropdown and is always preserved.
+const DEFAULTS_MIGRATION_V3_MARKER = 'dtl_defaults_v3_applied';
+const OLD_ACCUMULATOR_GROWTH_DEFAULT = 0.01;
+
+export function applyTradingLabDefaultsV3(): void {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({ [DEFAULTS_MIGRATION_V3_MARKER]: true }));
+            return;
+        }
+        const blob = JSON.parse(raw) as Record<string, any>;
+        if (typeof blob !== 'object' || blob === null || Array.isArray(blob)) return;
+        if (blob[DEFAULTS_MIGRATION_V3_MARKER] === true) return;
+        const accumulators = blob.accumulators;
+        if (typeof accumulators === 'object' && accumulators !== null
+            && accumulators.accumulatorGrowthRate === OLD_ACCUMULATOR_GROWTH_DEFAULT) {
+            accumulators.accumulatorGrowthRate = DEFAULT_CONFIG.accumulatorGrowthRate;
+        }
+        blob[DEFAULTS_MIGRATION_V3_MARKER] = true;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(blob));
+    } catch {
+        // Malformed or unavailable storage: the fresh-default paths below
+        // already produce the v3 defaults, so failing silently is safe.
+    }
+}
+
 // New contract families share one defaults table (all barrier /
 // multiplier defaults live in DEFAULT_CONFIG); only the per-family
 // duration defaults differ, and every one of them was verified against
@@ -3590,9 +3626,10 @@ const NEW_FAMILY_CONFIG_ENTRIES = (
 
 export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> {
     try {
-        // One-time v2 defaults migration — runs BEFORE the blob is read so
+        // One-time defaults migrations — run BEFORE the blob is read so
         // both this load and every later read see the migrated values.
         applyTradingLabDefaultsV2();
+        applyTradingLabDefaultsV3();
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return {
             over_under: mergeStoredConfig(undefined, { executionMode: 'continuous' }),

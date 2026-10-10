@@ -12002,6 +12002,37 @@ const DigitTradingLabInner = () => {
                             : undefined;
                     return (
                         <>
+                            {/* ACCUMULATORS — the user's default arrangement.
+                                After the lab's pinned first card (market/
+                                contract selection) the SECOND card is the
+                                Accumulator Settings, THIRD the Accumulators
+                                Chart, FOURTH Accumulators Trading, and
+                                FINALLY Trade Settings — its own separate card
+                                (the second TradingPanel below renders exactly
+                                that one card for accumulators). The card
+                                order and titles are pinned by the
+                                CARD_REGISTRY.accumulators defaults. */}
+                            {family === 'accumulators' && (
+                                <SortableCard id='accumulator_settings' title='Accumulator Settings'>
+                                <AccumulatorSettingsCard
+                                    {...barrierCardContext}
+                                    sessionIsRunning={familySession.isRunning}
+                                    growthRateOptions={accumulatorGrowthRateOptions}
+                                />
+                                </SortableCard>
+                            )}
+                            {family === 'accumulators' && (
+                                <SortableCard id='chart' title={`${NEW_CONTRACT_FAMILY_LABELS[family]} Chart`}>
+                                <AccumulatorLiveChartCard
+                                    symbol={selectedMarketSymbol}
+                                    symbolDisplayName={familyMarketName}
+                                    stake={familyConfig.baseStake}
+                                    growthRate={familyConfig.accumulatorGrowthRate}
+                                    takeProfit={familyConfig.accumulatorTakeProfitEnabled ? familyConfig.accumulatorTakeProfit : null}
+                                    currency={currentCurrency}
+                                />
+                                </SortableCard>
+                            )}
                             <SortableCard id='trading' title={`${NEW_CONTRACT_FAMILY_LABELS[family]} Trading`}>
                             <TradingPanel
                                 contractType={family}
@@ -12032,15 +12063,6 @@ const DigitTradingLabInner = () => {
                                     onClosePosition={() => closeNewContractPosition(family)}
                                     onCancelContract={() => cancelNewContract(family)}
                                     closeBusy={newContractCloseBusy}
-                                />
-                                </SortableCard>
-                            )}
-                            {family === 'accumulators' && (
-                                <SortableCard id='accumulator_settings' title='Accumulator Settings'>
-                                <AccumulatorSettingsCard
-                                    {...barrierCardContext}
-                                    sessionIsRunning={familySession.isRunning}
-                                    growthRateOptions={accumulatorGrowthRateOptions}
                                 />
                                 </SortableCard>
                             )}
@@ -12084,26 +12106,17 @@ const DigitTradingLabInner = () => {
                                 shared chart card. Mounted ONLY for the
                                 new contract families; the pre-existing
                                 contracts/tools are untouched. */}
+                            {family !== 'accumulators' && (
                             <SortableCard id='chart' title={`${NEW_CONTRACT_FAMILY_LABELS[family]} Chart`}>
-                            {family === 'accumulators' ? (
-                                <AccumulatorLiveChartCard
-                                    symbol={selectedMarketSymbol}
-                                    symbolDisplayName={familyMarketName}
-                                    stake={familyConfig.baseStake}
-                                    growthRate={familyConfig.accumulatorGrowthRate}
-                                    takeProfit={familyConfig.accumulatorTakeProfitEnabled ? familyConfig.accumulatorTakeProfit : null}
-                                    currency={currentCurrency}
-                                />
-                            ) : (
-                                <NewContractLiveChartCard
-                                    family={family}
-                                    contractLabel={NEW_CONTRACT_FAMILY_LABELS[family]}
-                                    sideLabel={selectedSideSpec.label}
-                                    symbol={selectedMarketSymbol}
-                                    symbolDisplayName={familyMarketName}
-                                />
-                            )}
+                            <NewContractLiveChartCard
+                                family={family}
+                                contractLabel={NEW_CONTRACT_FAMILY_LABELS[family]}
+                                sideLabel={selectedSideSpec.label}
+                                symbol={selectedMarketSymbol}
+                                symbolDisplayName={familyMarketName}
+                            />
                             </SortableCard>
+                            )}
                             <TradingPanel
                                 contractType={family}
                                 config={familyConfig}
@@ -19445,8 +19458,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     // rendered just below the histogram card. Every other contract and
     // tool keeps everything inline inside its trading card exactly as
     // before.
+    // Accumulators split ONLY the Trade Settings out: their trading card
+    // keeps the side buttons, Start/Stop and session stats (the user's
+    // fourth card), while Trade Settings is its own card right after it
+    // (the fifth) — never merged back into the trading card.
     const isBasicContract = contractType === 'over_under' || contractType === 'even_odd' || contractType === 'rise_fall';
-    const separateTradeSettings = isBasicContract;
+    const separateTradeSettings = isBasicContract || contractType === 'accumulators';
     const separateStartControl = isBasicContract;
 
     // Hint cleanliness: every contract/tool keeps its field and section
@@ -20295,8 +20312,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
 
     // Separate Trade Settings card for the three basic contracts —
     // identical controls, bindings and state, rendered in their own card.
+    // Accumulators carry no money management (and no duration), so their
+    // subtitle says exactly what the card holds.
     const tradeSettingsCard = separateTradeSettings ? (
-        <CollapsibleCard title='Trade Settings' subtitle='Stake, limits, duration, speed and money management'>
+        <CollapsibleCard title='Trade Settings' subtitle={contractType === 'accumulators' ? 'Stake, limits and speed' : 'Stake, limits, duration, speed and money management'}>
             <div className='dtl__mm-body'>{tradeSettingsBody}</div>
         </CollapsibleCard>
     ) : null;

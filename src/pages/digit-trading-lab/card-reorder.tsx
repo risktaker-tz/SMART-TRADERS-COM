@@ -315,6 +315,21 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             open_deal: 'Open deal',
         },
     },
+    accumulators: {
+        // The user's default arrangement, right after the lab's pinned
+        // first card (market/contract selection): Accumulator Settings →
+        // Accumulators Chart → Accumulators Trading → Trade Settings —
+        // Trade Settings is its OWN card (never merged into the trading
+        // card), and an open deal card joins at the end while one is open.
+        defaults: ['accumulator_settings', 'chart', 'trading', 'trade_settings', 'open_deal'],
+        titles: {
+            accumulator_settings: 'Accumulator Settings',
+            chart: 'Accumulators Chart',
+            trading: 'Accumulators Trading',
+            trade_settings: 'Trade Settings',
+            open_deal: 'Accumulators open deal',
+        },
+    },
     touch_no_touch: {
         defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
         titles: {

@@ -75,6 +75,29 @@ export default defineConfig({
                 from: 'node_modules/@deriv-com/derivatives-charts/dist/chart/assets/shaders/*',
                 to: 'assets/shaders/[name][ext]',
             },
+            // Accumulators chart — the standalone Accumulators app's own
+            // SmartCharts (@deriv-com/smartcharts-champion). Its Flutter
+            // engine, language chunks, fonts and sprite sheets are lazy-
+            // loaded at runtime from the app's public path, so the whole
+            // dist is copied (structure preserved) to /smartcharts-champion/
+            // and the chart card calls setSmartChartsPublicPath(
+            // '/smartcharts-champion/'). The two Flutter standalone-app
+            // service-worker bootstrap files are excluded — they register a
+            // SW that caches chart assets and produces a blank canvas on
+            // later loads (the standalone app's own copy script excludes
+            // exactly these two files).
+            {
+                from: 'node_modules/@deriv-com/smartcharts-champion/dist',
+                to: 'smartcharts-champion',
+                globOptions: {
+                    ignore: [
+                        '**/*.LICENSE.txt',
+                        '**/*.map',
+                        '**/flutter_bootstrap.js',
+                        '**/flutter_service_worker.js',
+                    ],
+                },
+            },
             { from: path.join(__dirname, 'public') },
         ],
     },

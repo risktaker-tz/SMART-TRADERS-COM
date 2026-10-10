@@ -51,6 +51,29 @@ describe('card registry', () => {
         expect(CARD_REGISTRY.high_low_tick.titles.hedging).toBe('Hedging (High + Low)');
     });
 
+    it('exposes the Accumulators view with the user\u2019s default arrangement — and never a missing entry', () => {
+        // The registry entry is what makes the accumulator cards movable
+        // at all: without it every orderOf() is −1, moves compute against
+        // an empty permutation and a drag snaps straight back.
+        const { defaults, titles } = CARD_REGISTRY.accumulators;
+        // Right after the lab's pinned first card: Accumulator Settings,
+        // Accumulators Chart, Accumulators Trading, then Trade Settings —
+        // Trade Settings is its OWN card, never merged into the trading
+        // card. An open deal joins at the end while one is open.
+        expect(defaults).toEqual([
+            'accumulator_settings',
+            'chart',
+            'trading',
+            'trade_settings',
+            'open_deal',
+        ]);
+        expect(titles.accumulator_settings).toBe('Accumulator Settings');
+        expect(titles.chart).toBe('Accumulators Chart');
+        expect(titles.trading).toBe('Accumulators Trading');
+        expect(titles.trade_settings).toBe('Trade Settings');
+        expect(titles.open_deal).toBe('Accumulators open deal');
+    });
+
     it('leaves already-granular views untouched', () => {
         expect(CARD_REGISTRY.over_under.defaults).toEqual([
             'trading',
