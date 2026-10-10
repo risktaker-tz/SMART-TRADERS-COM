@@ -383,6 +383,11 @@ import MatchesDiffersHistogramAutomationCard, {
     type TMatchesDiffersAutomationBridge,
     type TMatchesDiffersAutomationSignal,
 } from './matches-differs-automation-card';
+// Over/Under Auto Market Monitor — the Over/Under CONTRACT view's own
+// standalone MONITOR-ONLY card (rendered below Trade Settings; no
+// execution path of any kind; selection goes through the lab's existing
+// market-selection mechanism).
+import AutoMarketMonitorCard from './auto-market-monitor-card';
 import {
     familyHasBarrierCard,
     formatGrowthRateLabel,
@@ -4670,6 +4675,23 @@ const DigitTradingLabInner = () => {
             updateConfig('over_under_tool', { prediction: nextResult.side });
         },
         [chart_store, overUnderScannerResults, updateConfig]
+    );
+
+    // Auto Market Monitor (Over/Under contract) — SELECTION ONLY. Clicking
+    // a ranked monitor market routes through the lab's existing
+    // market-selection mechanism so the user can continue with their own
+    // Over/Under contract operations. It never executes, purchases or
+    // initiates a trade, and it never touches prediction, stake or money
+    // management.
+    const selectAutoMarketMonitorMarket = useCallback(
+        (symbol: string) => {
+            if (!symbol) return;
+            manualSymbolRef.current = symbol;
+            selectedMarketSymbolRef.current = symbol;
+            setSelectedMarketSymbol(symbol);
+            chart_store?.onSymbolChange(symbol);
+        },
+        [chart_store]
     );
 
     useEffect(() => {
@@ -11227,6 +11249,36 @@ const DigitTradingLabInner = () => {
                             renderSection='start-control'
                             wrapCard={tradingPanelCardWrapper}
                         />
+                        {/* Auto Market Monitor — the Over/Under contract's
+                            own monitor-only card, directly BELOW Trade
+                            Settings (the TradingPanel fragment above ends
+                            with the Trade Settings card). Its own movable
+                            card via the registry id; clicking a ranked
+                            market selects it ONLY — never trades. */}
+                        <SortableCard id='auto_market_monitor' title='Auto Market Monitor'>
+                        <AutoMarketMonitorCard
+                            settings={{
+                                enabled: configs.over_under.autoMarketMonitorEnabled,
+                                threshold: configs.over_under.autoMarketMonitorThreshold,
+                                marketGroups: configs.over_under.autoMarketMonitorMarketGroups,
+                                markets: configs.over_under.autoMarketMonitorMarkets,
+                            }}
+                            onSettingsChange={patch =>
+                                updateConfig('over_under', {
+                                    ...(patch.enabled !== undefined ? { autoMarketMonitorEnabled: patch.enabled } : {}),
+                                    ...(patch.threshold !== undefined ? { autoMarketMonitorThreshold: patch.threshold } : {}),
+                                    ...(patch.marketGroups !== undefined
+                                        ? { autoMarketMonitorMarketGroups: patch.marketGroups }
+                                        : {}),
+                                    ...(patch.markets !== undefined ? { autoMarketMonitorMarkets: patch.markets } : {}),
+                                })
+                            }
+                            markets={digitMarkets}
+                            tickCount={tickCount}
+                            selectedMarketSymbol={selectedMarketSymbol}
+                            onSelectMarket={selectAutoMarketMonitorMarket}
+                        />
+                        </SortableCard>
                     </>
                 )}
                 {contractType === 'over_under_tool' && (

@@ -74,17 +74,20 @@ describe('card registry', () => {
         expect(titles.open_deal).toBe('Accumulators open deal');
     });
 
+    it('registers the Over/Under Auto Market Monitor below Trade Settings in the contract — and never in the tool', () => {
+        // The Auto Market Monitor belongs to the Over/Under CONTRACT view
+        // only: its own movable card, directly below Trade Settings by
+        // default (last in the contract's default order). The Over and
+        // Under TOOL view must stay exactly as it was — no monitor entry.
+        const { defaults, titles } = CARD_REGISTRY.over_under;
+        expect(defaults[defaults.length - 1]).toBe('auto_market_monitor');
+        expect(defaults.indexOf('auto_market_monitor')).toBeGreaterThan(defaults.indexOf('trade_settings'));
+        expect(titles.auto_market_monitor).toBe('Auto Market Monitor');
+        expect(CARD_REGISTRY.over_under_tool.defaults).not.toContain('auto_market_monitor');
+        expect(CARD_REGISTRY.over_under_tool.titles).not.toHaveProperty('auto_market_monitor');
+    });
+
     it('leaves already-granular views untouched', () => {
-        expect(CARD_REGISTRY.over_under.defaults).toEqual([
-            'trading',
-            'analysis',
-            'digit_distribution',
-            'automation',
-            'histogram',
-            'start_stop',
-            'hedging',
-            'trade_settings',
-        ]);
         expect(CARD_REGISTRY.rise_fall_tool.defaults).toEqual([
             'analysis',
             'automation',

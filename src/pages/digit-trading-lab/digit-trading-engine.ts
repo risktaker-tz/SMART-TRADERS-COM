@@ -40,6 +40,11 @@ import {
 } from './matches-differs-automation-engine';
 import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
 import {
+    AUTO_MARKET_MONITOR_THRESHOLD_DEFAULT,
+    normalizeAutoMarketMonitorSelection,
+    normalizeAutoMarketMonitorThreshold,
+} from './auto-market-monitor-engine';
+import {
     DEFAULT_OVER_UNDER_AUTO_DURATIONS,
     DEFAULT_OVER_UNDER_BARRIERS,
     normalizeOverUnderAutoDurations,
@@ -284,6 +289,28 @@ export interface ContractTypeConfig {
     overUnderAutoBarriers: OverUnderBarrierSelection;
     overUnderAutoDurations: Record<string, number>;
     overUnderManualBarrier: number;
+    /**
+     * Over/Under Auto Market Monitor — a MONITOR-ONLY card in the
+     * Over/Under contract view (the lab's own movable card directly below
+     * Trade Settings). It watches the user-selected markets with the
+     * existing digit-distribution pipeline and ranks the ones whose digit
+     * distribution qualifies (Strong Over / Strong Under / Both) by
+     * strength. It NEVER executes, purchases or initiates trades and owns
+     * no money management — clicking a ranked market only selects it via
+     * the lab's existing market-selection mechanism.
+     *
+     * enabled        — monitoring master toggle (opt-in, default OFF).
+     * threshold      — a digit counts as low only when its percentage is
+     *                  STRICTLY below this value (default 9.9%).
+     * marketGroups   — per-group selection (default: ALL groups selected,
+     *                  matching the Over/Under tool's Market Categories).
+     * markets        — per-market selection (default: every market of
+     *                  every selected group monitored).
+     */
+    autoMarketMonitorEnabled: boolean;
+    autoMarketMonitorThreshold: number;
+    autoMarketMonitorMarketGroups: Record<string, boolean>;
+    autoMarketMonitorMarkets: Record<string, boolean>;
     evenOddAutoScan: boolean;
     evenOddAutoPurchase: boolean;
     evenOddScannerScope: EvenOddToolScope;
@@ -679,6 +706,13 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     overUnderAutoBarriers: { ...DEFAULT_OVER_UNDER_BARRIERS },
     overUnderAutoDurations: { ...DEFAULT_OVER_UNDER_AUTO_DURATIONS },
     overUnderManualBarrier: 5,
+    // Over/Under Auto Market Monitor — opt-in monitor-only card in the
+    // Over/Under contract view; every group and market selected by
+    // default, strict threshold 9.9%.
+    autoMarketMonitorEnabled: false,
+    autoMarketMonitorThreshold: AUTO_MARKET_MONITOR_THRESHOLD_DEFAULT,
+    autoMarketMonitorMarketGroups: normalizeAutoMarketGroups(),
+    autoMarketMonitorMarkets: {},
     evenOddAutoScan: false,
     evenOddAutoPurchase: false,
     evenOddScannerScope: 'both',
@@ -3378,6 +3412,14 @@ const mergeStoredConfig = (
         overUnderHedging: stored?.overUnderHedging === true,
         overUnderHedgeOverBarrier: Math.min(8, Math.max(0, Math.round(finiteStoredNumber(stored?.overUnderHedgeOverBarrier, 5)))),
         overUnderHedgeUnderBarrier: Math.min(9, Math.max(1, Math.round(finiteStoredNumber(stored?.overUnderHedgeUnderBarrier, 4)))),
+        // Over/Under Auto Market Monitor — monitor-only. Master toggle is
+        // opt-in (only an explicit true re-enables it), the threshold is
+        // clamped to its band, and both selection layers default to
+        // everything selected (absent = enabled, the lab's convention).
+        autoMarketMonitorEnabled: stored?.autoMarketMonitorEnabled === true,
+        autoMarketMonitorThreshold: normalizeAutoMarketMonitorThreshold(stored?.autoMarketMonitorThreshold),
+        autoMarketMonitorMarketGroups: normalizeAutoMarketGroups(stored?.autoMarketMonitorMarketGroups),
+        autoMarketMonitorMarkets: normalizeAutoMarketMonitorSelection(stored?.autoMarketMonitorMarkets),
         trendScannerEnabled: stored?.trendScannerEnabled === true,
         trendScannerTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerTimeframe as string) ? stored?.trendScannerTimeframe : '1h') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
         trendScannerDirection: (stored?.trendScannerDirection === 'bullish' || stored?.trendScannerDirection === 'bearish') ? stored.trendScannerDirection : 'both',

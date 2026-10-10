@@ -65,6 +65,9 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             'start_stop',
             'hedging',
             'trade_settings',
+            // The Over/Under Auto Market Monitor — the contract view's own
+            // monitor-only card, directly below Trade Settings by default.
+            'auto_market_monitor',
         ],
         titles: {
             trading: 'Over/Under Trading',
@@ -75,6 +78,7 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             start_stop: 'Start/Stop Control',
             hedging: 'Hedging (Over + Under)',
             trade_settings: 'Trade Settings',
+            auto_market_monitor: 'Auto Market Monitor',
         },
     },
     over_under_tool: {
