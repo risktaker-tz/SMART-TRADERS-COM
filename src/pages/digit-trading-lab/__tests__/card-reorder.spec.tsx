@@ -74,6 +74,18 @@ describe('card registry', () => {
         expect(titles.open_deal).toBe('Accumulators open deal');
     });
 
+    it('registers the Over/Under Auto Market Monitor as its own movable tool card', () => {
+        // The monitor card lives in the Over and Under Tool view between
+        // the Auto Market Scan and the Trading Configuration — its own
+        // registry id keeps it draggable and titled like every other
+        // tool foldable.
+        const { defaults, titles } = CARD_REGISTRY.over_under_tool;
+        expect(defaults).toContain('auto_market_monitor');
+        expect(defaults.indexOf('auto_market_monitor')).toBeGreaterThan(defaults.indexOf('auto_scan'));
+        expect(defaults.indexOf('auto_market_monitor')).toBeLessThan(defaults.indexOf('trading_config'));
+        expect(titles.auto_market_monitor).toBe('Auto Market Monitor');
+    });
+
     it('leaves already-granular views untouched', () => {
         expect(CARD_REGISTRY.over_under.defaults).toEqual([
             'trading',

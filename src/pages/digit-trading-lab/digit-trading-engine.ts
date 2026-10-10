@@ -40,6 +40,11 @@ import {
 } from './matches-differs-automation-engine';
 import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
 import {
+    AUTO_MARKET_MONITOR_THRESHOLD_DEFAULT,
+    normalizeAutoMarketMonitorSelection,
+    normalizeAutoMarketMonitorThreshold,
+} from './auto-market-monitor-engine';
+import {
     DEFAULT_OVER_UNDER_AUTO_DURATIONS,
     DEFAULT_OVER_UNDER_BARRIERS,
     normalizeOverUnderAutoDurations,
@@ -284,6 +289,27 @@ export interface ContractTypeConfig {
     overUnderAutoBarriers: OverUnderBarrierSelection;
     overUnderAutoDurations: Record<string, number>;
     overUnderManualBarrier: number;
+    /**
+     * Over/Under Auto Market Monitor — a MONITOR-ONLY card in the Over and
+     * Under Tool view. It watches the user-selected markets with the
+     * existing digit-distribution pipeline and ranks the ones whose digit
+     * distribution qualifies (Strong Over / Strong Under / Both) by
+     * strength. It NEVER executes, purchases or initiates trades and owns
+     * no money management — clicking a ranked market only selects it via
+     * the lab's existing market-selection mechanism.
+     *
+     * enabled        — monitoring master toggle (opt-in, default OFF).
+     * threshold      — a digit counts as low only when its percentage is
+     *                  STRICTLY below this value (default 9.9%).
+     * marketGroups   — per-group selection (default: ALL groups selected,
+     *                  matching the tool's Market Categories UI).
+     * markets        — per-market selection (default: every market of
+     *                  every selected group monitored).
+     */
+    autoMarketMonitorEnabled: boolean;
+    autoMarketMonitorThreshold: number;
+    autoMarketMonitorMarketGroups: Record<string, boolean>;
+    autoMarketMonitorMarkets: Record<string, boolean>;
     evenOddAutoScan: boolean;
     evenOddAutoPurchase: boolean;
     evenOddScannerScope: EvenOddToolScope;
@@ -679,6 +705,12 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     overUnderAutoBarriers: { ...DEFAULT_OVER_UNDER_BARRIERS },
     overUnderAutoDurations: { ...DEFAULT_OVER_UNDER_AUTO_DURATIONS },
     overUnderManualBarrier: 5,
+    // Over/Under Auto Market Monitor — opt-in monitor-only card; every
+    // group and market selected by default, strict threshold 9.9%.
+    autoMarketMonitorEnabled: false,
+    autoMarketMonitorThreshold: AUTO_MARKET_MONITOR_THRESHOLD_DEFAULT,
+    autoMarketMonitorMarketGroups: normalizeAutoMarketGroups(),
+    autoMarketMonitorMarkets: {},
     evenOddAutoScan: false,
     evenOddAutoPurchase: false,
     evenOddScannerScope: 'both',
@@ -3347,6 +3379,14 @@ const mergeStoredConfig = (
             9,
             Math.max(0, Math.round(finiteStoredNumber(stored?.overUnderManualBarrier, 5)))
         ),
+        // Over/Under Auto Market Monitor — monitor-only. Master toggle is
+        // opt-in (only an explicit true re-enables it), the threshold is
+        // clamped to its band, and both selection layers default to
+        // everything selected (absent = enabled, the tool's convention).
+        autoMarketMonitorEnabled: stored?.autoMarketMonitorEnabled === true,
+        autoMarketMonitorThreshold: normalizeAutoMarketMonitorThreshold(stored?.autoMarketMonitorThreshold),
+        autoMarketMonitorMarketGroups: normalizeAutoMarketGroups(stored?.autoMarketMonitorMarketGroups),
+        autoMarketMonitorMarkets: normalizeAutoMarketMonitorSelection(stored?.autoMarketMonitorMarkets),
         gapPatternGap1Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap1Max, 0.20)),
         gapPatternGap2Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap2Max, 0.20)),
         gapPatternGap3Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap3Max, 0.30)),
