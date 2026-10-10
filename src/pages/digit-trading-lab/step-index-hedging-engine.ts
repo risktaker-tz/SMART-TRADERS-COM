@@ -85,6 +85,13 @@
 // This module is pure — no React, no subscriptions, no purchases.
 // ═══════════════════════════════════════════════════════════════════════
 
+import {
+    type AppliedPrice,
+    calculateBollingerBands,
+    type BollingerSettings,
+    getAppliedPrice,
+    type StrategyMarketCandle,
+} from './strategy-market-analysis';
 import { analyzeEMA, type CandleData, type TrendScannerTimeframe } from './trend-scanner-utils';
 
 // ─── Settings ───────────────────────────────────────────────────────────
@@ -147,6 +154,21 @@ export type TStepIndexHedgingSettings = {
     trendDirection: TStepIndexTrendRequirement;
     /** Moving-average period. Default 14 (the lab scanner's default). */
     trendMaPeriod: number;
+    /** Bollinger Band FILTER master switch — one extra indicator filter
+     * alongside the moving average. Default OFF. */
+    bbFilterEnabled: boolean;
+    /** The filter's OWN candle timeframe — independent of the trend
+     * timeframe. Default '1m'. Editable. */
+    bbFilterTimeframe: TrendScannerTimeframe;
+    /** Bollinger Bands period (SMA window). Advanced Candle Master
+     * default 10. Editable. */
+    bbFilterPeriod: number;
+    /** Band width in standard deviations. Advanced Candle Master default
+     * 0.9 (0.900). Editable. */
+    bbFilterDeviation: number;
+    /** Price the bands are applied to. Advanced Candle Master default
+     * 'close'. Editable. */
+    bbFilterAppliedPrice: AppliedPrice;
     /** Selected step index markets (symbol → monitored?). */
     markets: Record<string, boolean>;
 };
@@ -160,6 +182,13 @@ export const STEP_INDEX_HEDGING_THRESHOLD_MAX = 100;
 export const STEP_INDEX_HEDGING_SECOND_THRESHOLD_MAX = 100;
 export const STEP_INDEX_HEDGING_MA_PERIOD_MIN = 2;
 export const STEP_INDEX_HEDGING_MA_PERIOD_MAX = 200;
+// Bollinger Band filter bounds — the Advanced Candle Master clamps the
+// period to an integer of at least 2 and the deviation to at least 0.1;
+// the upper caps mirror the MA bounds for consistent, finite inputs.
+export const STEP_INDEX_HEDGING_BB_PERIOD_MIN = 2;
+export const STEP_INDEX_HEDGING_BB_PERIOD_MAX = 200;
+export const STEP_INDEX_HEDGING_BB_DEVIATION_MIN = 0.1;
+export const STEP_INDEX_HEDGING_BB_DEVIATION_MAX = 10;
 export const STEP_INDEX_SEQUENCE_MAX_STEPS = 8;
 export const STEP_INDEX_TRADES_PER_SIGNAL_MAX = 10;
 export const STEP_INDEX_RECOVERY_ATTEMPTS_MAX = 10;
@@ -171,6 +200,18 @@ export const STEP_INDEX_TREND_TIMEFRAME_OPTIONS: { value: TrendScannerTimeframe;
     { value: '30m', label: '30 minutes' },
     { value: '1h', label: '1 hour' },
     { value: '4h', label: '4 hours' },
+];
+
+/** Applied-price options for the Bollinger Band filter — the same
+ * Advanced-Candle-Master conventions used across the lab. */
+export const STEP_INDEX_BB_APPLIED_PRICE_OPTIONS: { value: AppliedPrice; label: string }[] = [
+    { value: 'open', label: 'Open' },
+    { value: 'high', label: 'High' },
+    { value: 'low', label: 'Low' },
+    { value: 'close', label: 'Close' },
+    { value: 'median', label: 'Median (H+L)/2' },
+    { value: 'typical', label: 'Typical (H+L+C)/3' },
+    { value: 'weighted', label: 'Weighted (H+L+2C)/4' },
 ];
 
 export const createDefaultStepIndexSequence = (): TStepIndexSequenceStep[] => ['threshold', 'decline'];
@@ -189,6 +230,14 @@ export const createDefaultStepIndexHedgingSettings = (): TStepIndexHedgingSettin
     trendTimeframe: '5m',
     trendDirection: 'any',
     trendMaPeriod: 14,
+    // Bollinger Band filter — OFF by default; the Advanced Candle Master
+    // configuration (own 1-minute timeframe, period 10, deviation 0.900,
+    // applied to close), every value editable.
+    bbFilterEnabled: false,
+    bbFilterTimeframe: '1m',
+    bbFilterPeriod: 10,
+    bbFilterDeviation: 0.9,
+    bbFilterAppliedPrice: 'close',
     markets: {},
 });
 
@@ -279,6 +328,14 @@ const sanitizeCount = (value: unknown, fallback: number, min: number, max: numbe
     return Math.round(clampNumber(value, fallback, min, max));
 };
 
+// Decimal settings (the Bollinger Band deviation) follow the same unset
+// convention: null/undefined/'' mean "use the documented default" —
+// Number(null) === 0 would otherwise pin the value to its floor.
+const sanitizeDecimal = (value: unknown, fallback: number, min: number, max: number): number => {
+    if (value === null || value === undefined || value === '') return fallback;
+    return clampNumber(value, fallback, min, max);
+};
+
 export const normalizeStepIndexHedgingSettings = (stored: unknown): TStepIndexHedgingSettings => {
     const defaults = createDefaultStepIndexHedgingSettings();
     if (!stored || typeof stored !== 'object') return defaults;
@@ -334,6 +391,30 @@ export const normalizeStepIndexHedgingSettings = (stored: unknown): TStepIndexHe
                 STEP_INDEX_HEDGING_MA_PERIOD_MAX
             )
         ),
+        // Bollinger Band filter — explicit-true opt-in (OFF by default).
+        // Malformed values resolve to the Advanced Candle Master defaults
+        // (1-minute timeframe, period 10, deviation 0.9, applied to close).
+        bbFilterEnabled: source.bbFilterEnabled === true,
+        bbFilterTimeframe: STEP_INDEX_TREND_TIMEFRAME_OPTIONS.some(option => option.value === source.bbFilterTimeframe)
+            ? (source.bbFilterTimeframe as TrendScannerTimeframe)
+            : defaults.bbFilterTimeframe,
+        bbFilterPeriod: sanitizeCount(
+            source.bbFilterPeriod,
+            defaults.bbFilterPeriod,
+            STEP_INDEX_HEDGING_BB_PERIOD_MIN,
+            STEP_INDEX_HEDGING_BB_PERIOD_MAX
+        ),
+        bbFilterDeviation: sanitizeDecimal(
+            source.bbFilterDeviation,
+            defaults.bbFilterDeviation,
+            STEP_INDEX_HEDGING_BB_DEVIATION_MIN,
+            STEP_INDEX_HEDGING_BB_DEVIATION_MAX
+        ),
+        bbFilterAppliedPrice: STEP_INDEX_BB_APPLIED_PRICE_OPTIONS.some(
+            option => option.value === source.bbFilterAppliedPrice
+        )
+            ? (source.bbFilterAppliedPrice as AppliedPrice)
+            : defaults.bbFilterAppliedPrice,
         markets,
     };
 };
@@ -353,10 +434,15 @@ export const describeStepIndexHedgingSettings = (settings: TStepIndexHedgingSett
                     : 'clear trend either way'
           }`
         : 'disabled';
+    // Bollinger Band filter — the Advanced Candle Master configuration
+    // summary (own timeframe, period, deviation, applied price).
+    const bbFilter = settings.bbFilterEnabled
+        ? `BB filter: ${settings.bbFilterTimeframe} BB(${settings.bbFilterPeriod}, ${settings.bbFilterDeviation.toFixed(3)}, ${settings.bbFilterAppliedPrice})`
+        : 'BB filter off';
     const risk = `${settings.tradesPerSignal} ${settings.tradesPerSignal === 1 ? 'trade' : 'trades'} per signal · losses: up to ${settings.recoveryAttempts} immediate ${settings.recoveryAttempts === 1 ? 'recovery attempt' : 'recovery attempts'} on the same market, then a fresh signal — stakes from your existing money management`;
     const execution = settings.autoExecute ? 'Auto-execute ON' : 'Auto-execute OFF (monitor only)';
     const postExecution = `after an execution: a new signal needs a drop below ${settings.thresholdPercent}% then re-qualification, or momentum to ${settings.secondThresholdPercent}%`;
-    return `${mode} · Trigger: ${describeStepIndexSequence(settings.sequenceSteps, settings.thresholdPercent)} · ${postExecution} · Trend: ${trend} · ${risk} · ${execution}`;
+    return `${mode} · Trigger: ${describeStepIndexSequence(settings.sequenceSteps, settings.thresholdPercent)} · ${postExecution} · Trend: ${trend} · ${bbFilter} · ${risk} · ${execution}`;
 };
 
 // ─── Confirmation histogram (same formula as the Rise/Fall card) ────────
@@ -705,21 +791,111 @@ export const evaluateStepIndexTrend = (candles: CandleData[], maPeriod: number):
     return { state: direction, maValue: value };
 };
 
-/** Does the market's trend satisfy the configured filter? When the filter
- * is disabled every trend passes (the gate is inert). */
-export const stepIndexTrendAllows = (
-    settings: Pick<TStepIndexHedgingSettings, 'trendEnabled' | 'trendDirection'>,
-    trendState: TStepIndexTrendState
-): boolean => {
-    if (!settings.trendEnabled) return true;
-    if (trendState !== 'bullish' && trendState !== 'bearish') return false;
-    if (settings.trendDirection === 'bullish') return trendState === 'bullish';
-    if (settings.trendDirection === 'bearish') return trendState === 'bearish';
-    return true; // 'any' — a clear trend in either direction
-};
-
 /** How many candles to fetch for the MA (period + headroom, capped). */
 export const stepIndexTrendCandleCount = (maPeriod: number): number => Math.min(300, Math.max(maPeriod + 10, 30));
+
+// ─── Bollinger Band filter (Advanced Candle Master configuration) ───────
+//
+// ONE extra indicator filter alongside the moving average. The bands come
+// from the exact Advanced-Candle-Master-compatible implementation the whole
+// lab already reuses (strategy-market-analysis.calculateBollingerBands):
+// SMA of `period` applied-price values over the last `period` CLOSED bars,
+// population standard deviation, Upper/Lower = Middle ± deviation × σ.
+//
+// Classification mirrors the Advanced Candle Master's breakout states
+// exactly (its getBbStatus): a strong uptrend means the last CLOSED
+// candle's close trades ABOVE the upper band; a strong downtrend means it
+// trades BELOW the lower band; a close between the bands is neutral — no
+// breakout, no directional edge, and the filter is never satisfied from a
+// between-bands reading.
+
+export type TStepIndexBollingerState = 'bullish' | 'bearish' | 'neutral' | 'unknown';
+
+export type TStepIndexBollingerEvaluation = {
+    state: TStepIndexBollingerState;
+    upper: number | null;
+    middle: number | null;
+    lower: number | null;
+    lastClose: number | null;
+};
+
+export const evaluateStepIndexBollingerFilter = (
+    candles: CandleData[],
+    settings: Pick<TStepIndexHedgingSettings, 'bbFilterPeriod' | 'bbFilterDeviation' | 'bbFilterAppliedPrice'>
+): TStepIndexBollingerEvaluation => {
+    const empty: TStepIndexBollingerEvaluation = {
+        state: 'unknown',
+        upper: null,
+        middle: null,
+        lower: null,
+        lastClose: null,
+    };
+    if (!candles.length) return empty;
+    // Strip the still-forming candle exactly like the MA trend does — the
+    // bands and the breakout comparison both anchor at the last CLOSED bar.
+    const completed = candles.length > 1 ? candles.slice(0, candles.length - 1) : [];
+    const period = Math.max(STEP_INDEX_HEDGING_BB_PERIOD_MIN, Math.round(settings.bbFilterPeriod));
+    if (completed.length < period) return empty;
+    const strategyCandles: StrategyMarketCandle[] = completed.map(candle => ({
+        epoch: candle.epoch,
+        open: candle.open,
+        high: candle.high,
+        low: candle.low,
+        close: candle.close,
+    }));
+    const bandSettings: BollingerSettings = {
+        period,
+        deviation: settings.bbFilterDeviation,
+        shift: 0,
+        appliedPrice: settings.bbFilterAppliedPrice,
+    };
+    const bands = calculateBollingerBands(strategyCandles, bandSettings);
+    if (!bands) return empty;
+    // The breakout operand is the last CLOSED candle's applied price — the
+    // Advanced Candle Master's exact comparison (never the forming bar).
+    const lastClose = getAppliedPrice(strategyCandles[strategyCandles.length - 1], settings.bbFilterAppliedPrice);
+    if (lastClose > bands.upper) return { state: 'bullish', ...bands, lastClose };
+    if (lastClose < bands.lower) return { state: 'bearish', ...bands, lastClose };
+    return { state: 'neutral', ...bands, lastClose };
+};
+
+/** Does the market's trend satisfy the configured filter — the moving
+ * average and, when enabled, the Bollinger Band filter together?
+ *
+ * BB filter OFF → the legacy MA-only gate (byte-identical behaviour).
+ * BB filter ON:
+ *   • MA filter ON — AGREEMENT: a bullish MA qualifies only while the last
+ *     closed candle breaks OUT above the filter's upper band (the strong
+ *     uptrend state), a bearish MA only while it breaks BELOW the lower
+ *     band (the strong downtrend state). A between-bands close never
+ *     qualifies, and the MA must still show its own clear direction first
+ *     (a neutral/unknown MA never passes).
+ *   • MA filter OFF — the filter works INDEPENDENTLY: its own breakout
+ *     must satisfy the required direction ('any' accepts a confirmed
+ *     breakout in either direction).
+ * A missing BB reading (unknown — data not fetched yet) fails closed: the
+ * automation never trades on absent filter data. */
+export const stepIndexTrendAllows = (
+    settings: Pick<TStepIndexHedgingSettings, 'trendEnabled' | 'trendDirection' | 'bbFilterEnabled'>,
+    trendState: TStepIndexTrendState,
+    bbState: TStepIndexBollingerState = 'unknown'
+): boolean => {
+    if (settings.trendEnabled) {
+        if (trendState !== 'bullish' && trendState !== 'bearish') return false;
+        if (settings.trendDirection === 'bullish' && trendState !== 'bullish') return false;
+        if (settings.trendDirection === 'bearish' && trendState !== 'bearish') return false;
+    }
+    if (!settings.bbFilterEnabled) return true;
+    if (bbState !== 'bullish' && bbState !== 'bearish') return false;
+    if (settings.trendDirection === 'bullish') return bbState === 'bullish';
+    if (settings.trendDirection === 'bearish') return bbState === 'bearish';
+    if (!settings.trendEnabled) return true; // independent mode — 'any' direction
+    return bbState === trendState; // MA + BB agreement ('any' requirement)
+};
+
+/** How many candles to fetch for the Bollinger Band filter (its OWN
+ * timeframe — period + headroom, capped, same convention as the MA). */
+export const stepIndexBollingerCandleCount = (period: number): number => Math.min(300, Math.max(period + 10, 30));
 
 // ─── Ranked market rows ─────────────────────────────────────────────────
 
@@ -744,6 +920,9 @@ export type TStepIndexMarketRow = {
     /** Total steps of the configured confirmation sequence. */
     sequenceLength: number;
     trendState: TStepIndexTrendState;
+    /** Bollinger Band filter state — 'unknown' while the filter is off or
+     * its own-timeframe data has not arrived yet. */
+    bbState: TStepIndexBollingerState;
     trendPassed: boolean;
     qualification: TStepIndexMarketQualification;
     sampleSize: number;

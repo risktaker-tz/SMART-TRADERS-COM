@@ -23,6 +23,14 @@
  *   - trend filter: hedging default accepts a clear trend in EITHER
  *     direction; one-sided trading can require the exact direction; the
  *     filter is disable-able; neutral/unknown trends never pass while enabled
+ *   - Bollinger Band filter (Advanced Candle Master configuration, OFF by
+ *     default): bands from the lab's Advanced-Candle-Master-compatible
+ *     calculation (period 10, deviation 0.900, applied to close, own 1m
+ *     timeframe — all editable); strict breakout classification (last closed
+ *     candle's close ABOVE the upper band = bullish, BELOW the lower band =
+ *     bearish, between the bands = neutral); the gate requires MA+BB
+ *     agreement when the MA filter is on and works independently when it is
+ *     off; a missing BB reading fails closed
  *   - execution-cycle policy (the ONLY automation policy on top of the
  *     application-wide money management, which is reused untouched): a
  *     win/break-even settlement is over; a losing settlement runs the
@@ -52,6 +60,7 @@ import {
     describeStepIndexHedgingSettings,
     describeStepIndexSequence,
     enterStepIndexPostExecutionLock,
+    evaluateStepIndexBollingerFilter,
     evaluateStepIndexTrend,
     groupStepIndexSequenceSteps,
     isStepIndexSequenceComplete,
@@ -61,8 +70,10 @@ import {
     resetStepIndexMarketRuntime,
     resolveQualifyingObservation,
     resolveStepIndexCycleDecision,
+    STEP_INDEX_BB_APPLIED_PRICE_OPTIONS,
     STEP_INDEX_SEQUENCE_MAX_STEPS,
     STEP_INDEX_TREND_TIMEFRAME_OPTIONS,
+    stepIndexBollingerCandleCount,
     stepIndexSignalSettingsKey,
     stepIndexTrendAllows,
     stepIndexTrendCandleCount,
@@ -698,6 +709,154 @@ describe('evaluateStepIndexTrend + stepIndexTrendAllows', () => {
     });
 });
 
+// ── Bollinger Band filter (Advanced Candle Master configuration) ────────
+
+describe('Bollinger Band filter — evaluateStepIndexBollingerFilter + the combined gate', () => {
+    // Fixtures built from COMPLETED closes; the helper appends the raw
+    // forming bar (close 100) that the evaluation must strip. With the
+    // default period 10 / deviation 0.900 applied to close, the window
+    // [100×9, 110] gives mean 101, population σ 3 → upper 103.7 / lower
+    // 98.3: the 110 close breaks OUT above the upper band (bullish), a 90
+    // close breaks BELOW the lower band (bearish).
+    const candlesFromCloses = (completedCloses: number[], formingClose = 100): CandleData[] => [
+        ...completedCloses.map((close, index) => ({
+            epoch: index + 1,
+            open: 100,
+            high: Math.max(101, close + 1),
+            low: Math.min(99, close - 1),
+            close,
+        })),
+        { epoch: completedCloses.length + 1, open: 100, high: 101, low: 99, close: formingClose },
+    ];
+    const bbSettings = settings({ bbFilterEnabled: true });
+    const evaluate = (completedCloses: number[], overrides = {}) =>
+        evaluateStepIndexBollingerFilter(candlesFromCloses(completedCloses), {
+            bbFilterPeriod: 10,
+            bbFilterDeviation: 0.9,
+            bbFilterAppliedPrice: 'close',
+            ...overrides,
+        });
+
+    it('classifies a close above the upper band as bullish (strong uptrend)', () => {
+        const result = evaluate([100, 100, 100, 100, 100, 100, 100, 100, 100, 110]);
+        expect(result.state).toBe('bullish');
+        expect(result.upper).toBeCloseTo(103.7, 10);
+        expect(result.lower).toBeCloseTo(98.3, 10);
+        expect(result.middle).toBeCloseTo(101, 10);
+        expect(result.lastClose).toBe(110);
+    });
+
+    it('classifies a close below the lower band as bearish (strong downtrend)', () => {
+        expect(evaluate([100, 100, 100, 100, 100, 100, 100, 100, 100, 90]).state).toBe('bearish');
+    });
+
+    it('a close BETWEEN the bands is neutral — never graded by the middle half', () => {
+        // Closes [100,102]×4 + 101.5: mean 100.95, σ ≈ 0.9605 → upper ≈
+        // 101.814. The 101.5 close sits ABOVE the middle but BELOW the
+        // upper band — the Advanced Candle Master's getBbStatus calls this
+        // neutral (no breakout), NOT bullish.
+        const between = evaluate([100, 102, 100, 102, 100, 102, 100, 102, 100, 101.5]);
+        expect(between.state).toBe('neutral');
+        expect(between.lastClose!).toBeGreaterThan(between.middle!);
+        expect(between.lastClose!).toBeLessThan(between.upper!);
+    });
+
+    it('an exactly-at-the-band close is neutral (strict inequality)', () => {
+        // Flat 100s: σ 0 → upper = lower = middle = 100; the 100 close is
+        // neither strictly above nor below — neutral.
+        expect(evaluate([100, 100, 100, 100, 100, 100, 100, 100, 100, 100]).state).toBe('neutral');
+    });
+
+    it('honours the applied price (Apply To) — bands and operand follow it', () => {
+        // Opens stay flat at 100 while the last completed close spikes to
+        // 110: applied to close → bullish breakout; applied to open → no
+        // breakout (neutral).
+        const closes = [100, 100, 100, 100, 100, 100, 100, 100, 100, 110];
+        expect(evaluate(closes, { bbFilterAppliedPrice: 'close' }).state).toBe('bullish');
+        expect(evaluate(closes, { bbFilterAppliedPrice: 'open' }).state).toBe('neutral');
+    });
+
+    it('returns unknown without enough completed candles (forming bar stripped)', () => {
+        const empty = evaluateStepIndexBollingerFilter([], {
+            bbFilterPeriod: 10,
+            bbFilterDeviation: 0.9,
+            bbFilterAppliedPrice: 'close',
+        });
+        expect(empty.state).toBe('unknown');
+        expect(empty.upper).toBeNull();
+        // 10 raw candles = 9 completed (forming stripped) < period 10.
+        expect(evaluate([100, 100, 100, 100, 100, 100, 100, 100, 100]).state).toBe('unknown');
+        // 11 raw candles = 10 completed = exactly the period → computable.
+        expect(evaluate([100, 100, 100, 100, 100, 100, 100, 100, 100, 100]).state).toBe('neutral');
+    });
+
+    it('candle count scales with the BB period and stays within caps', () => {
+        expect(stepIndexBollingerCandleCount(10)).toBe(30);
+        expect(stepIndexBollingerCandleCount(200)).toBe(210);
+        expect(stepIndexBollingerCandleCount(2)).toBe(30);
+    });
+
+    it('BB filter OFF keeps the legacy MA-only gate (byte-identical)', () => {
+        const off = settings(); // bbFilterEnabled: false
+        expect(stepIndexTrendAllows(off, 'bullish')).toBe(true);
+        expect(stepIndexTrendAllows(off, 'bearish')).toBe(true);
+        expect(stepIndexTrendAllows(off, 'neutral')).toBe(false);
+        expect(stepIndexTrendAllows(off, 'unknown')).toBe(false);
+        // The BB state is simply ignored while the filter is off.
+        expect(stepIndexTrendAllows(off, 'bullish', 'bearish')).toBe(true);
+        expect(stepIndexTrendAllows(off, 'bullish', 'unknown')).toBe(true);
+        const disabledTrend = settings({ trendEnabled: false });
+        expect(stepIndexTrendAllows(disabledTrend, 'neutral', 'neutral')).toBe(true);
+    });
+
+    it('BB ON + MA ON — the filter must AGREE with the MA direction', () => {
+        expect(stepIndexTrendAllows(bbSettings, 'bullish', 'bullish')).toBe(true);
+        expect(stepIndexTrendAllows(bbSettings, 'bearish', 'bearish')).toBe(true);
+        // MA uptrend with a bearish/neutral/missing band state never qualifies.
+        expect(stepIndexTrendAllows(bbSettings, 'bullish', 'bearish')).toBe(false);
+        expect(stepIndexTrendAllows(bbSettings, 'bullish', 'neutral')).toBe(false);
+        expect(stepIndexTrendAllows(bbSettings, 'bullish', 'unknown')).toBe(false);
+        expect(stepIndexTrendAllows(bbSettings, 'bearish', 'bullish')).toBe(false);
+        // The MA must show its own clear direction first.
+        expect(stepIndexTrendAllows(bbSettings, 'neutral', 'bullish')).toBe(false);
+        expect(stepIndexTrendAllows(bbSettings, 'unknown', 'bullish')).toBe(false);
+    });
+
+    it('BB ON + MA ON — a required direction pins both indicators to it', () => {
+        const bullishOnly = settings({ bbFilterEnabled: true, trendDirection: 'bullish' });
+        expect(stepIndexTrendAllows(bullishOnly, 'bullish', 'bullish')).toBe(true);
+        expect(stepIndexTrendAllows(bullishOnly, 'bullish', 'bearish')).toBe(false);
+        expect(stepIndexTrendAllows(bullishOnly, 'bearish', 'bearish')).toBe(false);
+        const bearishOnly = settings({ bbFilterEnabled: true, trendDirection: 'bearish' });
+        expect(stepIndexTrendAllows(bearishOnly, 'bearish', 'bearish')).toBe(true);
+        expect(stepIndexTrendAllows(bearishOnly, 'bearish', 'bullish')).toBe(false);
+    });
+
+    it('BB ON + MA OFF — the filter works INDEPENDENTLY (its breakout decides)', () => {
+        const independent = settings({ trendEnabled: false, bbFilterEnabled: true });
+        expect(stepIndexTrendAllows(independent, 'neutral', 'bullish')).toBe(true);
+        expect(stepIndexTrendAllows(independent, 'neutral', 'bearish')).toBe(true);
+        expect(stepIndexTrendAllows(independent, 'neutral', 'neutral')).toBe(false);
+        expect(stepIndexTrendAllows(independent, 'unknown', 'unknown')).toBe(false);
+        // A required direction still pins the independent breakout to it.
+        const bullishOnly = settings({ trendEnabled: false, bbFilterEnabled: true, trendDirection: 'bullish' });
+        expect(stepIndexTrendAllows(bullishOnly, 'neutral', 'bullish')).toBe(true);
+        expect(stepIndexTrendAllows(bullishOnly, 'neutral', 'bearish')).toBe(false);
+    });
+
+    it('exposes the documented applied-price options (close default)', () => {
+        expect(STEP_INDEX_BB_APPLIED_PRICE_OPTIONS.map(option => option.value)).toEqual([
+            'open',
+            'high',
+            'low',
+            'close',
+            'median',
+            'typical',
+            'weighted',
+        ]);
+    });
+});
+
 // ── Ranking ─────────────────────────────────────────────────────────────
 
 describe('rankStepIndexMarkets', () => {
@@ -709,6 +868,7 @@ describe('rankStepIndexMarkets', () => {
         sequenceStep: 0,
         sequenceLength: 2,
         trendState: 'unknown',
+        bbState: 'unknown',
         trendPassed: false,
         qualification: 'none',
         sampleSize: 0,
@@ -780,6 +940,11 @@ describe('settings defaults + normalization', () => {
             trendTimeframe: '5m', // default 5-minute trend filter
             trendDirection: 'any', // clear uptrend OR downtrend
             trendMaPeriod: 14,
+            bbFilterEnabled: false, // Bollinger Band filter OFF by default
+            bbFilterTimeframe: '1m', // the filter's OWN timeframe (editable)
+            bbFilterPeriod: 10, // Advanced Candle Master default
+            bbFilterDeviation: 0.9, // 0.900 — Advanced Candle Master default
+            bbFilterAppliedPrice: 'close', // Advanced Candle Master default
             markets: {},
         });
     });
@@ -842,6 +1007,49 @@ describe('settings defaults + normalization', () => {
         expect(normalizeStepIndexHedgingSettings({ autoExecute: 'yes' }).autoExecute).toBe(false);
     });
 
+    it('Bollinger Band filter — explicit-true opt-in, Advanced Candle Master defaults', () => {
+        // OFF by default — a missing or non-true stored flag never enables it.
+        expect(normalizeStepIndexHedgingSettings({}).bbFilterEnabled).toBe(false);
+        expect(normalizeStepIndexHedgingSettings({ bbFilterEnabled: 'yes' }).bbFilterEnabled).toBe(false);
+        expect(normalizeStepIndexHedgingSettings({ bbFilterEnabled: true }).bbFilterEnabled).toBe(true);
+        const defaults = normalizeStepIndexHedgingSettings({});
+        expect(defaults.bbFilterTimeframe).toBe('1m');
+        expect(defaults.bbFilterPeriod).toBe(10);
+        expect(defaults.bbFilterDeviation).toBe(0.9);
+        expect(defaults.bbFilterAppliedPrice).toBe('close');
+    });
+
+    it('Bollinger Band filter — clamps and rejects junk to the documented defaults', () => {
+        const normalized = normalizeStepIndexHedgingSettings({
+            bbFilterTimeframe: '13m',
+            bbFilterPeriod: 5000,
+            bbFilterDeviation: 99,
+            bbFilterAppliedPrice: 'midpoint',
+        });
+        expect(normalized.bbFilterTimeframe).toBe('1m');
+        expect(normalized.bbFilterPeriod).toBe(200);
+        expect(normalized.bbFilterDeviation).toBe(10);
+        expect(normalized.bbFilterAppliedPrice).toBe('close');
+        const floored = normalizeStepIndexHedgingSettings({
+            bbFilterPeriod: 0,
+            bbFilterDeviation: 0,
+            bbFilterAppliedPrice: 'typical',
+        });
+        expect(floored.bbFilterPeriod).toBe(2);
+        expect(floored.bbFilterDeviation).toBe(0.1);
+        expect(floored.bbFilterAppliedPrice).toBe('typical');
+        const junk = normalizeStepIndexHedgingSettings({
+            bbFilterPeriod: 'abc',
+            bbFilterDeviation: null,
+        });
+        expect(junk.bbFilterPeriod).toBe(10);
+        expect(junk.bbFilterDeviation).toBe(0.9);
+        // null/undefined/'' are UNSET — the documented defaults, never the floors.
+        const unset = normalizeStepIndexHedgingSettings({ bbFilterPeriod: null, bbFilterDeviation: '' });
+        expect(unset.bbFilterPeriod).toBe(10);
+        expect(unset.bbFilterDeviation).toBe(0.9);
+    });
+
     it('rejects unknown enumerations and non-numeric junk', () => {
         const normalized = normalizeStepIndexHedgingSettings({
             executionMode: 'nonsense',
@@ -888,6 +1096,7 @@ describe('settings defaults + normalization', () => {
         expect(description).toContain('1 decline');
         expect(description).toContain('5m MA(14)');
         expect(description).toContain('clear trend either way');
+        expect(description).toContain('BB filter off');
         expect(description).toContain('1 trade per signal');
         expect(description).toContain('up to 1 immediate recovery attempt on the same market, then a fresh signal');
         expect(description).toContain(
@@ -910,9 +1119,15 @@ describe('settings defaults + normalization', () => {
         expect(oneSided).toContain('One-sided (Fall only)');
         expect(oneSided).toContain('1 retest');
         expect(oneSided).toContain('disabled');
+        expect(oneSided).toContain('BB filter off');
         expect(oneSided).toContain('2 trades per signal');
         expect(oneSided).toContain('up to 3 immediate recovery attempts');
         expect(oneSided).toContain('Auto-execute ON');
+
+        const bbEnabled = describeStepIndexHedgingSettings(
+            settings({ bbFilterEnabled: true, bbFilterDeviation: 0.9 })
+        );
+        expect(bbEnabled).toContain('BB filter: 1m BB(10, 0.900, close)');
     });
 });
 

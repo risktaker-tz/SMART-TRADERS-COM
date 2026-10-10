@@ -89,6 +89,7 @@ import {
     describeStepIndexHedgingSettings,
     describeStepIndexSequence,
     enterStepIndexPostExecutionLock,
+    evaluateStepIndexBollingerFilter,
     evaluateStepIndexTrend,
     groupStepIndexSequenceSteps,
     isStepIndexActiveSymbol,
@@ -97,6 +98,11 @@ import {
     rankStepIndexMarkets,
     resetStepIndexMarketRuntime,
     resolveQualifyingObservation,
+    STEP_INDEX_BB_APPLIED_PRICE_OPTIONS,
+    STEP_INDEX_HEDGING_BB_DEVIATION_MAX,
+    STEP_INDEX_HEDGING_BB_DEVIATION_MIN,
+    STEP_INDEX_HEDGING_BB_PERIOD_MAX,
+    STEP_INDEX_HEDGING_BB_PERIOD_MIN,
     STEP_INDEX_HEDGING_MA_PERIOD_MAX,
     STEP_INDEX_HEDGING_MA_PERIOD_MIN,
     STEP_INDEX_HEDGING_SECOND_THRESHOLD_MAX,
@@ -106,9 +112,11 @@ import {
     STEP_INDEX_SEQUENCE_MAX_STEPS,
     STEP_INDEX_TRADES_PER_SIGNAL_MAX,
     STEP_INDEX_TREND_TIMEFRAME_OPTIONS,
+    stepIndexBollingerCandleCount,
     stepIndexSignalSettingsKey,
     stepIndexTrendAllows,
     stepIndexTrendCandleCount,
+    type TStepIndexBollingerState,
     type TStepIndexCycleLockRegistry,
     type TStepIndexHedgingSettings,
     type TStepIndexMarketRow,
@@ -187,6 +195,13 @@ type TMarketMonitorState = {
     trendCandles: CandleData[];
     trendNextRefreshEpoch: number;
     trendFetchInFlight: boolean;
+    /** Bollinger Band filter state + its OWN-timeframe candle cache —
+     * refreshed on the same boundary cadence as the MA series. */
+    bbState: TStepIndexBollingerState;
+    bbCandleKey: string;
+    bbCandles: CandleData[];
+    bbNextRefreshEpoch: number;
+    bbFetchInFlight: boolean;
     subscribed: boolean;
     /** Epoch ms of the last subscription ATTEMPT (retry throttling for
      * failed subscriptions only — live subscriptions are never dropped). */
@@ -237,6 +252,15 @@ const trendLabelFor = (state: string): string =>
           : state === 'neutral'
             ? 'No clear MA'
             : 'MA —';
+
+const bbLabelFor = (state: string): string =>
+    state === 'bullish'
+        ? 'BB Bullish'
+        : state === 'bearish'
+          ? 'BB Bearish'
+          : state === 'neutral'
+            ? 'No BB breakout'
+            : 'BB —';
 
 const SEQUENCE_STEP_LABELS: Record<TStepIndexSequenceStep, string> = {
     threshold: 'Threshold',
@@ -407,7 +431,7 @@ export const StepIndexHedgingAutomationCard = ({
             const rowSettings = settingsRef.current;
             const histogramSettings = { executionMode: rowSettings.executionMode, side: rowSettings.side };
             const qualifying = histogram ? resolveQualifyingObservation(histogram, histogramSettings) : null;
-            const trendPassed = stepIndexTrendAllows(rowSettings, state.trendState);
+            const trendPassed = stepIndexTrendAllows(rowSettings, state.trendState, state.bbState);
             const sequenceComplete = isStepIndexSequenceComplete(state.runtime, rowSettings);
             return {
                 symbol: state.symbol,
@@ -417,6 +441,7 @@ export const StepIndexHedgingAutomationCard = ({
                 sequenceStep: state.runtime.stepIndex,
                 sequenceLength: rowSettings.sequenceSteps.length,
                 trendState: state.trendState,
+                bbState: state.bbState,
                 trendPassed,
                 // READY is reserved for the genuinely executable state:
                 // sequence complete, trend passing, arm edge not fired.
@@ -492,10 +517,54 @@ export const StepIndexHedgingAutomationCard = ({
                 state.trendState = 'unknown';
             }
 
+            // Bollinger Band filter refresh (boundary-cadenced, settings-
+            // aware) — the filter fetches its OWN timeframe, independent of
+            // the MA series. Off → the state stays 'unknown' and the gate
+            // ignores it entirely (legacy behaviour, byte-identical).
+            const bbKey = `${rowSettings.bbFilterTimeframe}:${rowSettings.bbFilterPeriod}:${rowSettings.bbFilterDeviation}:${rowSettings.bbFilterAppliedPrice}`;
+            if (rowSettings.bbFilterEnabled) {
+                const bbGranularity = TIMEFRAME_GRANULARITIES[rowSettings.bbFilterTimeframe];
+                const bbNowEpoch = Math.floor(Date.now() / 1000);
+                const bbNeedsRefresh =
+                    state.bbCandleKey !== bbKey ||
+                    !state.bbCandles.length ||
+                    bbNowEpoch >= state.bbNextRefreshEpoch;
+                if (bbNeedsRefresh && !state.bbFetchInFlight && api_base?.api) {
+                    state.bbFetchInFlight = true;
+                    state.bbCandleKey = bbKey;
+                    void (async () => {
+                        try {
+                            const candles = await fetchCandlesForScanner(
+                                api_base.api,
+                                state.symbol,
+                                bbGranularity,
+                                stepIndexBollingerCandleCount(rowSettings.bbFilterPeriod)
+                            );
+                            if (!active) return;
+                            if (candles.length) {
+                                state.bbCandles = candles;
+                                state.bbState = evaluateStepIndexBollingerFilter(candles, rowSettings).state;
+                                state.bbNextRefreshEpoch =
+                                    Math.floor(bbNowEpoch / bbGranularity) * bbGranularity + bbGranularity;
+                            } else {
+                                state.bbNextRefreshEpoch = bbNowEpoch + 30;
+                            }
+                        } catch {
+                            state.bbNextRefreshEpoch = Math.floor(Date.now() / 1000) + 30;
+                        } finally {
+                            state.bbFetchInFlight = false;
+                        }
+                    })();
+                }
+            } else if (state.bbState !== 'unknown') {
+                state.bbState = 'unknown';
+            }
+
             // Signal machine (pure engine) — the user's confirmation
-            // sequence, then the trend filter, then the single arm edge.
+            // sequence, then the trend filter (MA + the Bollinger Band
+            // filter when enabled), then the single arm edge.
             const histogram = computeRiseFallPercentages(state.quotes, windowTicksNow);
-            const trendPassed = stepIndexTrendAllows(rowSettings, state.trendState);
+            const trendPassed = stepIndexTrendAllows(rowSettings, state.trendState, state.bbState);
             const evaluation = advanceStepIndexMarketSignal(state.runtime, histogram, rowSettings, trendPassed);
             state.runtime = evaluation.runtime;
             // Keep the session lock registry in sync with the machine: a
@@ -533,7 +602,7 @@ export const StepIndexHedgingAutomationCard = ({
                     (acceptedThisArm || state.runtime.stepIndex === 0) &&
                     stepIndexSignalSettingsKey(settingsRef.current) === signalSettingsKey &&
                     computeRiseFallPercentages(state.quotes, windowRef.current ?? 0) !== null &&
-                    stepIndexTrendAllows(settingsRef.current, state.trendState);
+                    stepIndexTrendAllows(settingsRef.current, state.trendState, state.bbState);
                 const signal = {
                     symbol: state.symbol,
                     displayName: state.displayName,
@@ -601,6 +670,11 @@ export const StepIndexHedgingAutomationCard = ({
                 trendCandles: [],
                 trendNextRefreshEpoch: 0,
                 trendFetchInFlight: false,
+                bbState: 'unknown',
+                bbCandleKey: '',
+                bbCandles: [],
+                bbNextRefreshEpoch: 0,
+                bbFetchInFlight: false,
                 subscribed: false,
                 lastAttemptAtEpochMs: 0,
                 subscriptionId: null,
@@ -895,6 +969,17 @@ export const StepIndexHedgingAutomationCard = ({
                             editable; the filter can be disabled. In one-sided mode you can require the exact direction.
                         </Text>
                         <Text size='xxs' color='general'>
+                            <strong>Bollinger Band filter</strong> — one extra indicator filter next to the moving
+                            average, OFF by default. When enabled, a market qualifies only while its Bollinger Bands
+                            agree with the trend: a bullish MA needs the last closed candle&apos;s close ABOVE the
+                            upper band (strong uptrend) and a bearish MA needs it BELOW the lower band (strong
+                            downtrend) — a close between the bands never qualifies. With the MA trend filter off the
+                            filter works independently and its own breakout must match the required direction. It runs
+                            on its own timeframe (default 1 minute) with the Advanced Candle Master defaults — period
+                            10, deviation 0.900, applied to Close — and every value is editable. Each market&apos;s
+                            live band state shows in the ranking&apos;s trend column.
+                        </Text>
+                        <Text size='xxs' color='general'>
                             <strong>Money management</strong> — executions reuse the lab&apos;s existing
                             money-management settings and pipeline exactly (per-leg stakes for the hedge, your stake/MM
                             settings, session Take Profit, Stop Loss and trade limits). Nothing new is invented here.
@@ -1151,6 +1236,91 @@ export const StepIndexHedgingAutomationCard = ({
                             </div>
                         )}
 
+                        {/* Bollinger Band filter — ONE extra indicator
+                            filter alongside the moving average. OFF by
+                            default; works independently when the MA trend
+                            filter is off, or in agreement with it when both
+                            are on (the Advanced Candle Master configuration). */}
+                        <div className='dtl__mm-reset-heading'>
+                            <div>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='prominent'>
+                                        Bollinger Band Filter
+                                    </Text>
+                                    <QuestionHint
+                                        label='Bollinger Band Filter'
+                                        text='One extra indicator filter alongside the moving average — OFF by default. When enabled, a market qualifies only while its Bollinger Bands agree with the trend: a bullish MA needs the last closed candle close ABOVE the upper band (strong uptrend) and a bearish MA needs it BELOW the lower band (strong downtrend) — a close between the bands never qualifies. With the MA trend filter off it works independently: its own breakout must match the required direction. Runs on its own timeframe (default 1 minute) with Advanced Candle Master defaults — period 10, deviation 0.900, applied to Close — every value editable.'
+                                    />
+                                </span>
+                            </div>
+                            <ToggleSwitch
+                                id='dtl-step-hedging-bb'
+                                name='Bollinger Band Filter'
+                                is_enabled={settings.bbFilterEnabled}
+                                handleToggle={() => onSettingsChange({ bbFilterEnabled: !settings.bbFilterEnabled })}
+                            />
+                        </div>
+                        {settings.bbFilterEnabled && (
+                            <div className='dtl__mm-row'>
+                                <DropdownField
+                                    label='BB Timeframe'
+                                    hint="The Bollinger Band filter's own candle timeframe — independent of the trend timeframe. Default 1 minute."
+                                    value={settings.bbFilterTimeframe}
+                                    options={STEP_INDEX_TREND_TIMEFRAME_OPTIONS}
+                                    onChange={value =>
+                                        onSettingsChange({
+                                            bbFilterTimeframe: value as TStepIndexHedgingSettings['bbFilterTimeframe'],
+                                        })
+                                    }
+                                />
+                                <NumberField
+                                    label='BB Period'
+                                    hint='Bollinger Bands SMA window. Advanced Candle Master default 10 (editable 2–200).'
+                                    value={settings.bbFilterPeriod}
+                                    onChange={value =>
+                                        onSettingsChange({
+                                            bbFilterPeriod: Math.round(
+                                                Math.min(
+                                                    STEP_INDEX_HEDGING_BB_PERIOD_MAX,
+                                                    Math.max(STEP_INDEX_HEDGING_BB_PERIOD_MIN, value)
+                                                )
+                                            ),
+                                        })
+                                    }
+                                    min={STEP_INDEX_HEDGING_BB_PERIOD_MIN}
+                                    max={STEP_INDEX_HEDGING_BB_PERIOD_MAX}
+                                    step={1}
+                                />
+                                <NumberField
+                                    label='BB Deviation'
+                                    hint='Band width in standard deviations. Advanced Candle Master default 0.900 (editable 0.1–10).'
+                                    value={settings.bbFilterDeviation}
+                                    onChange={value =>
+                                        onSettingsChange({
+                                            bbFilterDeviation: Math.min(
+                                                STEP_INDEX_HEDGING_BB_DEVIATION_MAX,
+                                                Math.max(STEP_INDEX_HEDGING_BB_DEVIATION_MIN, value)
+                                            ),
+                                        })
+                                    }
+                                    min={STEP_INDEX_HEDGING_BB_DEVIATION_MIN}
+                                    max={STEP_INDEX_HEDGING_BB_DEVIATION_MAX}
+                                    step={0.1}
+                                />
+                                <DropdownField
+                                    label='BB Apply To'
+                                    hint="Price the bands are applied to. Advanced Candle Master default Close. The breakout comparison always uses the last closed candle."
+                                    value={settings.bbFilterAppliedPrice}
+                                    options={STEP_INDEX_BB_APPLIED_PRICE_OPTIONS}
+                                    onChange={value =>
+                                        onSettingsChange({
+                                            bbFilterAppliedPrice: value as TStepIndexHedgingSettings['bbFilterAppliedPrice'],
+                                        })
+                                    }
+                                />
+                            </div>
+                        )}
+
                         {/* Money management — the application-wide settings
                             and pipeline are reused exactly; the automation
                             adds only the configurable execution counts (see
@@ -1378,6 +1548,7 @@ export const StepIndexHedgingAutomationCard = ({
                                         </span>
                                         <span className='dtl__step-hedging-row-trend'>
                                             {trendLabelFor(row.trendState)}
+                                            {settings.bbFilterEnabled ? ` · ${bbLabelFor(row.bbState)}` : ''}
                                         </span>
                                         <span className='dtl__step-hedging-row-live'>
                                             {row.subscribed ? 'LIVE' : 'WAIT'}
