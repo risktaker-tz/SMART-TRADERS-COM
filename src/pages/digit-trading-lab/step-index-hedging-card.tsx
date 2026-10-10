@@ -79,7 +79,7 @@ import {
 } from './distribution-histogram-card';
 // Shared form fields — the exact same styling/hint conventions as every
 // other Trading Lab card.
-import { DropdownField, NumberField } from './form-fields';
+import { DropdownField, HintsBehindQuestion, NumberField } from './form-fields';
 import {
     advanceStepIndexMarketSignal,
     computeRiseFallPercentages,
@@ -516,10 +516,21 @@ export const StepIndexHedgingAutomationCard = ({
                 //   • the market still streams live data and the trend still
                 //     passes. Otherwise the signal is STALE — dropped.
                 const signalSettingsKey = stepIndexSignalSettingsKey(settingsRef.current);
+                // Set SYNCHRONOUSLY when the bridge ACCEPTS this arm (the
+                // acceptance is known before any gated execution runs — the
+                // arm returns before the fireTrade timeout fires). Acceptance
+                // replaces this market's runtime with the post-execution
+                // cycle lock (stepIndex 0), so the lock itself must never
+                // void the signal it just accepted — including a momentum
+                // tick that unlocks the cycle and credits the threshold step
+                // between the latch and the gated execution. Every other
+                // staleness guard (subscription, arm identity, settings key,
+                // live histogram, trend) stays fully enforced.
+                let acceptedThisArm = false;
                 const revalidate = (): boolean =>
                     state.subscribed &&
                     state.lastArmedAt === qualifiedAtMs &&
-                    state.runtime.stepIndex === 0 &&
+                    (acceptedThisArm || state.runtime.stepIndex === 0) &&
                     stepIndexSignalSettingsKey(settingsRef.current) === signalSettingsKey &&
                     computeRiseFallPercentages(state.quotes, windowRef.current ?? 0) !== null &&
                     stepIndexTrendAllows(settingsRef.current, state.trendState);
@@ -548,7 +559,11 @@ export const StepIndexHedgingAutomationCard = ({
                     // reach of the second momentum threshold). REFUSED →
                     // nothing executed, so the machine simply resets and the
                     // market re-qualifies with a fresh sequence.
+                    // Set SYNCHRONOUSLY (before any setTimeout(0) gated
+                    // execution can run) so revalidate() accepts the very
+                    // lock state this acceptance just entered.
                     const accepted = bridgeRef.current?.armSignal(signal) === true;
+                    acceptedThisArm = accepted;
                     if (accepted) {
                         state.runtime = enterStepIndexPostExecutionLock();
                         cycleLocksRef.current.lock(state.symbol);
@@ -817,6 +832,7 @@ export const StepIndexHedgingAutomationCard = ({
             persistenceKey='digit_trading_lab_step_index_hedging_open'
         >
             <div className='dtl__mm-body'>
+                <HintsBehindQuestion>
                 {/* Master toggle — DISABLED by default; MONITOR-ONLY. Trades
                     require the separate Auto Execute toggle as well. */}
                 <div className='dtl__step-hedging-toolbar'>
@@ -1356,6 +1372,7 @@ export const StepIndexHedgingAutomationCard = ({
                         </div>
                     </>
                 )}
+                </HintsBehindQuestion>
             </div>
         </CollapsibleCard>
     );

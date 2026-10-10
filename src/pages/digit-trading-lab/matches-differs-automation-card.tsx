@@ -45,7 +45,7 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import CollapsibleCard from './collapsible-card';
 // Shared form fields — the exact same styling/hint conventions as every
 // other Trading Lab card.
-import { DropdownField, NumberField } from './form-fields';
+import { DropdownField, HintsBehindQuestion, NumberField } from './form-fields';
 import {
     describeMatchesDiffersAutomationSettings,
     evaluateMatchesDiffersMarket,
@@ -584,6 +584,14 @@ export const MatchesDiffersHistogramAutomationCard = ({
                         const epoch = Number(liveTick.tick.epoch);
                         if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
                         appendDigit(state, digit);
+                        // Publish on EVERY fresh tick (throttled) — the live
+                        // percentages, gap, qualification and ranking must
+                        // follow the shared stream continuously, and arming
+                        // only happens inside the publish pass. Without this
+                        // the ranked list freezes after the initial sampling
+                        // pass and auto-execute starves (the same live-update
+                        // discipline every other automation monitor follows).
+                        schedulePublish();
                     }) ?? null;
 
                 schedulePublish();
@@ -717,6 +725,7 @@ export const MatchesDiffersHistogramAutomationCard = ({
             persistenceKey='digit_trading_lab_matches_differs_automation_open'
         >
             <div className='dtl__mm-body'>
+                <HintsBehindQuestion>
                 {/* Master toggle — DISABLED by default; MONITOR-ONLY. Trades
                     require the separate Auto Execute toggle as well. */}
                 <div className='dtl__step-hedging-toolbar'>
@@ -1006,6 +1015,7 @@ export const MatchesDiffersHistogramAutomationCard = ({
                         </div>
                     </>
                 )}
+                </HintsBehindQuestion>
             </div>
         </CollapsibleCard>
     );

@@ -420,7 +420,7 @@ import {
 // Shared form fields — the exact same styling/hint conventions as every
 // other Trading Lab card (moved verbatim out of this module so sibling
 // card modules can import them without a circular import).
-import { DropdownField, NumberField } from './form-fields';
+import { DropdownField, HintsBehindQuestion, NumberField, QuestionHint } from './form-fields';
 import './digit-trading-lab.scss';
 
 // ─── Card reordering registry ───────────────────────────────────────────
@@ -4224,13 +4224,23 @@ const DigitTradingLabInner = () => {
             if (!runningLoopRef.current[ct] || !sessionsRef.current[ct].isRunning) {
                 startTradingRef.current(ct);
             }
-            if (runningLoopRef.current[ct]) {
-                // Claim THIS run for the automation's execution-cycle
-                // accounting. Any later manual stop/start creates a different
-                // run id, which releases the claim.
-                stepIndexAutomationOwnedRunRef.current = runContextRef.current[ct]?.id ?? null;
-                scheduleFastTrade(ct, runGenerationRef.current[ct]);
+            if (!runningLoopRef.current[ct]) {
+                // The run could not start (startTrading's validation
+                // refused) — nothing would ever consume the latched signal
+                // and the market would sit cycle-locked with no execution.
+                // Release the latch and REFUSE cleanly instead: the card
+                // resets its machine and the market re-qualifies with a
+                // fresh sequence (the same self-healing retry every other
+                // refusal path provides).
+                stepIndexHedgingArmedRef.current = null;
+                emitError('Step Index Hedging: the Rise/Fall run could not start — signal skipped; a fresh qualifying signal is required.');
+                return false;
             }
+            // Claim THIS run for the automation's execution-cycle
+            // accounting. Any later manual stop/start creates a different
+            // run id, which releases the claim.
+            stepIndexAutomationOwnedRunRef.current = runContextRef.current[ct]?.id ?? null;
+            scheduleFastTrade(ct, runGenerationRef.current[ct]);
             // Accepted — the card enters the post-execution cycle lock for
             // this market (the same qualification cycle can never execute
             // twice; the cycle's own continuations re-arm through the
@@ -11755,6 +11765,7 @@ const DigitTradingLabInner = () => {
                         />
                         <SortableCard id='purchase_timing' title='Purchase Timing'>
                         <CollapsibleCard title='Purchase Timing' defaultOpen>
+                            <HintsBehindQuestion>
                             <div className='dtl__config'>
                                 <div className='dtl__config-field'>
                                     <DropdownField
@@ -11802,6 +11813,7 @@ const DigitTradingLabInner = () => {
                                     </>
                                 )}
                             </div>
+                            </HintsBehindQuestion>
                         </CollapsibleCard>
                         </SortableCard>
                     </>
@@ -12686,6 +12698,7 @@ const MatchesToolWorkspace = ({
 
     return (
         <>
+            <HintsBehindQuestion>
             {wrap(
             <CollapsibleCard
                 title='Matches Tool'
@@ -12885,6 +12898,7 @@ const MatchesToolWorkspace = ({
                 </div>
             </MatchesToolFold>,
             'markets')}
+            </HintsBehindQuestion>
         </>
     );
 };
@@ -13088,6 +13102,7 @@ const DiffersToolWorkspace = ({
 
     return (
         <>
+            <HintsBehindQuestion>
             {wrap(
             <CollapsibleCard
                 title='Differs Tool'
@@ -13315,6 +13330,7 @@ const DiffersToolWorkspace = ({
                 </div>
             </MatchesToolFold>,
             'markets')}
+            </HintsBehindQuestion>
         </>
     );
 };
@@ -13532,6 +13548,7 @@ const OupToolWorkspace = ({
 
     return (
         <>
+            <HintsBehindQuestion>
             {wrap(
             <CollapsibleCard
                 title='Advanced Over & Under Pro'
@@ -14122,6 +14139,7 @@ const OupToolWorkspace = ({
                 </div>
             </MatchesToolFold>,
             'markets')}
+            </HintsBehindQuestion>
         </>
     );
 };
@@ -15378,6 +15396,7 @@ const AutoMarketTrendScanner: React.FC<{
         : 'OFF';
 
     return (
+        <HintsBehindQuestion>
         <CollapsibleCard
             title='Auto Market Trend Scanner'
             subtitle={`Status: ${statusLabel} · Timeframe: ${config.trendScannerTimeframe}`}
@@ -15511,6 +15530,7 @@ const AutoMarketTrendScanner: React.FC<{
                 </div>
             )}
         </CollapsibleCard>
+        </HintsBehindQuestion>
     );
 };
 
@@ -15692,6 +15712,7 @@ const RiseFallTrendIdentifier: React.FC<{
         : classification ?? 'ANALYZING...';
 
     return (
+        <HintsBehindQuestion>
         <CollapsibleCard
             title={(
                 <>
@@ -15860,6 +15881,7 @@ const RiseFallTrendIdentifier: React.FC<{
                 </div>
             )}
         </CollapsibleCard>
+        </HintsBehindQuestion>
     );
 };
 
@@ -19332,6 +19354,11 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     const separateTradeSettings = isBasicContract;
     const separateStartControl = isBasicContract;
 
+    // Hint cleanliness: every contract/tool keeps its field and section
+    // hints behind the small clickable "?" icons — EXCEPT the Strategy
+    // Builder, whose hints stay inline exactly as they have always been.
+    const behindQuestionHints = contractType !== 'strategy_builder';
+
     // Hedging lives in its own card directly below the trading card —
     // folded by default, unfoldable at any time — wherever hedging
     // applies (High/Low Tick, Rise/Fall and Over/Under). All controls,
@@ -19341,10 +19368,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         <CollapsibleCard title='Hedging (High + Low)' defaultOpen={false}>
             <div className='dtl__mm-body'>
                 <div className='dtl__mm-reset-heading'>
-                    <div>
-                        <Text size='xxs' color='less-prominent'>
-                            Off by default. When enabled, every trade buys BOTH sides (High Tick + Low Tick) together at the same entry spot and stake — same exit spot. Money management applies only when both legs lose (settled hedge PnL negative).
-                        </Text>
+                    <div className='dtl__mm-labelrow'>
+                        <Text size='xs' color='prominent'>Hedging</Text>
+                        <QuestionHint
+                            label='Hedging'
+                            text='Off by default. When enabled, every trade buys BOTH sides (High Tick + Low Tick) together at the same entry spot and stake — same exit spot. Money management applies only when both legs lose (settled hedge PnL negative).'
+                        />
                     </div>
                     <ToggleSwitch
                         id={`dtl-hlt-hedging-${contractType}`}
@@ -19357,11 +19386,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     <div className='dtl__mm-row'>
                         <div className='dtl__mm-field'>
                             <div className='dtl__mm-reset-heading'>
-                                <div>
+                                <div className='dtl__mm-labelrow'>
                                     <Text size='xs' color='prominent'>Hedge Countdown</Text>
-                                    <Text size='xxs' color='less-prominent'>
-                                        ON by default. Waits for the configured time boundary before each hedge purchase — aligns both legs to the same entry tick. Editable 0–60.
-                                    </Text>
+                                    <QuestionHint
+                                        label='Hedge Countdown'
+                                        text='ON by default. Waits for the configured time boundary before each hedge purchase — aligns both legs to the same entry tick. Editable 0–60.'
+                                    />
                                 </div>
                                 <ToggleSwitch
                                     id={`dtl-hlt-countdown-${contractType}`}
@@ -19412,10 +19442,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         <CollapsibleCard title='Hedging (Rise + Fall)' defaultOpen={false}>
             <div className='dtl__mm-body'>
                 <div className='dtl__mm-reset-heading'>
-                    <div>
-                        <Text size='xxs' color='less-prominent'>
-                            Off by default. When enabled, every trade buys BOTH sides (Rise + Fall) together at the same entry spot — same exit spot. Each leg keeps its own money management: a profitable hedge returns both legs to base, a negative hedge recovers only the losing leg(s), and both legs recover only when both lose.
-                        </Text>
+                    <div className='dtl__mm-labelrow'>
+                        <Text size='xs' color='prominent'>Hedging</Text>
+                        <QuestionHint
+                            label='Hedging'
+                            text='Off by default. When enabled, every trade buys BOTH sides (Rise + Fall) together at the same entry spot — same exit spot. Each leg keeps its own money management: a profitable hedge returns both legs to base, a negative hedge recovers only the losing leg(s), and both legs recover only when both lose.'
+                        />
                     </div>
                     <ToggleSwitch
                         id={`dtl-rf-hedging-${contractType}`}
@@ -19428,11 +19460,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     <div className='dtl__mm-row'>
                         <div className='dtl__mm-field'>
                             <div className='dtl__mm-reset-heading'>
-                                <div>
+                                <div className='dtl__mm-labelrow'>
                                     <Text size='xs' color='prominent'>Hedge Countdown</Text>
-                                    <Text size='xxs' color='less-prominent'>
-                                        OFF by default. When enabled, waits for the configured time boundary before each hedge purchase — aligns both legs to the same entry tick. Editable 0–60.
-                                    </Text>
+                                    <QuestionHint
+                                        label='Hedge Countdown'
+                                        text='OFF by default. When enabled, waits for the configured time boundary before each hedge purchase — aligns both legs to the same entry tick. Editable 0–60.'
+                                    />
                                 </div>
                                 <ToggleSwitch
                                     id={`dtl-rf-countdown-${contractType}`}
@@ -19483,10 +19516,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         <CollapsibleCard title='Hedging (Over + Under)' defaultOpen={false}>
             <div className='dtl__mm-body'>
                 <div className='dtl__mm-reset-heading'>
-                    <div>
-                        <Text size='xxs' color='less-prominent'>
-                            Off by default. When enabled, every trade buys BOTH sides (Over + Under) together at the same entry spot — same exit spot, no countdown, no delay or fallback. The two hedge barriers below override the normal prediction barrier. Defaults: Over 5 and Under 4 (editable).
-                        </Text>
+                    <div className='dtl__mm-labelrow'>
+                        <Text size='xs' color='prominent'>Hedging</Text>
+                        <QuestionHint
+                            label='Hedging'
+                            text='Off by default. When enabled, every trade buys BOTH sides (Over + Under) together at the same entry spot — same exit spot, no countdown, no delay or fallback. The two hedge barriers below override the normal prediction barrier. Defaults: Over 5 and Under 4 (editable).'
+                        />
                     </div>
                     <ToggleSwitch
                         id={`dtl-ou-hedging-${contractType}`}
@@ -19642,9 +19677,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             }}
                         />
                         {config.mmType !== 'none' && mmDesc && (
-                            <div className='dtl__mm-desc'>
-                                <Text size='xxs' color='less-prominent'>{mmDesc}</Text>
-                            </div>
+                            <QuestionHint text={mmDesc} label='Money management' className='dtl__mm-desc-hintdot' />
                         )}
                         {!['none', 'compound_win', 'compound_loss', 'cwr', 'stake_list'].includes(config.mmType) && (
                             <NumberField
@@ -19671,7 +19704,19 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                         )}
                         {['compound_win', 'compound_loss', 'cwr'].includes(config.mmType) && (
                             <div className='dtl__mm-field'>
-                                <Text size='xs' color='less-prominent'>Mode</Text>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='less-prominent'>Mode</Text>
+                                    <QuestionHint
+                                        label='Mode'
+                                        text={
+                                            config.mmType === 'compound_win'
+                                                ? 'Next stake = base stake + qualifying accumulated win profit.'
+                                                : config.mmType === 'compound_loss'
+                                                    ? 'Next stake = base stake + the active loss streak. Resets after a win.'
+                                                    : 'Each settled win is added to the active stake. Recovery begins only when your activation rule is met.'
+                                        }
+                                    />
+                                </span>
                                 <div className='dtl__mm-mode-badge'>
                                     <Text size='xs' color='prominent'>
                                         {config.mmType === 'compound_win'
@@ -19681,13 +19726,6 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                                 : 'Compound Wins + Recovery Reset'}
                                     </Text>
                                 </div>
-                                <Text size='xxs' color='less-prominent' className='dtl__mm-mode-hint'>
-                                    {config.mmType === 'compound_win'
-                                        ? 'Next stake = base stake + qualifying accumulated win profit.'
-                                        : config.mmType === 'compound_loss'
-                                            ? 'Next stake = base stake + the active loss streak. Resets after a win.'
-                                            : 'Each settled win is added to the active stake. Recovery begins only when your activation rule is met.'}
-                                </Text>
                             </div>
                         )}
                         {config.mmType === 'cwr' && (
@@ -19780,9 +19818,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                         <div className='dtl__mm-row dtl__mm-row--activation'>
                             <div className='dtl__mm-field dtl__mm-field--full'>
                                 <div className='dtl__mm-reset-heading'>
-                                    <div>
+                                    <div className='dtl__mm-labelrow'>
                                         <Text size='s' color='prominent'>Reset back to base stake</Text>
-                                        <Text size='xxs' color='less-prominent'>Start a fresh money-management cycle when the selected reset rule is met.</Text>
+                                        <QuestionHint
+                                            label='Reset back to base stake'
+                                            text='Start a fresh money-management cycle when the selected reset rule is met.'
+                                        />
                                     </div>
                                     <ToggleSwitch
                                         id={`dtl-mm-reset-${contractType}`}
@@ -20031,8 +20072,11 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
             {/* ── Row 1: Prediction Buttons (+ inline Start/Stop for every
                 contract except the three basic contracts, whose Start/Stop
                 control lives in its own card below the histogram card).
-                While HEDGING is on, the side buttons are locked — hedging
-                buys both sides together, so no single side can be chosen. */}
+                While HEDGING is on, the side buttons are locked and share
+                one uniform neutral color — hedging buys both sides together,
+                so neither side may look selected. A small "?" next to the
+                buttons explains the lock; turning hedging off restores the
+                user's selected side with its notable active color. */}
             <div className='dtl__trading-row'>
                 {toolbarContent || (
                     <div className='dtl__prediction-group'>
@@ -20040,10 +20084,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             <button
                                 key={opt.value}
                                 className={classNames('dtl__prediction-btn', {
-                                    'dtl__prediction-btn--active': config.prediction === opt.value,
+                                    'dtl__prediction-btn--active': config.prediction === opt.value && !hedgingLocked,
                                     'dtl__prediction-btn--locked': hedgingLocked,
                                 })}
-                                style={config.prediction === opt.value ? { borderColor: panelColor, backgroundColor: `${panelColor}22`, color: panelColor } : undefined}
+                                style={config.prediction === opt.value && !hedgingLocked ? { borderColor: panelColor, backgroundColor: `${panelColor}22`, color: panelColor } : undefined}
                                 disabled={hedgingLocked}
                                 aria-disabled={hedgingLocked}
                                 title={hedgingLocked ? 'Hedging is ON — both sides are bought together. Turn Hedging off to choose a single side.' : undefined}
@@ -20052,15 +20096,17 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 {opt.label}
                             </button>
                         ))}
+                        {hedgingLocked && (
+                            <QuestionHint
+                                className='dtl__prediction-hintdot'
+                                label='Side buttons'
+                                text='Hedging is ON — every trade buys BOTH sides together, so neither side is selected and both buttons share one uniform color. Turn Hedging off to choose a single side.'
+                            />
+                        )}
                     </div>
                 )}
                 {!separateStartControl && actionGroup}
             </div>
-            {!toolbarContent && hedgingLocked && (
-                <Text size='xxs' color='less-prominent' className='dtl__prediction-lock-hint'>
-                    Hedging is ON — every trade buys both sides together. Turn Hedging off to choose a single side.
-                </Text>
-            )}
 
             {/* High/Low Tick has no entry-point concept — the contract is a
                 pure tick-position prediction (selected_tick), so the fixed
@@ -20124,9 +20170,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     // below the first card), and the Start/Stop Control card, hedging
     // card and Trade Settings card are rendered together just below the
     // histogram card.
-    if (renderSection === 'trading-card') return wrapCard ? wrapCard(tradingCard, 'trading') : tradingCard;
+    if (renderSection === 'trading-card') {
+        const card = wrapCard ? wrapCard(tradingCard, 'trading') : tradingCard;
+        return behindQuestionHints ? <HintsBehindQuestion>{card}</HintsBehindQuestion> : card;
+    }
     if (renderSection === 'start-control') {
-        return (
+        const cards = (
             <>
                 {wrapCard ? wrapCard(startControlCard, 'start_control') : startControlCard}
                 {wrapCard ? wrapCard(hedgingCard, 'hedging') : hedgingCard}
@@ -20134,15 +20183,17 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 {wrapCard ? wrapCard(tradeSettingsCard, 'trade_settings') : tradeSettingsCard}
             </>
         );
+        return behindQuestionHints ? <HintsBehindQuestion>{cards}</HintsBehindQuestion> : cards;
     }
 
-    return (
+    const fullPanel = (
         <>
             {wrapCard ? wrapCard(tradingCard, 'trading') : tradingCard}
             {wrapCard ? wrapCard(hedgingCard, 'hedging') : hedgingCard}
             {wrapCard ? wrapCard(tradeSettingsCard, 'trade_settings') : tradeSettingsCard}
         </>
     );
+    return behindQuestionHints ? <HintsBehindQuestion>{fullPanel}</HintsBehindQuestion> : fullPanel;
 };
 
 // Reusable Form Fields — moved verbatim to ./form-fields.tsx so sibling
@@ -20171,6 +20222,7 @@ const OverUnderToolTradingControls = ({
     const mmDescription = getMmDescription(config.mmType);
     return (
         <>
+            <HintsBehindQuestion>
             {wrap(
             <CollapsibleCard
                 title='Trade Settings'
@@ -20406,6 +20458,7 @@ const OverUnderToolTradingControls = ({
                 )}
             </CollapsibleCard>,
             'money_management')}
+            </HintsBehindQuestion>
 
         </>
     );
@@ -20460,6 +20513,7 @@ const EvenOddToolTradingControls = ({
     const mmDescription = getMmDescription(config.mmType);
     return (
         <>
+            <HintsBehindQuestion>
             {wrap(
             <CollapsibleCard
                 title='Trade Settings'
@@ -20695,6 +20749,7 @@ const EvenOddToolTradingControls = ({
                 )}
             </CollapsibleCard>,
             'money_management')}
+            </HintsBehindQuestion>
 
         </>
     );
@@ -21017,6 +21072,7 @@ const GapPatternRankingPanel: React.FC<{
 
     return (
         <>
+            <HintsBehindQuestion>
             {wrap(
             <CollapsibleCard
                 title='Gap Pattern Market Ranking'
@@ -21140,6 +21196,7 @@ const GapPatternRankingPanel: React.FC<{
                 </div>
             </CollapsibleCard>,
             'gap_settings')}
+            </HintsBehindQuestion>
         </>
     );
 };

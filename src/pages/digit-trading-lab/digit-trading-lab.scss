@@ -486,11 +486,12 @@
         min-width: 0;
     }
 
-    // Hedging-lock hint — shown under the locked side buttons while a
-    // card's hedging mode is on.
-    &__prediction-lock-hint {
-        display: block;
-        margin: -0.2rem 0 0.6rem;
+    // Hedging-lock "?" — shown next to the locked side buttons while a
+    // card's hedging mode is on; the explanation opens only on click.
+    // The locked buttons share one uniform neutral color (no selection).
+    &__prediction-hintdot {
+        align-self: center;
+        margin-left: 0.2rem;
     }
 
     &__prediction-btn {
@@ -764,6 +765,20 @@
         &--full {
             flex-basis: 100%;
         }
+    }
+
+    // Label row with the clickable "?" hint icon — the lab's
+    // hint-cleanliness convention (hints read only when needed).
+    &__mm-labelrow {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        flex-wrap: wrap;
+    }
+
+    // Standalone "?" that replaces the money-management description box.
+    &__mm-desc-hintdot {
+        align-self: center;
     }
 
     &__mm-hint {
