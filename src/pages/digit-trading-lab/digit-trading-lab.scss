@@ -4190,10 +4190,6 @@
             background: rgba(245, 158, 11, 0.15);
             color: #f59e0b;
         }
-        &--both {
-            background: rgba(34, 197, 94, 0.15);
-            color: #22c55e;
-        }
     }
 
     &__over-under-badge {
@@ -6273,67 +6269,6 @@ body.dtl-card-dragging--active .dtl__sortable {
     min-width: 5.6rem;
     text-align: right;
     color: var(--text-less-prominent);
-}
-
-// ─── Over/Under Auto Market Monitor — ranked rows ────────────────────────
-// The monitor reuses the lab's step-hedging row layout classes; these
-// additions adapt them to a clickable button row (selection ONLY — the
-// monitor has no execution path) and carry the market-group + digit
-// percentage details.
-.dtl__monitor-row {
-    cursor: pointer;
-    text-align: left;
-    width: 100%;
-    font-family: inherit;
-
-    &:hover {
-        border-color: var(--brand-red-coral);
-    }
-
-    &--selected {
-        border-color: var(--brand-red-coral);
-        box-shadow: inset 3px 0 0 var(--brand-red-coral);
-    }
-}
-
-.dtl__monitor-row-market {
-    display: grid;
-    flex: 1 1 auto;
-    min-width: 0;
-}
-
-.dtl__monitor-row-group {
-    color: var(--text-less-prominent);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.dtl__monitor-row-digits {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 0.35rem;
-    color: var(--text-general);
-    white-space: nowrap;
-
-    small {
-        color: var(--text-less-prominent);
-        font-weight: 700;
-    }
-}
-
-.dtl__monitor-row-extra {
-    padding: 0.25rem 0.5rem;
-    border-radius: 999px;
-    background: rgba(59, 130, 246, 0.12);
-    color: #3b82f6;
-    font-weight: 700;
-    white-space: nowrap;
-}
-
-.dtl__monitor-row-side {
-    min-width: 4.6rem;
-    text-align: center;
 }
 
 // ─── Step Index Hedging Automation — help, sequence builder, risk banner ─

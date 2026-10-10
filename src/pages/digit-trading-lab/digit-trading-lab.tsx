@@ -383,10 +383,6 @@ import MatchesDiffersHistogramAutomationCard, {
     type TMatchesDiffersAutomationBridge,
     type TMatchesDiffersAutomationSignal,
 } from './matches-differs-automation-card';
-// Over/Under Auto Market Monitor — standalone MONITOR-ONLY card (no
-// execution path of any kind; selection goes through the lab's existing
-// market-selection mechanism).
-import AutoMarketMonitorCard from './auto-market-monitor-card';
 import {
     familyHasBarrierCard,
     formatGrowthRateLabel,
@@ -4674,22 +4670,6 @@ const DigitTradingLabInner = () => {
             updateConfig('over_under_tool', { prediction: nextResult.side });
         },
         [chart_store, overUnderScannerResults, updateConfig]
-    );
-
-    // Auto Market Monitor (Over/Under Tool) — SELECTION ONLY. Clicking a
-    // ranked monitor market routes through the lab's existing
-    // market-selection mechanism so the user can continue with their own
-    // Over/Under operations. It never executes, purchases or initiates a
-    // trade, and it never touches prediction, stake or money management.
-    const selectAutoMarketMonitorMarket = useCallback(
-        (symbol: string) => {
-            if (!symbol || configsRef.current.over_under_tool.overUnderAutoPurchase) return;
-            manualSymbolRef.current = symbol;
-            selectedMarketSymbolRef.current = symbol;
-            setSelectedMarketSymbol(symbol);
-            chart_store?.onSymbolChange(symbol);
-        },
-        [chart_store]
     );
 
     useEffect(() => {
@@ -11268,8 +11248,6 @@ const DigitTradingLabInner = () => {
                             overrideKey={overUnderOverrideKey}
                             automationPhase={overUnderAutomationPhase}
                             isRunning={sessions.over_under_tool.isRunning}
-                            selectedMarketSymbol={selectedMarketSymbol}
-                            onSelectMonitorMarket={selectAutoMarketMonitorMarket}
                             startStopControls={
                                 <OverUnderToolStartStopControls
                                     config={configs.over_under_tool}
@@ -14382,8 +14360,6 @@ const OverUnderToolWorkspace = ({
     overrideKey,
     automationPhase,
     isRunning,
-    selectedMarketSymbol,
-    onSelectMonitorMarket,
     startStopControls,
     onConfigChange,
     onSelectScannerResult,
@@ -14403,11 +14379,6 @@ const OverUnderToolWorkspace = ({
     overrideKey: string | null;
     automationPhase: OverUnderAutomationState['phase'];
     isRunning: boolean;
-    /** The lab's currently selected market — monitor row highlight. */
-    selectedMarketSymbol: string;
-    /** Existing market-selection mechanism for the monitor's ranked rows
-     * (selection ONLY — the monitor never executes anything). */
-    onSelectMonitorMarket: (symbol: string) => void;
     startStopControls: React.ReactNode;
     onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
     onSelectScannerResult: (result: OverUnderScannerResult) => void;
@@ -14692,31 +14663,6 @@ const OverUnderToolWorkspace = ({
                 )}
             </CollapsibleCard>,
             'auto_scan')}
-
-            {wrap(
-            <AutoMarketMonitorCard
-                settings={{
-                    enabled: config.autoMarketMonitorEnabled,
-                    threshold: config.autoMarketMonitorThreshold,
-                    marketGroups: config.autoMarketMonitorMarketGroups,
-                    markets: config.autoMarketMonitorMarkets,
-                }}
-                onSettingsChange={patch =>
-                    onConfigChange({
-                        ...(patch.enabled !== undefined ? { autoMarketMonitorEnabled: patch.enabled } : {}),
-                        ...(patch.threshold !== undefined ? { autoMarketMonitorThreshold: patch.threshold } : {}),
-                        ...(patch.marketGroups !== undefined
-                            ? { autoMarketMonitorMarketGroups: patch.marketGroups }
-                            : {}),
-                        ...(patch.markets !== undefined ? { autoMarketMonitorMarkets: patch.markets } : {}),
-                    })
-                }
-                marketsByGroup={marketsByGroup}
-                tickCount={tickCount}
-                selectedMarketSymbol={selectedMarketSymbol}
-                onSelectMarket={onSelectMonitorMarket}
-            />,
-            'auto_market_monitor')}
 
             {wrap(
             <CollapsibleCard
