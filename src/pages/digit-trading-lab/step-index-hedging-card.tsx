@@ -84,9 +84,11 @@ import {
     advanceStepIndexMarketSignal,
     computeRiseFallPercentages,
     createDefaultStepIndexSequence,
+    createStepIndexCycleLockRegistry,
     createStepIndexMarketRuntime,
     describeStepIndexHedgingSettings,
     describeStepIndexSequence,
+    enterStepIndexPostExecutionLock,
     evaluateStepIndexTrend,
     groupStepIndexSequenceSteps,
     isStepIndexActiveSymbol,
@@ -97,6 +99,7 @@ import {
     resolveQualifyingObservation,
     STEP_INDEX_HEDGING_MA_PERIOD_MAX,
     STEP_INDEX_HEDGING_MA_PERIOD_MIN,
+    STEP_INDEX_HEDGING_SECOND_THRESHOLD_MAX,
     STEP_INDEX_HEDGING_THRESHOLD_MAX,
     STEP_INDEX_HEDGING_THRESHOLD_MIN,
     STEP_INDEX_RECOVERY_ATTEMPTS_MAX,
@@ -106,6 +109,7 @@ import {
     stepIndexSignalSettingsKey,
     stepIndexTrendAllows,
     stepIndexTrendCandleCount,
+    type TStepIndexCycleLockRegistry,
     type TStepIndexHedgingSettings,
     type TStepIndexMarketRow,
     type TStepIndexSequenceGroup,
@@ -142,8 +146,15 @@ export type TStepIndexHedgingSignal = {
 export type TStepIndexHedgingBridge = {
     /** Latch a fresh qualifying signal for gated execution (starts the
      * Rise/Fall run when needed — no Start button required). The bridge
-     * itself re-verifies BOTH toggles before executing. */
-    armSignal: (signal: TStepIndexHedgingSignal) => void;
+     * itself re-verifies BOTH toggles before executing.
+     *
+     * Returns TRUE when the signal was accepted (latched for execution) —
+     * the card then enters the post-execution cycle lock, so the same
+     * qualification cycle can never execute twice. FALSE on any refusal
+     * (toggles off, an open continuation cycle, an unauthenticated
+     * connection, a strictly higher signal already latched) — nothing
+     * executed, so the market simply re-qualifies with a fresh sequence. */
+    armSignal: (signal: TStepIndexHedgingSignal) => boolean;
 };
 
 export const StepIndexHedgingBridgeContext = React.createContext<TStepIndexHedgingBridge | null>(null);
@@ -210,11 +221,13 @@ const statusLabelFor = (row: TStepIndexMarketRow): string =>
         ? 'READY'
         : row.qualification === 'signal'
           ? 'SIGNAL'
-          : row.sequenceStep > 0
-            ? `STEP ${Math.min(row.sequenceStep + 1, row.sequenceLength)}/${row.sequenceLength}`
-            : row.percent !== null
-              ? 'WATCHING'
-              : 'SAMPLING';
+          : row.qualification === 'cooldown'
+            ? 'COOLDOWN'
+            : row.sequenceStep > 0
+              ? `STEP ${Math.min(row.sequenceStep + 1, row.sequenceLength)}/${row.sequenceLength}`
+              : row.percent !== null
+                ? 'WATCHING'
+                : 'SAMPLING';
 
 const trendLabelFor = (state: string): string =>
     state === 'bullish'
@@ -302,6 +315,15 @@ export const StepIndexHedgingAutomationCard = ({
     const signalResetRef = useRef<(() => void) | null>(null);
     const firstSignalDefinitionRef = useRef(true);
 
+    // Session-scoped registry of the markets holding a post-execution cycle
+    // lock. It survives monitor/subscription restarts (market-set changes,
+    // window edits, discovery refreshes — live subscription switching must
+    // never release a qualification cycle that already executed) and
+    // signal-definition edits; it is cleared ONLY when the master toggle
+    // switches monitoring off (a full session stop — the lab accepts fresh
+    // signals again from there).
+    const cycleLocksRef = useRef<TStepIndexCycleLockRegistry>(createStepIndexCycleLockRegistry());
+
     // ── Discovery ──
     useEffect(() => {
         if (!settings.enabled) {
@@ -356,6 +378,12 @@ export const StepIndexHedgingAutomationCard = ({
         const currentSettings = settingsRef.current;
         const windowTicks = windowRef.current;
         if (!currentSettings.enabled || !bridgeRef.current || windowTicks === null || !selectedSymbolsKey) {
+            if (!currentSettings.enabled) {
+                // A full monitoring-session stop is the ONLY place post-
+                // execution cycle locks are dropped wholesale (see
+                // cycleLocksRef above).
+                cycleLocksRef.current.clear();
+            }
             setRows([]);
             setStatusText(
                 currentSettings.enabled
@@ -394,14 +422,15 @@ export const StepIndexHedgingAutomationCard = ({
                 // sequence complete, trend passing, arm edge not fired.
                 // A complete machine whose edge already fired (monitor-only
                 // latch) reports SIGNAL — informational, never executable.
-                qualification:
-                    sequenceComplete && trendPassed
-                        ? state.runtime.signaled
-                            ? 'signal'
-                            : 'ready'
-                        : state.runtime.stepIndex >= 1
-                          ? 'threshold'
-                          : 'none',
+                qualification: state.runtime.cycleLocked
+                    ? 'cooldown'
+                    : sequenceComplete && trendPassed
+                      ? state.runtime.signaled
+                          ? 'signal'
+                          : 'ready'
+                      : state.runtime.stepIndex >= 1
+                        ? 'threshold'
+                        : 'none',
                 sampleSize: histogram?.sampleSize ?? 0,
                 subscribed: state.subscribed,
                 lastArmedAt: state.lastArmedAt,
@@ -469,6 +498,10 @@ export const StepIndexHedgingAutomationCard = ({
             const trendPassed = stepIndexTrendAllows(rowSettings, state.trendState);
             const evaluation = advanceStepIndexMarketSignal(state.runtime, histogram, rowSettings, trendPassed);
             state.runtime = evaluation.runtime;
+            // Keep the session lock registry in sync with the machine: a
+            // genuine fresh qualification (drop below the initial threshold)
+            // or a second-threshold momentum reach releases the market here.
+            if (!evaluation.runtime.cycleLocked) cycleLocksRef.current.release(state.symbol);
 
             if (evaluation.armed && evaluation.side && evaluation.percent !== null) {
                 const qualifiedAtMs = Date.now();
@@ -508,8 +541,20 @@ export const StepIndexHedgingAutomationCard = ({
                 // as SIGNAL (informational) until the monitor restarts or
                 // the signal definition changes.
                 if (rowSettings.autoExecute) {
-                    bridgeRef.current?.armSignal(signal);
-                    state.runtime = resetStepIndexMarketRuntime();
+                    // ACCEPTED → this qualification cycle's execution is
+                    // initiated: the market enters the post-execution cycle
+                    // lock (a new signal there needs a drop below the
+                    // initial threshold plus a full re-qualification, or a
+                    // reach of the second momentum threshold). REFUSED →
+                    // nothing executed, so the machine simply resets and the
+                    // market re-qualifies with a fresh sequence.
+                    const accepted = bridgeRef.current?.armSignal(signal) === true;
+                    if (accepted) {
+                        state.runtime = enterStepIndexPostExecutionLock();
+                        cycleLocksRef.current.lock(state.symbol);
+                    } else {
+                        state.runtime = resetStepIndexMarketRuntime();
+                    }
                 }
             }
             schedulePublish();
@@ -531,7 +576,11 @@ export const StepIndexHedgingAutomationCard = ({
                 symbol,
                 displayName,
                 quotes: [],
-                runtime: createStepIndexMarketRuntime(),
+                // A monitor/subscription restart must never release a
+                // qualification cycle that already executed.
+                runtime: cycleLocksRef.current.isLocked(symbol)
+                    ? enterStepIndexPostExecutionLock()
+                    : createStepIndexMarketRuntime(),
                 trendState: 'unknown',
                 trendCandleKey: '',
                 trendCandles: [],
@@ -639,7 +688,12 @@ export const StepIndexHedgingAutomationCard = ({
         // monitors or the subscriptions.
         signalResetRef.current = () => {
             states.forEach(state => {
-                state.runtime = createStepIndexMarketRuntime();
+                // A signal-definition change re-qualifies every market under
+                // the new definition — but never releases a post-execution
+                // cycle lock (the lock releases only on the genuine fresh-
+                // qualification conditions, evaluated under the NEW
+                // definition).
+                state.runtime = resetStepIndexMarketRuntime(state.runtime);
             });
             schedulePublish();
         };
@@ -834,6 +888,17 @@ export const StepIndexHedgingAutomationCard = ({
                             and never exceeds the configured limits.
                         </Text>
                         <Text size='xxs' color='general'>
+                            <strong>Post-execution cycle lock</strong> — after a market EXECUTES, the same qualification
+                            cycle can never execute again there, no matter how long the percentage stays above the
+                            initial threshold. A new signal on that market requires either (1) the percentage dropping
+                            below the initial threshold — a genuinely fresh cycle where the full configured sequence
+                            must pass again — or (2) momentum continuing (never dropping below the initial threshold)
+                            until the Second Threshold (default 83%) is reached — after which the configured
+                            confirmation steps (default: one confirmed decline) still apply. The lock survives
+                            market-set and subscription changes and settings edits; turning Enable Automation off (a
+                            full session stop) releases every lock. Other markets keep qualifying and trading normally.
+                        </Text>
+                        <Text size='xxs' color='general'>
                             <strong>Fresh signals only</strong> — before any purchase the bot re-validates the signal
                             against the live data and skips it if the market moved on (stale signals never execute).
                             When several markets qualify, the highest-ranked one executes first. Changing the threshold,
@@ -843,11 +908,13 @@ export const StepIndexHedgingAutomationCard = ({
                         <Text size='xxs' color='general'>
                             <strong>Rows</strong> — READY: the full sequence is done, the trend filter passed and the
                             signal has not fired yet (executable). SIGNAL: a complete sequence already fired here
-                            (informational). STEP a/b: the sequence is in progress. WATCHING: below the threshold. WAIT:
-                            live data not flowing yet (retried automatically). Your chart-selected market is monitored
-                            like every other selected market. The confirmation window is shared with the Rise/Fall
-                            Histogram card&apos;s CONFIRMATION section — the automation analyses exactly what you see
-                            there.
+                            (informational). COOLDOWN: this market already executed its qualification cycle and cannot
+                            execute again until it drops below the initial threshold and fully re-qualifies, or reaches
+                            the second momentum threshold. STEP a/b: the sequence is in progress. WATCHING: below the
+                            threshold. WAIT: live data not flowing yet (retried automatically). Your chart-selected
+                            market is monitored like every other selected market. The confirmation window is shared with
+                            the Rise/Fall Histogram card&apos;s CONFIRMATION section — the automation analyses exactly
+                            what you see there.
                         </Text>
                     </div>
                 )}
@@ -883,19 +950,43 @@ export const StepIndexHedgingAutomationCard = ({
                                 label='Threshold %'
                                 hint='The confirmation percentage that starts the sequence. Default 73 (editable 50–100).'
                                 value={settings.thresholdPercent}
+                                onChange={value => {
+                                    const next =
+                                        Math.round(
+                                            Math.min(
+                                                STEP_INDEX_HEDGING_THRESHOLD_MAX,
+                                                Math.max(STEP_INDEX_HEDGING_THRESHOLD_MIN, value)
+                                            ) * 10
+                                        ) / 10;
+                                    // The second (momentum) threshold never
+                                    // sits below the initial one.
+                                    onSettingsChange({
+                                        thresholdPercent: next,
+                                        secondThresholdPercent: Math.max(next, settings.secondThresholdPercent),
+                                    });
+                                }}
+                                min={STEP_INDEX_HEDGING_THRESHOLD_MIN}
+                                max={STEP_INDEX_HEDGING_THRESHOLD_MAX}
+                                step={0.5}
+                                suffix='%'
+                            />
+                            <NumberField
+                                label='Second Threshold %'
+                                hint='Post-execution re-qualification: after a market executes, a new signal there needs either a drop below the initial threshold and a full fresh qualification, or — if momentum continues — reaching this level. The configured confirmation steps still apply. Default 83 (never below the initial threshold).'
+                                value={settings.secondThresholdPercent}
                                 onChange={value =>
                                     onSettingsChange({
-                                        thresholdPercent:
+                                        secondThresholdPercent:
                                             Math.round(
                                                 Math.min(
-                                                    STEP_INDEX_HEDGING_THRESHOLD_MAX,
-                                                    Math.max(STEP_INDEX_HEDGING_THRESHOLD_MIN, value)
+                                                    STEP_INDEX_HEDGING_SECOND_THRESHOLD_MAX,
+                                                    Math.max(settings.thresholdPercent, value)
                                                 ) * 10
                                             ) / 10,
                                     })
                                 }
-                                min={STEP_INDEX_HEDGING_THRESHOLD_MIN}
-                                max={STEP_INDEX_HEDGING_THRESHOLD_MAX}
+                                min={settings.thresholdPercent}
+                                max={STEP_INDEX_HEDGING_SECOND_THRESHOLD_MAX}
                                 step={0.5}
                                 suffix='%'
                             />
@@ -1230,6 +1321,7 @@ export const StepIndexHedgingAutomationCard = ({
                                             'dtl__step-hedging-row--top': index === 0,
                                             'dtl__step-hedging-row--ready': row.qualification === 'ready',
                                             'dtl__step-hedging-row--signal': row.qualification === 'signal',
+                                            'dtl__step-hedging-row--cooldown': row.qualification === 'cooldown',
                                         })}
                                     >
                                         <span className='dtl__step-hedging-row-rank'>{index + 1}</span>
@@ -1246,6 +1338,8 @@ export const StepIndexHedgingAutomationCard = ({
                                                 'dtl__step-hedging-row-status--threshold':
                                                     row.qualification === 'threshold',
                                                 'dtl__step-hedging-row-status--signal': row.qualification === 'signal',
+                                                'dtl__step-hedging-row-status--cooldown':
+                                                    row.qualification === 'cooldown',
                                             })}
                                         >
                                             {statusLabelFor(row)}

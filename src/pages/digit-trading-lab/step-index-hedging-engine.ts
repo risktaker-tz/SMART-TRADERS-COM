@@ -62,6 +62,22 @@
 //     further trade. The market is never switched during recovery and
 //     the configured limits are never exceeded.
 //
+// POST-EXECUTION CYCLE LOCK — after a market executes, the SAME
+// qualification cycle can never execute again, no matter how long the
+// percentage stays above the initial threshold. A new signal on that
+// market requires the lock to release, which happens ONLY when:
+//   • the percentage drops below the initial threshold — a genuinely
+//     fresh cycle: the machine restarts at step 0 and the complete
+//     configured sequence must pass again; or
+//   • momentum continues (the percentage never dropped below the initial
+//     threshold) and the market reaches the separately configurable
+//     SECOND THRESHOLD (default 83%) — the threshold step is credited and
+//     the configured confirmation steps (default: one confirmed decline)
+//     still apply before any trade.
+// The lock survives subscription/monitor restarts and signal-definition
+// edits; a full monitoring-session stop (Enable Automation OFF) releases
+// every lock. Other markets keep qualifying and trading normally.
+//
 // Execution itself never happens here: an armed signal is handed to the
 // lab runtime bridge, which executes it through the EXISTING Trading Lab
 // pipeline (startTrading → fireTrade → the existing Rise + Fall hedging
@@ -97,6 +113,15 @@ export type TStepIndexHedgingSettings = {
     side: TStepIndexSide;
     /** Qualification threshold in percent (50–100). Default 73. */
     thresholdPercent: number;
+    /** Second (momentum) threshold in percent — the POST-EXECUTION
+     * re-qualification level. After a market EXECUTES, a new signal on that
+     * same market requires either a drop below the initial threshold and a
+     * complete fresh qualification, or — while momentum continues (the
+     * percentage never dropped below the initial threshold) — reaching THIS
+     * second threshold, after which the configured confirmation steps
+     * (default: one confirmed decline) still apply. Normalization never
+     * lets it sit below thresholdPercent. Default 83. */
+    secondThresholdPercent: number;
     /** Immediate trades executed per fully-qualified signal (1–10).
      * Default 1. Every trade runs through the existing pipeline on the
      * SAME market with the application-wide money management; a win
@@ -128,6 +153,11 @@ export type TStepIndexHedgingSettings = {
 
 export const STEP_INDEX_HEDGING_THRESHOLD_MIN = 50;
 export const STEP_INDEX_HEDGING_THRESHOLD_MAX = 100;
+/** Upper bound of the second (momentum) threshold. Its LOWER bound is the
+ * configured initial threshold — momentum re-qualification only makes sense
+ * ABOVE the level the market originally qualified at (enforced by the
+ * settings normalization and the card's field clamping). */
+export const STEP_INDEX_HEDGING_SECOND_THRESHOLD_MAX = 100;
 export const STEP_INDEX_HEDGING_MA_PERIOD_MIN = 2;
 export const STEP_INDEX_HEDGING_MA_PERIOD_MAX = 200;
 export const STEP_INDEX_SEQUENCE_MAX_STEPS = 8;
@@ -151,6 +181,7 @@ export const createDefaultStepIndexHedgingSettings = (): TStepIndexHedgingSettin
     executionMode: 'hedging',
     side: 'rise',
     thresholdPercent: 73,
+    secondThresholdPercent: 83, // momentum re-qualification after an execution
     tradesPerSignal: 1,
     recoveryAttempts: 1,
     sequenceSteps: createDefaultStepIndexSequence(),
@@ -213,9 +244,12 @@ export const groupStepIndexSequenceSteps = (steps: TStepIndexSequenceStep[]): TS
  * all per-market machines so qualification, ranking and execution
  * eligibility update dynamically under the new definition. */
 export const stepIndexSignalSettingsKey = (
-    settings: Pick<TStepIndexHedgingSettings, 'thresholdPercent' | 'sequenceSteps' | 'executionMode' | 'side'>
+    settings: Pick<
+        TStepIndexHedgingSettings,
+        'thresholdPercent' | 'secondThresholdPercent' | 'sequenceSteps' | 'executionMode' | 'side'
+    >
 ): string =>
-    `${settings.thresholdPercent}|${settings.sequenceSteps.join(',')}|${settings.executionMode}|${settings.side}`;
+    `${settings.thresholdPercent}|${settings.secondThresholdPercent}|${settings.sequenceSteps.join(',')}|${settings.executionMode}|${settings.side}`;
 
 /** Beginner-friendly one-line description of the sequence, e.g.
  * "Threshold ≥ 73% → 1 decline → 1 retest → 1 decline" — consecutive
@@ -261,6 +295,18 @@ export const normalizeStepIndexHedgingSettings = (stored: unknown): TStepIndexHe
         STEP_INDEX_HEDGING_THRESHOLD_MIN,
         STEP_INDEX_HEDGING_THRESHOLD_MAX
     );
+    // The second (momentum) threshold never sits below the initial one —
+    // momentum re-qualification only makes sense ABOVE the level the market
+    // originally qualified at.
+    const secondThreshold = Math.max(
+        threshold,
+        clampNumber(
+            source.secondThresholdPercent,
+            defaults.secondThresholdPercent,
+            threshold,
+            STEP_INDEX_HEDGING_SECOND_THRESHOLD_MAX
+        )
+    );
     return {
         enabled: source.enabled === true,
         // Monitor-only default: execution requires an explicit opt-in.
@@ -268,6 +314,7 @@ export const normalizeStepIndexHedgingSettings = (stored: unknown): TStepIndexHe
         executionMode: source.executionMode === 'one_sided' ? 'one_sided' : 'hedging',
         side: source.side === 'fall' ? 'fall' : 'rise',
         thresholdPercent: Math.round(threshold * 10) / 10,
+        secondThresholdPercent: Math.round(secondThreshold * 10) / 10,
         // At least ONE trade per signal; 0 recovery attempts disables the
         // recovery (a losing cycle then simply waits for a fresh signal).
         tradesPerSignal: sanitizeCount(source.tradesPerSignal, 1, 1, STEP_INDEX_TRADES_PER_SIGNAL_MAX),
@@ -308,7 +355,8 @@ export const describeStepIndexHedgingSettings = (settings: TStepIndexHedgingSett
         : 'disabled';
     const risk = `${settings.tradesPerSignal} ${settings.tradesPerSignal === 1 ? 'trade' : 'trades'} per signal · losses: up to ${settings.recoveryAttempts} immediate ${settings.recoveryAttempts === 1 ? 'recovery attempt' : 'recovery attempts'} on the same market, then a fresh signal — stakes from your existing money management`;
     const execution = settings.autoExecute ? 'Auto-execute ON' : 'Auto-execute OFF (monitor only)';
-    return `${mode} · Trigger: ${describeStepIndexSequence(settings.sequenceSteps, settings.thresholdPercent)} · Trend: ${trend} · ${risk} · ${execution}`;
+    const postExecution = `after an execution: a new signal needs a drop below ${settings.thresholdPercent}% then re-qualification, or momentum to ${settings.secondThresholdPercent}%`;
+    return `${mode} · Trigger: ${describeStepIndexSequence(settings.sequenceSteps, settings.thresholdPercent)} · ${postExecution} · Trend: ${trend} · ${risk} · ${execution}`;
 };
 
 // ─── Confirmation histogram (same formula as the Rise/Fall card) ────────
@@ -402,6 +450,13 @@ export type TStepIndexMarketRuntime = {
     /** Diagnostics of the completed (latched) signal. */
     armedSide: TStepIndexSide | null;
     armedPercent: number | null;
+    /** Post-execution cycle lock — true while this market's qualification
+     * cycle already EXECUTED and no fresh one has qualified yet. While
+     * locked the machine never advances, no matter how long the percentage
+     * stays above the initial threshold: a new signal requires either a
+     * drop below the initial threshold (fresh cycle) or a reach of the
+     * second (momentum) threshold. */
+    cycleLocked: boolean;
 };
 
 export const createStepIndexMarketRuntime = (): TStepIndexMarketRuntime => ({
@@ -412,6 +467,7 @@ export const createStepIndexMarketRuntime = (): TStepIndexMarketRuntime => ({
     signaled: false,
     armedSide: null,
     armedPercent: null,
+    cycleLocked: false,
 });
 
 export type TStepIndexSignalEvaluation = {
@@ -427,7 +483,7 @@ export type TStepIndexSignalEvaluation = {
 
 export type TStepIndexSignalSettings = Pick<
     TStepIndexHedgingSettings,
-    'executionMode' | 'side' | 'thresholdPercent' | 'sequenceSteps'
+    'executionMode' | 'side' | 'thresholdPercent' | 'secondThresholdPercent' | 'sequenceSteps'
 >;
 
 /** Is the machine's sequence fully complete (all steps satisfied)? */
@@ -454,6 +510,45 @@ export const advanceStepIndexMarketSignal = (
     const { side, percent } = resolveQualifyingObservation(histogram, settings);
     const runtime: TStepIndexMarketRuntime = { ...previous, side };
     const steps = settings.sequenceSteps;
+
+    // POST-EXECUTION CYCLE LOCK — this market's qualification cycle already
+    // executed. No new signal until the cycle genuinely renews:
+    //   • percent < thresholdPercent → the cycle is BROKEN (a genuinely
+    //     fresh qualification): the machine restarts at step 0 and the
+    //     complete configured sequence must pass again;
+    //   • percent >= secondThresholdPercent → momentum continued (the
+    //     percentage never dropped below the initial threshold) and reached
+    //     the separately configurable second threshold: the threshold step
+    //     is credited and the configured post-threshold steps (default:
+    //     one confirmed decline) still apply from here;
+    //   • otherwise (threshold ≤ percent < second threshold) the market
+    //     stays locked — the same percentage level alone can NEVER repeat
+    //     an execution from the same qualification cycle.
+    if (runtime.cycleLocked) {
+        if (percent < settings.thresholdPercent) {
+            runtime.cycleLocked = false;
+            runtime.stepIndex = 0;
+            runtime.previousPercent = percent;
+            runtime.peakPercent = percent;
+            return { runtime, side, percent, thresholdReached: false, armed: false };
+        }
+        if (percent >= settings.secondThresholdPercent) {
+            runtime.cycleLocked = false;
+            // The threshold step is credited by the momentum level itself —
+            // it is at or above the initial threshold (the second threshold
+            // is normalized to never sit below it; the defensive check keeps
+            // a hand-built settings object from skipping the threshold).
+            runtime.stepIndex = percent >= settings.thresholdPercent ? Math.min(1, steps.length) : 0;
+            runtime.previousPercent = percent;
+            // Fall through — the configured post-threshold steps continue
+            // with exactly one step transition per observation, the same
+            // discipline as the normal walk (a decline must be confirmed
+            // AFTER the second threshold, never across the unlock boundary).
+        } else {
+            runtime.previousPercent = percent;
+            return { runtime, side, percent, thresholdReached: false, armed: false };
+        }
+    }
 
     if (runtime.stepIndex === 0) {
         // Step 1 — the threshold. A reach never executes by itself; it
@@ -494,8 +589,53 @@ export const advanceStepIndexMarketSignal = (
 };
 
 /** Reset one market's machine after its signal was consumed — the next
- * execution requires a fresh complete confirmation sequence. */
-export const resetStepIndexMarketRuntime = (): TStepIndexMarketRuntime => createStepIndexMarketRuntime();
+ * execution requires a fresh complete confirmation sequence. When a
+ * previous runtime is supplied, a post-execution cycle lock is PRESERVED
+ * across the reset: a signal-definition change must never release a market
+ * whose qualification cycle already executed (the lock still only releases
+ * on the genuine fresh-qualification conditions, evaluated under the NEW
+ * definition). */
+export const resetStepIndexMarketRuntime = (previous?: TStepIndexMarketRuntime): TStepIndexMarketRuntime => ({
+    ...createStepIndexMarketRuntime(),
+    cycleLocked: previous?.cycleLocked === true,
+});
+
+/** Enter the post-execution cycle lock — this market's qualification cycle
+ * just executed. The machine stays locked until the market either drops
+ * below the initial threshold and fully re-qualifies, or reaches the
+ * separately configurable second (momentum) threshold. */
+export const enterStepIndexPostExecutionLock = (): TStepIndexMarketRuntime => ({
+    ...createStepIndexMarketRuntime(),
+    cycleLocked: true,
+});
+
+/** Session-scoped registry of the markets holding a post-execution cycle
+ * lock. Survives monitor/subscription restarts (live subscription
+ * switching must never release a qualification cycle that already
+ * executed) and signal-definition edits; cleared only when the monitoring
+ * session itself is switched off. */
+export type TStepIndexCycleLockRegistry = {
+    isLocked: (symbol: string) => boolean;
+    lock: (symbol: string) => void;
+    release: (symbol: string) => void;
+    clear: () => void;
+};
+
+export const createStepIndexCycleLockRegistry = (): TStepIndexCycleLockRegistry => {
+    const locked = new Set<string>();
+    return {
+        isLocked: symbol => locked.has(symbol),
+        lock: symbol => {
+            locked.add(symbol);
+        },
+        release: symbol => {
+            locked.delete(symbol);
+        },
+        clear: () => {
+            locked.clear();
+        },
+    };
+};
 
 // ─── Execution-cycle gate (configurable counts, existing MM only) ────────
 //
@@ -587,8 +727,11 @@ export const stepIndexTrendCandleCount = (maPeriod: number): number => Math.min(
  * started (threshold reached); 'signal' — a complete sequence already
  * FIRED its single arm edge (informational — not executable); 'ready' —
  * the sequence is complete, the trend passes and the arm edge has NOT
- * fired yet (the only genuinely executable state). */
-export type TStepIndexMarketQualification = 'none' | 'threshold' | 'signal' | 'ready';
+ * fired yet (the only genuinely executable state); 'cooldown' — the
+ * market's qualification cycle already EXECUTED and no fresh one has
+ * qualified yet (blocked until a drop below the initial threshold with a
+ * full re-qualification, or a reach of the second momentum threshold). */
+export type TStepIndexMarketQualification = 'none' | 'cooldown' | 'threshold' | 'signal' | 'ready';
 
 export type TStepIndexMarketRow = {
     symbol: string;
@@ -611,7 +754,15 @@ export type TStepIndexMarketRow = {
 };
 
 const qualificationTier = (row: TStepIndexMarketRow): number =>
-    row.qualification === 'ready' ? 3 : row.qualification === 'signal' ? 2 : row.qualification === 'threshold' ? 1 : 0;
+    row.qualification === 'ready'
+        ? 4
+        : row.qualification === 'signal'
+          ? 3
+          : row.qualification === 'threshold'
+            ? 2
+            : row.qualification === 'cooldown'
+              ? 1
+              : 0;
 
 /** Rank markets by qualifying percentage, highest first. Execution-ready
  * markets always rank above threshold-only markets at equal percentages,

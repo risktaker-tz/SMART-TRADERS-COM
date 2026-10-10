@@ -6127,6 +6127,15 @@ body.dtl-card-dragging--active .dtl__sortable {
         background: rgba(59, 130, 246, 0.08);
         border-color: #3b82f6;
     }
+
+    // Post-execution cycle lock — the market already executed its
+    // qualification cycle and cannot execute again until it re-qualifies
+    // (a drop below the initial threshold with a full fresh sequence, or a
+    // reach of the second momentum threshold).
+    &--cooldown {
+        background: rgba(148, 163, 184, 0.08);
+        border-color: #94a3b8;
+    }
 }
 
 .dtl__step-hedging-row-rank {
@@ -6173,6 +6182,11 @@ body.dtl-card-dragging--active .dtl__sortable {
 
     &--signal {
         color: #3b82f6;
+        font-weight: bold;
+    }
+
+    &--cooldown {
+        color: #94a3b8;
         font-weight: bold;
     }
 }

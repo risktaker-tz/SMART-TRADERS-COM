@@ -4147,6 +4147,12 @@ const DigitTradingLabInner = () => {
     // card is enabled — the same convention the auto-executed scanners use
     // — so the hedging mode reaches the existing hedging mechanics and the
     // one-sided mode reaches the existing single-direction purchase.
+    //
+    // Returns TRUE when the signal was accepted (latched for execution):
+    // the card then enters the post-execution cycle lock, so the same
+    // qualification cycle can never execute twice on that market. FALSE on
+    // any refusal — nothing executed, the market simply re-qualifies with
+    // a fresh sequence.
     const stepIndexHedgingBridge = useMemo<TStepIndexHedgingBridge>(() => ({
         armSignal: signal => {
             const ct: DigitContractType = 'rise_fall';
@@ -4154,7 +4160,7 @@ const DigitTradingLabInner = () => {
             const automation = config?.stepIndexHedging;
             // Trades require BOTH toggles — the master toggle alone is
             // monitor-only.
-            if (!automation?.enabled || !automation.autoExecute) return;
+            if (!automation?.enabled || !automation.autoExecute) return false;
             // A continuation (immediate trade or recovery) is armed or
             // underway on its own market: fresh signals are refused until
             // it settles — the market is NEVER switched mid-cycle (the
@@ -4167,15 +4173,15 @@ const DigitTradingLabInner = () => {
                         message: `Step Index Hedging Automation: signal on ${signal.displayName} skipped — the current execution cycle is still open on ${stepIndexLastArmedExecutionRef.current?.displayName ?? 'its market'}. A fresh signal is required after it closes.`,
                     });
                 }
-                return;
+                return false;
             }
             if (isHistogramAutomationExecutionGateActive(config.histogramAutomation)) {
                 emitError('Step Index Hedging: Histogram Automation auto-execute owns Rise/Fall execution — turn one of them off.');
-                return;
+                return false;
             }
             if (!api_base?.api) {
                 emitError('Step Index Hedging: trading connection is not authorized yet — signal skipped.');
-                return;
+                return false;
             }
             // Highest-ranked eligible market first: when another signal is
             // already latched but not consumed yet, only a STRICTLY higher
@@ -4183,7 +4189,7 @@ const DigitTradingLabInner = () => {
             // card's live ranking). An equal/lower signal is dropped — that
             // market can re-qualify with a fresh sequence.
             const latched = stepIndexHedgingArmedRef.current;
-            if (latched && !(signal.percent > latched.percent)) return;
+            if (latched && !(signal.percent > latched.percent)) return false;
             // Latch the signal (consumed by the fireTrade gate — one purchase
             // per qualifying event) and sync the Rise/Fall execution config to
             // the card's chosen mode BEFORE the run starts, so
@@ -4225,6 +4231,11 @@ const DigitTradingLabInner = () => {
                 stepIndexAutomationOwnedRunRef.current = runContextRef.current[ct]?.id ?? null;
                 scheduleFastTrade(ct, runGenerationRef.current[ct]);
             }
+            // Accepted — the card enters the post-execution cycle lock for
+            // this market (the same qualification cycle can never execute
+            // twice; the cycle's own continuations re-arm through the
+            // settlement hooks without the lock).
+            return true;
         },
     }), [chart_store, scheduleFastTrade, updateConfig]);
 

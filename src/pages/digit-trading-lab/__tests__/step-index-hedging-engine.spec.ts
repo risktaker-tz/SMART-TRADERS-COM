@@ -47,9 +47,11 @@ import {
     computeRiseFallPercentages,
     createDefaultStepIndexHedgingSettings,
     createDefaultStepIndexSequence,
+    createStepIndexCycleLockRegistry,
     createStepIndexMarketRuntime,
     describeStepIndexHedgingSettings,
     describeStepIndexSequence,
+    enterStepIndexPostExecutionLock,
     evaluateStepIndexTrend,
     groupStepIndexSequenceSteps,
     isStepIndexSequenceComplete,
@@ -65,6 +67,8 @@ import {
     stepIndexTrendAllows,
     stepIndexTrendCandleCount,
     type TStepIndexMarketRow,
+    type TStepIndexMarketRuntime,
+    type TStepIndexSequenceStep,
 } from '../step-index-hedging-engine';
 import type { CandleData } from '../trend-scanner-utils';
 
@@ -619,6 +623,12 @@ describe('stepIndexSignalSettingsKey', () => {
         );
     });
 
+    it('changes when the second (momentum) threshold changes', () => {
+        expect(stepIndexSignalSettingsKey(settings({ secondThresholdPercent: 83 }))).not.toBe(
+            stepIndexSignalSettingsKey(settings({ secondThresholdPercent: 90 }))
+        );
+    });
+
     it('is stable for settings that do not define the signal (trend, markets, toggles)', () => {
         const base = stepIndexSignalSettingsKey(settings());
         expect(stepIndexSignalSettingsKey(settings({ trendEnabled: false }))).toBe(base);
@@ -725,6 +735,15 @@ describe('rankStepIndexMarkets', () => {
         expect(ranked.map(entry => entry.symbol)).toEqual(['B', 'C', 'A']);
     });
 
+    it('a cooldown (post-execution lock) market ranks below in-sequence markets but above plain watchers', () => {
+        const ranked = rankStepIndexMarkets([
+            row({ symbol: 'A', percent: 80, qualification: 'cooldown' }),
+            row({ symbol: 'B', percent: 61, qualification: 'threshold' }),
+            row({ symbol: 'C', percent: 55, qualification: 'none' }),
+        ]);
+        expect(ranked.map(entry => entry.symbol)).toEqual(['B', 'A', 'C']);
+    });
+
     it('breaks percentage ties deterministically by symbol', () => {
         const ranked = rankStepIndexMarkets([
             row({ symbol: 'stpB', percent: 70 }),
@@ -753,6 +772,7 @@ describe('settings defaults + normalization', () => {
             executionMode: 'hedging',
             side: 'rise',
             thresholdPercent: 73, // default threshold 73%
+            secondThresholdPercent: 83, // momentum re-qualification after an execution
             tradesPerSignal: 1, // one immediate trade per qualified signal
             recoveryAttempts: 1, // one immediate recovery after a loss
             sequenceSteps: ['threshold', 'decline'], // the original one-decline strategy
@@ -772,9 +792,23 @@ describe('settings defaults + normalization', () => {
             recoveryAttempts: -5,
         });
         expect(normalized.thresholdPercent).toBe(50);
+        expect(normalized.secondThresholdPercent).toBe(83); // the default second threshold (floored at the initial 50)
         expect(normalized.trendMaPeriod).toBe(200);
         expect(normalized.tradesPerSignal).toBe(10); // capped at the max
         expect(normalized.recoveryAttempts).toBe(0); // floored at the min (0 disables recovery)
+    });
+
+    it('never lets the second (momentum) threshold sit below the initial threshold', () => {
+        expect(normalizeStepIndexHedgingSettings({ secondThresholdPercent: 90 }).secondThresholdPercent).toBe(90);
+        // Floored at the (normalized) initial threshold.
+        expect(normalizeStepIndexHedgingSettings({ secondThresholdPercent: 60 }).secondThresholdPercent).toBe(73);
+        expect(normalizeStepIndexHedgingSettings({ thresholdPercent: 90 }).secondThresholdPercent).toBe(90);
+        expect(
+            normalizeStepIndexHedgingSettings({ thresholdPercent: 90, secondThresholdPercent: 85 })
+                .secondThresholdPercent
+        ).toBe(90);
+        expect(normalizeStepIndexHedgingSettings({ secondThresholdPercent: 100.5 }).secondThresholdPercent).toBe(100);
+        expect(normalizeStepIndexHedgingSettings({ secondThresholdPercent: 'junk' }).secondThresholdPercent).toBe(83);
     });
 
     it('normalizes non-numeric execution counts to the documented defaults', () => {
@@ -839,6 +873,7 @@ describe('settings defaults + normalization', () => {
         const configs = loadAllConfigs();
         expect(configs.rise_fall.stepIndexHedging.enabled).toBe(false);
         expect(configs.rise_fall.stepIndexHedging.thresholdPercent).toBe(73);
+        expect(configs.rise_fall.stepIndexHedging.secondThresholdPercent).toBe(83);
         expect(configs.rise_fall.stepIndexHedging.executionMode).toBe('hedging');
         expect(configs.rise_fall.stepIndexHedging.autoExecute).toBe(false);
         expect(configs.rise_fall.stepIndexHedging.sequenceSteps).toEqual(['threshold', 'decline']);
@@ -855,6 +890,9 @@ describe('settings defaults + normalization', () => {
         expect(description).toContain('clear trend either way');
         expect(description).toContain('1 trade per signal');
         expect(description).toContain('up to 1 immediate recovery attempt on the same market, then a fresh signal');
+        expect(description).toContain(
+            'after an execution: a new signal needs a drop below 73% then re-qualification, or momentum to 83%'
+        );
         expect(description).toContain('existing money management');
         expect(description).toContain('Auto-execute OFF');
 
@@ -875,5 +913,118 @@ describe('settings defaults + normalization', () => {
         expect(oneSided).toContain('2 trades per signal');
         expect(oneSided).toContain('up to 3 immediate recovery attempts');
         expect(oneSided).toContain('Auto-execute ON');
+    });
+});
+
+// ── Post-execution cycle lock (second threshold + fresh qualification) ──
+
+describe('advanceStepIndexMarketSignal — post-execution cycle lock', () => {
+    // settingsAt70: threshold 70, second (momentum) threshold 83 (the
+    // default), default [threshold, decline] sequence.
+    const enter = () => enterStepIndexPostExecutionLock();
+    const fire = (runtime: TStepIndexMarketRuntime, percent: number, overrides = {}) =>
+        advanceStepIndexMarketSignal(runtime, histogramOf(percent), settingsAt70(overrides), true);
+
+    it('never re-arms while the percentage stays between the thresholds (same qualification cycle)', () => {
+        let runtime = enter();
+        let last;
+        [74, 82.9, 75, 80, 82.9].forEach(percent => {
+            last = fire(runtime, percent);
+            runtime = last.runtime;
+            expect(last.armed).toBe(false);
+            expect(last.runtime.cycleLocked).toBe(true);
+            expect(last.thresholdReached).toBe(false);
+        });
+        // The lock is never lifted and the machine never leaves step 0 —
+        // the same percentage level alone can never repeat an execution.
+        expect(last!.runtime.stepIndex).toBe(0);
+    });
+
+    it('momentum reaching the second threshold releases the lock — the configured decline is still required', () => {
+        let runtime = enter();
+        runtime = fire(runtime, 76).runtime; // stays locked below 83
+        const unlocked = fire(runtime, 83); // second threshold reached
+        runtime = unlocked.runtime;
+        expect(unlocked.armed).toBe(false);
+        expect(unlocked.thresholdReached).toBe(true);
+        expect(runtime.cycleLocked).toBe(false);
+        expect(runtime.stepIndex).toBe(1); // the threshold step is credited; one confirmed decline still awaits
+        // One confirmed decline AFTER the second threshold completes the cycle.
+        const armed = fire(runtime, 82);
+        expect(armed.armed).toBe(true);
+        expect(armed.runtime.signaled).toBe(true);
+        expect(armed.percent).toBe(82);
+    });
+
+    it('does not release the lock just below the second threshold', () => {
+        const runtime = enter();
+        const exactly = fire(runtime, 83); // exactly at the second threshold releases
+        expect(exactly.runtime.cycleLocked).toBe(false);
+        let locked = enter();
+        const justBelow = fire(locked, 82.9);
+        expect(justBelow.runtime.cycleLocked).toBe(true);
+        expect(justBelow.armed).toBe(false);
+        locked = justBelow.runtime;
+        const still = fire(locked, 80);
+        expect(still.runtime.cycleLocked).toBe(true);
+    });
+
+    it('a drop below the initial threshold breaks the cycle — full fresh qualification from step 0', () => {
+        let runtime = enter();
+        const broken = fire(runtime, 69.9); // below the 70% threshold
+        runtime = broken.runtime;
+        expect(broken.armed).toBe(false);
+        expect(runtime.cycleLocked).toBe(false);
+        expect(runtime.stepIndex).toBe(0); // must re-qualify from the threshold
+        // Reaching the threshold again only STARTS the sequence — the full
+        // configured sequence (default: one confirmed decline) must still
+        // complete before any trade.
+        runtime = fire(runtime, 72).runtime;
+        expect(runtime.stepIndex).toBe(1);
+        const notYet = fire(runtime, 74); // no decline yet
+        expect(notYet.armed).toBe(false);
+        runtime = notYet.runtime;
+        const armed = fire(runtime, 73); // one confirmed decline
+        expect(armed.armed).toBe(true);
+    });
+
+    it('a retest step after the momentum unlock follows the existing retest semantics', () => {
+        let runtime = enter();
+        const custom = { sequenceSteps: ['threshold', 'retest'] as TStepIndexSequenceStep[] };
+        runtime = fire(runtime, 76, custom).runtime; // locked
+        const unlocked = fire(runtime, 83, custom); // momentum unlock, threshold credited
+        runtime = unlocked.runtime;
+        // The retest completes on the unlock observation itself (the market
+        // is at/above the threshold) — the existing retest semantics.
+        expect(unlocked.armed).toBe(true);
+        expect(unlocked.runtime.signaled).toBe(true);
+    });
+
+    it('the lock survives a signal-definition reset and is released by a plain reset', () => {
+        const locked = enter();
+        expect(resetStepIndexMarketRuntime(locked).cycleLocked).toBe(true);
+        expect(resetStepIndexMarketRuntime().cycleLocked).toBe(false);
+        const clean = advanceStepIndexMarketSignal(
+            resetStepIndexMarketRuntime(locked),
+            histogramOf(80),
+            settingsAt70(),
+            true
+        );
+        expect(clean.runtime.cycleLocked).toBe(true); // 80 < 83 — still locked under the reset machine
+        expect(clean.armed).toBe(false);
+    });
+
+    it('the lock registry keeps the session scope across subscription switches', () => {
+        const registry = createStepIndexCycleLockRegistry();
+        expect(registry.isLocked('stpRNG')).toBe(false);
+        registry.lock('stpRNG');
+        expect(registry.isLocked('stpRNG')).toBe(true);
+        registry.release('stpRNG');
+        expect(registry.isLocked('stpRNG')).toBe(false);
+        registry.lock('stpRNG');
+        registry.lock('stpRNG2');
+        registry.clear();
+        expect(registry.isLocked('stpRNG')).toBe(false);
+        expect(registry.isLocked('stpRNG2')).toBe(false);
     });
 });
