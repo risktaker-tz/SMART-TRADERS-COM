@@ -486,6 +486,13 @@
         min-width: 0;
     }
 
+    // Hedging-lock hint — shown under the locked side buttons while a
+    // card's hedging mode is on.
+    &__prediction-lock-hint {
+        display: block;
+        margin: -0.2rem 0 0.6rem;
+    }
+
     &__prediction-btn {
         flex: 1;
         min-width: 80px;
@@ -518,6 +525,18 @@
                 border-color: var(--brand-red-coral);
                 filter: brightness(1.1);
             }
+        }
+
+        // Hedging lock — while a card's HEDGING mode is on, every trade
+        // buys BOTH sides together; the side buttons are locked so a
+        // single side can never be selected by mistake. Turning hedging
+        // off unlocks them.
+        &--locked,
+        &:disabled {
+            opacity: 0.55;
+            cursor: not-allowed;
+            filter: grayscale(0.35);
+            box-shadow: none;
         }
 
         &--over-active {
@@ -6215,6 +6234,15 @@ body.dtl-card-dragging--active .dtl__sortable {
     strong {
         color: var(--text-prominent);
     }
+}
+
+// ─── Matches/Differs Histogram Automation — market categories ───────────
+// The four supported categories reuse the lab's market-group classes; this
+// wrapper only stacks them.
+.dtl__md-automation-groups {
+    display: grid;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
 }
 
 .dtl__step-hedging-sequence {

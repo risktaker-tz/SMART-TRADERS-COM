@@ -40,6 +40,11 @@ import {
     type TStepIndexHedgingSettings,
 } from './step-index-hedging-engine';
 import {
+    createDefaultMatchesDiffersAutomationSettings,
+    normalizeMatchesDiffersAutomationSettings,
+    type TMatchesDiffersAutomationSettings,
+} from './matches-differs-automation-engine';
+import {
     DEFAULT_OVER_UNDER_AUTO_DURATIONS,
     DEFAULT_OVER_UNDER_BARRIERS,
     normalizeOverUnderAutoDurations,
@@ -151,6 +156,14 @@ export interface ContractTypeConfig {
      * execution pipeline only purchases on a fresh qualifying signal from
      * that card's confirmation-histogram monitor. */
     stepIndexHedging: TStepIndexHedgingSettings;
+    /** Matches/Differs Histogram Automation (matches_differs contract
+     * only). Rank-comparison strategy over the live digit distribution —
+     * default example: 1st-highest vs 2nd-highest, exact equal
+     * distribution (0 gap) — plus the optional Auto Market Monitor.
+     * Master toggle disabled by default; when enabled + AUTO EXECUTE, the
+     * existing execution pipeline only purchases the user's own
+     * Matches/Differs prediction on a genuinely qualified market. */
+    matchesDiffersAutomation: TMatchesDiffersAutomationSettings;
     cwrRecoveryMode: CwrRecoveryMode;
     cwrRecoveryMultiplier: number;
     activationTrigger: ActivationTrigger | null;
@@ -576,6 +589,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     stakeList: DEFAULT_STAKE_LIST,
     histogramAutomation: createDefaultHistogramAutomationSettings(),
     stepIndexHedging: createDefaultStepIndexHedgingSettings(),
+    matchesDiffersAutomation: createDefaultMatchesDiffersAutomationSettings(),
     cwrRecoveryMode: 'none',
     cwrRecoveryMultiplier: 2,
     activationTrigger: null,
@@ -3229,6 +3243,10 @@ const mergeStoredConfig = (
         // the defaults keep the master toggle disabled (opt-in) and unused
         // contract types simply carry the disabled object harmlessly.
         stepIndexHedging: normalizeStepIndexHedgingSettings(stored?.stepIndexHedging),
+        // Matches/Differs Histogram Automation — deep-sanitized nested
+        // settings; the defaults keep both toggles disabled (opt-in) and
+        // the default example strategy is 1st vs 2nd highest at 0 gap.
+        matchesDiffersAutomation: normalizeMatchesDiffersAutomationSettings(stored?.matchesDiffersAutomation),
         entryPoint: { ...DEFAULT_ENTRY_POINT, ...stored?.entryPoint },
         matchesEntryMode: stored?.matchesEntryMode === 'manual' ? 'manual' : 'ranked',
         matchesEntryDigit: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.matchesEntryDigit, 0)))),

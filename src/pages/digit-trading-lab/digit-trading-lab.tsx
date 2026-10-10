@@ -377,6 +377,12 @@ import {
     resolveStepIndexCycleDecision,
     type TStepIndexSide,
 } from './step-index-hedging-engine';
+// Matches/Differs Histogram Automation — standalone card + runtime bridge types.
+import MatchesDiffersHistogramAutomationCard, {
+    MatchesDiffersAutomationBridgeContext,
+    type TMatchesDiffersAutomationBridge,
+    type TMatchesDiffersAutomationSignal,
+} from './matches-differs-automation-card';
 import {
     familyHasBarrierCard,
     getNewContractDurationUnitOptions,
@@ -1631,6 +1637,28 @@ const DigitTradingLabInner = () => {
         percent: number;
     } | null>(null);
     const stepIndexSkipNoteShownRef = useRef(false);
+
+    // ── Matches/Differs Histogram Automation runtime ──
+    // The standalone card latches a genuinely-qualified signal here; the
+    // fireTrade gate consumes it (one purchase per qualifying event).
+    // Execution always flows through the existing pipeline — the user's
+    // own Matches/Differs prediction + barrier, the application-wide
+    // money management and the session TP/SL are untouched.
+    const matchesDiffersArmedRef = useRef<TMatchesDiffersAutomationSignal | null>(null);
+    // The armed signal's execution symbol/barrier, staged for the next
+    // gated fireTrade (the automation may arm a market that differs from
+    // the chart market while a run is already active).
+    const matchesDiffersExecutionSymbolRef = useRef<string | null>(null);
+    const matchesDiffersExecutionBarrierRef = useRef<number | null>(null);
+    // The run the automation armed (run-context id). Released whenever the
+    // run is replaced (manual stop/start) or the toggles turn off.
+    const matchesDiffersOwnedRunRef = useRef<string | null>(null);
+    // One journal note per blocking reason (refusals repeat on every
+    // publish while a market qualifies — never spam the journal).
+    const matchesDiffersSkipNotesRef = useRef<Record<string, boolean>>({});
+    // Expiry-note throttle: a market can stay qualified across many
+    // publishes while revalidation keeps failing — note at most every 15s.
+    const matchesDiffersExpiryNoteAtRef = useRef(0);
 
     // Lifted Over/Under histogram selections — the Histogram Automation
     // card must analyse the SAME data the user configured on the
@@ -4280,6 +4308,162 @@ const DigitTradingLabInner = () => {
     const consumeStepIndexHedgingRef = useRef(consumeStepIndexHedgingQualification);
     consumeStepIndexHedgingRef.current = consumeStepIndexHedgingQualification;
 
+    // ── Matches/Differs Histogram Automation bridge ──
+    // The card latches a genuinely-qualified signal here; execution flows
+    // through the EXISTING pipeline (startTrading → fireTrade → the
+    // existing DIGITMATCH/DIGITDIFF purchase with the user's own
+    // prediction + barrier). Monitoring and execution stay separate: the
+    // bridge re-verifies BOTH toggles (plus every execution guard) before
+    // anything runs, so enabling the monitor alone never trades.
+    const matchesDiffersAutomationBridge = useMemo<TMatchesDiffersAutomationBridge>(() => ({
+        armSignal: signal => {
+            const ct: DigitContractType = 'matches_differs';
+            const config = configsRef.current[ct];
+            const automation = config?.matchesDiffersAutomation;
+            // Trades require BOTH toggles — the master toggle alone is
+            // monitor-only.
+            if (!automation?.enabled || !automation.autoExecute) return;
+            const notes = matchesDiffersSkipNotesRef.current;
+            // The existing Entry Condition owns this card's execution when
+            // enabled — the automation refuses to trade (monitor-only) so
+            // two automations can never fight over the same purchase.
+            if (config.entryCondition !== 'none') {
+                if (!notes.entryCondition) {
+                    notes.entryCondition = true;
+                    safeEmit('ui.log.notify', {
+                        message: 'Matches/Differs Histogram Automation: the Entry Condition on this card owns execution — disable it to let the automation trade. Monitoring continues.',
+                    });
+                }
+                return;
+            }
+            // Mutual exclusion with the Histogram Automation card (it keeps
+            // its existing behavior untouched; this card only monitors).
+            if (isHistogramAutomationExecutionGateActive(config.histogramAutomation)) {
+                if (!notes.histogramAutomation) {
+                    notes.histogramAutomation = true;
+                    safeEmit('ui.log.notify', {
+                        message: 'Matches/Differs Histogram Automation: Histogram Automation auto-execute owns Matches/Differs execution — turn one of them off. Monitoring continues.',
+                    });
+                }
+                return;
+            }
+            // The user's own prediction is required — the automation never
+            // picks a side by itself.
+            if (!config.prediction) {
+                if (!notes.prediction) {
+                    notes.prediction = true;
+                    safeEmit('ui.log.notify', {
+                        message: 'Matches/Differs Histogram Automation: choose Matches or Differs on the Matches/Differs Trading card — signals are skipped until then.',
+                    });
+                }
+                return;
+            }
+            if (!api_base?.api) {
+                if (!notes.connection) {
+                    notes.connection = true;
+                    safeEmit('ui.log.notify', {
+                        message: 'Matches/Differs Histogram Automation: trading connection is not authorized yet — signal skipped.',
+                    });
+                }
+                return;
+            }
+            matchesDiffersSkipNotesRef.current = {};
+            // Latch the signal (consumed by the fireTrade gate — one
+            // purchase per qualifying event, immediately revalidated).
+            matchesDiffersArmedRef.current = signal;
+            // Switch the chart market to the qualified market when nothing
+            // is in flight (the same safe window the other automations
+            // switch in). Mid-run the armed symbol is still executed
+            // explicitly; the user's market simply stays selected when no
+            // market qualifies.
+            if (
+                !runningLoopRef.current[ct] &&
+                !purchaseInFlightRef.current[ct] &&
+                !sessionsRef.current[ct].isWaitingForSettlement &&
+                selectedMarketSymbolRef.current !== signal.symbol
+            ) {
+                manualSymbolRef.current = signal.symbol;
+                selectedMarketSymbolRef.current = signal.symbol;
+                setSelectedMarketSymbol(signal.symbol);
+                chart_store?.onSymbolChange(signal.symbol);
+            }
+            // Execute through the existing pipeline — start the run if it
+            // is not running (zero-delay first trade is startTrading's own
+            // behavior), then schedule an immediate gated fireTrade.
+            if (!runningLoopRef.current[ct] || !sessionsRef.current[ct].isRunning) {
+                startTradingRef.current(ct);
+            }
+            if (runningLoopRef.current[ct]) {
+                // Claim THIS run for the automation. Any later manual
+                // stop/start creates a different run id, releasing it.
+                matchesDiffersOwnedRunRef.current = runContextRef.current[ct]?.id ?? null;
+                scheduleFastTrade(ct, runGenerationRef.current[ct]);
+            }
+        },
+    }), [chart_store, scheduleFastTrade, updateConfig]);
+
+    // Matches/Differs Histogram Automation — the toggles are execution
+    // safety: automatic trading is permitted ONLY while BOTH are on. When
+    // either toggle turns off, any automation-owned active run is stopped
+    // through the existing stop path (an automation-started run must never
+    // keep trading without Auto Execute) and every staged execution ref is
+    // cleared. Manual runs are never touched.
+    useEffect(() => {
+        const automation = configs.matches_differs.matchesDiffersAutomation;
+        if (automation.enabled && automation.autoExecute) return;
+        const ownedRunWasActive =
+            matchesDiffersOwnedRunRef.current !== null
+            && runContextRef.current.matches_differs?.id === matchesDiffersOwnedRunRef.current;
+        matchesDiffersArmedRef.current = null;
+        matchesDiffersExecutionSymbolRef.current = null;
+        matchesDiffersExecutionBarrierRef.current = null;
+        matchesDiffersOwnedRunRef.current = null;
+        matchesDiffersSkipNotesRef.current = {};
+        if (ownedRunWasActive) {
+            stopTradingRef.current('matches_differs');
+            safeEmit('ui.log.notify', {
+                message: 'Matches/Differs Histogram Automation: auto execute is off — the automation run was stopped. Monitoring continues (monitor-only).',
+            });
+        }
+    }, [configs.matches_differs.matchesDiffersAutomation.enabled, configs.matches_differs.matchesDiffersAutomation.autoExecute]);
+
+    // fireTrade-side consumption for the Matches/Differs Histogram
+    // Automation — one purchase per qualifying event. The gate is inert
+    // unless the card is enabled + AUTO EXECUTE (manual Matches/Differs
+    // operation unchanged). Immediately before the purchase executes, the
+    // signal is REVALIDATED against the card's live data ("never execute
+    // an unqualified or stale signal"): an expired signal is dropped — no
+    // trade. The highest-ranked genuinely qualified market is always the
+    // freshest latch, so after every settlement the current top candidate
+    // is the next execution.
+    const consumeMatchesDiffersAutomationQualification = useCallback((ct: DigitContractType, _generation: number): boolean => {
+        if (ct !== 'matches_differs') return true;
+        const settings = configsRef.current[ct]?.matchesDiffersAutomation;
+        if (!settings?.enabled || !settings.autoExecute) return true;
+        const armed = matchesDiffersArmedRef.current;
+        if (!armed) return false;
+        matchesDiffersArmedRef.current = null;
+        // Live revalidation IMMEDIATELY before execution — stale signals
+        // (the market moved on, settings changed, data lost) never execute.
+        if (armed.revalidate && !armed.revalidate()) {
+            const now = Date.now();
+            if (now - matchesDiffersExpiryNoteAtRef.current > 15000) {
+                matchesDiffersExpiryNoteAtRef.current = now;
+                safeEmit('ui.log.notify', {
+                    message: `Matches/Differs Histogram Automation: signal on ${armed.displayName} expired before execution — skipped, waiting for a fresh qualifying signal.`,
+                });
+            }
+            return false;
+        }
+        // The next purchase executes on the ARMED market with the armed
+        // barrier (resolved from that market's live distribution).
+        matchesDiffersExecutionSymbolRef.current = armed.symbol;
+        matchesDiffersExecutionBarrierRef.current = armed.barrier;
+        return true;
+    }, []);
+    const consumeMatchesDiffersAutomationRef = useRef(consumeMatchesDiffersAutomationQualification);
+    consumeMatchesDiffersAutomationRef.current = consumeMatchesDiffersAutomationQualification;
+
     const selectMatchesScannerMarket = useCallback((result: MatchesScannerResult) => {
         if (runningLoopRef.current.matches_tool) return;
         matchesScannerSelectedSymbolRef.current = result.symbol;
@@ -6645,9 +6829,19 @@ const DigitTradingLabInner = () => {
         }
 
         // ── Entry condition gate for matches/differs ──
+        // The Matches/Differs Histogram Automation (enabled + AUTO EXECUTE)
+        // owns this card's execution for the whole run — the entry
+        // condition can never hijack an automation-owned cycle mid-flight
+        // (the bridge itself refuses to arm while an entry condition is
+        // active, so this bypass only covers a mid-run toggle).
+        const mdAutomationOwnsExecution =
+            ct === 'matches_differs' &&
+            config.matchesDiffersAutomation?.enabled === true &&
+            config.matchesDiffersAutomation?.autoExecute === true;
         if (
             ct === 'matches_differs' &&
             config.entryCondition !== 'none' &&
+            !mdAutomationOwnsExecution &&
             !(isContinuous && continuousExecutionReadyRef.current[ct])
         ) {
             const useAuto = config.entryConditionMarket === '__auto__';
@@ -6888,6 +7082,31 @@ const DigitTradingLabInner = () => {
         if (ct === 'rise_fall' && stepIndexExecutionSymbolRef.current) {
             tradeSymbol = stepIndexExecutionSymbolRef.current;
             stepIndexExecutionSymbolRef.current = null;
+        }
+
+        // ── Matches/Differs Histogram Automation gate ──
+        // Inert unless that card is enabled + AUTO EXECUTE (both toggles —
+        // the master toggle alone is monitor-only): the existing pipeline
+        // then purchases ONLY on a fresh qualifying signal from the card
+        // (one execution per qualifying event — the top-ranked genuinely
+        // qualified market, revalidated immediately before the purchase),
+        // exactly like the gates above. Manual Matches/Differs trading is
+        // untouched.
+        if (!consumeMatchesDiffersAutomationRef.current(ct, generation)) {
+            if (strategyResolutionReserved) releaseStrategyReservation();
+            return;
+        }
+        // The automation may arm a market that differs from the chart
+        // market while a run is already active — execute on the ARMED
+        // market's symbol with the ARMED barrier (resolved from that
+        // market's live distribution; never a stale chart-market value).
+        if (ct === 'matches_differs' && matchesDiffersExecutionSymbolRef.current) {
+            tradeSymbol = matchesDiffersExecutionSymbolRef.current;
+            if (matchesDiffersExecutionBarrierRef.current !== null) {
+                currentBarrier = matchesDiffersExecutionBarrierRef.current;
+            }
+            matchesDiffersExecutionSymbolRef.current = null;
+            matchesDiffersExecutionBarrierRef.current = null;
         }
 
         // Mark purchase in-flight
@@ -9880,6 +10099,12 @@ const DigitTradingLabInner = () => {
             singleMarketCleanupRef.current();
             autoScannerSnapshotsRef.current = {};
             singleMarketDigitsRef.current = [];
+            // Matches/Differs Histogram Automation: a stopped run never
+            // carries a stale armed signal or staged execution override.
+            matchesDiffersArmedRef.current = null;
+            matchesDiffersExecutionSymbolRef.current = null;
+            matchesDiffersExecutionBarrierRef.current = null;
+            matchesDiffersOwnedRunRef.current = null;
         }
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
@@ -10829,6 +11054,7 @@ const DigitTradingLabInner = () => {
     return (
         <HistogramAutomationBridgeContext.Provider value={histogramAutomationBridge}>
         <StepIndexHedgingBridgeContext.Provider value={stepIndexHedgingBridge}>
+        <MatchesDiffersAutomationBridgeContext.Provider value={matchesDiffersAutomationBridge}>
         <div className='dtl__scroll-wrap'>
             <div className='dtl'>
             <CardReorderProvider order={cardOrder.order} orderOf={cardOrder.orderOf} moveCard={cardOrder.moveCard}>
@@ -11175,6 +11401,30 @@ const DigitTradingLabInner = () => {
                             settings={configs.matches_differs.histogramAutomation}
                             onSettingsChange={next => updateConfig('matches_differs', { histogramAutomation: next })}
                             tickCount={tickCount}
+                        />
+                        </SortableCard>
+                        <SortableCard id='md_auto_monitor' title='Matches/Differs Histogram Automation'>
+                        <MatchesDiffersHistogramAutomationCard
+                            settings={configs.matches_differs.matchesDiffersAutomation}
+                            onSettingsChange={patch => updateConfig('matches_differs', {
+                                matchesDiffersAutomation: { ...configs.matches_differs.matchesDiffersAutomation, ...patch },
+                            })}
+                            markets={digitMarkets}
+                            selectedMarketSymbol={selectedMarketSymbol}
+                            runActive={sessions.matches_differs.isRunning}
+                            tickCount={tickCount}
+                            prediction={
+                                configs.matches_differs.prediction === 'differs'
+                                    ? 'differs'
+                                    : configs.matches_differs.prediction === 'matches'
+                                      ? 'matches'
+                                      : null
+                            }
+                            barrierMode={barrierMode}
+                            barrier={barrier}
+                            barrierRank={barrierRank}
+                            entryConditionActive={configs.matches_differs.entryCondition !== 'none'}
+                            histogramAutomationActive={isHistogramAutomationExecutionGateActive(configs.matches_differs.histogramAutomation)}
                         />
                         </SortableCard>
                         <SortableCard id='histogram' title='Matches/Differs Histogram'>
@@ -11890,6 +12140,7 @@ const DigitTradingLabInner = () => {
             </CardReorderProvider>
             </div>
         </div>
+        </MatchesDiffersAutomationBridgeContext.Provider>
         </StepIndexHedgingBridgeContext.Provider>
         </HistogramAutomationBridgeContext.Provider>
     );
@@ -19745,6 +19996,19 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     // render the exact same title string as before.
     const showDevBadge = isNewContractFamily(contractType);
 
+    // ── Hedging lock ──
+    // When a card's HEDGING mode is on, every trade buys BOTH sides
+    // together — a single-side selection is then meaningless and dangerous
+    // (the user can believe one side is set and Start, resulting in a
+    // hedge purchase). While hedging is on, the side buttons are LOCKED;
+    // turning hedging off unlocks them. Cards without a hedging mode never
+    // lock, and the Strategy Builder is untouched (its toolbar owns this
+    // row and no predictionOptions reach this component).
+    const hedgingLocked =
+        (contractType === 'over_under' && config.overUnderHedging) ||
+        (contractType === 'rise_fall' && config.riseFallHedging) ||
+        (contractType === 'high_low_tick' && config.highLowTickHedging);
+
     const tradingCard = (
         <CollapsibleCard
             title={<>{panelLabel}{showDevBadge && <UnderDevelopmentBadge />} Trading</>}
@@ -19755,15 +20019,23 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         >
             {/* ── Row 1: Prediction Buttons (+ inline Start/Stop for every
                 contract except the three basic contracts, whose Start/Stop
-                control lives in its own card below the histogram card) ── */}
+                control lives in its own card below the histogram card).
+                While HEDGING is on, the side buttons are locked — hedging
+                buys both sides together, so no single side can be chosen. */}
             <div className='dtl__trading-row'>
                 {toolbarContent || (
                     <div className='dtl__prediction-group'>
                         {predictionOptions.map(opt => (
                             <button
                                 key={opt.value}
-                                className={classNames('dtl__prediction-btn', { 'dtl__prediction-btn--active': config.prediction === opt.value })}
+                                className={classNames('dtl__prediction-btn', {
+                                    'dtl__prediction-btn--active': config.prediction === opt.value,
+                                    'dtl__prediction-btn--locked': hedgingLocked,
+                                })}
                                 style={config.prediction === opt.value ? { borderColor: panelColor, backgroundColor: `${panelColor}22`, color: panelColor } : undefined}
+                                disabled={hedgingLocked}
+                                aria-disabled={hedgingLocked}
+                                title={hedgingLocked ? 'Hedging is ON — both sides are bought together. Turn Hedging off to choose a single side.' : undefined}
                                 onClick={() => updateConfig(contractType, { prediction: opt.value })}
                             >
                                 {opt.label}
@@ -19773,6 +20045,11 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 )}
                 {!separateStartControl && actionGroup}
             </div>
+            {!toolbarContent && hedgingLocked && (
+                <Text size='xxs' color='less-prominent' className='dtl__prediction-lock-hint'>
+                    Hedging is ON — every trade buys both sides together. Turn Hedging off to choose a single side.
+                </Text>
+            )}
 
             {/* High/Low Tick has no entry-point concept — the contract is a
                 pure tick-position prediction (selected_tick), so the fixed

@@ -168,11 +168,12 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     matches_differs: {
-        defaults: ['analysis', 'digit_distribution', 'automation', 'histogram', 'trading'],
+        defaults: ['analysis', 'digit_distribution', 'automation', 'md_auto_monitor', 'histogram', 'trading'],
         titles: {
             analysis: 'Matches/Differs Analysis',
             digit_distribution: 'Live Digit Distribution',
             automation: 'Histogram Automation',
+            md_auto_monitor: 'Matches/Differs Histogram Automation',
             histogram: 'Matches/Differs Histogram',
             trading: 'Matches/Differs Trading',
         },
