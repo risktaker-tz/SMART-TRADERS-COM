@@ -80,13 +80,20 @@ describe('Live Barrier Updates card — identity rows', () => {
         expect(familyHasBarrierCard('asian_options')).toBe(false);
         // The card itself renders an explanatory note when mounted for a
         // barrier-less family (defensive) — but the lab never mounts it.
+        // Hint cleanliness: the explanation lives behind the card's "?"
+        // icon and is only revealed on click.
         renderBarrierCard({
             family: 'multipliers',
             selectedSide: 'multup',
             config: makeConfig(),
         });
-        expect(screen.getByText('This contract is priced without price barriers — no barrier applies.')).toBeInTheDocument();
         expect(screen.queryByText('Positive Barrier')).not.toBeInTheDocument();
+        expect(
+            screen.queryByText('This contract is priced without price barriers — no barrier applies.')
+        ).not.toBeInTheDocument();
+        // The "?" icon carries the explanation — clicking it reveals it.
+        fireEvent.click(screen.getByRole('button', { name: /what is "barrier" for\?/i }));
+        expect(screen.getByText('This contract is priced without price barriers — no barrier applies.')).toBeInTheDocument();
     });
 });
 

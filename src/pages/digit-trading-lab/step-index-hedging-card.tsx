@@ -79,7 +79,7 @@ import {
 } from './distribution-histogram-card';
 // Shared form fields — the exact same styling/hint conventions as every
 // other Trading Lab card.
-import { DropdownField, HintsBehindQuestion, NumberField } from './form-fields';
+import { DropdownField, HintsBehindQuestion, NumberField, QuestionHint } from './form-fields';
 import {
     advanceStepIndexMarketSignal,
     computeRiseFallPercentages,
@@ -838,13 +838,15 @@ export const StepIndexHedgingAutomationCard = ({
                 <div className='dtl__step-hedging-toolbar'>
                     <div className='dtl__mm-reset-heading'>
                         <div>
-                            <Text size='xs' color='prominent'>
-                                Enable Automation
-                            </Text>
-                            <Text size='xxs' color='less-prominent'>
-                                Monitor only — watches your selected step index markets and ranks them by qualifying
-                                percentage.
-                            </Text>
+                            <span className='dtl__mm-labelrow'>
+                                <Text size='xs' color='prominent'>
+                                    Enable Automation
+                                </Text>
+                                <QuestionHint
+                                    label='Enable Automation'
+                                    text='Monitor only — watches your selected step index markets and ranks them by qualifying percentage.'
+                                />
+                            </span>
                         </div>
                         <ToggleSwitch
                             id='dtl-step-hedging-enabled'
@@ -1013,13 +1015,15 @@ export const StepIndexHedgingAutomationCard = ({
                             order. Default: threshold → one decline. */}
                         <div className='dtl__mm-reset-heading'>
                             <div>
-                                <Text size='xs' color='prominent'>
-                                    Confirmation Sequence
-                                </Text>
-                                <Text size='xxs' color='less-prominent'>
-                                    {describeStepIndexSequence(settings.sequenceSteps, settings.thresholdPercent)} — a
-                                    trade only runs after every step is complete.
-                                </Text>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='prominent'>
+                                        Confirmation Sequence
+                                    </Text>
+                                    <QuestionHint
+                                        label='Confirmation Sequence'
+                                        text={`${describeStepIndexSequence(settings.sequenceSteps, settings.thresholdPercent)} — a trade only runs after every step is complete.`}
+                                    />
+                                </span>
                             </div>
                         </div>
                         <div className='dtl__step-hedging-sequence'>
@@ -1192,9 +1196,15 @@ export const StepIndexHedgingAutomationCard = ({
 
                         <div className='dtl__mm-reset-heading'>
                             <div>
-                                <Text size='xs' color='prominent'>
-                                    Auto Execute
-                                </Text>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='prominent'>
+                                        Auto Execute
+                                    </Text>
+                                    <QuestionHint
+                                        label='Auto Execute'
+                                        text='Trades run only when BOTH this toggle and Enable Automation are on, and only after the full confirmation sequence is satisfied — no Start button needed.'
+                                    />
+                                </span>
                             </div>
                             <ToggleSwitch
                                 id='dtl-step-hedging-auto-execute'
@@ -1203,10 +1213,6 @@ export const StepIndexHedgingAutomationCard = ({
                                 handleToggle={() => onSettingsChange({ autoExecute: !settings.autoExecute })}
                             />
                         </div>
-                        <Text size='xxs' color='less-prominent'>
-                            Trades run only when BOTH this toggle and Enable Automation are on, and only after the full
-                            confirmation sequence is satisfied — no Start button needed.
-                        </Text>
 
                         <div className='dtl__mm-row'>
                             <div className='dtl__mm-field'>
@@ -1214,13 +1220,15 @@ export const StepIndexHedgingAutomationCard = ({
                                     Histogram card's CONFIRMATION section (same
                                     preference). The automation always analyses the
                                     exact histogram the user sees. */}
-                                <Text size='xs' color='less-prominent'>
-                                    Confirmation Window
-                                </Text>
-                                <Text size='xxs' color='general' className='dtl__mm-hint'>
-                                    {windowStatusLabel} — shared with the CONFIRMATION section of the Rise/Fall
-                                    Histogram card.
-                                </Text>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='less-prominent'>
+                                        Confirmation Window
+                                    </Text>
+                                    <QuestionHint
+                                        label='Confirmation Window'
+                                        text={`${windowStatusLabel} — shared with the CONFIRMATION section of the Rise/Fall Histogram card.`}
+                                    />
+                                </span>
                                 <div className='dtl__histogram-window-control'>
                                     <span className='dtl__histogram-window-select-wrap'>
                                         <select
@@ -1264,14 +1272,19 @@ export const StepIndexHedgingAutomationCard = ({
                             markets are analysed, each independently. */}
                         <div className='dtl__mm-reset-heading'>
                             <div>
-                                <Text size='xs' color='prominent'>
-                                    Markets to Monitor
-                                </Text>
-                                <Text size='xxs' color='less-prominent'>
-                                    {discovered.length
-                                        ? `Only the selected step index markets are analysed (${selectedCount} of ${discovered.length} selected). Each market is monitored independently on the shared connection — no rescan cycles.`
-                                        : 'Discovering step index markets…'}
-                                </Text>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='prominent'>
+                                        Markets to Monitor
+                                    </Text>
+                                    <QuestionHint
+                                        label='Markets to Monitor'
+                                        text={
+                                            discovered.length
+                                                ? `Only the selected step index markets are analysed (${selectedCount} of ${discovered.length} selected). Each market is monitored independently on the shared connection — no rescan cycles.`
+                                                : 'Discovering step index markets…'
+                                        }
+                                    />
+                                </span>
                             </div>
                             {discovered.length > 0 && (
                                 <div className='dtl__matches-scanner-toggles'>
@@ -1316,12 +1329,15 @@ export const StepIndexHedgingAutomationCard = ({
                             first, from actual live data. */}
                         <div className='dtl__mm-reset-heading'>
                             <div>
-                                <Text size='xs' color='prominent'>
-                                    Live Ranking
-                                </Text>
-                                <Text size='xxs' color='less-prominent'>
-                                    {describeStepIndexHedgingSettings(settings)}
-                                </Text>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='prominent'>
+                                        Live Ranking
+                                    </Text>
+                                    <QuestionHint
+                                        label='Live Ranking'
+                                        text={describeStepIndexHedgingSettings(settings)}
+                                    />
+                                </span>
                             </div>
                         </div>
                         <div className='dtl__step-hedging-rows'>

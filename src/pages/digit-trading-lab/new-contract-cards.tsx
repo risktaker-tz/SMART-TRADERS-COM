@@ -44,6 +44,8 @@ import {
     NewContractTradeExtras,
 } from './deriv-contract-catalog';
 import { ContractTypeConfig, DigitContractType, getMarketContractTypes } from './digit-trading-engine';
+// Hint cleanliness — the "?" hint icon shared by the whole Trading Lab.
+import { QuestionHint } from './form-fields';
 import UnderDevelopmentBadge from './under-development-badge';
 
 // ───────────── Shared prop types ─────────────
@@ -357,9 +359,12 @@ export const LiveBarrierUpdatesCard: React.FC<NewContractCardContext> = ctx => {
                 </div>
 
                 {!hasBarrierCard && (
-                    <Text size='xxs' color='less-prominent'>
-                        This contract is priced without price barriers — no barrier applies.
-                    </Text>
+                    <span className='dtl__ha-hintwrap'>
+                        <QuestionHint
+                            label='Barrier'
+                            text='This contract is priced without price barriers — no barrier applies.'
+                        />
+                    </span>
                 )}
 
                 {hasBarrierCard && bindings.map(binding => {
@@ -373,7 +378,21 @@ export const LiveBarrierUpdatesCard: React.FC<NewContractCardContext> = ctx => {
                     return (
                         <div key={row.key} className='dtl__barrier-row'>
                             <div className='dtl__barrier-row-heading'>
-                                <Text size='xs' weight='bold' color='prominent'>{title}</Text>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' weight='bold' color='prominent'>{title}</Text>
+                                    <QuestionHint
+                                        label={title}
+                                        text={
+                                            isAtm
+                                                ? 'Reset contracts use an automatic at-the-money barrier (the entry spot). The API rejects user barriers for this contract type — the value is read-only.'
+                                                : isCustom
+                                                  ? `Signed offset from spot (${row.spec.signConstraint === 'negative' ? 'below' : row.spec.signConstraint === 'positive' ? 'above' : 'above or below'}) — enter a signed value such as +1.00 or -0.50 and the absolute barrier updates as you type.`
+                                                  : liveChoice
+                                                    ? 'API barrier choices — these buttons are the exact barrier values the API accepts for this contract; pick one and the absolute barrier updates with the live spot.'
+                                                    : 'Auto mode — the offset stays fixed and the absolute barrier updates with every tick. Switch to Custom to edit this barrier individually.'
+                                        }
+                                    />
+                                </span>
                                 {!isAtm && (
                                     <div className='dtl__barrier-mode'>
                                         <Text size='xxs' color='less-prominent'>{isCustom ? 'Custom' : 'Auto'}</Text>
@@ -392,9 +411,6 @@ export const LiveBarrierUpdatesCard: React.FC<NewContractCardContext> = ctx => {
                                         {formatBarrierAbsolute(absolute, decimalPlaces)}
                                         <span className='dtl__barrier-live-suffix'>live spot — set by the contract at entry</span>
                                     </div>
-                                    <Text size='xxs' color='less-prominent'>
-                                        Reset contracts use an automatic at-the-money barrier (the entry spot). The API rejects user barriers for this contract type — the value is read-only.
-                                    </Text>
                                 </>
                             ) : isCustom ? (
                                 <div className='dtl__barrier-custom-controls'>
@@ -407,7 +423,6 @@ export const LiveBarrierUpdatesCard: React.FC<NewContractCardContext> = ctx => {
                                         spellCheck={false}
                                     />
                                     <Text size='xxs' color='less-prominent'>
-                                        Signed offset from spot ({row.spec.signConstraint === 'negative' ? 'below' : row.spec.signConstraint === 'positive' ? 'above' : 'above or below'}).
                                         Live value: {offsetValid ? formatBarrierAbsolute(absolute, decimalPlaces) : '—'}
                                     </Text>
                                     {!offsetValid && (
@@ -433,7 +448,7 @@ export const LiveBarrierUpdatesCard: React.FC<NewContractCardContext> = ctx => {
                                         </button>
                                     ))}
                                     <Text size='xxs' color='less-prominent'>
-                                        API barrier choices · live value {offsetValid ? formatBarrierAbsolute(absolute, decimalPlaces) : '—'}
+                                        Live value: {offsetValid ? formatBarrierAbsolute(absolute, decimalPlaces) : '—'}
                                     </Text>
                                 </div>
                             ) : (
@@ -444,9 +459,6 @@ export const LiveBarrierUpdatesCard: React.FC<NewContractCardContext> = ctx => {
                                             spot {spot != null ? spot.toFixed(decimalPlaces) : '—'} {offsetValid && `+ ${offset} offset`}
                                         </span>
                                     </div>
-                                    <Text size='xxs' color='less-prominent'>
-                                        Auto mode — the offset stays fixed and the absolute barrier updates with every tick. Switch to Custom to edit this barrier individually.
-                                    </Text>
                                 </>
                             )}
                         </div>
@@ -494,7 +506,13 @@ export const MultiplierSettingsCard: React.FC<
         <CollapsibleCard title='Multiplier Settings' subtitle='Leverage, automatic close orders and cancellation window' defaultOpen>
             <div className='dtl__config'>
                 <div className='dtl__config-field'>
-                    <label className='dtl__field-label'>Multiplier</label>
+                    <span className='dtl__mm-labelrow'>
+                        <label className='dtl__field-label'>Multiplier</label>
+                        <QuestionHint
+                            label='Multiplier'
+                            text='Accepted multiplier values — verified against the Deriv proposal API.'
+                        />
+                    </span>
                     <div className='dtl__barrier-choices'>
                         {MULTIPLIER_CHOICES.map(choice => (
                             <button
@@ -507,13 +525,16 @@ export const MultiplierSettingsCard: React.FC<
                             </button>
                         ))}
                     </div>
-                    <Text size='xxs' color='less-prominent'>
-                        Accepted multiplier values — verified against the Deriv proposal API.
-                    </Text>
                 </div>
                 <div className='dtl__config-field dtl__config-field--toggle'>
                     <div className='dtl__barrier-row-heading'>
-                        <Text size='xs' weight='bold' color='prominent'>Automatic close orders (limit order)</Text>
+                        <span className='dtl__mm-labelrow'>
+                            <Text size='xs' weight='bold' color='prominent'>Automatic close orders (limit order)</Text>
+                            <QuestionHint
+                                label='Automatic close orders (limit order)'
+                                text='The contract closes automatically when the deal value reaches either level (API limit_order).'
+                            />
+                        </span>
                         <ToggleSwitch
                             id={`dtl-mult-limit-order-${contractType}`}
                             name='Automatic close orders'
@@ -541,14 +562,17 @@ export const MultiplierSettingsCard: React.FC<
                                 value={config.multiplierStopLoss}
                                 onChange={event => updateConfig(contractType, { multiplierStopLoss: Math.max(0.1, Number(event.target.value) || 0) })}
                             />
-                            <Text size='xxs' color='less-prominent'>
-                                The contract closes automatically when the deal value reaches either level (API limit_order).
-                            </Text>
                         </div>
                     )}
                 </div>
                 <div className='dtl__config-field'>
-                    <label className='dtl__field-label'>Deal Cancellation</label>
+                    <span className='dtl__mm-labelrow'>
+                        <label className='dtl__field-label'>Deal Cancellation</label>
+                        <QuestionHint
+                            label='Deal Cancellation'
+                            text='Purchases a cancellation window (adds to the deal price). While the window is open you can cancel the contract for a refund.'
+                        />
+                    </span>
                     <select
                         className='dtl__barrier-input dtl__barrier-input--select'
                         value={config.multiplierCancellation}
@@ -558,9 +582,6 @@ export const MultiplierSettingsCard: React.FC<
                             <option key={option} value={option}>{option === 'none' ? 'No cancellation' : option}</option>
                         ))}
                     </select>
-                    <Text size='xxs' color='less-prominent'>
-                        Purchases a cancellation window (adds to the deal price). While the window is open you can cancel the contract for a refund.
-                    </Text>
                 </div>
                 {openContractId && (
                     <div className='dtl__config-field dtl__config-field--actions'>
@@ -585,9 +606,12 @@ export const MultiplierSettingsCard: React.FC<
                     </div>
                 )}
                 {!sessionIsRunning && !openContractId && (
-                    <Text size='xxs' color='less-prominent'>
-                        Multiplier deals have no fixed expiry — they close via the limit orders above, a stop-out, or the Close Position button while open.
-                    </Text>
+                    <span className='dtl__ha-hintwrap'>
+                        <QuestionHint
+                            label='Multiplier close-out'
+                            text='Multiplier deals have no fixed expiry — they close via the limit orders above, a stop-out, or the Close Position button while open.'
+                        />
+                    </span>
                 )}
             </div>
         </CollapsibleCard>

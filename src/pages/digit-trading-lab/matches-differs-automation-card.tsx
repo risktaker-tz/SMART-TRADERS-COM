@@ -45,7 +45,7 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import CollapsibleCard from './collapsible-card';
 // Shared form fields — the exact same styling/hint conventions as every
 // other Trading Lab card.
-import { DropdownField, HintsBehindQuestion, NumberField } from './form-fields';
+import { DropdownField, HintsBehindQuestion, NumberField, QuestionHint } from './form-fields';
 import {
     describeMatchesDiffersAutomationSettings,
     evaluateMatchesDiffersMarket,
@@ -731,13 +731,15 @@ export const MatchesDiffersHistogramAutomationCard = ({
                 <div className='dtl__step-hedging-toolbar'>
                     <div className='dtl__mm-reset-heading'>
                         <div>
-                            <Text size='xs' color='prominent'>
-                                Enable Automation
-                            </Text>
-                            <Text size='xxs' color='less-prominent'>
-                                Monitor only — watches your selected Matches/Differs markets, ranks them by their
-                                rank-comparison gap and shows qualification live.
-                            </Text>
+                            <span className='dtl__mm-labelrow'>
+                                <Text size='xs' color='prominent'>
+                                    Enable Automation
+                                </Text>
+                                <QuestionHint
+                                    label='Enable Automation'
+                                    text='Monitor only — watches your selected Matches/Differs markets, ranks them by their rank-comparison gap and shows qualification live.'
+                                />
+                            </span>
                         </div>
                         <ToggleSwitch
                             id='dtl-md-automation-enabled'
@@ -827,12 +829,15 @@ export const MatchesDiffersHistogramAutomationCard = ({
                             highest at 0 gap (exact equal distribution). */}
                         <div className='dtl__mm-reset-heading'>
                             <div>
-                                <Text size='xs' color='prominent'>
-                                    Comparison Strategy
-                                </Text>
-                                <Text size='xxs' color='less-prominent'>
-                                    {describeMatchesDiffersAutomationSettings(settings)}
-                                </Text>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='prominent'>
+                                        Comparison Strategy
+                                    </Text>
+                                    <QuestionHint
+                                        label='Comparison Strategy'
+                                        text={describeMatchesDiffersAutomationSettings(settings)}
+                                    />
+                                </span>
                             </div>
                         </div>
                         <div className='dtl__mm-row'>
@@ -880,22 +885,33 @@ export const MatchesDiffersHistogramAutomationCard = ({
                             here) so the automation stays transparent. */}
                         <div className='dtl__mm-reset-heading'>
                             <div>
-                                <Text size='xs' color='prominent'>
-                                    Executes
-                                </Text>
-                                <Text size='xxs' color='less-prominent'>
-                                    {predictionLabel
-                                        ? `Your ${predictionLabel} prediction · barrier: ${barrierLabel} · stake and money management from the application-wide settings`
-                                        : 'Your Matches/Differs prediction — choose it on the Matches/Differs Trading card'}
-                                </Text>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='prominent'>
+                                        Executes
+                                    </Text>
+                                    <QuestionHint
+                                        label='Executes'
+                                        text={
+                                            predictionLabel
+                                                ? `Your ${predictionLabel} prediction · barrier: ${barrierLabel} · stake and money management from the application-wide settings`
+                                                : 'Your Matches/Differs prediction — choose it on the Matches/Differs Trading card'
+                                        }
+                                    />
+                                </span>
                             </div>
                         </div>
 
                         <div className='dtl__mm-reset-heading'>
                             <div>
-                                <Text size='xs' color='prominent'>
-                                    Auto Execute
-                                </Text>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='prominent'>
+                                        Auto Execute
+                                    </Text>
+                                    <QuestionHint
+                                        label='Auto Execute'
+                                        text='Trades run only when BOTH this toggle and Enable Automation are on, and only on a genuinely qualified market — revalidated immediately before every purchase. No Start button needed.'
+                                    />
+                                </span>
                             </div>
                             <ToggleSwitch
                                 id='dtl-md-automation-auto-execute'
@@ -904,24 +920,25 @@ export const MatchesDiffersHistogramAutomationCard = ({
                                 handleToggle={() => onSettingsChange({ autoExecute: !settings.autoExecute })}
                             />
                         </div>
-                        <Text size='xxs' color='less-prominent'>
-                            Trades run only when BOTH this toggle and Enable Automation are on, and only on a genuinely
-                            qualified market — revalidated immediately before every purchase. No Start button needed.
-                        </Text>
 
                         {/* Market categories — the four supported groups with
                             the documented defaults; individual markets can be
                             toggled inside every category. */}
                         <div className='dtl__mm-reset-heading'>
                             <div>
-                                <Text size='xs' color='prominent'>
-                                    Market Categories
-                                </Text>
-                                <Text size='xxs' color='less-prominent'>
-                                    {discovered.length
-                                        ? `Continuous and 1-second indices are enabled by default; Daily reset and Jump indices start disabled (${selectedCount} of ${discovered.length} markets currently monitored).`
-                                        : 'Discovering supported Matches/Differs markets…'}
-                                </Text>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='prominent'>
+                                        Market Categories
+                                    </Text>
+                                    <QuestionHint
+                                        label='Market Categories'
+                                        text={
+                                            discovered.length
+                                                ? `Continuous and 1-second indices are enabled by default; Daily reset and Jump indices start disabled (${selectedCount} of ${discovered.length} markets currently monitored).`
+                                                : 'Discovering supported Matches/Differs markets…'
+                                        }
+                                    />
+                                </span>
                             </div>
                             {discovered.length > 0 && (
                                 <div className='dtl__matches-scanner-toggles'>
@@ -966,12 +983,15 @@ export const MatchesDiffersHistogramAutomationCard = ({
                             = closest to equality), from actual live data. */}
                         <div className='dtl__mm-reset-heading'>
                             <div>
-                                <Text size='xs' color='prominent'>
-                                    Live Ranking
-                                </Text>
-                                <Text size='xxs' color='less-prominent'>
-                                    {describeMatchesDiffersAutomationSettings(settings)}
-                                </Text>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='prominent'>
+                                        Live Ranking
+                                    </Text>
+                                    <QuestionHint
+                                        label='Live Ranking'
+                                        text={describeMatchesDiffersAutomationSettings(settings)}
+                                    />
+                                </span>
                             </div>
                         </div>
                         <div className='dtl__step-hedging-rows'>

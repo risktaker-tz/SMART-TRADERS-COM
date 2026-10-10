@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { reaction } from 'mobx';
 import { botNotification } from '@/components/bot-notification/bot-notification';
@@ -420,7 +420,7 @@ import {
 // Shared form fields — the exact same styling/hint conventions as every
 // other Trading Lab card (moved verbatim out of this module so sibling
 // card modules can import them without a circular import).
-import { DropdownField, HintsBehindQuestion, NumberField, QuestionHint } from './form-fields';
+import { DropdownField, HintsBehindQuestion, HintsBehindQuestionContext, NumberField, QuestionHint } from './form-fields';
 import './digit-trading-lab.scss';
 
 // ─── Card reordering registry ───────────────────────────────────────────
@@ -12307,8 +12307,13 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
                 )}
                 <div className='dtl__config-field dtl__config-field--settlement-sounds'>
                     <div className='dtl__settlement-sound-copy'>
-                        <Text size='xs' color='less-prominent'>Settlement Sounds</Text>
-                        <Text size='xxs' color='less-prominent'>Play the existing win or loss sound after a trade settles.</Text>
+                        <span className='dtl__mm-labelrow'>
+                            <Text size='xs' color='less-prominent'>Settlement Sounds</Text>
+                            <QuestionHint
+                                label='Settlement Sounds'
+                                text='Play the existing win or loss sound after a trade settles.'
+                            />
+                        </span>
                     </div>
                     <ToggleSwitch
                         id='dtl-settlement-sounds'
@@ -13584,9 +13589,15 @@ const OupToolWorkspace = ({
                                         R{i + 1}→R{i + 2} Gap Pair
                                     </Text>
                                     {/* Over side settings */}
-                                    <Text size='xxs' weight='bold' color='less-prominent' style={{ display: 'block', marginBottom: '4px', color: '#818cf8' }}>
-                                        OVER SIDE (applies when market is Strong Over)
-                                    </Text>
+                                    <span className='dtl__mm-labelrow' style={{ marginBottom: '4px' }}>
+                                        <Text size='xxs' weight='bold' color='less-prominent' style={{ color: '#818cf8' }}>
+                                            OVER SIDE
+                                        </Text>
+                                        <QuestionHint
+                                            label='Over Side'
+                                            text='Applies when the market is Strong Over.'
+                                        />
+                                    </span>
                                     <div className='dtl__matches-config-grid' style={{ marginBottom: '4px' }}>
                                         <NumberField
                                             label={`R${i + 1}→R${i + 2} Over Max Gap`}
@@ -13636,9 +13647,15 @@ const OupToolWorkspace = ({
                                         )}
                                     </div>
                                     {/* Under side settings */}
-                                    <Text size='xxs' weight='bold' color='less-prominent' style={{ display: 'block', marginBottom: '4px', marginTop: '4px', color: '#f59e0b' }}>
-                                        UNDER SIDE (applies when market is Strong Under)
-                                    </Text>
+                                    <span className='dtl__mm-labelrow' style={{ marginBottom: '4px' }}>
+                                        <Text size='xxs' weight='bold' color='less-prominent' style={{ marginTop: '4px', color: '#f59e0b' }}>
+                                            UNDER SIDE
+                                        </Text>
+                                        <QuestionHint
+                                            label='Under Side'
+                                            text='Applies when the market is Strong Under.'
+                                        />
+                                    </span>
                                     <div className='dtl__matches-config-grid' style={{ marginBottom: '4px' }}>
                                         <NumberField
                                             label={`R${i + 1}→R${i + 2} Under Max Gap`}
@@ -15736,12 +15753,13 @@ const RiseFallTrendIdentifier: React.FC<{
                     <span className='dtl__strategy-auto-track' aria-hidden='true' />
                     <span className='dtl__strategy-auto-label'>Trend Identifier</span>
                 </label>
+                {config.riseFallTrendIdentifierEnabled && (
+                    <QuestionHint
+                        label='Trend Identifier'
+                        text={`Analyzes only the market selected in the Rise/Fall contract (${selectedMarketName}) — never scans, ranks or switches markets. Informational only: it never places trades.`}
+                    />
+                )}
             </div>
-            {config.riseFallTrendIdentifierEnabled && (
-                <Text size='xs' color='less-prominent' className='dtl__trend-scope-note'>
-                    Analyzes only the market selected in the Rise/Fall contract ({selectedMarketName}) — never scans, ranks or switches markets. Informational only: it never places trades.
-                </Text>
-            )}
             {config.riseFallTrendIdentifierEnabled && (
                 <div className='dtl__matches-scanner-controls'>
                     <DropdownField
@@ -16292,9 +16310,12 @@ const HighLowTickMarketsPanel: React.FC<{
                     );
                 })}
             </div>
-            <Text size='xxs' color='less-prominent'>
-                Markets are filtered live by Deriv contract metadata. Price and status come from the shared tick stream.
-            </Text>
+            <span className='dtl__ha-hintwrap' style={{ marginTop: '4px' }}>
+                <QuestionHint
+                    label='Market list'
+                    text='Markets are filtered live by Deriv contract metadata. Price and status come from the shared tick stream.'
+                />
+            </span>
         </CollapsibleCard>
     );
 };
@@ -16619,9 +16640,25 @@ const StakeListField: React.FC<{
     const validValues = parseStakeList(value);
     const enteredCount = value.split(',').map(entry => entry.trim()).filter(Boolean).length;
     const ignoredCount = enteredCount - validValues.length;
+    // Hint cleanliness: inside the "?"-hint cards the stake-list explanation
+    // sits behind the clickable "?" next to the label; validation feedback
+    // (ignored entries) stays visible so mistakes are always surfaced.
+    const behindQuestion = useContext(HintsBehindQuestionContext);
+    const listExplanation = validValues.length
+        ? `${validValues.length} stake${validValues.length === 1 ? '' : 's'} in sequence (${validValues.join(' → ')}) — one per activated trade, recycling after the last value. The basis stake is used until the activation condition is met.`
+        : 'Enter comma-separated stakes (minimum 0.35). While the list has no valid values, the basis stake is used.';
     return (
         <div className='dtl__mm-field dtl__mm-field--full'>
-            <Text size='xs' color='less-prominent'>Stake List ($ per trade)</Text>
+            <span className='dtl__mm-labelrow'>
+                <Text size='xs' color='less-prominent'>Stake List ($ per trade)</Text>
+                {behindQuestion ? (
+                    <QuestionHint label='Stake List ($ per trade)' text={listExplanation} />
+                ) : (
+                    <Text size='xxs' color='less-prominent' className='dtl__mm-mode-hint'>
+                        {listExplanation}
+                    </Text>
+                )}
+            </span>
             <input
                 type='text'
                 className='dtl__strategy-text-input'
@@ -16630,11 +16667,6 @@ const StakeListField: React.FC<{
                 placeholder='e.g. 0.7, 1.5, 3, 4, 6, 10, 15, 20, 30'
                 onChange={event => onChange(event.target.value)}
             />
-            <Text size='xxs' color='less-prominent' className='dtl__mm-mode-hint'>
-                {validValues.length
-                    ? `${validValues.length} stake${validValues.length === 1 ? '' : 's'} in sequence (${validValues.join(' → ')}) — one per activated trade, recycling after the last value. The basis stake is used until the activation condition is met.`
-                    : 'Enter comma-separated stakes (minimum 0.35). While the list has no valid values, the basis stake is used.'}
-            </Text>
             {ignoredCount > 0 && (
                 <Text size='xxs' color='less-prominent' className='dtl__mm-mode-hint'>
                     {`${ignoredCount} invalid entr${ignoredCount === 1 ? 'y' : 'ies'} ignored — values must be numbers of at least 0.35.`}
@@ -19768,7 +19800,25 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     {config.mmType !== 'none' && (
                         <div className='dtl__mm-row dtl__mm-row--activation'>
                             <div className='dtl__mm-field dtl__mm-field--full'>
-                                <Text size='s' color='less-prominent'>When to Apply Money Management</Text>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='s' color='less-prominent'>When to Apply Money Management</Text>
+                                        {behindQuestionHints && (
+                                            <QuestionHint
+                                                label='When to Apply Money Management'
+                                                text={config.activationTrigger === 'loss'
+                                                    ? 'Money management kicks in after this many consecutive losses'
+                                                    : config.activationTrigger === 'win'
+                                                    ? 'Money management kicks in after this many consecutive wins'
+                                                    : config.activationTrigger === 'drawdown'
+                                                    ? 'Money management kicks in when session P&L drops to or below this amount'
+                                                    : config.activationTrigger === 'profit_target'
+                                                    ? 'Money management kicks in when session P&L reaches or exceeds this amount'
+                                                    : config.activationTrigger === 'total_trades'
+                                                    ? 'Money management kicks in after this many total trades (win or loss)'
+                                                    : 'Money management starts after the configured recovery wins and continues until PnL is positive.'}
+                                            />
+                                        )}
+                                    </span>
                                 <div className='dtl__mm-activation'>
                                     <DropdownField
                                         label=''
@@ -19798,19 +19848,21 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                                             : 'recovery win(s)'}
                                     />
                                 </div>
-                                <Text size='xxs' color='less-prominent' className='dtl__mm-activation-hint'>
-                                    {config.activationTrigger === 'loss'
-                                        ? 'Money management kicks in after this many consecutive losses'
-                                        : config.activationTrigger === 'win'
-                                        ? 'Money management kicks in after this many consecutive wins'
-                                        : config.activationTrigger === 'drawdown'
-                                        ? 'Money management kicks in when session P&L drops to or below this amount'
-                                        : config.activationTrigger === 'profit_target'
-                                        ? 'Money management kicks in when session P&L reaches or exceeds this amount'
-                                        : config.activationTrigger === 'total_trades'
-                                        ? 'Money management kicks in after this many total trades (win or loss)'
-                                        : 'Money management starts after the configured recovery wins and continues until PnL is positive.'}
-                                </Text>
+                                {behindQuestionHints ? null : (
+                                    <Text size='xxs' color='less-prominent' className='dtl__mm-activation-hint'>
+                                        {config.activationTrigger === 'loss'
+                                            ? 'Money management kicks in after this many consecutive losses'
+                                            : config.activationTrigger === 'win'
+                                            ? 'Money management kicks in after this many consecutive wins'
+                                            : config.activationTrigger === 'drawdown'
+                                            ? 'Money management kicks in when session P&L drops to or below this amount'
+                                            : config.activationTrigger === 'profit_target'
+                                            ? 'Money management kicks in when session P&L reaches or exceeds this amount'
+                                            : config.activationTrigger === 'total_trades'
+                                            ? 'Money management kicks in after this many total trades (win or loss)'
+                                            : 'Money management starts after the configured recovery wins and continues until PnL is positive.'}
+                                    </Text>
+                                )}
                             </div>
                         </div>
                     )}
@@ -19922,7 +19974,17 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             </div>
                             {config.entryCondition !== 'none' && (
                                 <div className='dtl__mm-field'>
-                                    <Text size='s' color='less-prominent'>Condition Market</Text>
+                                    <span className='dtl__mm-labelrow'>
+                                        <Text size='s' color='less-prominent'>Condition Market</Text>
+                                        {behindQuestionHints && (
+                                            <QuestionHint
+                                                label='Condition Market'
+                                                text={config.entryConditionMarket === '__auto__'
+                                                    ? 'Scans every supported market in parallel; the triggering digit becomes the barrier'
+                                                    : 'Waits for condition on selected market — barrier auto-detected'}
+                                            />
+                                        )}
+                                    </span>
                                     <div className='dtl__mm-activation'>
                                         <DropdownField
                                             label=''
@@ -19935,11 +19997,13 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                             noLabel
                                         />
                                     </div>
-                                    <Text size='xxs' color='less-prominent' className='dtl__mm-activation-hint'>
-                                        {config.entryConditionMarket === '__auto__'
-                                            ? 'Scans every supported market in parallel; the triggering digit becomes the barrier'
-                                            : `Waits for condition on selected market — barrier auto-detected`}
-                                    </Text>
+                                    {behindQuestionHints ? null : (
+                                        <Text size='xxs' color='less-prominent' className='dtl__mm-activation-hint'>
+                                            {config.entryConditionMarket === '__auto__'
+                                                ? 'Scans every supported market in parallel; the triggering digit becomes the barrier'
+                                                : `Waits for condition on selected market — barrier auto-detected`}
+                                        </Text>
+                                    )}
                                 </div>
                             )}
                         </div>
