@@ -5,6 +5,7 @@
 // deriv-contract-catalog.ts).
 // ═══════════════════════════════════════════════════════════════════
 
+import type { NewContractFamily } from '../deriv-contract-catalog';
 import {
     buildNewContractProposalRequest,
     computeBarrierAbsolute,
@@ -17,6 +18,7 @@ import {
     getNewContractSideSpec,
     getSideForDerivType,
     isNewContractDerivType,
+    isNewContractFamily,
     isValidBarrierOffset,
     MULTIPLIER_CHOICES,
     parseBarrierOffsetInput,
@@ -334,5 +336,27 @@ describe('deriv contract catalog — barrier card rows and mappings', () => {
         expect(getNewContractSideSpec('accumulator').omitDuration).toBe(true);
         expect(getFamilyDerivTypes('accumulators')).toEqual(['ACCU']);
         expect(familyHasBarrierCard('accumulators')).toBe(false);
+    });
+
+    it('recognizes EVERY NewContractFamily through isNewContractFamily — the array must stay in sync with the type union', () => {
+        // The single source of truth for every family-specific gate (lab
+        // render block, purchase-plan resolution, duration limits,
+        // badges). A family missing here renders an EMPTY contract page
+        // and bypasses the verified purchase-plan path (regression:
+        // accumulators shipped without its entry — only the first card
+        // rendered and ACCU buys lost the required growth_rate extras).
+        const allFamilies: NewContractFamily[] = [
+            'multipliers', 'touch_no_touch', 'vanilla_options', 'turbo_options',
+            'between_contracts', 'in_out_contracts', 'asian_options', 'reset_call_put',
+            'accumulators',
+        ];
+        for (const family of allFamilies) {
+            expect(isNewContractFamily(family)).toBe(true);
+            // Every recognized family must resolve to at least one side.
+            expect(getFamilyDerivTypes(family).length).toBeGreaterThan(0);
+        }
+        expect(isNewContractFamily('rise_fall')).toBe(false);
+        expect(isNewContractFamily('differs_tool')).toBe(false);
+        expect(isNewContractFamily('strategy_builder')).toBe(false);
     });
 });

@@ -29,11 +29,19 @@
 //      The default sequence is [THRESHOLD, DECLINE] — the original
 //      one-decline strategy, fully backward compatible. Trades only ever
 //      execute after the COMPLETE configured sequence is satisfied.
-//   3. TREND FILTER — a market may only execute when it is in a clear
+//   3. TREND FILTER — the filters qualify the market FIRST: a market is
+//      only allowed into the confirmation histogram while it is in a clear
 //      uptrend (bullish moving average) or downtrend (bearish moving
-//      average) on the configured candle timeframe (default 5 minutes).
-//      Hedging accepts either direction by default; the direction is
-//      fully configurable, and the whole filter can be disabled.
+//      average) on the configured candle timeframe (default 5 minutes) —
+//      and, when the Bollinger Band filter is enabled, only while the
+//      bands agree (together with the MA, or alone when the MA is off).
+//      On a failing-filter observation the machine freezes: no threshold
+//      credit, no step completion, no momentum unlock, no arm — an
+//      unfiltered/consolidating market is ignored towards the next step,
+//      and the arm edge can only ever fire on the observation that
+//      completed the sequence under a passing filter. Hedging accepts
+//      either direction by default; the direction is fully configurable,
+//      and the whole filter can be disabled.
 //
 // TOGGLES (independent, both required for trading):
 //   • ENABLE AUTOMATION — monitor-only. It starts/stops the per-market
@@ -674,6 +682,35 @@ export const advanceStepIndexMarketSignal = (
         };
     }
     const { side, percent } = resolveQualifyingObservation(histogram, settings);
+
+    // THE FILTERS GATE THE WALK — the foundation's execution order is
+    // FILTER FIRST, CONFIRMATION SECOND: the MA trend (and, when enabled,
+    // the Bollinger Band filter — together or alone) qualify the market
+    // BEFORE it is allowed into the confirmation histogram at all. On a
+    // failing-filter observation the machine FREEZES:
+    //   • no threshold credit, no step completion, no momentum unlock —
+    //     an unfiltered/consolidating market is simply ignored towards
+    //     the next step;
+    //   • the previousPercent baseline is untouched, so when the filter
+    //     passes again the walk resumes from the last FILTERED
+    //     observation (declines/retests are never measured across an
+    //     unfiltered gap);
+    //   • a completed machine can therefore never sit waiting for the
+    //     filter — the completion observation itself is filtered, so the
+    //     arm edge fires exactly there and NEVER on a later tick whose
+    //     histogram premise has moved on. This closes the drift where
+    //     markets executed without visibly passing the filter and the
+    //     confirmation together.
+    if (!trendPassed) {
+        return {
+            runtime: previous,
+            side,
+            percent,
+            thresholdReached: previous.stepIndex >= 1,
+            armed: false,
+        };
+    }
+
     const runtime: TStepIndexMarketRuntime = { ...previous, side };
     const steps = settings.sequenceSteps;
 

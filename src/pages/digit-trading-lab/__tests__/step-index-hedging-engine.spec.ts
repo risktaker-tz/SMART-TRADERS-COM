@@ -20,9 +20,15 @@
  *     dominant side (either RISE or FALL reaching the threshold, whichever is
  *     higher, including side flips), one-sided mode tracks ONLY the user's
  *     chosen side
- *   - trend filter: hedging default accepts a clear trend in EITHER
- *     direction; one-sided trading can require the exact direction; the
- *     filter is disable-able; neutral/unknown trends never pass while enabled
+ *   - trend filter — THE FILTERS GATE THE WALK (filter first, confirmation
+ *     second): a failing-filter observation freezes the machine (no
+ *     threshold credit, no step completion, no momentum unlock, no arm —
+ *     an unfiltered/consolidating market is ignored towards the next step),
+ *     so the armed edge can only fire on the observation that completed the
+ *     sequence under a passing filter; hedging default accepts a clear
+ *     trend in EITHER direction; one-sided trading can require the exact
+ *     direction; the filter is disable-able; neutral/unknown trends never
+ *     pass while enabled
  *   - Bollinger Band filter (Advanced Candle Master configuration, OFF by
  *     default): bands from the lab's Advanced-Candle-Master-compatible
  *     calculation (period 10, deviation 0.900, applied to close, own 1m
@@ -405,20 +411,76 @@ describe('advanceStepIndexMarketSignal — default one-decline strategy (backwar
         expect(armed.side).toBe('fall');
     });
 
-    it('the trend filter gates the armed edge — a decline without trend waits for the trend', () => {
+    it('the filters gate the WALK — a failing-filter observation freezes the machine (no progression, no arm)', () => {
         let runtime = createStepIndexMarketRuntime();
         const fire = (percent: number, trendPassed: boolean) =>
             advanceStepIndexMarketSignal(runtime, histogramOf(percent), settingsAt70(), trendPassed);
+        // Unfiltered below the threshold: no threshold credit.
+        runtime = fire(65, false).runtime;
+        expect(runtime.stepIndex).toBe(0);
+        // Threshold reached while filtered.
         runtime = fire(71, true).runtime;
-        const declinedNoTrend = fire(70.2, false);
-        runtime = declinedNoTrend.runtime;
-        expect(declinedNoTrend.armed).toBe(false);
+        expect(runtime.stepIndex).toBe(1);
+        // A failing-filter observation FREEZES: the decline does NOT complete
+        // while the filter fails — the machine holds at the threshold step.
+        const frozen = fire(65, false);
+        runtime = frozen.runtime;
+        expect(frozen.armed).toBe(false);
+        expect(frozen.thresholdReached).toBe(true); // display keeps the reached step
+        expect(runtime.stepIndex).toBe(1);
+        expect(isStepIndexSequenceComplete(runtime, settingsAt70())).toBe(false);
+        // Filter passes again → the walk resumes from the last FILTERED
+        // baseline: the decline completes and the arm fires on exactly that
+        // observation (never later on a moved-on premise).
+        const resumed = fire(65, true);
+        runtime = resumed.runtime;
+        expect(resumed.armed).toBe(true);
+        // histogramOf(65): rise 65% vs fall 35% — the dominant side is RISE.
+        expect(resumed.side).toBe('rise');
+        expect(resumed.percent).toBe(65);
+    });
+
+    it('a completed machine can never arm on a later passing-filter tick — completion itself requires the filter', () => {
+        let runtime = createStepIndexMarketRuntime();
+        const fire = (percent: number, trendPassed: boolean) =>
+            advanceStepIndexMarketSignal(runtime, histogramOf(percent), settingsAt70(), trendPassed);
+        runtime = fire(71, true).runtime; // threshold
+        runtime = fire(65, true).runtime; // decline completes AND arms under the filter
         expect(isStepIndexSequenceComplete(runtime, settingsAt70())).toBe(true);
-        // The wait is complete — the moment the trend passes, execution fires
-        // ("immediately chose the next available qualified when conditions
-        // are met").
-        const trendTurned = fire(70.2, true);
-        expect(trendTurned.armed).toBe(true);
+        // The monitor-only latch — the armed edge already fired (signaled).
+        // Later observations (any trend, any percentage) never re-arm.
+        const later = fire(95, true);
+        expect(later.armed).toBe(false);
+        const laterUnfiltered = fire(95, false);
+        expect(laterUnfiltered.armed).toBe(false);
+    });
+
+    it('the momentum unlock is filter-gated — a locked market never releases on a failing-filter observation', () => {
+        let runtime = enterStepIndexPostExecutionLock();
+        const fire = (percent: number, trendPassed: boolean) =>
+            advanceStepIndexMarketSignal(runtime, histogramOf(percent), settingsAt70({ secondThresholdPercent: 83 }), trendPassed);
+        // Momentum reach (83%) while the filter FAILS: the market stays locked.
+        const blocked = fire(85, false);
+        let current = blocked.runtime;
+        expect(blocked.armed).toBe(false);
+        expect(current.cycleLocked).toBe(true);
+        expect(current.stepIndex).toBe(0);
+        // Same reach under a passing filter: the momentum path unlocks and
+        // credits the threshold step.
+        current = fire(85, true).runtime;
+        expect(current.cycleLocked).toBe(false);
+        expect(current.momentumPath).toBe(true);
+        expect(current.stepIndex).toBe(1);
+        // The fresh-cycle release (drop below the threshold) is filter-gated
+        // the same way.
+        runtime = enterStepIndexPostExecutionLock();
+        const blockedFresh = fire(60, false);
+        runtime = blockedFresh.runtime;
+        expect(runtime.cycleLocked).toBe(true);
+        const releasedFresh = fire(60, true);
+        runtime = releasedFresh.runtime;
+        expect(runtime.cycleLocked).toBe(false);
+        expect(runtime.stepIndex).toBe(0);
     });
 
     it('ignores null observations', () => {

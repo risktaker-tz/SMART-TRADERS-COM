@@ -357,6 +357,11 @@ export const getNewContractFamilyOfSide = (side: NewContractSide): NewContractFa
 export const NEW_CONTRACT_FAMILIES: NewContractFamily[] = [
     'multipliers', 'touch_no_touch', 'vanilla_options', 'turbo_options',
     'between_contracts', 'in_out_contracts', 'asian_options', 'reset_call_put',
+    // Accumulators (ACCU) — the ninth new family. EVERY family-specific
+    // gate (lab render block, purchase-plan resolution, duration limits,
+    // badges) keys off this array, so the entry MUST stay in sync with
+    // the NewContractFamily type union above.
+    'accumulators',
 ];
 
 export const isNewContractFamily = (value: string): value is NewContractFamily =>

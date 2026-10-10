@@ -33,16 +33,22 @@
 //   • AUTO EXECUTE — when also on, a fully-armed signal executes WITHOUT
 //     the Start button (one execution per qualifying event).
 //
-// Signal semantics (see step-index-hedging-engine.ts): the user-configured
-// confirmation sequence — THRESHOLD REACHED (default 73%) first, then any
-// order of DECLINE (one strict drop of the qualifying percentage) and
-// RETEST (back at/above the ACTIVE reference — the initial threshold on
-// the normal path, the second threshold on the momentum path) steps, each
-// with its own repeat count (e.g. threshold → 1 decline → 1 retest → 1
-// decline); the default [threshold → one decline] is the original
-// one-decline strategy — completed in full, then the moving-average trend
-// filter (default 5-minute candles, bullish or bearish — configurable or
-// disable-able) → arm.
+// Signal semantics (see step-index-hedging-engine.ts): the configured
+// filters qualify the market FIRST — the moving-average trend (default
+// 5-minute candles, bullish or bearish — configurable or disable-able)
+// and, when enabled, the Bollinger Band filter (together with the MA or
+// alone) must pass BEFORE the market is allowed into the confirmation
+// walk at all; on a failing-filter observation the machine freezes (an
+// unfiltered/consolidating market is ignored towards the next step).
+// While filtered, the user-configured confirmation sequence runs —
+// THRESHOLD REACHED (default 73%) first, then any order of DECLINE (one
+// strict drop of the qualifying percentage) and RETEST (back at/above
+// the ACTIVE reference — the initial threshold on the normal path, the
+// second threshold on the momentum path) steps, each with its own
+// repeat count (e.g. threshold → 1 decline → 1 retest → 1 decline);
+// the default [threshold → one decline] is the original one-decline
+// strategy — and the arm edge fires exactly on the observation that
+// completes the sequence under a passing filter.
 //
 // Money management — nothing is invented here: executions reuse the
 // application-wide money-management settings and the existing execution
@@ -969,13 +975,18 @@ export const StepIndexHedgingAutomationCard = ({
                             stays Threshold → 1 decline, and reaching the threshold never trades immediately.
                         </Text>
                         <Text size='xxs' color='general'>
-                            <strong>Trend filter</strong> — final condition: a clear uptrend (bullish moving average) or
-                            downtrend (bearish moving average). Default 5-minute candles; timeframe, direction, period
-                            editable; the filter can be disabled. In one-sided mode you can require the exact direction.
+                            <strong>Trend filter</strong> — qualifies the market FIRST: while the filter fails
+                            (consolidating or no clear trend) the market is not allowed into the confirmation sequence
+                            at all — no step progresses and nothing can arm. A clear uptrend (bullish moving average)
+                            or downtrend (bearish moving average) lets the confirmation run. Default 5-minute candles;
+                            timeframe, direction, period editable; the filter can be disabled. In one-sided mode you
+                            can require the exact direction.
                         </Text>
                         <Text size='xxs' color='general'>
                             <strong>Bollinger Band filter</strong> — one extra indicator filter next to the moving
-                            average, OFF by default. When enabled, a market qualifies only while its Bollinger Bands
+                            average, OFF by default. Like the trend filter it gates the confirmation itself: while it
+                            fails (with the MA, or alone when the MA filter is off) the market never enters the
+                            confirmation sequence. When enabled, a market qualifies only while its Bollinger Bands
                             agree with the trend: a bullish MA needs the last closed candle&apos;s close ABOVE the
                             upper band (strong uptrend) and a bearish MA needs it BELOW the lower band (strong
                             downtrend) — a close between the bands never qualifies. With the MA trend filter off the
