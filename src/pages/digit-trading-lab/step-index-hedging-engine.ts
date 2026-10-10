@@ -71,9 +71,13 @@
 //     configured sequence must pass again; or
 //   • momentum continues (the percentage never dropped below the initial
 //     threshold) and the market reaches the separately configurable
-//     SECOND THRESHOLD (default 83%) — the threshold step is credited and
-//     the configured confirmation steps (default: one confirmed decline)
-//     still apply before any trade.
+//     SECOND THRESHOLD (default 83%) — from THAT EXACT LEVEL the
+//     configured confirmation steps run immediately: the default one
+//     (or user-configured) decline(s) are counted from the second
+//     threshold itself, and any configured retest returns to the SECOND
+//     threshold — never to the initial one. The second threshold's
+//     momentum path is therefore completely unambiguous with the first
+//     threshold's own fresh-qualification sequence.
 // The lock survives subscription/monitor restarts and signal-definition
 // edits; a full monitoring-session stop (Enable Automation OFF) releases
 // every lock. Other markets keep qualifying and trading normally.
@@ -104,6 +108,12 @@ export type TStepIndexTrendRequirement = 'any' | 'bullish' | 'bearish';
 /** One configurable confirmation-sequence step. 'threshold' is always the
  * first step; 'decline' and 'retest' can follow in any valid order. */
 export type TStepIndexSequenceStep = 'threshold' | 'decline' | 'retest';
+
+/** Which Bollinger band anchors a directional breakout reading — the
+ * Advanced Candle Master's full band family (upper / middle / lower).
+ * The default pair ('upper' for the bullish reading, 'lower' for the
+ * bearish one) is the strict breakout classification. */
+export type TStepIndexBollingerBandReference = 'upper' | 'middle' | 'lower';
 
 export type TStepIndexHedgingSettings = {
     /** Master switch — MONITOR-ONLY. Starts/stops the per-market
@@ -169,6 +179,16 @@ export type TStepIndexHedgingSettings = {
     /** Price the bands are applied to. Advanced Candle Master default
      * 'close'. Editable. */
     bbFilterAppliedPrice: AppliedPrice;
+    /** Which band the last-closed candle's applied price must break ABOVE
+     * for a BULLISH (strong uptrend) reading. Default 'upper' — the
+     * Advanced Candle Master's strict breakout. Editable to 'middle' or
+     * 'lower' for a more flexible bullish qualification. */
+    bbFilterUpperBandReference: TStepIndexBollingerBandReference;
+    /** Which band the last-closed candle's applied price must break BELOW
+     * for a BEARISH (strong downtrend) reading. Default 'lower' — the
+     * Advanced Candle Master's strict breakdown. Editable to 'middle' or
+     * 'upper' for a more flexible bearish qualification. */
+    bbFilterLowerBandReference: TStepIndexBollingerBandReference;
     /** Selected step index markets (symbol → monitored?). */
     markets: Record<string, boolean>;
 };
@@ -214,6 +234,32 @@ export const STEP_INDEX_BB_APPLIED_PRICE_OPTIONS: { value: AppliedPrice; label: 
     { value: 'weighted', label: 'Weighted (H+L+2C)/4' },
 ];
 
+/** Flexible UPPER-band reference options — the band the last-closed
+ * candle's applied price must break ABOVE for a bullish reading. The
+ * Advanced Candle Master default is the strict Upper-band breakout; the
+ * Middle and Lower bands are the flexible combinations. */
+export const STEP_INDEX_BB_UPPER_BAND_REFERENCE_OPTIONS: {
+    value: TStepIndexBollingerBandReference;
+    label: string;
+}[] = [
+    { value: 'upper', label: 'Upper band (strict breakout)' },
+    { value: 'middle', label: 'Middle band' },
+    { value: 'lower', label: 'Lower band' },
+];
+
+/** Flexible LOWER-band reference options — the band the last-closed
+ * candle's applied price must break BELOW for a bearish reading. The
+ * Advanced Candle Master default is the strict Lower-band breakdown; the
+ * Middle and Upper bands are the flexible combinations. */
+export const STEP_INDEX_BB_LOWER_BAND_REFERENCE_OPTIONS: {
+    value: TStepIndexBollingerBandReference;
+    label: string;
+}[] = [
+    { value: 'lower', label: 'Lower band (strict breakdown)' },
+    { value: 'middle', label: 'Middle band' },
+    { value: 'upper', label: 'Upper band' },
+];
+
 export const createDefaultStepIndexSequence = (): TStepIndexSequenceStep[] => ['threshold', 'decline'];
 
 export const createDefaultStepIndexHedgingSettings = (): TStepIndexHedgingSettings => ({
@@ -232,12 +278,15 @@ export const createDefaultStepIndexHedgingSettings = (): TStepIndexHedgingSettin
     trendMaPeriod: 14,
     // Bollinger Band filter — OFF by default; the Advanced Candle Master
     // configuration (own 1-minute timeframe, period 10, deviation 0.900,
-    // applied to close), every value editable.
+    // applied to close, strict Upper/Lower band breakouts), every value
+    // editable — including the flexible upper/lower band references.
     bbFilterEnabled: false,
     bbFilterTimeframe: '1m',
     bbFilterPeriod: 10,
     bbFilterDeviation: 0.9,
     bbFilterAppliedPrice: 'close',
+    bbFilterUpperBandReference: 'upper',
+    bbFilterLowerBandReference: 'lower',
     markets: {},
 });
 
@@ -415,6 +464,19 @@ export const normalizeStepIndexHedgingSettings = (stored: unknown): TStepIndexHe
         )
             ? (source.bbFilterAppliedPrice as AppliedPrice)
             : defaults.bbFilterAppliedPrice,
+        // Flexible band references — whitelisted against the documented
+        // Advanced Candle Master band family; junk falls back to the
+        // strict Upper/Lower breakout defaults.
+        bbFilterUpperBandReference: STEP_INDEX_BB_UPPER_BAND_REFERENCE_OPTIONS.some(
+            option => option.value === source.bbFilterUpperBandReference
+        )
+            ? (source.bbFilterUpperBandReference as TStepIndexBollingerBandReference)
+            : defaults.bbFilterUpperBandReference,
+        bbFilterLowerBandReference: STEP_INDEX_BB_LOWER_BAND_REFERENCE_OPTIONS.some(
+            option => option.value === source.bbFilterLowerBandReference
+        )
+            ? (source.bbFilterLowerBandReference as TStepIndexBollingerBandReference)
+            : defaults.bbFilterLowerBandReference,
         markets,
     };
 };
@@ -435,13 +497,19 @@ export const describeStepIndexHedgingSettings = (settings: TStepIndexHedgingSett
           }`
         : 'disabled';
     // Bollinger Band filter — the Advanced Candle Master configuration
-    // summary (own timeframe, period, deviation, applied price).
+    // summary (own timeframe, period, deviation, applied price). The
+    // flexible band references appear only when they leave the strict
+    // Upper/Lower breakout defaults.
+    const bbBandReferences =
+        settings.bbFilterUpperBandReference !== 'upper' || settings.bbFilterLowerBandReference !== 'lower'
+            ? ` · bands ${settings.bbFilterUpperBandReference}/${settings.bbFilterLowerBandReference}`
+            : '';
     const bbFilter = settings.bbFilterEnabled
-        ? `BB filter: ${settings.bbFilterTimeframe} BB(${settings.bbFilterPeriod}, ${settings.bbFilterDeviation.toFixed(3)}, ${settings.bbFilterAppliedPrice})`
+        ? `BB filter: ${settings.bbFilterTimeframe} BB(${settings.bbFilterPeriod}, ${settings.bbFilterDeviation.toFixed(3)}, ${settings.bbFilterAppliedPrice})${bbBandReferences}`
         : 'BB filter off';
     const risk = `${settings.tradesPerSignal} ${settings.tradesPerSignal === 1 ? 'trade' : 'trades'} per signal · losses: up to ${settings.recoveryAttempts} immediate ${settings.recoveryAttempts === 1 ? 'recovery attempt' : 'recovery attempts'} on the same market, then a fresh signal — stakes from your existing money management`;
     const execution = settings.autoExecute ? 'Auto-execute ON' : 'Auto-execute OFF (monitor only)';
-    const postExecution = `after an execution: a new signal needs a drop below ${settings.thresholdPercent}% then re-qualification, or momentum to ${settings.secondThresholdPercent}%`;
+    const postExecution = `after an execution: a new signal needs a drop below ${settings.thresholdPercent}% then re-qualification, or momentum to ${settings.secondThresholdPercent}% — the configured declines count immediately from that exact level and any retest returns to ${settings.secondThresholdPercent}% (never the initial threshold)`;
     return `${mode} · Trigger: ${describeStepIndexSequence(settings.sequenceSteps, settings.thresholdPercent)} · ${postExecution} · Trend: ${trend} · ${bbFilter} · ${risk} · ${execution}`;
 };
 
@@ -513,7 +581,10 @@ export const resolveQualifyingObservation = (
 //   step N ('decline')    — one strict downward movement of the
 //                           qualifying percentage completes the step
 //                           (increases and flat movements keep waiting)
-//   step N ('retest')     — the percentage returns to ≥ threshold
+//   step N ('retest')     — the percentage returns to ≥ the ACTIVE
+//                           reference: the INITIAL threshold on the normal
+//                           path, the SECOND (momentum) threshold while the
+//                           machine walks the momentum path
 //
 // When EVERY step is complete AND the trend filter passes, the ARMED
 // rising edge fires exactly once; the caller resets the machine so the
@@ -543,6 +614,14 @@ export type TStepIndexMarketRuntime = {
      * drop below the initial threshold (fresh cycle) or a reach of the
      * second (momentum) threshold. */
     cycleLocked: boolean;
+    /** True while the machine walks the SECOND-THRESHOLD momentum path
+     * (unlocked by a reach of the second threshold). On this path every
+     * RETEST step references the SECOND threshold — the declines are
+     * counted immediately from the exact second-threshold level — so the
+     * momentum re-qualification never blurs with the first threshold's
+     * own sequence. False on the normal path (retests reference the
+     * initial threshold, the original semantics). */
+    momentumPath: boolean;
 };
 
 export const createStepIndexMarketRuntime = (): TStepIndexMarketRuntime => ({
@@ -554,6 +633,7 @@ export const createStepIndexMarketRuntime = (): TStepIndexMarketRuntime => ({
     armedSide: null,
     armedPercent: null,
     cycleLocked: false,
+    momentumPath: false,
 });
 
 export type TStepIndexSignalEvaluation = {
@@ -606,13 +686,17 @@ export const advanceStepIndexMarketSignal = (
     //     percentage never dropped below the initial threshold) and reached
     //     the separately configurable second threshold: the threshold step
     //     is credited and the configured post-threshold steps (default:
-    //     one confirmed decline) still apply from here;
+    //     one confirmed decline) continue FROM THAT EXACT LEVEL — the
+    //     declines are counted immediately from the second-threshold
+    //     observation and every retest references the SECOND threshold
+    //     (momentumPath), never the initial one;
     //   • otherwise (threshold ≤ percent < second threshold) the market
     //     stays locked — the same percentage level alone can NEVER repeat
     //     an execution from the same qualification cycle.
     if (runtime.cycleLocked) {
         if (percent < settings.thresholdPercent) {
             runtime.cycleLocked = false;
+            runtime.momentumPath = false; // genuinely fresh cycle
             runtime.stepIndex = 0;
             runtime.previousPercent = percent;
             runtime.peakPercent = percent;
@@ -620,6 +704,10 @@ export const advanceStepIndexMarketSignal = (
         }
         if (percent >= settings.secondThresholdPercent) {
             runtime.cycleLocked = false;
+            // The momentum path is now ACTIVE: every retest on this walk
+            // references the second threshold — the two thresholds never
+            // blur into each other.
+            runtime.momentumPath = true;
             // The threshold step is credited by the momentum level itself —
             // it is at or above the initial threshold (the second threshold
             // is normalized to never sit below it; the defensive check keeps
@@ -656,8 +744,12 @@ export const advanceStepIndexMarketSignal = (
                 ? // One strict downward movement of the qualifying percentage.
                   // While it increases or stays flat, keep waiting.
                   runtime.previousPercent !== null && percent < runtime.previousPercent
-                : // Retest — the percentage returns to (or above) the threshold.
-                  percent >= settings.thresholdPercent;
+                : // Retest — the percentage returns to (or above) the ACTIVE
+                  // reference level: the SECOND (momentum) threshold while
+                  // the machine walks the momentum path, the INITIAL
+                  // threshold on the normal path — the second threshold
+                  // never gets ambiguous with the first one.
+                  percent >= (runtime.momentumPath ? settings.secondThresholdPercent : settings.thresholdPercent);
         if (stepCompleted) runtime.stepIndex = runtime.stepIndex + 1;
         // The baseline for the next step is always the latest observation.
         runtime.previousPercent = percent;
@@ -680,7 +772,8 @@ export const advanceStepIndexMarketSignal = (
  * across the reset: a signal-definition change must never release a market
  * whose qualification cycle already executed (the lock still only releases
  * on the genuine fresh-qualification conditions, evaluated under the NEW
- * definition). */
+ * definition). The momentum path is never preserved — a reset restarts on
+ * the normal path. */
 export const resetStepIndexMarketRuntime = (previous?: TStepIndexMarketRuntime): TStepIndexMarketRuntime => ({
     ...createStepIndexMarketRuntime(),
     cycleLocked: previous?.cycleLocked === true,
@@ -689,7 +782,8 @@ export const resetStepIndexMarketRuntime = (previous?: TStepIndexMarketRuntime):
 /** Enter the post-execution cycle lock — this market's qualification cycle
  * just executed. The machine stays locked until the market either drops
  * below the initial threshold and fully re-qualifies, or reaches the
- * separately configurable second (momentum) threshold. */
+ * separately configurable second (momentum) threshold — from which the
+ * configured steps run against THAT exact level. */
 export const enterStepIndexPostExecutionLock = (): TStepIndexMarketRuntime => ({
     ...createStepIndexMarketRuntime(),
     cycleLocked: true,
@@ -803,11 +897,16 @@ export const stepIndexTrendCandleCount = (maPeriod: number): number => Math.min(
 // population standard deviation, Upper/Lower = Middle ± deviation × σ.
 //
 // Classification mirrors the Advanced Candle Master's breakout states
-// exactly (its getBbStatus): a strong uptrend means the last CLOSED
-// candle's close trades ABOVE the upper band; a strong downtrend means it
-// trades BELOW the lower band; a close between the bands is neutral — no
-// breakout, no directional edge, and the filter is never satisfied from a
-// between-bands reading.
+// (its getBbStatus) over the user-selectable band references: by default a
+// strong uptrend means the last CLOSED candle's applied price trades ABOVE
+// the UPPER band and a strong downtrend means it trades BELOW the LOWER
+// band; a close between the references is neutral — no breakout, no
+// directional edge, and the filter is never satisfied from a between-band
+// reading. Both references are editable to any combination of the Advanced
+// Candle Master band family (upper / middle / lower): e.g. Middle/Middle
+// grades a middle-band cross, Upper/Middle relaxes the bearish reference —
+// with the defaults untouched the behaviour is byte-identical to the
+// strict breakout.
 
 export type TStepIndexBollingerState = 'bullish' | 'bearish' | 'neutral' | 'unknown';
 
@@ -821,7 +920,14 @@ export type TStepIndexBollingerEvaluation = {
 
 export const evaluateStepIndexBollingerFilter = (
     candles: CandleData[],
-    settings: Pick<TStepIndexHedgingSettings, 'bbFilterPeriod' | 'bbFilterDeviation' | 'bbFilterAppliedPrice'>
+    settings: Pick<
+        TStepIndexHedgingSettings,
+        | 'bbFilterPeriod'
+        | 'bbFilterDeviation'
+        | 'bbFilterAppliedPrice'
+        | 'bbFilterUpperBandReference'
+        | 'bbFilterLowerBandReference'
+    >
 ): TStepIndexBollingerEvaluation => {
     const empty: TStepIndexBollingerEvaluation = {
         state: 'unknown',
@@ -854,8 +960,23 @@ export const evaluateStepIndexBollingerFilter = (
     // The breakout operand is the last CLOSED candle's applied price — the
     // Advanced Candle Master's exact comparison (never the forming bar).
     const lastClose = getAppliedPrice(strategyCandles[strategyCandles.length - 1], settings.bbFilterAppliedPrice);
-    if (lastClose > bands.upper) return { state: 'bullish', ...bands, lastClose };
-    if (lastClose < bands.lower) return { state: 'bearish', ...bands, lastClose };
+    // Flexible band references — each directional reading breaks the band
+    // the user selected from the Advanced Candle Master band family
+    // (default: strict Upper/Lower breakout, byte-identical behaviour).
+    const bullishReference =
+        settings.bbFilterUpperBandReference === 'upper'
+            ? bands.upper
+            : settings.bbFilterUpperBandReference === 'middle'
+              ? bands.middle
+              : bands.lower;
+    const bearishReference =
+        settings.bbFilterLowerBandReference === 'lower'
+            ? bands.lower
+            : settings.bbFilterLowerBandReference === 'middle'
+              ? bands.middle
+              : bands.upper;
+    if (lastClose > bullishReference) return { state: 'bullish', ...bands, lastClose };
+    if (lastClose < bearishReference) return { state: 'bearish', ...bands, lastClose };
     return { state: 'neutral', ...bands, lastClose };
 };
 
@@ -865,11 +986,13 @@ export const evaluateStepIndexBollingerFilter = (
  * BB filter OFF → the legacy MA-only gate (byte-identical behaviour).
  * BB filter ON:
  *   • MA filter ON — AGREEMENT: a bullish MA qualifies only while the last
- *     closed candle breaks OUT above the filter's upper band (the strong
- *     uptrend state), a bearish MA only while it breaks BELOW the lower
- *     band (the strong downtrend state). A between-bands close never
- *     qualifies, and the MA must still show its own clear direction first
- *     (a neutral/unknown MA never passes).
+ *     closed candle breaks OUT above the filter's configured bullish
+ *     reference band (the strong uptrend state — strict Upper band by
+ *     default), a bearish MA only while it breaks BELOW the configured
+ *     bearish reference band (the strong downtrend state — strict Lower
+ *     band by default). A close between the references never qualifies,
+ *     and the MA must still show its own clear direction first (a
+ *     neutral/unknown MA never passes).
  *   • MA filter OFF — the filter works INDEPENDENTLY: its own breakout
  *     must satisfy the required direction ('any' accepts a confirmed
  *     breakout in either direction).

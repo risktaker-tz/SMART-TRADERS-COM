@@ -71,6 +71,8 @@ import {
     resolveQualifyingObservation,
     resolveStepIndexCycleDecision,
     STEP_INDEX_BB_APPLIED_PRICE_OPTIONS,
+    STEP_INDEX_BB_LOWER_BAND_REFERENCE_OPTIONS,
+    STEP_INDEX_BB_UPPER_BAND_REFERENCE_OPTIONS,
     STEP_INDEX_SEQUENCE_MAX_STEPS,
     STEP_INDEX_TREND_TIMEFRAME_OPTIONS,
     stepIndexBollingerCandleCount,
@@ -734,6 +736,8 @@ describe('Bollinger Band filter — evaluateStepIndexBollingerFilter + the combi
             bbFilterPeriod: 10,
             bbFilterDeviation: 0.9,
             bbFilterAppliedPrice: 'close',
+            bbFilterUpperBandReference: 'upper',
+            bbFilterLowerBandReference: 'lower',
             ...overrides,
         });
 
@@ -781,6 +785,8 @@ describe('Bollinger Band filter — evaluateStepIndexBollingerFilter + the combi
             bbFilterPeriod: 10,
             bbFilterDeviation: 0.9,
             bbFilterAppliedPrice: 'close',
+            bbFilterUpperBandReference: 'upper',
+            bbFilterLowerBandReference: 'lower',
         });
         expect(empty.state).toBe('unknown');
         expect(empty.upper).toBeNull();
@@ -854,6 +860,62 @@ describe('Bollinger Band filter — evaluateStepIndexBollingerFilter + the combi
             'typical',
             'weighted',
         ]);
+    });
+
+    it('exposes the documented band-reference options (Advanced Candle Master family)', () => {
+        expect(STEP_INDEX_BB_UPPER_BAND_REFERENCE_OPTIONS.map(option => option.value)).toEqual([
+            'upper',
+            'middle',
+            'lower',
+        ]);
+        expect(STEP_INDEX_BB_LOWER_BAND_REFERENCE_OPTIONS.map(option => option.value)).toEqual([
+            'lower',
+            'middle',
+            'upper',
+        ]);
+    });
+
+    it('flexible band references — defaults stay the strict Upper/Lower breakout (byte-identical)', () => {
+        // [100,102]×4 + 101.5: mean 100.95, σ ≈ 0.9605 → upper ≈ 101.814,
+        // middle 100.95, lower ≈ 100.086. The 101.5 close sits BETWEEN the
+        // strict bands (above the middle, below the upper) — neutral under
+        // the defaults, under both the implicit and the explicit strict
+        // references.
+        const closes = [100, 102, 100, 102, 100, 102, 100, 102, 100, 101.5];
+        expect(evaluate(closes).state).toBe('neutral');
+        expect(evaluate(closes, { bbFilterUpperBandReference: 'upper', bbFilterLowerBandReference: 'lower' }).state).toBe(
+            'neutral'
+        );
+    });
+
+    it('flexible band references — Middle/Middle grades a middle-band cross', () => {
+        // The 101.5 close: above the middle (100.95) → bullish under
+        // Middle/Middle while the strict default keeps it neutral; the
+        // 100.5 close (mean 100.85, σ 0.95): below the middle → bearish
+        // under Middle/Middle while above the strict lower band (99.995).
+        const middleMiddle = { bbFilterUpperBandReference: 'middle', bbFilterLowerBandReference: 'middle' } as const;
+        const bullish = evaluate([100, 102, 100, 102, 100, 102, 100, 102, 100, 101.5], middleMiddle);
+        expect(bullish.state).toBe('bullish');
+        const bearish = evaluate([100, 102, 100, 102, 100, 102, 100, 102, 100, 100.5], middleMiddle);
+        expect(bearish.state).toBe('bearish');
+    });
+
+    it('flexible band references — each side follows its OWN reference independently', () => {
+        // Fixtures: [100×9, 110] → mean 101, σ 3 (upper 103.7 / middle 101
+        // / lower 98.3), operand 110 breaks OUT above the upper band;
+        // [100,102]×4 + 101.5 → operand between middle and upper (strict
+        // neutral, Middle-upper bullish); [100,102]×4 + 100.5 → operand
+        // between lower and middle (strict neutral, Middle-lower bearish);
+        // [100×9, 90] → operand below the lower band.
+        const upperMiddle = { bbFilterUpperBandReference: 'upper', bbFilterLowerBandReference: 'middle' } as const;
+        expect(evaluate([100, 100, 100, 100, 100, 100, 100, 100, 100, 110], upperMiddle).state).toBe('bullish');
+        expect(evaluate([100, 102, 100, 102, 100, 102, 100, 102, 100, 101.5], upperMiddle).state).toBe('neutral');
+        expect(evaluate([100, 102, 100, 102, 100, 102, 100, 102, 100, 100.5], upperMiddle).state).toBe('bearish');
+        // Middle/Lower: the mirror image.
+        const middleLower = { bbFilterUpperBandReference: 'middle', bbFilterLowerBandReference: 'lower' } as const;
+        expect(evaluate([100, 102, 100, 102, 100, 102, 100, 102, 100, 101.5], middleLower).state).toBe('bullish');
+        expect(evaluate([100, 100, 100, 100, 100, 100, 100, 100, 100, 90], middleLower).state).toBe('bearish');
+        expect(evaluate([100, 102, 100, 102, 100, 102, 100, 102, 100, 100.5], middleLower).state).toBe('neutral');
     });
 });
 
@@ -945,6 +1007,8 @@ describe('settings defaults + normalization', () => {
             bbFilterPeriod: 10, // Advanced Candle Master default
             bbFilterDeviation: 0.9, // 0.900 — Advanced Candle Master default
             bbFilterAppliedPrice: 'close', // Advanced Candle Master default
+            bbFilterUpperBandReference: 'upper', // strict Upper-band bullish breakout
+            bbFilterLowerBandReference: 'lower', // strict Lower-band bearish breakdown
             markets: {},
         });
     });
@@ -1017,6 +1081,24 @@ describe('settings defaults + normalization', () => {
         expect(defaults.bbFilterPeriod).toBe(10);
         expect(defaults.bbFilterDeviation).toBe(0.9);
         expect(defaults.bbFilterAppliedPrice).toBe('close');
+        expect(defaults.bbFilterUpperBandReference).toBe('upper');
+        expect(defaults.bbFilterLowerBandReference).toBe('lower');
+    });
+
+    it('Bollinger Band band references — whitelisted against the Advanced Candle Master family', () => {
+        const custom = normalizeStepIndexHedgingSettings({
+            bbFilterUpperBandReference: 'middle',
+            bbFilterLowerBandReference: 'middle',
+        });
+        expect(custom.bbFilterUpperBandReference).toBe('middle');
+        expect(custom.bbFilterLowerBandReference).toBe('middle');
+        const junk = normalizeStepIndexHedgingSettings({
+            bbFilterUpperBandReference: 'diagonal',
+            bbFilterLowerBandReference: 42,
+        });
+        // Junk falls back to the strict breakout defaults.
+        expect(junk.bbFilterUpperBandReference).toBe('upper');
+        expect(junk.bbFilterLowerBandReference).toBe('lower');
     });
 
     it('Bollinger Band filter — clamps and rejects junk to the documented defaults', () => {
@@ -1102,6 +1184,9 @@ describe('settings defaults + normalization', () => {
         expect(description).toContain(
             'after an execution: a new signal needs a drop below 73% then re-qualification, or momentum to 83%'
         );
+        expect(description).toContain(
+            'the configured declines count immediately from that exact level and any retest returns to 83% (never the initial threshold)'
+        );
         expect(description).toContain('existing money management');
         expect(description).toContain('Auto-execute OFF');
 
@@ -1128,6 +1213,16 @@ describe('settings defaults + normalization', () => {
             settings({ bbFilterEnabled: true, bbFilterDeviation: 0.9 })
         );
         expect(bbEnabled).toContain('BB filter: 1m BB(10, 0.900, close)');
+        // The flexible band references appear only when they leave the
+        // strict Upper/Lower defaults.
+        const bbCustomBands = describeStepIndexHedgingSettings(
+            settings({
+                bbFilterEnabled: true,
+                bbFilterUpperBandReference: 'middle',
+                bbFilterLowerBandReference: 'middle',
+            })
+        );
+        expect(bbCustomBands).toContain('BB filter: 1m BB(10, 0.900, close) · bands middle/middle');
     });
 });
 
@@ -1203,16 +1298,71 @@ describe('advanceStepIndexMarketSignal — post-execution cycle lock', () => {
         expect(armed.armed).toBe(true);
     });
 
-    it('a retest step after the momentum unlock follows the existing retest semantics', () => {
+    it('a retest step after the momentum unlock references the SECOND threshold', () => {
         let runtime = enter();
         const custom = { sequenceSteps: ['threshold', 'retest'] as TStepIndexSequenceStep[] };
         runtime = fire(runtime, 76, custom).runtime; // locked
         const unlocked = fire(runtime, 83, custom); // momentum unlock, threshold credited
         runtime = unlocked.runtime;
-        // The retest completes on the unlock observation itself (the market
-        // is at/above the threshold) — the existing retest semantics.
+        // The retest completes on the unlock observation itself — the market
+        // is at/above the SECOND threshold (the momentum path's active
+        // reference), which is exactly what the unlock observation is.
         expect(unlocked.armed).toBe(true);
         expect(unlocked.runtime.signaled).toBe(true);
+        expect(unlocked.runtime.momentumPath).toBe(true);
+    });
+
+    it('a retest after a momentum DECLINE waits for the second threshold — 73-level reads never complete it', () => {
+        let runtime = enter();
+        const custom = { sequenceSteps: ['threshold', 'decline', 'retest'] as TStepIndexSequenceStep[] };
+        runtime = fire(runtime, 76, custom).runtime; // locked
+        runtime = fire(runtime, 83, custom).runtime; // momentum unlock, threshold credited
+        const declined = fire(runtime, 81, custom); // the configured decline
+        runtime = declined.runtime;
+        expect(declined.armed).toBe(false);
+        expect(runtime.stepIndex).toBe(2); // the retest step
+        // 81 sits WELL above the initial threshold (70) — under the old
+        // initial-threshold semantics the retest would complete here; the
+        // momentum path must keep waiting for the SECOND threshold.
+        const notYet = fire(runtime, 81, custom);
+        runtime = notYet.runtime;
+        expect(notYet.armed).toBe(false);
+        expect(runtime.stepIndex).toBe(2);
+        // The return to the exact second threshold completes the retest.
+        const retested = fire(runtime, 83, custom);
+        expect(retested.armed).toBe(true);
+        expect(retested.runtime.signaled).toBe(true);
+    });
+
+    it('momentum declines are counted immediately from the exact second-threshold level', () => {
+        let runtime = enter();
+        const custom = { sequenceSteps: ['threshold', 'decline', 'decline'] as TStepIndexSequenceStep[] };
+        runtime = fire(runtime, 78, custom).runtime; // locked
+        const unlocked = fire(runtime, 85, custom).runtime; // unlock at the momentum observation itself
+        expect(unlocked.momentumPath).toBe(true);
+        expect(unlocked.stepIndex).toBe(1);
+        // The unlock observation never completes a decline — the declines
+        // must be confirmed AFTER the second threshold, from its own level.
+        // Each strict drop from the 85% baseline then counts immediately.
+        const firstDecline = fire(unlocked, 84, custom);
+        expect(firstDecline.runtime.stepIndex).toBe(2);
+        const secondDecline = fire(firstDecline.runtime, 83, custom);
+        expect(secondDecline.armed).toBe(true);
+    });
+
+    it('a reset clears the momentum path — retests reference the initial threshold again', () => {
+        let runtime = enter();
+        const custom = { sequenceSteps: ['threshold', 'retest'] as TStepIndexSequenceStep[] };
+        runtime = fire(runtime, 83, custom).runtime; // momentum unlock
+        expect(runtime.momentumPath).toBe(true);
+        const reset = resetStepIndexMarketRuntime(runtime);
+        expect(reset.momentumPath).toBe(false);
+        // Normal-path retest semantics are restored: the retest references
+        // the INITIAL threshold again.
+        const qualified = fire(reset, 75, custom); // 75 >= 70 → the threshold step
+        expect(qualified.runtime.stepIndex).toBe(1);
+        const retested = fire(qualified.runtime, 72, custom); // 72 >= 70 → retest completes
+        expect(retested.armed).toBe(true);
     });
 
     it('the lock survives a signal-definition reset and is released by a plain reset', () => {

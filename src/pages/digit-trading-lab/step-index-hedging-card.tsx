@@ -36,12 +36,13 @@
 // Signal semantics (see step-index-hedging-engine.ts): the user-configured
 // confirmation sequence — THRESHOLD REACHED (default 73%) first, then any
 // order of DECLINE (one strict drop of the qualifying percentage) and
-// RETEST (back at/above the threshold) steps, each with its own repeat
-// count (e.g. threshold → 1 decline → 1 retest → 1 decline); the default
-// [threshold → one decline] is the original one-decline strategy —
-// completed in full, then the moving-average trend filter (default
-// 5-minute candles, bullish or bearish — configurable or disable-able) →
-// arm.
+// RETEST (back at/above the ACTIVE reference — the initial threshold on
+// the normal path, the second threshold on the momentum path) steps, each
+// with its own repeat count (e.g. threshold → 1 decline → 1 retest → 1
+// decline); the default [threshold → one decline] is the original
+// one-decline strategy — completed in full, then the moving-average trend
+// filter (default 5-minute candles, bullish or bearish — configurable or
+// disable-able) → arm.
 //
 // Money management — nothing is invented here: executions reuse the
 // application-wide money-management settings and the existing execution
@@ -99,6 +100,8 @@ import {
     resetStepIndexMarketRuntime,
     resolveQualifyingObservation,
     STEP_INDEX_BB_APPLIED_PRICE_OPTIONS,
+    STEP_INDEX_BB_LOWER_BAND_REFERENCE_OPTIONS,
+    STEP_INDEX_BB_UPPER_BAND_REFERENCE_OPTIONS,
     STEP_INDEX_HEDGING_BB_DEVIATION_MAX,
     STEP_INDEX_HEDGING_BB_DEVIATION_MIN,
     STEP_INDEX_HEDGING_BB_PERIOD_MAX,
@@ -521,7 +524,9 @@ export const StepIndexHedgingAutomationCard = ({
             // aware) — the filter fetches its OWN timeframe, independent of
             // the MA series. Off → the state stays 'unknown' and the gate
             // ignores it entirely (legacy behaviour, byte-identical).
-            const bbKey = `${rowSettings.bbFilterTimeframe}:${rowSettings.bbFilterPeriod}:${rowSettings.bbFilterDeviation}:${rowSettings.bbFilterAppliedPrice}`;
+            // The band references are part of the key so a reference edit
+            // re-evaluates the cached settings immediately.
+            const bbKey = `${rowSettings.bbFilterTimeframe}:${rowSettings.bbFilterPeriod}:${rowSettings.bbFilterDeviation}:${rowSettings.bbFilterAppliedPrice}:${rowSettings.bbFilterUpperBandReference}:${rowSettings.bbFilterLowerBandReference}`;
             if (rowSettings.bbFilterEnabled) {
                 const bbGranularity = TIMEFRAME_GRANULARITIES[rowSettings.bbFilterTimeframe];
                 const bbNowEpoch = Math.floor(Date.now() / 1000);
@@ -976,8 +981,11 @@ export const StepIndexHedgingAutomationCard = ({
                             downtrend) — a close between the bands never qualifies. With the MA trend filter off the
                             filter works independently and its own breakout must match the required direction. It runs
                             on its own timeframe (default 1 minute) with the Advanced Candle Master defaults — period
-                            10, deviation 0.900, applied to Close — and every value is editable. Each market&apos;s
-                            live band state shows in the ranking&apos;s trend column.
+                            10, deviation 0.900, applied to Close — and every value is editable, including the
+                            flexible upper/lower band references: each directional reading can be anchored to any
+                            combination of the Advanced Candle Master band family (Upper, Middle or Lower — e.g.
+                            Middle/Middle grades a middle-band cross; the strict Upper/Lower breakout stays the
+                            default). Each market&apos;s live band state shows in the ranking&apos;s trend column.
                         </Text>
                         <Text size='xxs' color='general'>
                             <strong>Money management</strong> — executions reuse the lab&apos;s existing
@@ -996,10 +1004,12 @@ export const StepIndexHedgingAutomationCard = ({
                             initial threshold. A new signal on that market requires either (1) the percentage dropping
                             below the initial threshold — a genuinely fresh cycle where the full configured sequence
                             must pass again — or (2) momentum continuing (never dropping below the initial threshold)
-                            until the Second Threshold (default 83%) is reached — after which the configured
-                            confirmation steps (default: one confirmed decline) still apply. The lock survives
-                            market-set and subscription changes and settings edits; turning Enable Automation off (a
-                            full session stop) releases every lock. Other markets keep qualifying and trading normally.
+                            until the Second Threshold (default 83%) is reached — from THAT exact level the configured
+                            confirmation steps run immediately: the default one (or user-configured) decline(s) count
+                            from the second threshold itself and any configured retest returns to the second
+                            threshold, never to the initial one. The lock survives market-set and subscription changes
+                            and settings edits; turning Enable Automation off (a full session stop) releases every
+                            lock. Other markets keep qualifying and trading normally.
                         </Text>
                         <Text size='xxs' color='general'>
                             <strong>Fresh signals only</strong> — before any purchase the bot re-validates the signal
@@ -1075,7 +1085,7 @@ export const StepIndexHedgingAutomationCard = ({
                             />
                             <NumberField
                                 label='Second Threshold %'
-                                hint='Post-execution re-qualification: after a market executes, a new signal there needs either a drop below the initial threshold and a full fresh qualification, or — if momentum continues — reaching this level. The configured confirmation steps still apply. Default 83 (never below the initial threshold).'
+                                hint='Post-execution momentum re-qualification: after a market executes, a new signal there needs either a drop below the initial threshold and a full fresh qualification, or — if momentum continues — reaching THIS exact level. From it the configured declines count immediately and any retest returns to THIS level, never the initial threshold. Default 83 (never below the initial threshold).'
                                 value={settings.secondThresholdPercent}
                                 onChange={value =>
                                     onSettingsChange({
@@ -1249,7 +1259,7 @@ export const StepIndexHedgingAutomationCard = ({
                                     </Text>
                                     <QuestionHint
                                         label='Bollinger Band Filter'
-                                        text='One extra indicator filter alongside the moving average — OFF by default. When enabled, a market qualifies only while its Bollinger Bands agree with the trend: a bullish MA needs the last closed candle close ABOVE the upper band (strong uptrend) and a bearish MA needs it BELOW the lower band (strong downtrend) — a close between the bands never qualifies. With the MA trend filter off it works independently: its own breakout must match the required direction. Runs on its own timeframe (default 1 minute) with Advanced Candle Master defaults — period 10, deviation 0.900, applied to Close — every value editable.'
+                                        text='One extra indicator filter alongside the moving average — OFF by default. When enabled, a market qualifies only while its Bollinger Bands agree with the trend: a bullish MA needs the last closed candle close ABOVE the upper band (strong uptrend) and a bearish MA needs it BELOW the lower band (strong downtrend) — a close between the bands never qualifies. With the MA trend filter off it works independently: its own breakout must match the required direction. Runs on its own timeframe (default 1 minute) with Advanced Candle Master defaults — period 10, deviation 0.900, applied to Close — every value editable, including the flexible upper/lower band references: each directional reading can anchor to any combination of the Advanced Candle Master band family (Upper, Middle or Lower).'
                                     />
                                 </span>
                             </div>
@@ -1315,6 +1325,30 @@ export const StepIndexHedgingAutomationCard = ({
                                     onChange={value =>
                                         onSettingsChange({
                                             bbFilterAppliedPrice: value as TStepIndexHedgingSettings['bbFilterAppliedPrice'],
+                                        })
+                                    }
+                                />
+                                <DropdownField
+                                    label='BB Upper Band'
+                                    hint="The band the last-closed candle's applied price must break ABOVE for a bullish (strong uptrend) reading. Advanced Candle Master default: the strict Upper-band breakout — the Middle or Lower band relaxes the bullish qualification."
+                                    value={settings.bbFilterUpperBandReference}
+                                    options={STEP_INDEX_BB_UPPER_BAND_REFERENCE_OPTIONS}
+                                    onChange={value =>
+                                        onSettingsChange({
+                                            bbFilterUpperBandReference:
+                                                value as TStepIndexHedgingSettings['bbFilterUpperBandReference'],
+                                        })
+                                    }
+                                />
+                                <DropdownField
+                                    label='BB Lower Band'
+                                    hint="The band the last-closed candle's applied price must break BELOW for a bearish (strong downtrend) reading. Advanced Candle Master default: the strict Lower-band breakdown — the Middle or Upper band relaxes the bearish qualification."
+                                    value={settings.bbFilterLowerBandReference}
+                                    options={STEP_INDEX_BB_LOWER_BAND_REFERENCE_OPTIONS}
+                                    onChange={value =>
+                                        onSettingsChange({
+                                            bbFilterLowerBandReference:
+                                                value as TStepIndexHedgingSettings['bbFilterLowerBandReference'],
                                         })
                                     }
                                 />
