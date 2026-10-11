@@ -4,11 +4,15 @@
     height: var(--tab-content-height);
     overflow: auto;
     padding: clamp(1.4rem, 3vw, 2.4rem);
+    // Claim the entire tab-content width in every state, exactly like the
+    // payment agent flow — never leave dead space on the right.
+    width: 100%;
 }
 
 .payments-shell {
     margin: 0 auto;
     max-width: 148rem;
+    width: 100%;
 }
 
 .payments-hero {
@@ -684,6 +688,7 @@
     border-radius: 0.8rem;
     margin-top: 1.4rem;
     padding: 1.6rem;
+    width: 100%;
 
     &__header {
         align-items: flex-start;
@@ -722,10 +727,12 @@
 
     // The workspace claims the full page width like the payment agent flow:
     // the transaction column on the left, live facts and history on the right.
+    // The column template is byte-identical to .payments-agent-workspace so
+    // both services reserve the exact same space across the entire page.
     &__workspace {
         display: grid;
         gap: 1.4rem;
-        grid-template-columns: minmax(0, 1fr) minmax(28rem, 38rem);
+        grid-template-columns: minmax(0, 1fr) minmax(30rem, 42rem);
         margin-top: 1.4rem;
         min-width: 0;
 
@@ -785,10 +792,14 @@
         }
     }
 
+    // auto-FIT (not auto-fill): with few served corridors the cards STRETCH
+    // and the row always claims the full width — the same edge-to-edge
+    // reservation every payment agent card gets. Empty tracks never linger
+    // on the right.
     &__markets {
         display: grid;
         gap: 0.8rem;
-        grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
     }
 
     &__market {
