@@ -5,10 +5,11 @@ import Payments from '../payments';
 // The admin-controlled master switch is what determines whether the service
 // switch exists at all; the flags hook is stubbed so each scenario is explicit.
 let mockFeatureFlags = { mobile_services_enabled: true };
+let mockFlagsLoaded = true;
 
 jest.mock('@/hooks/usePublicFeatureFlags', () => ({
     __esModule: true,
-    default: () => ({ flags: mockFeatureFlags, isLoaded: true }),
+    default: () => ({ flags: mockFeatureFlags, isLoaded: mockFlagsLoaded }),
 }));
 
 jest.mock('@/hooks/useStore', () => ({
@@ -72,6 +73,7 @@ jest.mock('../dcash-panel', () => ({
 describe('<Payments /> service switch', () => {
     beforeEach(() => {
         mockFeatureFlags = { mobile_services_enabled: true };
+        mockFlagsLoaded = true;
     });
 
     it('offers the Payment Agent and Mobile Services options with Payment Agent as default', async () => {
@@ -150,5 +152,30 @@ describe('<Payments /> service switch', () => {
         expect(screen.queryByTestId('dcash-panel')).not.toBeInTheDocument();
         expect(screen.queryByTestId('payments-service-switch')).not.toBeInTheDocument();
         expect(screen.getByRole('heading', { name: 'Payment Agents' })).toBeInTheDocument();
+    });
+
+    it('never flashes the service switch while the flag is still loading', () => {
+        // The hook's default state reports the flag as enabled until the
+        // public settings read resolves. A page loaded while the admin switch
+        // is OFF must therefore not show the option even for that instant —
+        // the switch only renders once the flag has actually loaded.
+        mockFlagsLoaded = false;
+        const { rerender } = render(<Payments />);
+
+        expect(screen.queryByTestId('payments-service-switch')).not.toBeInTheDocument();
+        expect(screen.queryByText('Mobile Services')).not.toBeInTheDocument();
+
+        // The shared hero and the Payment Agent flow are already usable.
+        expect(screen.getByText('Deposit and Withdraw')).toBeInTheDocument();
+        expect(screen.getByRole('tab', { name: 'Deposit' })).toBeInTheDocument();
+
+        // When the read resolves OFF, the page stays exactly as it was —
+        // still no trace of Mobile Services.
+        mockFeatureFlags = { mobile_services_enabled: false };
+        mockFlagsLoaded = true;
+        rerender(<Payments />);
+
+        expect(screen.queryByTestId('payments-service-switch')).not.toBeInTheDocument();
+        expect(screen.queryByText('Mobile Services')).not.toBeInTheDocument();
     });
 });

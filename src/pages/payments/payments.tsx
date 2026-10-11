@@ -162,9 +162,11 @@ const Payments = () => {
 
     // Admin-controlled master switch: when Mobile Services is turned off for
     // maintenance the page renders exactly the Payment Agent deposit &
-    // withdraw flow, with no trace of the Mobile Services option. The flag
-    // defaults to enabled so nothing changes until the admin acts.
-    const { flags: paymentFlags } = usePublicFeatureFlags();
+    // withdraw flow, with no trace of the Mobile Services option. The switch
+    // is only rendered once the flag has actually loaded, so a page loaded
+    // during the OFF state never flashes the option before it disappears —
+    // until then the page simply looks like the pre-Mobile-Services layout.
+    const { flags: paymentFlags, isLoaded: arePaymentFlagsLoaded } = usePublicFeatureFlags();
     const isMobileServicesEnabled = paymentFlags.mobile_services_enabled;
 
     useEffect(() => {
@@ -935,7 +937,7 @@ const Payments = () => {
                     </div>
                 </div>
 
-                {isMobileServicesEnabled && (
+                {arePaymentFlagsLoaded && isMobileServicesEnabled && (
                     <div
                         className='payments-service-switch'
                         role='radiogroup'
