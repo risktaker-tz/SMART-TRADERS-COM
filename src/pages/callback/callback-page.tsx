@@ -8,8 +8,9 @@ import {
     getStoredOauthCodeVerifier,
     getStoredOauthState,
 } from '@/utils/deriv-oauth';
-import { Button } from '@deriv-com/ui';
+import { discardPaymentPermissionSnapshot } from '@/utils/payment-permission';
 import { Localize } from '@deriv-com/translations';
+import { Button } from '@deriv-com/ui';
 
 const AUTH_REQUEST_TIMEOUT_MS = 15000;
 
@@ -90,29 +91,36 @@ const CallbackPage = () => {
             localStorage.setItem(
                 'accountsList',
                 JSON.stringify(
-                    user_accounts.reduce((acc, account) => {
-                        acc[account.account] = account.token;
-                        return acc;
-                    }, {} as Record<string, string>)
+                    user_accounts.reduce(
+                        (acc, account) => {
+                            acc[account.account] = account.token;
+                            return acc;
+                        },
+                        {} as Record<string, string>
+                    )
                 )
             );
 
             localStorage.setItem(
                 'clientAccounts',
                 JSON.stringify(
-                    user_accounts.reduce((acc, account) => {
-                        acc[account.account] = {
-                            loginid: account.account,
-                            token: account.token,
-                            currency: account.currency,
-                            is_virtual: account.is_virtual ?? (account.account.toUpperCase().startsWith('VR') ? 1 : 0),
-                            balance: account.balance ?? 0,
-                            account_type: account.account_type,
-                            broker: account.broker,
-                            landing_company_name: account.landing_company_name,
-                        };
-                        return acc;
-                    }, {} as Record<string, any>)
+                    user_accounts.reduce(
+                        (acc, account) => {
+                            acc[account.account] = {
+                                loginid: account.account,
+                                token: account.token,
+                                currency: account.currency,
+                                is_virtual:
+                                    account.is_virtual ?? (account.account.toUpperCase().startsWith('VR') ? 1 : 0),
+                                balance: account.balance ?? 0,
+                                account_type: account.account_type,
+                                broker: account.broker,
+                                landing_company_name: account.landing_company_name,
+                            };
+                            return acc;
+                        },
+                        {} as Record<string, any>
+                    )
                 )
             );
 
@@ -156,10 +164,13 @@ const CallbackPage = () => {
             sessionStorage.setItem(
                 'account_token_map',
                 JSON.stringify(
-                    user_accounts.reduce((acc, account) => {
-                        acc[account.account] = account.token;
-                        return acc;
-                    }, {} as Record<string, string>)
+                    user_accounts.reduce(
+                        (acc, account) => {
+                            acc[account.account] = account.token;
+                            return acc;
+                        },
+                        {} as Record<string, string>
+                    )
                 )
             );
             sessionStorage.setItem('first_account_selected', 'true');
@@ -169,7 +180,13 @@ const CallbackPage = () => {
 
         const redirectAfterLogin = (currency = 'USD') => {
             const fallbackPath = `/home?account=${encodeURIComponent(currency)}`;
-            window.location.replace(window.location.origin + consumeStoredOauthReturnPath(fallbackPath));
+            const returnPath = consumeStoredOauthReturnPath(fallbackPath);
+            // A deposit/withdraw reconnect lands on the payments area — the
+            // pre-elevation session snapshot stays so the user can shed the
+            // permission later. Any OTHER grant (primary login, admin
+            // statistics) re-establishes a normal session and invalidates it.
+            if (!returnPath.includes('payments')) discardPaymentPermissionSnapshot();
+            window.location.replace(window.location.origin + returnPath);
         };
 
         const exchangeAuthorizationCode = async (urlParams: URLSearchParams) => {
@@ -205,6 +222,19 @@ const CallbackPage = () => {
 
             clearStoredOauthState();
             window.history.replaceState({}, document.title, '/callback');
+
+            // Remember what Deriv actually granted so the deposit/withdraw
+            // area can tell an elevated session from a trade-only one (an
+            // absent scope string stays unknown — never treated as elevated).
+            try {
+                if (typeof tokenPayload.scope === 'string' && tokenPayload.scope.trim()) {
+                    localStorage.setItem('auth.token_scopes', tokenPayload.scope.trim());
+                } else {
+                    localStorage.removeItem('auth.token_scopes');
+                }
+            } catch {
+                // Scope bookkeeping must never block the login itself.
+            }
 
             const accountsResponse = await fetchWithTimeout('https://api.derivws.com/trading/v1/options/accounts', {
                 method: 'GET',
@@ -289,7 +319,10 @@ const CallbackPage = () => {
                 zIndex: 1000,
             }}
         >
-            Deriv offers complex products, including Options and CFDs, which carry significant risks. Trading CFDs involves leverage, which can amplify both profits and losses, potentially leading to the loss of your entire investment. Trade only with money you can afford to lose and never borrow to trade. Understand the risks before trading.
+            Deriv offers complex products, including Options and CFDs, which carry significant risks. Trading CFDs
+            involves leverage, which can amplify both profits and losses, potentially leading to the loss of your entire
+            investment. Trade only with money you can afford to lose and never borrow to trade. Understand the risks
+            before trading.
         </div>
     );
 
@@ -305,7 +338,7 @@ const CallbackPage = () => {
                             window.location.href = '/home';
                         }}
                     >
-                        <Localize i18n_default_text="Return to Bot" />
+                        <Localize i18n_default_text='Return to Bot' />
                     </Button>
                 </div>
                 {riskDisclaimer}

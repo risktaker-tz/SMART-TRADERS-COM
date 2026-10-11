@@ -12,7 +12,7 @@ import {
     Smartphone,
     Wallet,
 } from 'lucide-react';
-import { generateDerivOAuthUrl, setStoredOauthReturnPath } from '@/utils/deriv-oauth';
+import { generateDerivOAuthUrl, PAYMENT_OAUTH_SCOPES, setStoredOauthReturnPath } from '@/utils/deriv-oauth';
 import {
     createMobilePaymentsIdempotencyKey,
     getMobilePaymentsEstimatedLocal,
@@ -42,6 +42,7 @@ import {
     validateMobilePaymentsWithdrawAmount,
 } from '@/utils/mobile-payments';
 import { TPaymentAccount } from '@/utils/payment-agents';
+import { snapshotPrimarySessionForPaymentReconnect } from '@/utils/payment-permission';
 import { localize } from '@deriv-com/translations';
 import { MobilePaymentsTransactionView } from './mobile-payments-transaction-view';
 import {
@@ -292,8 +293,12 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
 
     const redirectDerivOAuth = async () => {
         // The Mobile Payments grant must carry trade + account_manage + payment (spec).
+        // It is the same deliberate elevation as the payment-agent reconnect:
+        // snapshot the pre-grant session so the user can disconnect the
+        // permission from the payments area afterwards.
+        snapshotPrimarySessionForPaymentReconnect();
         setStoredOauthReturnPath(OAUTH_RETURN_PATH);
-        const oauthUrl = await generateDerivOAuthUrl('trade account_manage payment');
+        const oauthUrl = await generateDerivOAuthUrl(PAYMENT_OAUTH_SCOPES);
         window.location.assign(oauthUrl);
     };
 

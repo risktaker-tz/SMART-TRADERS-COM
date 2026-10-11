@@ -16,6 +16,7 @@ jest.mock('@/utils/mobile-payments', () => ({
 
 jest.mock('@/utils/deriv-oauth', () => ({
     __esModule: true,
+    PAYMENT_OAUTH_SCOPES: 'trade payment account_manage',
     generateDerivOAuthUrl: jest.fn(async () => 'https://oauth.deriv.test/authorize'),
     setStoredOauthReturnPath: jest.fn(),
 }));

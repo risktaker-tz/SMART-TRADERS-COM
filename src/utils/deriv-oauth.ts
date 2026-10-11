@@ -2,12 +2,16 @@ const OAUTH_STATE_KEY = 'deriv_oauth_state';
 const OAUTH_CODE_VERIFIER_KEY = 'deriv_oauth_code_verifier';
 const OAUTH_RETURN_PATH_KEY = 'deriv_oauth_return_path';
 const DERIV_OAUTH_APP_ID = '33Iv4avyjrjcCHpv0zWZi';
-// The Deposit & Withdraw surface is a first-class product of this app: the
-// payment-agent REST endpoints require the `payment` scope and the client's
-// payment-agent nickname (`GET /account/v1/nickname`) requires
-// `account_manage`. Every OAuth grant issued anywhere in the app therefore
-// carries both — a trade-only token can never withdraw.
-const DEFAULT_OAUTH_SCOPES = 'trade payment account_manage';
+// Layered permissions by design: the everyday app only ever asks Deriv for
+// `trade`. The deposit/withdraw area is the ONE place that deliberately asks
+// for more — its reconnect grants PAYMENT_OAUTH_SCOPES below (the payment-agent
+// REST endpoints require the `payment` scope and the client's payment-agent
+// nickname, `GET /account/v1/nickname`, requires `account_manage`). Users are
+// never forced to hold the payment permission: they reconnect for it only
+// inside the deposit/withdraw area and can disconnect when they leave.
+const DEFAULT_OAUTH_SCOPES = 'trade payment';
+
+export const PAYMENT_OAUTH_SCOPES = 'trade payment account_manage';
 
 const safeStorageGet = (storage: Storage | undefined, key: string) => {
     try {
@@ -136,14 +140,14 @@ export const getOAuthClientId = () =>
     safeStorageGet(window.localStorage, 'config.app_id')?.trim() || DERIV_OAUTH_APP_ID;
 
 export const normalizeDerivOAuthScopes = (scope?: string | null) => {
+    // Pure normalization only — trim, fix the 'payments' typo, dedupe. No
+    // scope is ever added here: every grant carries exactly what its caller
+    // asked for, which is what keeps primary logins trade-only.
     const scopes = `${scope || DEFAULT_OAUTH_SCOPES}`
         .split(/\s+/)
         .map(item => item.trim())
         .filter(Boolean)
         .map(item => (item === 'payments' ? 'payment' : item));
-
-    if (!scopes.includes('payment')) scopes.push('payment');
-    if (!scopes.includes('account_manage')) scopes.push('account_manage');
 
     return Array.from(new Set(scopes)).join(' ') || DEFAULT_OAUTH_SCOPES;
 };
@@ -151,7 +155,7 @@ export const normalizeDerivOAuthScopes = (scope?: string | null) => {
 export const getOAuthScopes = () =>
     normalizeDerivOAuthScopes(safeStorageGet(window.localStorage, 'config.oauth_scopes'));
 
-export const generateDerivOAuthUrl = async (requestedScopes = DEFAULT_OAUTH_SCOPES) => {
+export const generateDerivOAuthUrl = async (requestedScopes = 'trade') => {
     if (!window.crypto?.subtle) {
         throw new Error('Secure Deriv OAuth is not available in this browser context.');
     }
@@ -160,7 +164,7 @@ export const generateDerivOAuthUrl = async (requestedScopes = DEFAULT_OAUTH_SCOP
     const code_challenge = await createCodeChallenge(code_verifier);
     const state = randomBase64Url(24);
     const redirect_uri = getDerivRedirectUri();
-    const scope = requestedScopes === 'trade' ? 'trade' : normalizeDerivOAuthScopes(requestedScopes);
+    const scope = normalizeDerivOAuthScopes(requestedScopes);
     const client_id = getOAuthClientId();
 
     safeStorageSet(window.sessionStorage, OAUTH_STATE_KEY, state);

@@ -20,7 +20,8 @@ import {
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import { useStore } from '@/hooks/useStore';
-import { generateDerivOAuthUrl, getOAuthScopes } from '@/utils/deriv-oauth';
+import { clearAuthData } from '@/utils/auth-utils';
+import { generateDerivOAuthUrl, PAYMENT_OAUTH_SCOPES, setStoredOauthReturnPath } from '@/utils/deriv-oauth';
 import {
     createPaymentAgentWithdrawalRequestId,
     fetchPaymentAccountNickname,
@@ -44,6 +45,11 @@ import {
     TPaymentAgentStatistics,
     validatePaymentAmount,
 } from '@/utils/payment-agents';
+import {
+    hasActivePaymentPermission,
+    restorePrimarySession,
+    snapshotPrimarySessionForPaymentReconnect,
+} from '@/utils/payment-permission';
 import { localize } from '@deriv-com/translations';
 import MobilePaymentsPanel from './mobile-payments-panel';
 import './payments.scss';
@@ -158,6 +164,7 @@ const Payments = () => {
     const [isSubmittingWithdrawal, setIsSubmittingWithdrawal] = useState(false);
     const [isCheckingWithdrawal, setIsCheckingWithdrawal] = useState(false);
     const [needsPaymentReconnect, setNeedsPaymentReconnect] = useState(false);
+    const [canDisconnectPayment, setCanDisconnectPayment] = useState(false);
     const [hasRequestedWithdrawCode, setHasRequestedWithdrawCode] = useState(false);
     const [favoriteAgentIds, setFavoriteAgentIds] = useState<string[]>([]);
     const [paymentService, setPaymentService] = useState<TPaymentService>('payment_agent');
@@ -326,9 +333,31 @@ const Payments = () => {
         }
     };
 
+    // The deposit/withdraw reconnect is the ONE deliberate elevation: it
+    // snapshots the pre-grant (trade-only) session so the user can disconnect
+    // the payment permission afterwards, returns to this area, and grants the
+    // full payment scope set. Everyday logins elsewhere stay trade-only.
+    const PAYMENTS_OAUTH_RETURN_PATH = '/home#payments';
+
     const reconnectWithPaymentPermission = async () => {
-        const oauthUrl = await generateDerivOAuthUrl(getOAuthScopes());
+        snapshotPrimarySessionForPaymentReconnect();
+        setStoredOauthReturnPath(PAYMENTS_OAUTH_RETURN_PATH);
+        const oauthUrl = await generateDerivOAuthUrl(PAYMENT_OAUTH_SCOPES);
         window.location.assign(oauthUrl);
+    };
+
+    const handleDisconnectPaymentPermission = () => {
+        if (restorePrimarySession() === 'restored') {
+            // Back on the trade-only session — a reload rehydrates every
+            // store from the restored keys.
+            window.location.reload();
+            return;
+        }
+        // No restore point (e.g. a session that was already payment-scoped
+        // from an older release): the honest downgrade is a fresh primary
+        // login, which no longer asks for the payment permission.
+        clearAuthData();
+        window.location.assign('/home');
     };
 
     useEffect(() => {
@@ -337,6 +366,13 @@ const Payments = () => {
             refreshRequestRef.current += 1;
         };
     }, [client.loginid, client.currency]);
+
+    // The disconnect offer follows the active account: it appears only while
+    // the session actually holds the payment permission — granted from this
+    // area, or already elevated by an older release.
+    useEffect(() => {
+        setCanDisconnectPayment(hasActivePaymentPermission());
+    }, [account?.loginid]);
 
     useEffect(() => {
         if (!account?.token || !selectedAgentId) {
@@ -1037,6 +1073,22 @@ const Payments = () => {
                                 <strong>{localize('Mobile Services')}</strong>
                                 <small>{localize('Mobile Payments')}</small>
                             </span>
+                        </button>
+                    </div>
+                )}
+
+                {canDisconnectPayment && (
+                    <div className='payments-permission-row' data-testid='payments-permission-row'>
+                        <span>
+                            <ShieldCheck aria-hidden='true' size={15} />
+                            {localize('Payment permission is active for this session.')}
+                        </span>
+                        <button
+                            data-testid='payments-permission-disconnect'
+                            type='button'
+                            onClick={handleDisconnectPaymentPermission}
+                        >
+                            {localize('Disconnect payment permission')}
                         </button>
                     </div>
                 )}

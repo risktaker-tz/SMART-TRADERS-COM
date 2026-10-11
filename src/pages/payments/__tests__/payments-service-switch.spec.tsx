@@ -1,3 +1,6 @@
+import * as derivOauthModule from '@/utils/deriv-oauth';
+import * as paymentAgentsModule from '@/utils/payment-agents';
+import { TPaymentPermissionRestoreOutcome } from '@/utils/payment-permission';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Payments from '../payments';
@@ -26,16 +29,41 @@ jest.mock('@/components/bot-notification/bot-notification', () => ({
 }));
 
 jest.mock('@/utils/deriv-oauth', () => ({
+    PAYMENT_OAUTH_SCOPES: 'trade payment account_manage',
     generateDerivOAuthUrl: jest.fn(async () => 'https://auth.deriv.com/oauth2/auth?test=1'),
     getOAuthScopes: () => 'trade payment',
     setStoredOauthReturnPath: jest.fn(),
 }));
 
+let mockFetchClientSettings: ((...args: unknown[]) => Promise<unknown>) | null = null;
+const mockSnapshotPrimarySession = jest.fn();
+const mockRestorePrimarySession = jest.fn((): TPaymentPermissionRestoreOutcome => 'restored');
+const mockHasActivePaymentPermission = jest.fn((): boolean => false);
+
+jest.mock('@/utils/payment-permission', () => ({
+    __esModule: true,
+    snapshotPrimarySessionForPaymentReconnect: () => mockSnapshotPrimarySession(),
+    restorePrimarySession: () => mockRestorePrimarySession(),
+    hasActivePaymentPermission: () => mockHasActivePaymentPermission(),
+}));
+
 jest.mock('@/utils/payment-agents', () => ({
-    PaymentAgentApiError: class PaymentAgentApiError extends Error {},
+    PaymentAgentApiError: class PaymentAgentApiError extends Error {
+        status: number;
+        code?: string;
+        constructor(message: string, status: number, code?: string) {
+            super(message);
+            this.name = 'PaymentAgentApiError';
+            this.status = status;
+            this.code = code;
+        }
+    },
     createPaymentAgentWithdrawalRequestId: () => 'pa_withdraw_test',
     fetchPaymentAccountNickname: () => Promise.resolve('Test Nickname'),
-    fetchPaymentAgentClientSettings: () => Promise.resolve({ deposit_enabled: true, withdraw_enabled: true }),
+    fetchPaymentAgentClientSettings: (...args: unknown[]) =>
+        mockFetchClientSettings
+            ? mockFetchClientSettings(...args)
+            : Promise.resolve({ deposit_enabled: true, withdraw_enabled: true }),
     fetchPaymentAgentDetails: () => Promise.resolve(null),
     fetchPaymentAgentStatistics: () => Promise.resolve({}),
     fetchPaymentAgents: () =>
@@ -74,6 +102,13 @@ describe('<Payments /> service switch', () => {
     beforeEach(() => {
         mockFeatureFlags = { mobile_services_enabled: true };
         mockFlagsLoaded = true;
+        mockSnapshotPrimarySession.mockClear();
+        mockRestorePrimarySession.mockClear().mockReturnValue('restored');
+        mockHasActivePaymentPermission.mockClear().mockReturnValue(false);
+    });
+
+    afterEach(() => {
+        jest.restoreAllMocks();
     });
 
     it('offers the Payment Agent and Mobile Services options with Payment Agent as default', async () => {
@@ -177,5 +212,65 @@ describe('<Payments /> service switch', () => {
 
         expect(screen.queryByTestId('payments-service-switch')).not.toBeInTheDocument();
         expect(screen.queryByText('Mobile Services')).not.toBeInTheDocument();
+    });
+});
+
+describe('<Payments /> layered payment permission', () => {
+    beforeEach(() => {
+        mockFeatureFlags = { mobile_services_enabled: true };
+        mockFlagsLoaded = true;
+        mockFetchClientSettings = null;
+        mockSnapshotPrimarySession.mockClear();
+        mockRestorePrimarySession.mockClear().mockReturnValue('restored');
+        mockHasActivePaymentPermission.mockClear().mockReturnValue(false);
+        localStorage.clear();
+    });
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+    it('elevates only on request: the reconnect grants the full payment scope set and preserves the primary session', async () => {
+        // A trade-only token cannot answer the payment-agent endpoints: the
+        // 403 is what surfaces the reconnect action.
+        mockFetchClientSettings = () =>
+            Promise.reject(
+                new paymentAgentsModule.PaymentAgentApiError('missing payment scope', 403, 'PermissionDenied')
+            );
+
+        render(<Payments />);
+
+        const reconnect = await screen.findByRole('button', { name: 'Reconnect with payment permission' });
+        expect(screen.queryByTestId('payments-permission-row')).not.toBeInTheDocument();
+
+        await userEvent.click(reconnect);
+
+        expect(mockSnapshotPrimarySession).toHaveBeenCalledTimes(1);
+        expect(derivOauthModule.setStoredOauthReturnPath).toHaveBeenCalledWith('/home#payments');
+        expect(derivOauthModule.generateDerivOAuthUrl).toHaveBeenCalledWith('trade payment account_manage');
+    });
+
+    it('lets the user disconnect the payment permission once it is active', async () => {
+        mockHasActivePaymentPermission.mockReturnValue(true);
+        mockRestorePrimarySession.mockReturnValue('restored');
+
+        render(<Payments />);
+
+        const row = await screen.findByTestId('payments-permission-row');
+        expect(row.textContent).toContain('Payment permission is active for this session.');
+
+        await userEvent.click(screen.getByTestId('payments-permission-disconnect'));
+
+        expect(mockRestorePrimarySession).toHaveBeenCalledTimes(1);
+    });
+
+    it('offers no disconnect while the session is trade-only', async () => {
+        mockHasActivePaymentPermission.mockReturnValue(false);
+
+        render(<Payments />);
+
+        await waitFor(() => expect(screen.getByRole('heading', { name: 'Payment Agents' })).toBeInTheDocument());
+        expect(screen.queryByTestId('payments-permission-row')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('payments-permission-disconnect')).not.toBeInTheDocument();
     });
 });

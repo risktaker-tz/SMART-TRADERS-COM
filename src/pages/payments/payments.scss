@@ -193,6 +193,42 @@
     }
 }
 
+// The payment-permission notice: shown only while the session actually holds
+// the elevated payment permission, with the one-click disconnect that returns
+// the app to its trade-only login state.
+.payments-permission-row {
+    align-items: center;
+    background: var(--general-main-2);
+    border: 1px solid var(--border-normal);
+    border-radius: 0.8rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+    justify-content: space-between;
+    margin-top: 1.4rem;
+    padding: 1rem 1.4rem;
+
+    span {
+        align-items: center;
+        display: inline-flex;
+        font-size: 1.3rem;
+        font-weight: 700;
+        gap: 0.6rem;
+        line-height: 1.5;
+    }
+
+    button {
+        background: var(--general-main-2);
+        border: 1px solid currentColor;
+        border-radius: 0.6rem;
+        color: inherit;
+        cursor: pointer;
+        font-size: 1.3rem;
+        font-weight: 700;
+        padding: 0.7rem 1rem;
+    }
+}
+
 .payments-flow-card {
     background: var(--general-section-1);
     border: 1px solid var(--border-normal);

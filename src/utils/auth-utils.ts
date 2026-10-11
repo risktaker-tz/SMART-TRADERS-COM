@@ -1,7 +1,8 @@
-import { removeSessionToken } from '@/utils/session-token-utils';
-import { clearStoredOauthState } from '@/utils/deriv-oauth';
-import { clearAllCopyTradingData } from '@/services/copy-trading-service';
 import Cookies from 'js-cookie';
+import { clearAllCopyTradingData } from '@/services/copy-trading-service';
+import { clearStoredOauthState } from '@/utils/deriv-oauth';
+import { discardPaymentPermissionSnapshot } from '@/utils/payment-permission';
+import { removeSessionToken } from '@/utils/session-token-utils';
 
 /**
  * Utility functions for authentication-related operations
@@ -26,6 +27,9 @@ export const setLoggedInCookie = () => {
  */
 export const clearAuthData = () => {
     clearStoredOauthState();
+    // A full logout also retires the payment-permission restore point: the
+    // next login is a fresh primary (trade-only) grant by design.
+    discardPaymentPermissionSnapshot();
     localStorage.removeItem('authToken');
     localStorage.removeItem('active_loginid');
     localStorage.removeItem('client.country');
