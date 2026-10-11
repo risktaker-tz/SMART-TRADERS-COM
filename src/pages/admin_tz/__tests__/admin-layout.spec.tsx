@@ -100,6 +100,7 @@ const EXPECTED_TAB_ORDER = [
     'Settings',
     'Competitions',
     'Strategies',
+    'Mobile Services',
 ];
 
 const renderLayout = (initialEntry = '/admin_tz') =>

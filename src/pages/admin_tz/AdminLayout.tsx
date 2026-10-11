@@ -1,28 +1,34 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect,useState } from 'react';
+import { Lightbulb, Trophy, Wallet } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import ThemeSelector, { getActiveThemePresetId } from '@/components/layout/footer/ThemeSelector';
 import Button from '@/components/shared_ui/button';
+import { ADMIN_TAB_NAMES,ADMIN_TABS } from '@/constants/admin-contents';
 import useThemeSwitcher from '@/hooks/useThemeSwitcher';
-import { useTranslations } from '@deriv-com/translations';
-import { LabelPairedBarsCaptionRegularIcon, LabelPairedBriefcaseCaptionRegularIcon, LabelPairedChartMixedCaptionRegularIcon, LabelPairedGearCaptionRegularIcon } from '@deriv/quill-icons';
-import { Lightbulb, Trophy } from 'lucide-react';
-import { ADMIN_TABS, ADMIN_TAB_NAMES } from '@/constants/admin-contents';
-import { clearAdminSession, hasAdminSession, validateAdminSession } from '@/utils/supabase/adminSession';
 import AdminLogin from '@/pages/admin/components/admin-login';
-import BotsManagementPage from './pages/BotsManagementPage';
-import TradingLabConfigPage from './pages/TradingLabConfigPage';
-import StatisticsPage from './pages/StatisticsPage';
-import SettingsPage from './pages/SettingsPage';
 import CompetitionManagement from '@/pages/admin/components/competition-management';
 import RecommendedStrategiesManagement from '@/pages/admin/components/recommended-strategies-management';
+import { clearAdminSession, hasAdminSession, validateAdminSession } from '@/utils/supabase/adminSession';
+import {
+    LabelPairedBarsCaptionRegularIcon,
+    LabelPairedBriefcaseCaptionRegularIcon,
+    LabelPairedChartMixedCaptionRegularIcon,
+    LabelPairedGearCaptionRegularIcon,
+} from '@deriv/quill-icons';
+import { useTranslations } from '@deriv-com/translations';
+import BotsManagementPage from './pages/BotsManagementPage';
+import DcashDashboardPage from './pages/DcashDashboardPage';
+import SettingsPage from './pages/SettingsPage';
+import StatisticsPage from './pages/StatisticsPage';
+import TradingLabConfigPage from './pages/TradingLabConfigPage';
 import '../admin/admin.scss';
 import './admin-layout.scss';
 
 const ADMIN_ROUTE = '/admin_tz';
 
 const AdminLayout: React.FC = () => {
-        const navigate = useNavigate();
-        const location = useLocation();
+    const navigate = useNavigate();
+    const location = useLocation();
     const { localize } = useTranslations();
     const [activeTab, setActiveTab] = useState(0);
     const [isThemeSelectorOpen, setIsThemeSelectorOpen] = useState(false);
@@ -30,55 +36,57 @@ const AdminLayout: React.FC = () => {
     const [isLoggedIn, setIsLoggedIn] = useState(hasAdminSession);
     const { setThemePreset } = useThemeSwitcher();
 
-        const onLogout = () => {
-                clearAdminSession();
+    const onLogout = () => {
+        clearAdminSession();
         setIsLoggedIn(false);
-                navigate(ADMIN_ROUTE);
-                navigate(`${ADMIN_ROUTE}#bots_management`);
-        };
+        navigate(ADMIN_ROUTE);
+        navigate(`${ADMIN_ROUTE}#bots_management`);
+    };
 
-        const onInstallAdminApp = () => {
-                window.open('/admin-install.html', '_blank', 'noopener,noreferrer');
-        };
+    const onInstallAdminApp = () => {
+        window.open('/admin-install.html', '_blank', 'noopener,noreferrer');
+    };
 
     const onSelectThemePreset = (preset_id: string) => {
         setThemePreset(preset_id);
         setActivePresetId(preset_id);
     };
 
-        // Handle tab changes with hash-based navigation
-        const handleTabChange = (tab_index: number) => {
-                setActiveTab(tab_index);
-                const tab_name = ADMIN_TAB_NAMES[tab_index];
-                navigateToTab(tab_name, tab_index);
-        };
+    // Handle tab changes with hash-based navigation
+    const handleTabChange = (tab_index: number) => {
+        setActiveTab(tab_index);
+        const tab_name = ADMIN_TAB_NAMES[tab_index];
+        navigateToTab(tab_name, tab_index);
+    };
 
-        // Navigate to specific admin tab with hash-based routing
-        const navigateToTab = (tab_name: string, _tab_index: number) => {
-                navigate(`${ADMIN_ROUTE}#${tab_name}`, { replace: true });
-        };
+    // Navigate to specific admin tab with hash-based routing
+    const navigateToTab = (tab_name: string, _tab_index: number) => {
+        navigate(`${ADMIN_ROUTE}#${tab_name}`, { replace: true });
+    };
 
-        // Update active tab based on current hash
-        useEffect(() => {
-                const current_hash = location.hash.replace('#', '');
-                if (current_hash === 'bots_management') {
-                        setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
-                } else if (current_hash === 'trading_lab') {
-                        setActiveTab(ADMIN_TABS.TRADING_LAB);
-                } else if (current_hash === 'statics') {
-                        setActiveTab(ADMIN_TABS.STATICS);
-                } else if (current_hash === 'settings') {
-                        setActiveTab(ADMIN_TABS.SETTINGS);
-                } else if (current_hash === 'competitions') {
-                        setActiveTab(ADMIN_TABS.COMPETITIONS);
-                } else if (current_hash === 'strategies') {
-                        setActiveTab(ADMIN_TABS.STRATEGIES);
-                } else {
-                        // Default to bots management if no hash
-                        setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
-                        navigate(`${ADMIN_ROUTE}#bots_management`, { replace: true });
-                }
-        }, [location.hash, navigate]);
+    // Update active tab based on current hash
+    useEffect(() => {
+        const current_hash = location.hash.replace('#', '');
+        if (current_hash === 'bots_management') {
+            setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
+        } else if (current_hash === 'trading_lab') {
+            setActiveTab(ADMIN_TABS.TRADING_LAB);
+        } else if (current_hash === 'statics') {
+            setActiveTab(ADMIN_TABS.STATICS);
+        } else if (current_hash === 'settings') {
+            setActiveTab(ADMIN_TABS.SETTINGS);
+        } else if (current_hash === 'competitions') {
+            setActiveTab(ADMIN_TABS.COMPETITIONS);
+        } else if (current_hash === 'strategies') {
+            setActiveTab(ADMIN_TABS.STRATEGIES);
+        } else if (current_hash === 'dcash') {
+            setActiveTab(ADMIN_TABS.DCASH);
+        } else {
+            // Default to bots management if no hash
+            setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
+            navigate(`${ADMIN_ROUTE}#bots_management`, { replace: true });
+        }
+    }, [location.hash, navigate]);
 
     useEffect(() => {
         validateAdminSession().then(setIsLoggedIn);
@@ -88,15 +96,20 @@ const AdminLayout: React.FC = () => {
         return <AdminLogin onLoginSuccess={() => setIsLoggedIn(true)} />;
     }
 
-        return (
-                <div className='admin admin-layout'>
+    return (
+        <div className='admin admin-layout'>
             {/* Fixed Header */}
             <div className='admin-layout__header'>
                 <div className='admin-layout__header-left'>
                     <h1 className='admin__title'>{localize('Admin Panel')}</h1>
                 </div>
                 <div className='admin-layout__header-right'>
-                    <Button onClick={() => setIsThemeSelectorOpen(true)} text={localize('Color Themes')} secondary small />
+                    <Button
+                        onClick={() => setIsThemeSelectorOpen(true)}
+                        text={localize('Color Themes')}
+                        secondary
+                        small
+                    />
                     <Button onClick={onInstallAdminApp} text={localize('Install Admin App')} secondary small />
                     <Button onClick={onLogout} text={localize('Logout')} secondary small />
                 </div>
@@ -112,29 +125,21 @@ const AdminLayout: React.FC = () => {
             {/* Fixed Navigation Tabs */}
             <div className='admin-layout__navigation'>
                 <div className='admin-layout__tabs'>
-                    <div 
+                    <div
                         className={`admin-layout__tab ${activeTab === ADMIN_TABS.BOTS_MANAGEMENT ? 'admin-layout__tab--active' : ''}`}
                         onClick={() => handleTabChange(ADMIN_TABS.BOTS_MANAGEMENT)}
                     >
-                        <LabelPairedBriefcaseCaptionRegularIcon
-                            height='20px'
-                            width='20px'
-                            fill='var(--text-general)'
-                        />
+                        <LabelPairedBriefcaseCaptionRegularIcon height='20px' width='20px' fill='var(--text-general)' />
                         <span>{localize('Bots Management')}</span>
                     </div>
                     <div
                         className={`admin-layout__tab ${activeTab === ADMIN_TABS.TRADING_LAB ? 'admin-layout__tab--active' : ''}`}
                         onClick={() => handleTabChange(ADMIN_TABS.TRADING_LAB)}
                     >
-                        <LabelPairedBarsCaptionRegularIcon
-                            height='20px'
-                            width='20px'
-                            fill='var(--text-general)'
-                        />
+                        <LabelPairedBarsCaptionRegularIcon height='20px' width='20px' fill='var(--text-general)' />
                         <span>{localize('Trading Lab Histogram Configuration')}</span>
                     </div>
-                    <div 
+                    <div
                         className={`admin-layout__tab ${activeTab === ADMIN_TABS.STATICS ? 'admin-layout__tab--active' : ''}`}
                         onClick={() => handleTabChange(ADMIN_TABS.STATICS)}
                     >
@@ -149,11 +154,7 @@ const AdminLayout: React.FC = () => {
                         className={`admin-layout__tab ${activeTab === ADMIN_TABS.SETTINGS ? 'admin-layout__tab--active' : ''}`}
                         onClick={() => handleTabChange(ADMIN_TABS.SETTINGS)}
                     >
-                        <LabelPairedGearCaptionRegularIcon
-                            height='20px'
-                            width='20px'
-                            fill='var(--text-general)'
-                        />
+                        <LabelPairedGearCaptionRegularIcon height='20px' width='20px' fill='var(--text-general)' />
                         <span>{localize('Settings')}</span>
                     </div>
                     <div
@@ -170,10 +171,15 @@ const AdminLayout: React.FC = () => {
                         <Lightbulb size={20} color='var(--text-general)' />
                         <span>{localize('Strategies')}</span>
                     </div>
+                    <div
+                        className={`admin-layout__tab ${activeTab === ADMIN_TABS.DCASH ? 'admin-layout__tab--active' : ''}`}
+                        onClick={() => handleTabChange(ADMIN_TABS.DCASH)}
+                    >
+                        <Wallet size={20} color='var(--text-general)' />
+                        <span>{localize('Mobile Services')}</span>
+                    </div>
                 </div>
             </div>
-
-            {/* Scrollable Content Area */}
             <div className='admin-layout__content'>
                 {activeTab === ADMIN_TABS.BOTS_MANAGEMENT && <BotsManagementPage />}
                 {activeTab === ADMIN_TABS.TRADING_LAB && <TradingLabConfigPage />}
@@ -181,9 +187,10 @@ const AdminLayout: React.FC = () => {
                 {activeTab === ADMIN_TABS.SETTINGS && <SettingsPage />}
                 {activeTab === ADMIN_TABS.COMPETITIONS && <CompetitionManagement />}
                 {activeTab === ADMIN_TABS.STRATEGIES && <RecommendedStrategiesManagement />}
+                {activeTab === ADMIN_TABS.DCASH && <DcashDashboardPage />}
             </div>
-                </div>
-        );
+        </div>
+    );
 };
 
 export default AdminLayout;

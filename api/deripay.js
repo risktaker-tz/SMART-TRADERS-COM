@@ -82,6 +82,8 @@ const RATE_LIMITS = {
     transactions: [40, 5 * 60 * 1000],
     'default-phone': [10, 5 * 60 * 1000],
     monitor: [40, 5 * 60 * 1000],
+    statistics: [60, 5 * 60 * 1000],
+    'statistics-export': [12, 5 * 60 * 1000],
 };
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
@@ -132,10 +134,13 @@ const deripayTimeoutSignal = () => {
  * misrouting was reproduced against the repo's babel config; plain Node does
  * not do it). The response/error classification therefore lives in deripay().
  */
-const deripayFetch = async (path, { method = 'GET', body, idempotencyKey, signal } = {}) => {
+const deripayFetch = async (
+    path,
+    { method = 'GET', body, idempotencyKey, signal, accept = 'application/json' } = {}
+) => {
     const headers = {
         'X-API-Key': DERIPAY_API_KEY,
-        Accept: 'application/json',
+        Accept: accept,
     };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
@@ -358,6 +363,47 @@ const consumeActionRate = (request, response, action) => {
 const readActionBody = async request => {
     const body = await readJsonBody(request, MAX_BODY_BYTES);
     return body && typeof body === 'object' ? body : {};
+};
+
+// ------------------------------------------------ admin commission dashboard
+// The partner statistics API (GET /api/deriv/statistics and its CSV export)
+// is the report engine behind the Deripay partner workspace dashboard:
+// currency-separated volumes, customer activity, period comparisons and the
+// estimated partner earnings (48% share per the docs; scope
+// transactions:read). It is exposed to ADMIN sessions only — the customer
+// surface never reaches these routes and the report never contains any
+// connection_id.
+const STATISTICS_PARAM_RULES = {
+    from: value => (/^\d{4}-\d{2}-\d{2}(T[0-9:.+Z-]{1,24})?$/.test(value) ? value : null),
+    to: value => (/^\d{4}-\d{2}-\d{2}(T[0-9:.+Z-]{1,24})?$/.test(value) ? value : null),
+    timezone: value => (/^[A-Za-z0-9_+/-]{1,64}$/.test(value) ? value : null),
+    granularity: value => (['day', 'week', 'month'].includes(value) ? value : null),
+    type: value => (['DEPOSIT', 'WITHDRAWAL'].includes(value) ? value : null),
+    status: value => (['successful', 'pending', 'failed'].includes(value) ? value : null),
+    currency: value => (/^[A-Z]{3}$/.test(value) ? value : null),
+    payment_method: value =>
+        ['mpesa', 'honeycoin_mobile_money', 'payclave_crypto', 'unknown'].includes(value) ? value : null,
+};
+
+const requireAdminSession = async request => {
+    const sessionToken = getBearerToken(request);
+    if (!sessionToken) fail(401, 'DCASH_ADMIN_REQUIRED', 'An admin session is required.');
+    const { data, error } = await supabase.rpc('is_admin_session_valid', { p_session_token: sessionToken });
+    if (error) fail(502, 'DCASH_STORAGE_ERROR', 'The admin session store is unavailable.');
+    if (data !== true) fail(401, 'DCASH_ADMIN_REQUIRED', 'Your admin session has expired. Log in again.');
+};
+
+const buildStatisticsQuery = request => {
+    const params = new URLSearchParams();
+    for (const [key, validate] of Object.entries(STATISTICS_PARAM_RULES)) {
+        const value = getQueryValue(request, key).trim();
+        if (!value) continue;
+        const accepted = validate(value);
+        if (!accepted) fail(400, 'DCASH_INVALID_STATISTICS_FILTER', `Invalid statistics filter: ${key}.`);
+        params.set(key, accepted);
+    }
+    const query = params.toString();
+    return query ? `?${query}` : '';
 };
 
 module.exports = async (request, response) => {
@@ -836,6 +882,61 @@ module.exports = async (request, response) => {
                     clearTimeout(hardStop);
                     response.end();
                 }
+                return;
+            }
+
+            // ----------------------- admin commission dashboard (partner statistics)
+            // Read-only passthrough of the partner report engine: JSON for the
+            // admin dashboard, CSV for the export button. Upstream error codes
+            // (e.g. AUTH_INSUFFICIENT_SCOPE) are surfaced untouched so the admin
+            // can fix the workspace key scope.
+            case 'statistics':
+            case 'statistics-export': {
+                await requireAdminSession(request);
+                requireDeripayConfig();
+                const isExport = action === 'statistics-export';
+                const { raw, response: upstream } = await deripayFetch(
+                    `/api/deriv/statistics${buildStatisticsQuery(request)}`,
+                    { method: 'GET', accept: isExport ? 'text/csv' : 'application/json' }
+                );
+
+                if (!upstream.ok) {
+                    let upstreamError = null;
+                    try {
+                        upstreamError = raw ? JSON.parse(raw) : null;
+                    } catch {
+                        upstreamError = null;
+                    }
+                    const detail = upstreamError && upstreamError.error ? upstreamError.error : {};
+                    fail(
+                        upstream.status === 429 ? 429 : upstream.status >= 500 ? 502 : upstream.status,
+                        String(detail.code || `DCASH_HTTP_${upstream.status}`),
+                        String(detail.message || 'The Mobile Services report engine rejected the request.'),
+                        upstream.status === 429
+                            ? { retryAfterSeconds: Number(upstream.headers.get('retry-after')) || undefined }
+                            : {}
+                    );
+                }
+
+                if (isExport) {
+                    response.statusCode = 200;
+                    response.setHeader('Content-Type', 'text/csv; charset=utf-8');
+                    response.setHeader(
+                        'Content-Disposition',
+                        'attachment; filename="deripay-performance-statistics.csv"'
+                    );
+                    response.end(raw);
+                    return;
+                }
+
+                let payload = null;
+                try {
+                    payload = raw ? JSON.parse(raw) : null;
+                } catch {
+                    payload = null;
+                }
+                const data = payload && payload.data !== undefined ? payload.data : payload;
+                sendJson(response, 200, { success: true, data });
                 return;
             }
 
