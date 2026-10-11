@@ -1,7 +1,5 @@
 import {
     createMobilePaymentsIdempotencyKey,
-    MobilePaymentsApiError,
-    mobilePaymentsRequest,
     getMobilePaymentsEstimatedLocal,
     getMobilePaymentsEstimatedUsd,
     getMobilePaymentsTransactionAmountLabel,
@@ -11,9 +9,14 @@ import {
     isMobilePaymentsTransactionTerminal,
     isUsdAmount,
     isWholeAmount,
+    loadMobilePaymentsMarketMemory,
     loadMobilePaymentsPendingTransactions,
+    MobilePaymentsApiError,
+    mobilePaymentsRequest,
     normalizeMobilePaymentsPhoneNumber,
     parseMobilePaymentsSseBuffer,
+    rememberMobilePaymentsMarket,
+    resolveMobilePaymentsRememberedMarket,
     saveMobilePaymentsPendingTransactions,
     TMobilePaymentsCorridor,
     TMobilePaymentsTransaction,
@@ -80,7 +83,9 @@ describe('whole-unit and USD amount validation', () => {
     it('marks deposits unavailable when the corridor ceiling closes', () => {
         expect(isMobilePaymentsDepositUnavailable({ currency: 'KES', minDeposit: 100, maxDeposit: 0 })).toBe(true);
         expect(isMobilePaymentsDepositUnavailable({ currency: 'KES', minDeposit: 500, maxDeposit: 100 })).toBe(true);
-        expect(isMobilePaymentsDepositUnavailable({ currency: 'KES', minDeposit: 100, maxDeposit: 150000 })).toBe(false);
+        expect(isMobilePaymentsDepositUnavailable({ currency: 'KES', minDeposit: 100, maxDeposit: 150000 })).toBe(
+            false
+        );
     });
 });
 
@@ -283,12 +288,12 @@ describe('mobilePaymentsRequest', () => {
             }),
         } as unknown as Response);
 
-        await expect(mobilePaymentsRequest('withdraw-verify', { method: 'POST', token: 'tok', body: {} })).rejects.toMatchObject(
-            {
-                code: 'WITHDRAWAL_ALREADY_ACTIVE',
-                status: 409,
-            }
-        );
+        await expect(
+            mobilePaymentsRequest('withdraw-verify', { method: 'POST', token: 'tok', body: {} })
+        ).rejects.toMatchObject({
+            code: 'WITHDRAWAL_ALREADY_ACTIVE',
+            status: 409,
+        });
     });
 
     it('maps network failures to MPAY_NETWORK_ERROR', async () => {
@@ -322,7 +327,11 @@ describe('SSE buffer parsing', () => {
 describe('amount display helpers', () => {
     it('labels deposit and withdrawal amounts from the record', () => {
         expect(
-            getMobilePaymentsTransactionAmountLabel({ id: 'x', type: 'DEPOSIT', amounts: { inputLocal: 700, currency: 'KES' } })
+            getMobilePaymentsTransactionAmountLabel({
+                id: 'x',
+                type: 'DEPOSIT',
+                amounts: { inputLocal: 700, currency: 'KES' },
+            })
         ).toBe('700 KES');
         expect(
             getMobilePaymentsTransactionAmountLabel({
@@ -340,5 +349,52 @@ describe('amount display helpers', () => {
         expect(getMobilePaymentsEstimatedUsd('12.5', rates)).toBe('');
         expect(getMobilePaymentsEstimatedLocal('10', rates)).toBe('1280 KES');
         expect(getMobilePaymentsEstimatedLocal('10.5', rates)).toBe('1344 KES');
+    });
+});
+
+describe('market memory', () => {
+    beforeEach(() => {
+        localStorage.clear();
+    });
+
+    it('remembers each mode’s pick under the account’s own key', () => {
+        rememberMobilePaymentsMarket('CR9001', 'deposit', 'TZ');
+        rememberMobilePaymentsMarket('CR9001', 'withdraw', 'KE');
+        expect(localStorage.getItem('mobile_payments_selected_market:CR9001')).toBe('{"deposit":"TZ","withdraw":"KE"}');
+        expect(loadMobilePaymentsMarketMemory('CR9001')).toEqual({ deposit: 'TZ', withdraw: 'KE' });
+    });
+
+    it('keeps accounts isolated and ignores empty picks', () => {
+        rememberMobilePaymentsMarket('CR9001', 'deposit', 'TZ');
+        rememberMobilePaymentsMarket('CR9002', 'deposit', 'KE');
+        expect(loadMobilePaymentsMarketMemory('CR9001').deposit).toBe('TZ');
+        expect(loadMobilePaymentsMarketMemory('CR9002').deposit).toBe('KE');
+
+        rememberMobilePaymentsMarket('CR9001', 'withdraw', '');
+        expect(loadMobilePaymentsMarketMemory('CR9001').withdraw).toBeUndefined();
+    });
+
+    it('lets a mode with no pick of its own inherit the other mode’s pick', () => {
+        rememberMobilePaymentsMarket('CR9001', 'deposit', 'TZ');
+        expect(resolveMobilePaymentsRememberedMarket('CR9001', 'deposit')).toBe('TZ');
+        expect(resolveMobilePaymentsRememberedMarket('CR9001', 'withdraw')).toBe('TZ');
+
+        rememberMobilePaymentsMarket('CR9001', 'withdraw', 'KE');
+        expect(resolveMobilePaymentsRememberedMarket('CR9001', 'withdraw')).toBe('KE');
+        expect(resolveMobilePaymentsRememberedMarket('CR9001', 'deposit')).toBe('TZ');
+    });
+
+    it('survives junk storage and an unknown account without throwing', () => {
+        localStorage.setItem('mobile_payments_selected_market:CR9001', 'not-json{');
+        expect(loadMobilePaymentsMarketMemory('CR9001')).toEqual({});
+
+        localStorage.setItem('mobile_payments_selected_market:CR9001', '["deposit"]');
+        expect(loadMobilePaymentsMarketMemory('CR9001')).toEqual({});
+
+        localStorage.setItem('mobile_payments_selected_market:CR9001', '{"deposit":42,"withdraw":null}');
+        expect(loadMobilePaymentsMarketMemory('CR9001')).toEqual({});
+
+        expect(loadMobilePaymentsMarketMemory('')).toEqual({});
+        expect(resolveMobilePaymentsRememberedMarket('', 'deposit')).toBe('');
     });
 });

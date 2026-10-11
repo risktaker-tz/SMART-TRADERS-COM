@@ -26,6 +26,8 @@ import {
     MobilePaymentsApiError,
     mobilePaymentsRequest,
     normalizeMobilePaymentsPhoneNumber,
+    rememberMobilePaymentsMarket,
+    resolveMobilePaymentsRememberedMarket,
     saveMobilePaymentsPendingTransactions,
     TMobilePaymentsBalance,
     TMobilePaymentsCheckout,
@@ -615,6 +617,11 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
         setDepositAmount('');
         setWithdrawAmount('');
         setWithdrawCode('');
+        // The market is the user's own choice and survives revisits: restore
+        // whatever this account last picked (per mode) before the provider's
+        // corridor list decides any fallback.
+        setDepositCountry(resolveMobilePaymentsRememberedMarket(loginid, 'deposit'));
+        setWithdrawCountry(resolveMobilePaymentsRememberedMarket(loginid, 'withdraw'));
         autoConnectAttemptedRef.current = false;
         depositIdempotencyRef.current = '';
         withdrawIdempotencyRef.current = '';
@@ -632,13 +639,17 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
 
     useEffect(() => {
         if (!corridors.length) return;
+        const served = new Set(corridors.map(item => item.country));
         const accountCountry = (account?.country || '').toUpperCase();
         const fallback =
             corridors.find(item => item.country === accountCountry)?.country ||
             corridors.find(item => item.country === 'KE')?.country ||
             corridors[0].country;
-        setDepositCountry(current => current || fallback);
-        setWithdrawCountry(current => current || fallback);
+        // A remembered market wins over the account fallback, but only while
+        // the provider still serves it — a retired market falls back instead
+        // of stranding the form on a country with no corridor.
+        setDepositCountry(current => (current && served.has(current) ? current : fallback));
+        setWithdrawCountry(current => (current && served.has(current) ? current : fallback));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [corridors]);
 
@@ -855,8 +866,13 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
         const selectMarket = (country: string) => {
             setDepositFormError('');
             setWithdrawFormError('');
-            if (mobilePaymentsMode === 'deposit') setDepositCountry(country);
-            else setWithdrawCountry(country);
+            if (mobilePaymentsMode === 'deposit') {
+                setDepositCountry(country);
+                rememberMobilePaymentsMarket(loginid, 'deposit', country);
+            } else {
+                setWithdrawCountry(country);
+                rememberMobilePaymentsMarket(loginid, 'withdraw', country);
+            }
         };
 
         return (

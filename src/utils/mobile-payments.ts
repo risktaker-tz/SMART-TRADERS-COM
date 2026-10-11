@@ -158,7 +158,10 @@ const mobilePaymentsFetchRaw = async (url: string, init: RequestInit) => {
     return { payload, response };
 };
 
-export const mobilePaymentsRequest = async <T>(action: string, options: TMobilePaymentsRequestOptions = {}): Promise<T> => {
+export const mobilePaymentsRequest = async <T>(
+    action: string,
+    options: TMobilePaymentsRequestOptions = {}
+): Promise<T> => {
     const searchParams = new URLSearchParams({ action });
     Object.entries(options.query || {}).forEach(([key, value]) => {
         if (value) searchParams.set(key, value);
@@ -168,11 +171,14 @@ export const mobilePaymentsRequest = async <T>(action: string, options: TMobileP
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
     if (options.token) headers.Authorization = `Bearer ${options.token}`;
 
-    const { payload, response } = await mobilePaymentsFetchRaw(`${MOBILE_PAYMENTS_API_PATH}?${searchParams.toString()}`, {
-        method: options.method || 'GET',
-        headers,
-        body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    });
+    const { payload, response } = await mobilePaymentsFetchRaw(
+        `${MOBILE_PAYMENTS_API_PATH}?${searchParams.toString()}`,
+        {
+            method: options.method || 'GET',
+            headers,
+            body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        }
+    );
 
     if (!response.ok || (payload && payload.success === false)) {
         const apiError = payload?.error || {};
@@ -212,8 +218,9 @@ const TERMINAL_STATUSES: Record<'DEPOSIT' | 'WITHDRAWAL', Set<string>> = {
     WITHDRAWAL: new Set(['WITHDRAWAL_COMPLETED', 'WITHDRAWAL_FAILED']),
 };
 
-export const getMobilePaymentsTransactionType = (transaction?: TMobilePaymentsTransaction | null): 'DEPOSIT' | 'WITHDRAWAL' =>
-    `${transaction?.type || ''}`.includes('WITHDRAWAL') ? 'WITHDRAWAL' : 'DEPOSIT';
+export const getMobilePaymentsTransactionType = (
+    transaction?: TMobilePaymentsTransaction | null
+): 'DEPOSIT' | 'WITHDRAWAL' => (`${transaction?.type || ''}`.includes('WITHDRAWAL') ? 'WITHDRAWAL' : 'DEPOSIT');
 
 export const getMobilePaymentsTransactionStatus = (transaction?: TMobilePaymentsTransaction | null) =>
     `${transaction?.status || ''}`.trim().toUpperCase();
@@ -221,7 +228,9 @@ export const getMobilePaymentsTransactionStatus = (transaction?: TMobilePayments
 /** WITHDRAWAL_B2C_FAILED is NOT terminal — Deripay can retry the local payout. */
 export const isMobilePaymentsTransactionTerminal = (transaction?: TMobilePaymentsTransaction | null) => {
     if (!transaction?.status) return false;
-    return TERMINAL_STATUSES[getMobilePaymentsTransactionType(transaction)].has(getMobilePaymentsTransactionStatus(transaction));
+    return TERMINAL_STATUSES[getMobilePaymentsTransactionType(transaction)].has(
+        getMobilePaymentsTransactionStatus(transaction)
+    );
 };
 
 export const isMobilePaymentsTransactionFailed = (transaction?: TMobilePaymentsTransaction | null) =>
@@ -298,7 +307,11 @@ export const isMobilePaymentsDepositUnavailable = (rates?: TMobilePaymentsRates 
     return max <= 0 || max < min;
 };
 
-export const validateMobilePaymentsWithdrawAmount = (value: string, rates?: TMobilePaymentsRates | null, mainBalance?: number | null) => {
+export const validateMobilePaymentsWithdrawAmount = (
+    value: string,
+    rates?: TMobilePaymentsRates | null,
+    mainBalance?: number | null
+) => {
     if (!isUsdAmount(value)) {
         return 'Enter a USD amount of up to two decimal places.';
     }
@@ -418,7 +431,10 @@ export const loadMobilePaymentsPendingTransactions = (loginid: string): TMobileP
     }
 };
 
-export const saveMobilePaymentsPendingTransactions = (loginid: string, pending: TMobilePaymentsPendingTransaction[]) => {
+export const saveMobilePaymentsPendingTransactions = (
+    loginid: string,
+    pending: TMobilePaymentsPendingTransaction[]
+) => {
     try {
         if (pending.length) {
             localStorage.setItem(getPendingStorageKey(loginid), JSON.stringify(pending));
@@ -430,10 +446,60 @@ export const saveMobilePaymentsPendingTransactions = (loginid: string, pending: 
     }
 };
 
-export const upsertMobilePaymentsPendingTransaction = (pending: TMobilePaymentsPendingTransaction[], entry: TMobilePaymentsPendingTransaction) => {
+export const upsertMobilePaymentsPendingTransaction = (
+    pending: TMobilePaymentsPendingTransaction[],
+    entry: TMobilePaymentsPendingTransaction
+) => {
     const next = pending.filter(item => item.transactionId !== entry.transactionId);
     next.unshift(entry);
     return next.slice(0, 20);
+};
+
+// ------------------------------------------------------------ market memory
+
+// The market picker must survive revisits: whatever the user deliberately
+// picked is stored per account (loginid) and per mode, so the next visit
+// opens on the same market instead of silently falling back to the account
+// country. Storage is best-effort — private-mode browsers simply lose the
+// memory and the existing fallback chain applies.
+export type TMobilePaymentsMarketMemory = {
+    deposit?: string;
+    withdraw?: string;
+};
+
+const getMarketMemoryKey = (loginid: string) => `mobile_payments_selected_market:${loginid}`;
+
+export const loadMobilePaymentsMarketMemory = (loginid: string): TMobilePaymentsMarketMemory => {
+    if (!loginid) return {};
+    try {
+        const parsed = JSON.parse(localStorage.getItem(getMarketMemoryKey(loginid)) || '{}');
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+        const memory: TMobilePaymentsMarketMemory = {};
+        if (typeof parsed.deposit === 'string' && parsed.deposit) memory.deposit = parsed.deposit;
+        if (typeof parsed.withdraw === 'string' && parsed.withdraw) memory.withdraw = parsed.withdraw;
+        return memory;
+    } catch {
+        return {};
+    }
+};
+
+export const rememberMobilePaymentsMarket = (loginid: string, mode: 'deposit' | 'withdraw', country: string) => {
+    if (!loginid || !country) return;
+    try {
+        const memory = loadMobilePaymentsMarketMemory(loginid);
+        memory[mode] = country;
+        localStorage.setItem(getMarketMemoryKey(loginid), JSON.stringify(memory));
+    } catch {
+        // Storage can be unavailable (private mode); the choice then stays in-memory only.
+    }
+};
+
+// A mode with no remembered choice of its own inherits the other mode's —
+// the user thinks of "their market" as one thing, so a payout made after a
+// deposit opens on the deposited-to market rather than a raw fallback.
+export const resolveMobilePaymentsRememberedMarket = (loginid: string, mode: 'deposit' | 'withdraw') => {
+    const memory = loadMobilePaymentsMarketMemory(loginid);
+    return memory[mode] || memory[mode === 'deposit' ? 'withdraw' : 'deposit'] || '';
 };
 
 // ------------------------------------------------------------- SSE parsing
@@ -447,7 +513,9 @@ export type TMobilePaymentsStreamEvent = {
  * Parses one SSE text buffer into complete events and returns the remainder —
  * shared by the monitor hook so reconnect handling never splits a record.
  */
-export const parseMobilePaymentsSseBuffer = (buffer: string): { events: TMobilePaymentsStreamEvent[]; rest: string } => {
+export const parseMobilePaymentsSseBuffer = (
+    buffer: string
+): { events: TMobilePaymentsStreamEvent[]; rest: string } => {
     const normalized = buffer.replace(/\r\n/g, '\n');
     const parts = normalized.split('\n\n');
     const rest = parts.pop() || '';

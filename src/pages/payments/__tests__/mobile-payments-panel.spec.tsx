@@ -57,6 +57,7 @@ const connectedResponses = ({ corridors }: { corridors: () => Promise<unknown> }
 
 beforeEach(() => {
     mockDcashRequest.mockReset();
+    localStorage.clear();
 });
 
 describe('<MobilePaymentsPanel /> connected header privacy', () => {
@@ -196,5 +197,108 @@ describe('<MobilePaymentsPanel /> supported markets resilience', () => {
         expect(screen.queryByPlaceholderText('Kenya number')).not.toBeInTheDocument();
         expect(screen.queryByText('Kenya (KES)')).not.toBeInTheDocument();
         expect(screen.queryByText('100 – 300000 KES')).not.toBeInTheDocument();
+    });
+});
+
+describe('<MobilePaymentsPanel /> market memory', () => {
+    const TANZANIA_CORRIDOR = {
+        country: 'TZ',
+        name: 'Tanzania',
+        currency: 'TZS',
+        dialingCode: '255',
+        nationalNumberLength: 9,
+    };
+
+    const UGANDA_CORRIDOR_MEMORY = '{"deposit":"UG"}';
+
+    const marketResponses = () =>
+        mockDcashRequest.mockImplementation((action: string) => {
+            if (action === 'status') {
+                return Promise.resolve({ connected: true, configured: true, authorization_status: 'active' });
+            }
+            if (action === 'corridors') return Promise.resolve([KENYA_CORRIDOR, TANZANIA_CORRIDOR]);
+            if (action === 'transactions') return Promise.resolve([]);
+            if (action === 'rates') {
+                return Promise.resolve({ currency: 'KES', depositRate: 129, minDeposit: 100, maxDeposit: 300000 });
+            }
+            return Promise.resolve({});
+        });
+
+    it('remembers the market the user picked and reopens on it instead of the account country', async () => {
+        marketResponses();
+        const view = render(<MobilePaymentsPanel account={account} />);
+
+        // The account country (KE) opens the first visit; the user deliberately
+        // picks Tanzania.
+        const picker = await screen.findByRole('combobox', { name: 'Deposit market' });
+        expect(picker).toHaveValue('KE');
+        await userEvent.selectOptions(picker, 'TZ');
+        expect(picker).toHaveValue('TZ');
+
+        // The pick is stored under the account's own key...
+        expect(localStorage.getItem('mobile_payments_selected_market:ROT12345')).toBe('{"deposit":"TZ"}');
+
+        // ...and the NEXT VISIT — a fresh mount of the same component — opens
+        // on Tanzania, not on the account country fallback.
+        view.unmount();
+        marketResponses();
+        render(<MobilePaymentsPanel account={account} />);
+
+        const reopened = await screen.findByRole('combobox', { name: 'Deposit market' });
+        await waitFor(() => expect(reopened).toHaveValue('TZ'));
+        expect(screen.getByPlaceholderText('Tanzania number')).toBeInTheDocument();
+        expect(screen.queryByPlaceholderText('Kenya number')).not.toBeInTheDocument();
+    });
+
+    it('keeps the payout market remembered separately from the deposit market', async () => {
+        marketResponses();
+        const view = render(<MobilePaymentsPanel account={account} />);
+
+        const picker = await screen.findByRole('combobox', { name: 'Deposit market' });
+        await userEvent.selectOptions(picker, 'TZ');
+
+        await userEvent.click(screen.getByRole('tab', { name: /Withdraw/i }));
+        const payoutPicker = await screen.findByRole('combobox', { name: 'Payout market' });
+        await userEvent.selectOptions(payoutPicker, 'KE');
+
+        expect(localStorage.getItem('mobile_payments_selected_market:ROT12345')).toBe(
+            '{"deposit":"TZ","withdraw":"KE"}'
+        );
+
+        view.unmount();
+        marketResponses();
+        render(<MobilePaymentsPanel account={account} />);
+
+        const reopenedDeposit = await screen.findByRole('combobox', { name: 'Deposit market' });
+        await waitFor(() => expect(reopenedDeposit).toHaveValue('TZ'));
+
+        await userEvent.click(screen.getByRole('tab', { name: /Withdraw/i }));
+        const reopenedPayout = await screen.findByRole('combobox', { name: 'Payout market' });
+        expect(reopenedPayout).toHaveValue('KE');
+    });
+
+    it('lets the payout side inherit the remembered deposit market when it has no pick of its own', async () => {
+        marketResponses();
+        localStorage.setItem('mobile_payments_selected_market:ROT12345', '{"deposit":"TZ"}');
+        render(<MobilePaymentsPanel account={account} />);
+
+        const reopenedDeposit = await screen.findByRole('combobox', { name: 'Deposit market' });
+        await waitFor(() => expect(reopenedDeposit).toHaveValue('TZ'));
+
+        await userEvent.click(screen.getByRole('tab', { name: /Withdraw/i }));
+        const payoutPicker = await screen.findByRole('combobox', { name: 'Payout market' });
+        expect(payoutPicker).toHaveValue('TZ');
+    });
+
+    it('falls back gracefully when the remembered market is no longer served', async () => {
+        marketResponses();
+        localStorage.setItem('mobile_payments_selected_market:ROT12345', UGANDA_CORRIDOR_MEMORY);
+        render(<MobilePaymentsPanel account={account} />);
+
+        // Uganda is not in the served corridors: the workspace opens on the
+        // account country instead of stranding the form on a retired market.
+        const picker = await screen.findByRole('combobox', { name: 'Deposit market' });
+        await waitFor(() => expect(picker).toHaveValue('KE'));
+        expect(screen.getByPlaceholderText('Kenya number')).toBeInTheDocument();
     });
 });
