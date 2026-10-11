@@ -11,10 +11,24 @@
 // Event model (pure, deterministic):
 //   • A market "signal" is one side (Over / Under) of one row. A row
 //     reporting side 'both' carries BOTH signals.
-//   • FOUND       — a signal that was not qualified in the previous
-//                   publish and qualifies now (first observation of an
-//                   already-qualified signal counts as found).
-//   • DISQUALIFIED — a signal that was qualified and is not any more.
+//   • The monitor's ACTUAL qualification boundary is the engine's own
+//     rule (every mandatory digit strictly below the user's threshold,
+//     default 9.9%) — it decides what the ranking list shows and is
+//     never touched here.
+//   • FOUND alerts wait for the ANNOUNCEMENT LINE — the boundary shifted
+//     0.1% deeper (at or below 9.8% with the 9.9% default). A market
+//     inside the boundary but not yet that deep stays listed silently;
+//     the alert fires the moment it deepens past the line (first
+//     observation included).
+//   • DISQUALIFIED is announced ONLY for a signal whose found alert
+//     fired, and ONLY when it leaves the ACTUAL boundary (any mandatory
+//     digit at or above the threshold). A market that was merely listed
+//     and fades out again never alerts — a severe error for something
+//     never announced as found would be noise.
+//   • Episode discipline: once announced, a signal stays announced
+//     through shallow drift inside the boundary (no re-announcement when
+//     it deepens again) until it truly exits — one found alert plus at
+//     most one disqualified alert per qualifying episode.
 //   • Rows that vanish from the scan (deselected market, discovery
 //     change) leave SILENTLY — a UI change is not a disqualification.
 //
@@ -43,12 +57,16 @@ export type TMonitorNotificationEvent = {
 };
 
 /** Structural subset of the monitor row the notification engine needs —
- * AutoMarketMonitorRow satisfies it without importing it (no cycle). */
+ * AutoMarketMonitorRow satisfies it without importing it (no cycle). The
+ * per-side mandatory percentages decide the announcement line. */
 export type TMonitorSignalObservation = {
     symbol: string;
     displayName: string;
     qualifies: boolean;
     side: 'over' | 'under' | 'both' | null;
+    /** Live percentages of the mandatory digits (0–3 over, 6–9 under). */
+    overPercentages: number[];
+    underPercentages: number[];
 };
 
 export const MONITOR_SOUND_OPTIONS: Array<{ value: TMonitorSoundId; label: string }> = [
@@ -68,6 +86,18 @@ export const MONITOR_DISQUALIFIED_SOUND_DEFAULT: TMonitorSoundId = 'severe-error
  * live state). Long enough to stop flapping spam, short enough to stay
  * immediately informative. */
 export const MONITOR_NOTIFY_COOLDOWN_MS = 15000;
+
+/** Found alerts wait until a signal sits this far INSIDE the actual
+ * qualification boundary — with the 9.9% default the announcement line is
+ * 9.8%, so borderline candidates cannot chatter the alerts on and off.
+ * The ranking list itself still shows every market inside the actual
+ * boundary; this buffer shapes the NOTIFICATIONS only. */
+export const MONITOR_ANNOUNCE_BUFFER_PERCENT = 0.1;
+
+/** The announcement line for a threshold, in percent (9.9 → 9.8) — used
+ * for display; the derivation compares in integer hundredths. */
+export const monitorAnnouncementThresholdFor = (threshold: number): number =>
+    (Math.round(threshold * 100) - Math.round(MONITOR_ANNOUNCE_BUFFER_PERCENT * 100)) / 100;
 
 /** Voice sentences name at most this many markets (strongest first, the
  * monitor's own ranking order); the rest are summarised as "and N more". */
@@ -104,46 +134,68 @@ export const MONITOR_NOTIFICATION_DEFAULTS: TMonitorNotificationSettings = {
 
 export const monitorSignalKey = (symbol: string, side: TMonitorSignalSide): string => `${symbol}::${side}`;
 
-export type TMonitorQualifiedState = Map<string, boolean>;
+/** Per-signal notification episode state: 'watching' tracks a signal the
+ * list shows but has not announced (inside the boundary, not yet 0.1%
+ * deep — or already announced and lost again); 'announced' tracks one
+ * whose found alert fired and whose disqualification alert is armed. */
+export type TMonitorSignalAnnounceState = 'watching' | 'announced';
+
+export type TMonitorAnnounceStateMap = Map<string, TMonitorSignalAnnounceState>;
 
 const signalQualified = (row: TMonitorSignalObservation, side: TMonitorSignalSide): boolean =>
     row.qualifies && (row.side === side || row.side === 'both');
 
+/** The side's binding mandatory percentage in integer hundredths — float
+ * dust must never flip an alert, and "exactly or below 9.8" has to hold
+ * for a percentage that PRINTS as 9.80 however it was computed. */
+const sideWorstHundredths = (row: TMonitorSignalObservation, side: TMonitorSignalSide): number => {
+    const percentages = side === 'over' ? row.overPercentages : row.underPercentages;
+    if (!Array.isArray(percentages) || percentages.length === 0) return Number.POSITIVE_INFINITY;
+    return Math.round(Math.max(...percentages) * 100);
+};
+
 /**
- * Compare the previous per-signal qualification state with the fresh
- * ranked rows and derive the found / disqualified events. The returned
+ * Compare the previous per-signal announcement state with the fresh
+ * ranked rows and derive the found / disqualified events.
+ *
+ * Found fires when a listed signal reaches the announcement line (the
+ * threshold shifted 0.1% deeper) and has not been announced in its
+ * current episode — first observation included. Disqualified fires only
+ * for an announced signal that leaves the ACTUAL boundary; a signal that
+ * was merely listed and fades out again exits silently. The returned
  * `next` state must replace the caller's `previous` map — it is the
  * observation baseline for the next publish, events or no events.
  */
 export const deriveAutoMarketMonitorEvents = (
-    previous: TMonitorQualifiedState,
-    rows: TMonitorSignalObservation[]
-): { events: TMonitorNotificationEvent[]; next: TMonitorQualifiedState } => {
+    previous: TMonitorAnnounceStateMap,
+    rows: TMonitorSignalObservation[],
+    threshold: number
+): { events: TMonitorNotificationEvent[]; next: TMonitorAnnounceStateMap } => {
     const events: TMonitorNotificationEvent[] = [];
-    const next: TMonitorQualifiedState = new Map();
+    const next: TMonitorAnnounceStateMap = new Map();
+    const announceLine = Math.round(threshold * 100) - Math.round(MONITOR_ANNOUNCE_BUFFER_PERCENT * 100);
     rows.forEach(row => {
         (['over', 'under'] as TMonitorSignalSide[]).forEach(side => {
             const key = monitorSignalKey(row.symbol, side);
-            const now = signalQualified(row, side);
-            const before = previous.get(key);
-            next.set(key, now);
-            if (before === undefined) {
-                // First observation — an already-qualified signal is
-                // announced (fresh session, fresh scan scope); a watching
-                // one is only recorded.
-                if (now) {
-                    events.push({ symbol: row.symbol, displayName: row.displayName, side, type: 'found' });
+            const listed = signalQualified(row, side);
+            const wasAnnounced = previous.get(key) === 'announced';
+            let state: TMonitorSignalAnnounceState = previous.get(key) ?? 'watching';
+            if (!listed) {
+                // Outside the actual boundary — the episode ends for an
+                // announced signal (its disqualification alert fires); a
+                // never-announced one exits silently.
+                if (wasAnnounced) {
+                    events.push({ symbol: row.symbol, displayName: row.displayName, side, type: 'disqualified' });
                 }
-                return;
+                state = 'watching';
+            } else if (sideWorstHundredths(row, side) <= announceLine && !wasAnnounced) {
+                // Deep enough for the announcement line — the found alert
+                // fires once per episode; further deepening inside the
+                // boundary stays silent.
+                events.push({ symbol: row.symbol, displayName: row.displayName, side, type: 'found' });
+                state = 'announced';
             }
-            if (now !== before) {
-                events.push({
-                    symbol: row.symbol,
-                    displayName: row.displayName,
-                    side,
-                    type: now ? 'found' : 'disqualified',
-                });
-            }
+            next.set(key, state);
         });
     });
     // Signals whose market vanished from the scan simply drop out of the

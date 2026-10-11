@@ -51,11 +51,12 @@ import {
     MONITOR_DISQUALIFIED_SOUND_DEFAULT,
     MONITOR_FOUND_SOUND_DEFAULT,
     MONITOR_SOUND_OPTIONS,
+    monitorAnnouncementThresholdFor,
     normalizeMonitorSoundId,
+    type TMonitorAnnounceStateMap,
     type TMonitorCooldownMap,
     type TMonitorDomPlayback,
     type TMonitorNotificationSequencer,
-    type TMonitorQualifiedState,
 } from './auto-market-monitor-sounds';
 import CollapsibleCard from './collapsible-card';
 import { DropdownField, HintsBehindQuestion, NumberField, QuestionHint } from './form-fields';
@@ -432,13 +433,16 @@ export const AutoMarketMonitorCard = ({
 
     // ── Notifications (sound + voice) ───────────────────────────────────
     // Every publish derives found / disqualified events from the ranked
-    // rows (per signal side), damps threshold flapping with a short
-    // per-signal cooldown and hands ONE batch to the FIFO sequencer —
-    // the site sounds chain first, the voice sentence follows, batches
-    // queue and never overlap. The Advanced Candle Master's voice alerts
-    // are the accuracy inspiration; the delivery here adds the
-    // non-intrusive queueing.
-    const prevQualifiedRef = useRef<TMonitorQualifiedState>(new Map());
+    // rows (per signal side) against the monitor's announcement line —
+    // found alerts wait for the market to sit 0.1% inside the actual
+    // qualification boundary and disqualification alerts fire only for
+    // announced signals that truly leave it — damps threshold flapping
+    // with a short per-signal cooldown and hands ONE batch to the FIFO
+    // sequencer — the site sounds chain first, the voice sentence
+    // follows, batches queue and never overlap. The Advanced Candle
+    // Master's voice alerts are the accuracy inspiration; the delivery
+    // here adds the non-intrusive queueing.
+    const prevAnnounceStateRef = useRef<TMonitorAnnounceStateMap>(new Map());
     const cooldownRef = useRef<TMonitorCooldownMap>(new Map());
     const sequencerRef = useRef<TMonitorNotificationSequencer | null>(null);
     const playbackRef = useRef<TMonitorDomPlayback | null>(null);
@@ -473,13 +477,17 @@ export const AutoMarketMonitorCard = ({
     useEffect(() => {
         if (!settings.enabled) {
             // OFF — forget the observation baseline and silence everything.
-            prevQualifiedRef.current = new Map();
+            prevAnnounceStateRef.current = new Map();
             cooldownRef.current = new Map();
             stopMonitorNotifications();
             return;
         }
-        const { events, next } = deriveAutoMarketMonitorEvents(prevQualifiedRef.current, rows);
-        prevQualifiedRef.current = next;
+        const { events, next } = deriveAutoMarketMonitorEvents(
+            prevAnnounceStateRef.current,
+            rows,
+            settingsRef.current.threshold
+        );
+        prevAnnounceStateRef.current = next;
         if (!events.length) return;
         const { allowed, updated } = filterAutoMarketMonitorEventsByCooldown(events, cooldownRef.current, Date.now());
         cooldownRef.current = updated;
@@ -497,7 +505,7 @@ export const AutoMarketMonitorCard = ({
     // scope — a UI change, NOT a market disqualification, so the
     // observation baseline resets silently (cooldowns stay).
     useEffect(() => {
-        prevQualifiedRef.current = new Map();
+        prevAnnounceStateRef.current = new Map();
     }, [settings.sideFilter]);
 
     // Leaving the card must never leave speech or sounds behind.
@@ -642,11 +650,16 @@ export const AutoMarketMonitorCard = ({
                                 Trade Settings.
                             </Text>
                             <Text size='xxs' color='general'>
-                                <strong>Notifications</strong> — the monitor alerts you the moment a market qualifies
-                                and the moment a qualified market is disqualified: the Announcement sound (default) plus
-                                a spoken market name for found signals, the Severe error sound (default) plus a spoken
-                                disqualification for lost signals. Sound and voice are switched independently in the
-                                Notifications section, and every alert is queued so none of them ever overlaps another.
+                                <strong>Notifications</strong> — alerts stay calm while the list stays live: the ranking
+                                shows every market inside the actual qualification boundary immediately, but a found
+                                alert waits until the market sits 0.1% deeper (at or below{' '}
+                                {monitorAnnouncementThresholdFor(settings.threshold).toFixed(2)}% with your{' '}
+                                {settings.threshold.toFixed(2)}% threshold) so borderline candidates cannot chatter. An
+                                announced market is reported as disqualified only when it truly leaves the boundary. The
+                                Announcement sound (default) plus a spoken market name report found signals, the Severe
+                                error sound (default) plus a spoken disqualification report lost ones. Sound and voice
+                                are switched independently in the Notifications section, and every alert is queued so
+                                none of them ever overlaps another.
                             </Text>
                         </div>
                     )}
@@ -726,7 +739,7 @@ export const AutoMarketMonitorCard = ({
                                 </Text>
                                 <QuestionHint
                                     label='Notifications'
-                                    text='Alerts fire when a market qualifies and when a qualified market is disqualified. Sound alerts play the site sounds with a per-event picker (Silent silences one event); voice alerts speak the market name with its signal side. Both channels are ON by default and switch independently — alerts queue so they never talk over each other.'
+                                    text='Alerts stay quiet until it matters: found alerts fire when a market sits at least 0.1% inside the qualification boundary (9.80% with the default 9.90% threshold) — the ranking list itself still shows every market inside the actual boundary — and a disqualification alert fires only when an announced market truly leaves that boundary. Sound alerts play the site sounds with a per-event picker (Silent silences one event); voice alerts speak the market name with its signal side. Both channels are ON by default and alerts queue so they never talk over each other.'
                                 />
                             </span>
                         </div>
@@ -757,7 +770,7 @@ export const AutoMarketMonitorCard = ({
                             <div className='dtl__mm-row'>
                                 <DropdownField
                                     label='Qualified market found'
-                                    hint='The sound played the moment a market qualifies as Strong Over, Strong Under or Both. Default Announcement — Silent turns the sound for this event off.'
+                                    hint='The sound played when a market is announced — its percentages sit at least 0.1% inside the qualification boundary as Strong Over, Strong Under or Both. Default Announcement — Silent turns the sound for this event off.'
                                     value={settings.foundSound}
                                     options={MONITOR_SOUND_OPTIONS}
                                     onChange={value =>
@@ -770,7 +783,7 @@ export const AutoMarketMonitorCard = ({
                             <div className='dtl__mm-row'>
                                 <DropdownField
                                     label='Market disqualified'
-                                    hint='The sound played the moment a qualified market stops qualifying. Default Severe error — Silent turns the sound for this event off.'
+                                    hint='The sound played when an announced market leaves the qualification boundary. Default Severe error — Silent turns the sound for this event off.'
                                     value={settings.disqualifiedSound}
                                     options={MONITOR_SOUND_OPTIONS}
                                     onChange={value =>
@@ -794,7 +807,7 @@ export const AutoMarketMonitorCard = ({
                                     </Text>
                                     <QuestionHint
                                         label='Voice — market found'
-                                        text='Speaks which market qualified and for which signal — e.g. "Strong Over signal found on Volatility 100 Index". ON by default; several markets are grouped into one short sentence, strongest first.'
+                                        text='Speaks which market was announced and for which signal — e.g. "Strong Over signal found on Volatility 100 Index". ON by default; several markets are grouped into one short sentence, strongest first.'
                                     />
                                 </span>
                             </div>
@@ -815,7 +828,7 @@ export const AutoMarketMonitorCard = ({
                                     </Text>
                                     <QuestionHint
                                         label='Voice — disqualification'
-                                        text='Speaks when a qualified market is disqualified — e.g. "Strong Over signal disqualified on Volatility 100 Index". ON by default; the sentence queues after any other alert so voices never overlap.'
+                                        text='Speaks when an announced market is disqualified — e.g. "Strong Over signal disqualified on Volatility 100 Index". ON by default; the sentence queues after any other alert so voices never overlap.'
                                     />
                                 </span>
                             </div>

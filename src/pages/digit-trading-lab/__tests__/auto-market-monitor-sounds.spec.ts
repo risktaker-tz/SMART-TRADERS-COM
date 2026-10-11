@@ -13,6 +13,7 @@ import {
     MONITOR_NOTIFY_COOLDOWN_MS,
     MONITOR_SOUND_OPTIONS,
     MONITOR_VOICE_MAX_NAMES,
+    monitorAnnouncementThresholdFor,
     normalizeMonitorSoundId,
     TMonitorNotificationEvent,
     TMonitorSignalObservation,
@@ -23,6 +24,11 @@ const row = (symbol: string, overrides: Partial<TMonitorSignalObservation> = {})
     displayName: `Market ${symbol}`,
     qualifies: false,
     side: null,
+    // Fixture defaults are DEEP on both sides (worst 8.00 ≤ the 9.8
+    // announcement line of the default 9.9 threshold); shallow fixtures
+    // override with values between the line and the boundary.
+    overPercentages: [5, 6, 7, 8],
+    underPercentages: [5, 6, 7, 8],
     ...overrides,
 });
 
@@ -91,62 +97,225 @@ describe('Auto Market Monitor notifications — sound catalog', () => {
 });
 
 describe('Auto Market Monitor notifications — transition detection', () => {
-    it('announces an already-qualified signal on its first observation and records watching ones silently', () => {
-        const { events, next } = deriveAutoMarketMonitorEvents(new Map(), [
-            row('R_100', { qualifies: true, side: 'over' }),
-            row('R_50', { qualifies: false, side: null }),
-        ]);
+    it('announces a deep signal on first observation and records shallow and watching ones silently', () => {
+        const { events, next } = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [
+                row('R_100', { qualifies: true, side: 'over' }), // deep by fixture default (worst 8.00 ≤ 9.8)
+                row('R_50', { qualifies: true, side: 'under', underPercentages: [9.5, 9.6, 9.7, 9.85] }), // listed, shallow
+                row('R_25', { qualifies: false, side: null }),
+            ],
+            9.9
+        );
         expect(events).toEqual([found('R_100', 'over', 'Market R_100')]);
-        expect(next.get('R_100::over')).toBe(true);
-        expect(next.get('R_100::under')).toBe(false);
-        expect(next.get('R_50::over')).toBe(false);
-        expect(next.get('R_50::under')).toBe(false);
+        expect(next.get('R_100::over')).toBe('announced');
+        expect(next.get('R_50::under')).toBe('watching');
+        expect(next.get('R_25::over')).toBe('watching');
+        expect(next.get('R_25::under')).toBe('watching');
     });
 
-    it('treats a Both row as two signals — both are announced on first observation', () => {
-        const { events } = deriveAutoMarketMonitorEvents(new Map(), [row('R_25', { qualifies: true, side: 'both' })]);
-        expect(events).toEqual([found('R_25', 'over', 'Market R_25'), found('R_25', 'under', 'Market R_25')]);
+    it('treats a Both row as two signals — both announced when both sides are deep, per side otherwise', () => {
+        const bothDeep = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_25', { qualifies: true, side: 'both' })],
+            9.9
+        );
+        expect(bothDeep.events).toEqual([found('R_25', 'over', 'Market R_25'), found('R_25', 'under', 'Market R_25')]);
+
+        // The Under side sits between the announcement line (9.8) and the
+        // actual boundary (9.9) — listed, but not announced.
+        const shallowUnder = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_25', { qualifies: true, side: 'both', underPercentages: [9.5, 9.6, 9.7, 9.85] })],
+            9.9
+        );
+        expect(shallowUnder.events).toEqual([found('R_25', 'over', 'Market R_25')]);
     });
 
-    it('fires disqualified the moment a qualified signal stops qualifying, and found when it returns', () => {
-        let state = deriveAutoMarketMonitorEvents(new Map(), [row('R_100', { qualifies: true, side: 'over' })]).next;
+    it('waits for the announcement line: a listed market announces only once it deepens 0.1% past the boundary', () => {
+        // First observation shallow — listed, silent.
+        const shallow = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over', overPercentages: [9.5, 9.6, 9.7, 9.85] })],
+            9.9
+        );
+        expect(shallow.events).toEqual([]);
 
-        const lost = deriveAutoMarketMonitorEvents(state, [row('R_100', { qualifies: false, side: null })]);
+        // Deepens to 9.75 — the found alert fires.
+        const deepened = deriveAutoMarketMonitorEvents(
+            shallow.next,
+            [row('R_100', { qualifies: true, side: 'over', overPercentages: [9.5, 9.6, 9.7, 9.75] })],
+            9.9
+        );
+        expect(deepened.events).toEqual([found('R_100', 'over', 'Market R_100')]);
+        expect(deepened.next.get('R_100::over')).toBe('announced');
+    });
+
+    it('honours "exactly or below" on the announcement line — with float dust safety', () => {
+        const exact = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over', overPercentages: [9.5, 9.6, 9.7, 9.8] })],
+            9.9
+        );
+        expect(exact.events).toEqual([found('R_100', 'over', 'Market R_100')]);
+
+        // 9.9 - 0.1 in floating point is 9.799999999999999 — a percentage
+        // that prints as 9.80 must still be announced.
+        const dusty = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over', overPercentages: [9.5, 9.6, 9.7, 9.8 + 1e-14] })],
+            9.9
+        );
+        expect(dusty.events).toEqual([found('R_100', 'over', 'Market R_100')]);
+
+        const aboveLine = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over', overPercentages: [9.5, 9.6, 9.7, 9.81] })],
+            9.9
+        );
+        expect(aboveLine.events).toEqual([]);
+    });
+
+    it('fires disqualified the moment an announced signal leaves the ACTUAL boundary, and found when it returns deep', () => {
+        let state = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over' })],
+            9.9
+        ).next;
+
+        const lost = deriveAutoMarketMonitorEvents(state, [row('R_100', { qualifies: false, side: null })], 9.9);
         expect(lost.events).toEqual([disqualified('R_100', 'over', 'Market R_100')]);
+        expect(lost.next.get('R_100::over')).toBe('watching');
 
-        const regained = deriveAutoMarketMonitorEvents(lost.next, [row('R_100', { qualifies: true, side: 'over' })]);
+        const regained = deriveAutoMarketMonitorEvents(
+            lost.next,
+            [row('R_100', { qualifies: true, side: 'over' })],
+            9.9
+        );
         expect(regained.events).toEqual([found('R_100', 'over', 'Market R_100')]);
         state = regained.next;
 
         // Steady state — no repeated announcements for an unchanged signal.
-        const steady = deriveAutoMarketMonitorEvents(state, [row('R_100', { qualifies: true, side: 'over' })]);
+        const steady = deriveAutoMarketMonitorEvents(state, [row('R_100', { qualifies: true, side: 'over' })], 9.9);
         expect(steady.events).toEqual([]);
     });
 
-    it('handles side upgrades and downgrades signal by signal', () => {
-        let state = deriveAutoMarketMonitorEvents(new Map(), [row('R_100', { qualifies: true, side: 'over' })]).next;
+    it('never announces a disqualification for a market that was merely listed and fades out again', () => {
+        const shallow = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over', overPercentages: [9.5, 9.6, 9.7, 9.85] })],
+            9.9
+        );
+        expect(shallow.events).toEqual([]);
 
-        // Over → Both: the Under side newly qualifies; Over is unchanged.
-        const upgraded = deriveAutoMarketMonitorEvents(state, [row('R_100', { qualifies: true, side: 'both' })]);
+        const faded = deriveAutoMarketMonitorEvents(
+            shallow.next,
+            [row('R_100', { qualifies: false, side: null })],
+            9.9
+        );
+        expect(faded.events).toEqual([]);
+        expect(faded.next.get('R_100::over')).toBe('watching');
+    });
+
+    it('keeps the episode through shallow drift — no re-announcement, one disqualification at the true exit', () => {
+        const state = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over' })],
+            9.9
+        ).next;
+
+        // Drifts into the dead zone (9.8–9.9) — still inside the boundary.
+        const drift = deriveAutoMarketMonitorEvents(
+            state,
+            [row('R_100', { qualifies: true, side: 'over', overPercentages: [9.5, 9.6, 9.7, 9.85] })],
+            9.9
+        );
+        expect(drift.events).toEqual([]);
+        expect(drift.next.get('R_100::over')).toBe('announced');
+
+        // Deepens again — the episode is already announced, no chatter.
+        const deepAgain = deriveAutoMarketMonitorEvents(
+            drift.next,
+            [row('R_100', { qualifies: true, side: 'over' })],
+            9.9
+        );
+        expect(deepAgain.events).toEqual([]);
+
+        // Finally leaves the actual boundary — exactly one disqualification.
+        const exit = deriveAutoMarketMonitorEvents(
+            deepAgain.next,
+            [row('R_100', { qualifies: false, side: null })],
+            9.9
+        );
+        expect(exit.events).toEqual([disqualified('R_100', 'over', 'Market R_100')]);
+    });
+
+    it('handles side upgrades and downgrades signal by signal', () => {
+        let state = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over' })],
+            9.9
+        ).next;
+
+        // Over → Both: the Under side newly qualifies deep; Over is unchanged.
+        const upgraded = deriveAutoMarketMonitorEvents(state, [row('R_100', { qualifies: true, side: 'both' })], 9.9);
         expect(upgraded.events).toEqual([found('R_100', 'under', 'Market R_100')]);
         state = upgraded.next;
 
-        // Both → Under: the Over side is lost; Under is unchanged.
-        const downgraded = deriveAutoMarketMonitorEvents(state, [row('R_100', { qualifies: true, side: 'under' })]);
+        // Both → Under: the Over side is lost; Under is unchanged (already announced).
+        const downgraded = deriveAutoMarketMonitorEvents(
+            state,
+            [row('R_100', { qualifies: true, side: 'under' })],
+            9.9
+        );
         expect(downgraded.events).toEqual([disqualified('R_100', 'over', 'Market R_100')]);
     });
 
     it('never announces markets that vanish from the scan — a UI change is not a disqualification', () => {
-        const state = deriveAutoMarketMonitorEvents(new Map(), [
-            row('R_100', { qualifies: true, side: 'over' }),
-            row('R_50', { qualifies: true, side: 'under' }),
-        ]).next;
-        const { events, next } = deriveAutoMarketMonitorEvents(state, [
-            row('R_100', { qualifies: true, side: 'over' }),
-        ]);
+        const state = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over' }), row('R_50', { qualifies: true, side: 'under' })],
+            9.9
+        ).next;
+        const { events, next } = deriveAutoMarketMonitorEvents(
+            state,
+            [row('R_100', { qualifies: true, side: 'over' })],
+            9.9
+        );
         expect(events).toEqual([]);
         expect(next.has('R_50::under')).toBe(false);
         expect(next.has('R_100::over')).toBe(true);
+    });
+
+    it('shifts the announcement line with a custom threshold while disqualification stays on the actual boundary', () => {
+        expect(monitorAnnouncementThresholdFor(9.9)).toBe(9.8);
+        expect(monitorAnnouncementThresholdFor(12)).toBe(11.9);
+        expect(monitorAnnouncementThresholdFor(25)).toBe(24.9);
+
+        // Custom threshold 12 → announcement line 11.9: "exactly or below" announces.
+        const exact = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over', overPercentages: [11.5, 11.6, 11.7, 11.9] })],
+            12
+        );
+        expect(exact.events).toEqual([found('R_100', 'over', 'Market R_100')]);
+
+        // Above the line but inside the actual boundary — listed, silent.
+        const aboveLine = deriveAutoMarketMonitorEvents(
+            exact.next,
+            [row('R_100', { qualifies: true, side: 'over', overPercentages: [11.5, 11.6, 11.7, 11.95] })],
+            12
+        );
+        expect(aboveLine.events).toEqual([]);
+        expect(aboveLine.next.get('R_100::over')).toBe('announced');
+
+        // Outside the ACTUAL boundary — the announced signal is disqualified.
+        const left = deriveAutoMarketMonitorEvents(
+            aboveLine.next,
+            [row('R_100', { qualifies: false, side: null })],
+            12
+        );
+        expect(left.events).toEqual([disqualified('R_100', 'over', 'Market R_100')]);
     });
 });
 
