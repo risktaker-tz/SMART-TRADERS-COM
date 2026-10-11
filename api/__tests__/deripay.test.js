@@ -20,21 +20,28 @@ let mockConnectionRow = {
     updated_at: '2026-10-08T00:00:00Z',
 };
 
+// Mutable so individual tests can simulate the admin master switch state.
+let mockMobileServicesFlag = 'true';
+
 jest.mock('@supabase/supabase-js', () => ({
     createClient: jest.fn(() => ({
-        from: () => ({
+        rpc: async () => ({ data: true, error: null }),
+        from: table => ({
             select: () => ({
                 eq: () => ({
-                    maybeSingle: async () => ({ data: mockConnectionRow, error: null }),
+                    maybeSingle: async () =>
+                        table === 'app_settings'
+                            ? { data: { value: mockMobileServicesFlag }, error: null }
+                            : { data: mockConnectionRow, error: null },
                 }),
             }),
-            upsert: async () => ({ error: null }),
-            update: () => ({
-                eq: async () => ({ error: null }),
-            }),
-            delete: () => ({
-                eq: async () => ({ error: null }),
-            }),
+        }),
+        upsert: async () => ({ error: null }),
+        update: () => ({
+            eq: async () => ({ error: null }),
+        }),
+        delete: () => ({
+            eq: async () => ({ error: null }),
         }),
     })),
 }));
@@ -110,6 +117,7 @@ const parseBody = response => JSON.parse(response.body);
 
 beforeEach(() => {
     lastDeripayCall = null;
+    mockMobileServicesFlag = 'true';
     mockConnectionRow = {
         id: 'row-1',
         external_customer_id: 'st_CR123',
@@ -493,5 +501,94 @@ describe('D-Cash market reads', () => {
 
         expect(response.statusCode).toBe(401);
         expect(parseBody(response).error.code).toBe('DERIV_RECONNECT_REQUIRED');
+    });
+});
+
+describe('Mobile Services master switch (admin maintenance control)', () => {
+    const CUSTOMER_HEADERS = { authorization: `Bearer ${'x'.repeat(40)}` };
+
+    it('refuses every customer action with a generic message while switched off', async () => {
+        mockMobileServicesFlag = 'false';
+        const fetchMock = createDerivFetchMock();
+        global.fetch = fetchMock;
+        const response = createResponse();
+
+        await handler(createRequest({ headers: CUSTOMER_HEADERS, query: { action: 'corridors' } }), response);
+
+        expect(response.statusCode).toBe(503);
+        const body = parseBody(response);
+        expect(body.error.code).toBe('DCASH_SERVICE_UNAVAILABLE');
+        expect(body.error.message).toBe('Mobile Services are temporarily unavailable. Please try again later.');
+        // Confidentiality: no maintenance/deployment detail reaches a caller.
+        expect(body.error.message).not.toContain('DERIPAY');
+        expect(body.error.message).not.toContain('config');
+        expect(body.error.message).not.toContain('maintenance');
+        // The customer never reaches the provider while switched off.
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(lastDeripayCall).toBeNull();
+    });
+
+    it('gates unauthenticated requests before authentication while switched off', async () => {
+        mockMobileServicesFlag = 'false';
+        const fetchMock = createDerivFetchMock();
+        global.fetch = fetchMock;
+        const response = createResponse();
+
+        await handler(createRequest({ query: { action: 'status' } }), response);
+
+        expect(response.statusCode).toBe(503);
+        expect(parseBody(response).error.code).toBe('DCASH_SERVICE_UNAVAILABLE');
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('treats a missing flag row as enabled so the store cannot lock users out', async () => {
+        mockMobileServicesFlag = null;
+        global.fetch = createDerivFetchMock();
+        const response = createResponse();
+
+        await handler(createRequest({ headers: CUSTOMER_HEADERS, query: { action: 'corridors' } }), response);
+
+        expect(response.statusCode).toBe(200);
+        expect(parseBody(response).success).toBe(true);
+    });
+
+    it('ignores flag values other than the exact false marker', async () => {
+        mockMobileServicesFlag = 'FALSE';
+        global.fetch = createDerivFetchMock();
+        const response = createResponse();
+
+        await handler(createRequest({ headers: CUSTOMER_HEADERS, query: { action: 'corridors' } }), response);
+
+        expect(response.statusCode).toBe(200);
+        expect(parseBody(response).success).toBe(true);
+    });
+
+    it('keeps the admin statistics dashboard readable while switched off', async () => {
+        mockMobileServicesFlag = 'false';
+        global.fetch = jest.fn(async url => {
+            if (String(url).includes(DERIPAY_URL)) {
+                lastDeripayCall = { url: String(url) };
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: { get: () => null },
+                    text: async () => JSON.stringify({ success: true, data: { total: 7 } }),
+                };
+            }
+            throw new Error(`unexpected fetch target: ${url}`);
+        });
+        const response = createResponse();
+
+        await handler(
+            createRequest({
+                headers: { authorization: 'Bearer ' + 'a'.repeat(40) },
+                query: { action: 'statistics' },
+            }),
+            response
+        );
+
+        expect(response.statusCode).toBe(200);
+        expect(parseBody(response).data.total).toBe(7);
+        expect(lastDeripayCall.url).toBe('https://deripay.test/api/deriv/statistics');
     });
 });

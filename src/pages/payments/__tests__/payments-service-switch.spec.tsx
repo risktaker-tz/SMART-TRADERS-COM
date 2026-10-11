@@ -2,6 +2,15 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Payments from '../payments';
 
+// The admin-controlled master switch is what determines whether the service
+// switch exists at all; the flags hook is stubbed so each scenario is explicit.
+let mockFeatureFlags = { mobile_services_enabled: true };
+
+jest.mock('@/hooks/usePublicFeatureFlags', () => ({
+    __esModule: true,
+    default: () => ({ flags: mockFeatureFlags, isLoaded: true }),
+}));
+
 jest.mock('@/hooks/useStore', () => ({
     useStore: () => ({
         client: {
@@ -61,6 +70,10 @@ jest.mock('../dcash-panel', () => ({
 }));
 
 describe('<Payments /> service switch', () => {
+    beforeEach(() => {
+        mockFeatureFlags = { mobile_services_enabled: true };
+    });
+
     it('offers the Payment Agent and Mobile Services options with Payment Agent as default', async () => {
         render(<Payments />);
 
@@ -98,5 +111,44 @@ describe('<Payments /> service switch', () => {
 
         expect(screen.getByText('Deposit and Withdraw')).toBeInTheDocument();
         expect(screen.getByTestId('payments-service-switch')).toBeInTheDocument();
+    });
+
+    it('renders the Payment Agent flow only — no Mobile Services trace — when the admin switch is off', async () => {
+        mockFeatureFlags = { mobile_services_enabled: false };
+        render(<Payments />);
+
+        await waitFor(() => expect(screen.getByRole('heading', { name: 'Payment Agents' })).toBeInTheDocument());
+
+        // The service switch is gone entirely, exactly like the page before
+        // Mobile Services existed: only the Payment Agent deposit & withdraw
+        // flow remains.
+        expect(screen.queryByTestId('payments-service-switch')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('service-option-payment-agent')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('service-option-mobile-services')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('dcash-panel')).not.toBeInTheDocument();
+        expect(screen.queryByText('Mobile Services')).not.toBeInTheDocument();
+
+        // The shared hero and the deposit/withdraw tabs remain usable.
+        expect(screen.getByText('Deposit and Withdraw')).toBeInTheDocument();
+        expect(screen.getByRole('tab', { name: 'Deposit' })).toBeInTheDocument();
+        expect(screen.getByRole('tab', { name: 'Withdraw' })).toBeInTheDocument();
+    });
+
+    it('removes the Mobile Services option mid-session when the admin turns the switch off', async () => {
+        const { rerender } = render(<Payments />);
+        await waitFor(() => expect(screen.getByRole('heading', { name: 'Payment Agents' })).toBeInTheDocument());
+
+        await userEvent.click(screen.getByTestId('service-option-mobile-services'));
+        expect(screen.getByTestId('dcash-panel')).toBeInTheDocument();
+
+        // Admin flips the master switch off for maintenance while the user is
+        // on the Mobile Services view: the panel unmounts and the option is
+        // gone, returning the page to the Payment Agent flow.
+        mockFeatureFlags = { mobile_services_enabled: false };
+        rerender(<Payments />);
+
+        expect(screen.queryByTestId('dcash-panel')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('payments-service-switch')).not.toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Payment Agents' })).toBeInTheDocument();
     });
 });

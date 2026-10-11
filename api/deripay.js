@@ -86,6 +86,11 @@ const RATE_LIMITS = {
     'statistics-export': [12, 5 * 60 * 1000],
 };
 
+// Actions reserved to the admin session. They bypass the customer-facing
+// maintenance switch so the partner report stays readable while Mobile
+// Services is turned off for site users.
+const ADMIN_ONLY_ACTIONS = new Set(['statistics', 'statistics-export']);
+
 const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
     auth: { persistSession: false, autoRefreshToken: false },
 });
@@ -393,6 +398,31 @@ const requireAdminSession = async request => {
     if (data !== true) fail(401, 'DCASH_ADMIN_REQUIRED', 'Your admin session has expired. Log in again.');
 };
 
+// Admin-controlled master switch (app_settings.mobile_services_enabled).
+// When an admin turns Mobile Services off for maintenance, every customer
+// action is refused with a generic message — the service is then completely
+// unavailable to site users, exactly like the pre-Mobile-Services state of
+// the deposit & withdraw page, while the admin statistics dashboard stays
+// readable. A transient flag-store hiccup never locks customers out of an
+// enabled service (fail-open), and the wording mirrors DCASH_NOT_CONFIGURED
+// so no maintenance detail leaks to any caller.
+const MOBILE_SERVICES_ENABLED_KEY = 'mobile_services_enabled';
+const MOBILE_SERVICES_UNAVAILABLE_MESSAGE = 'Mobile Services are temporarily unavailable. Please try again later.';
+const requireMobileServicesEnabled = async () => {
+    try {
+        const { data, error } = await supabase
+            .from('app_settings')
+            .select('value')
+            .eq('key', MOBILE_SERVICES_ENABLED_KEY)
+            .maybeSingle();
+        if (!error && data && typeof data.value === 'string' && data.value.trim() === 'false') {
+            fail(503, 'DCASH_SERVICE_UNAVAILABLE', MOBILE_SERVICES_UNAVAILABLE_MESSAGE);
+        }
+    } catch (error) {
+        if (error instanceof ActionError) throw error;
+    }
+};
+
 const buildStatisticsQuery = request => {
     const params = new URLSearchParams();
     for (const [key, validate] of Object.entries(STATISTICS_PARAM_RULES)) {
@@ -425,6 +455,12 @@ module.exports = async (request, response) => {
     try {
         if (!action) fail(400, 'DCASH_INVALID_ACTION', 'A Mobile Services action is required.');
         consumeActionRate(request, response, action);
+
+        // Maintenance master switch: admin-only report actions are exempt so
+        // the partner dashboard keeps working while customers are locked out.
+        if (!ADMIN_ONLY_ACTIONS.has(action)) {
+            await requireMobileServicesEnabled();
+        }
 
         switch (action) {
             // ------------------------------------------------- customer connection

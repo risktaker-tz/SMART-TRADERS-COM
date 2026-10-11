@@ -24,6 +24,7 @@ export const DEFAULT_APP_SETTINGS = {
     signup_new_tab: 'true',
     free_bots_enabled: 'true',
     payment_agents_enabled: 'true',
+    mobile_services_enabled: 'true',
     ai_bot_enabled: 'true',
     community_modal_enabled: 'true',
     apk_download_prompt_enabled: 'true',

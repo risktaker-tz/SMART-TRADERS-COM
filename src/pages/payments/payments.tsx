@@ -18,6 +18,7 @@ import {
     WalletCards,
 } from 'lucide-react';
 import { botNotification } from '@/components/bot-notification/bot-notification';
+import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import { useStore } from '@/hooks/useStore';
 import { generateDerivOAuthUrl, getOAuthScopes } from '@/utils/deriv-oauth';
 import {
@@ -158,6 +159,19 @@ const Payments = () => {
     const [hasRequestedWithdrawCode, setHasRequestedWithdrawCode] = useState(false);
     const [favoriteAgentIds, setFavoriteAgentIds] = useState<string[]>([]);
     const [paymentService, setPaymentService] = useState<TPaymentService>('payment_agent');
+
+    // Admin-controlled master switch: when Mobile Services is turned off for
+    // maintenance the page renders exactly the Payment Agent deposit &
+    // withdraw flow, with no trace of the Mobile Services option. The flag
+    // defaults to enabled so nothing changes until the admin acts.
+    const { flags: paymentFlags } = usePublicFeatureFlags();
+    const isMobileServicesEnabled = paymentFlags.mobile_services_enabled;
+
+    useEffect(() => {
+        if (!isMobileServicesEnabled) {
+            setPaymentService('payment_agent');
+        }
+    }, [isMobileServicesEnabled]);
 
     const activeAgent = useMemo(() => {
         const listedAgent = agents.find(agent => `${agent.id}` === selectedAgentId);
@@ -921,45 +935,47 @@ const Payments = () => {
                     </div>
                 </div>
 
-                <div
-                    className='payments-service-switch'
-                    role='radiogroup'
-                    aria-label={localize('Payment service')}
-                    data-testid='payments-service-switch'
-                >
-                    <button
-                        aria-checked={paymentService === 'payment_agent'}
-                        className={`payments-service-switch__option${
-                            paymentService === 'payment_agent' ? ' payments-service-switch__option--active' : ''
-                        }`}
-                        data-testid='service-option-payment-agent'
-                        role='radio'
-                        type='button'
-                        onClick={() => setPaymentService('payment_agent')}
+                {isMobileServicesEnabled && (
+                    <div
+                        className='payments-service-switch'
+                        role='radiogroup'
+                        aria-label={localize('Payment service')}
+                        data-testid='payments-service-switch'
                     >
-                        <ShieldCheck aria-hidden='true' size={20} />
-                        <span>
-                            <strong>{localize('Payment Agent')}</strong>
-                            <small>{localize('Deriv-listed agents')}</small>
-                        </span>
-                    </button>
-                    <button
-                        aria-checked={paymentService === 'mobile_services'}
-                        className={`payments-service-switch__option${
-                            paymentService === 'mobile_services' ? ' payments-service-switch__option--active' : ''
-                        }`}
-                        data-testid='service-option-mobile-services'
-                        role='radio'
-                        type='button'
-                        onClick={() => setPaymentService('mobile_services')}
-                    >
-                        <Smartphone aria-hidden='true' size={20} />
-                        <span>
-                            <strong>{localize('Mobile Services')}</strong>
-                            <small>{localize('D-Cash mobile money')}</small>
-                        </span>
-                    </button>
-                </div>
+                        <button
+                            aria-checked={paymentService === 'payment_agent'}
+                            className={`payments-service-switch__option${
+                                paymentService === 'payment_agent' ? ' payments-service-switch__option--active' : ''
+                            }`}
+                            data-testid='service-option-payment-agent'
+                            role='radio'
+                            type='button'
+                            onClick={() => setPaymentService('payment_agent')}
+                        >
+                            <ShieldCheck aria-hidden='true' size={20} />
+                            <span>
+                                <strong>{localize('Payment Agent')}</strong>
+                                <small>{localize('Deriv-listed agents')}</small>
+                            </span>
+                        </button>
+                        <button
+                            aria-checked={paymentService === 'mobile_services'}
+                            className={`payments-service-switch__option${
+                                paymentService === 'mobile_services' ? ' payments-service-switch__option--active' : ''
+                            }`}
+                            data-testid='service-option-mobile-services'
+                            role='radio'
+                            type='button'
+                            onClick={() => setPaymentService('mobile_services')}
+                        >
+                            <Smartphone aria-hidden='true' size={20} />
+                            <span>
+                                <strong>{localize('Mobile Services')}</strong>
+                                <small>{localize('D-Cash mobile money')}</small>
+                            </span>
+                        </button>
+                    </div>
+                )}
 
                 {paymentService === 'payment_agent' && (
                     <>
