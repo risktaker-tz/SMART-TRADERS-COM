@@ -1,5 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Coins, History, Info, LogOut, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react';
+import {
+    AlertTriangle,
+    Coins,
+    Globe,
+    History,
+    Info,
+    Link2,
+    LogOut,
+    RefreshCw,
+    ShieldCheck,
+    Smartphone,
+    Wallet,
+} from 'lucide-react';
 import {
     createDcashIdempotencyKey,
     DcashApiError,
@@ -12,6 +24,7 @@ import {
     isDcashReconnectError,
     isDcashTransactionTerminal,
     loadDcashPendingTransactions,
+    normalizeDcashPhoneNumber,
     saveDcashPendingTransactions,
     TDCashBalance,
     TDCashCheckout,
@@ -67,6 +80,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     const [isDisconnecting, setIsDisconnecting] = useState(false);
 
     const [corridors, setCorridors] = useState<TDCashCorridor[]>([]);
+    const [isCorridorsLoading, setIsCorridorsLoading] = useState(false);
     const [ratesByCountry, setRatesByCountry] = useState<Record<string, TDCashRates>>({});
 
     const [dcashMode, setDcashMode] = useState<TDCashMode>('deposit');
@@ -100,10 +114,13 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     const [isCheckingStatus, setIsCheckingStatus] = useState(false);
     const [isSubmittingOtp, setIsSubmittingOtp] = useState(false);
     const [viewError, setViewError] = useState('');
+    const [defaultPhoneNumber, setDefaultPhoneNumber] = useState('');
 
     const depositIdempotencyRef = useRef('');
     const withdrawIdempotencyRef = useRef('');
     const autoConnectAttemptedRef = useRef(false);
+    const depositPhonePrefilledRef = useRef(false);
+    const withdrawPhonePrefilledRef = useRef(false);
     const pendingListRef = useRef<TDCashPendingTransaction[]>([]);
     pendingListRef.current = pendingList;
 
@@ -192,10 +209,8 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             const status = await dcashRequest<TDCashConnectionStatus>('status', { token });
             setConnection(status);
             setNeedsReconnect(false);
+            setDefaultPhoneNumber(status.default_phone_number || '');
             if (status.connected) {
-                if (status.default_phone_number && !depositPhone) {
-                    setDepositPhone(status.default_phone_number.replace(/^254/, '0'));
-                }
                 loadHistory();
             }
         } catch (error) {
@@ -211,6 +226,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
 
     const loadCorridors = async () => {
         if (!token) return;
+        setIsCorridorsLoading(true);
         try {
             const data = await dcashRequest<TDCashCorridor[] | { corridors?: TDCashCorridor[] }>('corridors', {
                 token,
@@ -221,6 +237,8 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             if (!isDcashReconnectError(error)) {
                 setPanelStatus({ tone: 'error', text: getDcashErrorMessage(error) });
             }
+        } finally {
+            setIsCorridorsLoading(false);
         }
     };
 
@@ -582,6 +600,9 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         autoConnectAttemptedRef.current = false;
         depositIdempotencyRef.current = '';
         withdrawIdempotencyRef.current = '';
+        depositPhonePrefilledRef.current = false;
+        withdrawPhonePrefilledRef.current = false;
+        setDefaultPhoneNumber('');
         setPendingList(loginid ? loadDcashPendingTransactions(loginid) : []);
         setStatusState('ready');
         if (token) {
@@ -646,6 +667,32 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [dcashMode, connected]);
 
+    // The stored default phone arrives in international form and may belong to
+    // any supported market — convert it against the SELECTED corridor (its
+    // dialing code and national length), never a hardcoded country. Prefilled
+    // once per connection so a deliberate edit is never overwritten.
+    useEffect(() => {
+        if (!defaultPhoneNumber || !depositCorridor) return;
+        if (depositPhonePrefilledRef.current) return;
+        const { national } = normalizeDcashPhoneNumber(defaultPhoneNumber, depositCorridor);
+        if (national) {
+            depositPhonePrefilledRef.current = true;
+            setDepositPhone(current => current || national);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [defaultPhoneNumber, depositCorridor]);
+
+    useEffect(() => {
+        if (!defaultPhoneNumber || !withdrawCorridor) return;
+        if (withdrawPhonePrefilledRef.current) return;
+        const { national } = normalizeDcashPhoneNumber(defaultPhoneNumber, withdrawCorridor);
+        if (national) {
+            withdrawPhonePrefilledRef.current = true;
+            setWithdrawPhone(current => current || national);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [defaultPhoneNumber, withdrawCorridor]);
+
     // After an OAuth return (fresh token) the connection is completed
     // automatically once per mount — the token is already on this device.
     useEffect(() => {
@@ -704,8 +751,6 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         reconcile();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [token, connected, statusState]);
-
-    // --------------------------------------------------------------- render
 
     const renderConnectionArea = () => {
         if (statusState === 'loading') {
@@ -779,44 +824,192 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             );
         }
 
+        // While connected the header itself carries the connection chip and
+        // the disconnect control, so nothing renders here.
+        return null;
+    };
+
+    // The market list is the provider's live corridor catalogue — every market
+    // Deripay serves appears here for both deposits and withdrawals, and the
+    // pick below drives the active mode's market.
+    const renderMarketPicker = () => {
+        const selectedCountry = dcashMode === 'deposit' ? depositCountry : withdrawCountry;
+        const selectMarket = (country: string) => {
+            setDepositFormError('');
+            setWithdrawFormError('');
+            if (dcashMode === 'deposit') setDepositCountry(country);
+            else setWithdrawCountry(country);
+        };
+
         return (
-            <div className='payments-dcash__connected'>
-                <span className='payments-dcash__chip'>
-                    <ShieldCheck aria-hidden='true' size={14} />
-                    {localize('Connected')} · {connection?.deriv_primary_login_id || loginid}
-                </span>
-                <button
-                    className='payments-secondary-button'
-                    disabled={isDisconnecting}
-                    type='button'
-                    onClick={disconnectConnection}
+            <section aria-label={localize('Supported markets')} className='payments-dcash__section'>
+                <div className='payments-dcash__section-head'>
+                    <h3>
+                        <Globe aria-hidden='true' size={17} />
+                        {dcashMode === 'deposit' ? localize('Deposit market') : localize('Payout market')}
+                    </h3>
+                    <span>
+                        {corridors.length}{' '}
+                        {corridors.length === 1 ? localize('market available') : localize('markets available')}
+                    </span>
+                </div>
+                <div
+                    className='payments-dcash__markets'
+                    role='radiogroup'
+                    aria-label={dcashMode === 'deposit' ? localize('Deposit market') : localize('Payout market')}
                 >
-                    <LogOut aria-hidden='true' size={16} />
-                    {isDisconnecting ? localize('Disconnecting...') : localize('Disconnect')}
-                </button>
-            </div>
+                    {corridors.map(corridor => (
+                        <button
+                            aria-checked={selectedCountry === corridor.country}
+                            className={`payments-dcash__market${
+                                selectedCountry === corridor.country ? ' payments-dcash__market--active' : ''
+                            }`}
+                            key={corridor.country}
+                            role='radio'
+                            type='button'
+                            onClick={() => selectMarket(corridor.country)}
+                        >
+                            <span className='payments-dcash__market-name'>{corridor.name}</span>
+                            <span className='payments-dcash__market-meta'>
+                                {corridor.currency} · +{corridor.dialingCode}
+                            </span>
+                        </button>
+                    ))}
+                </div>
+            </section>
         );
     };
 
-    const renderRatesLine = (rates: TDCashRates | null) => {
-        if (!rates?.currency) return null;
-        const min = Number(rates.minDeposit ?? 0);
-        const max = Number(rates.maxDeposit ?? 0);
+    // Side-rail facts for the ACTIVE mode's market: live provider rate and the
+    // market's real limits, so the page's right side carries the numbers the
+    // form is validated against instead of leaving the space empty.
+    const renderRatesCard = () => {
+        const rates = dcashMode === 'deposit' ? depositRates : withdrawRates;
+        const corridor = dcashMode === 'deposit' ? depositCorridor : withdrawCorridor;
+        const isDeposit = dcashMode === 'deposit';
+        const rate = Number(isDeposit ? rates?.depositRate : rates?.withdrawRate) || 0;
+        const min = Number(isDeposit ? rates?.minDeposit : rates?.minWithdrawUsd) || 0;
+        const max = Number(isDeposit ? rates?.maxDeposit : rates?.maxWithdrawUsd) || 0;
+        const currency = rates?.currency || corridor?.currency || '';
+
         return (
-            <p className='payments-dcash__rates'>
-                {Number(rates.depositRate) > 0 && (
-                    <span>
-                        1 USD ≈ {rates.depositRate} {rates.currency}
-                    </span>
+            <section aria-label={localize('Rates and limits')} className='payments-dcash__section'>
+                <div className='payments-dcash__section-head'>
+                    <h3>
+                        <Coins aria-hidden='true' size={17} />
+                        {localize('Rates and limits')}
+                    </h3>
+                </div>
+                {corridor ? (
+                    <dl className='payments-dcash__facts'>
+                        <div>
+                            <dt>{localize('Market')}</dt>
+                            <dd>
+                                {corridor.name} ({corridor.currency})
+                            </dd>
+                        </div>
+                        {rate > 0 && (
+                            <div>
+                                <dt>{isDeposit ? localize('Deposit rate') : localize('Withdrawal rate')}</dt>
+                                <dd>
+                                    1 USD ≈ {rate} {currency}
+                                </dd>
+                            </div>
+                        )}
+                        {isDeposit && min > 0 && max >= min && (
+                            <div>
+                                <dt>{localize('Deposit limits')}</dt>
+                                <dd>
+                                    {min} – {max} {currency}
+                                </dd>
+                            </div>
+                        )}
+                        {!isDeposit && (min > 0 || max > 0) && (
+                            <div>
+                                <dt>{localize('Withdrawal limits')}</dt>
+                                <dd>
+                                    {min} – {max > 0 ? max : localize('No max')} USD
+                                </dd>
+                            </div>
+                        )}
+                        {isDeposit && (
+                            <div>
+                                <dt>{localize('Amount type')}</dt>
+                                <dd>{localize('Whole units, no decimals')}</dd>
+                            </div>
+                        )}
+                    </dl>
+                ) : (
+                    <p className='payments-dcash__rail-note'>
+                        {localize('Choose a market to see its live rate and limits.')}
+                    </p>
                 )}
-                {min > 0 && max >= min ? (
-                    <span>
-                        {localize('Limits')}: {min} – {max} {rates.currency}
-                    </span>
-                ) : null}
-            </p>
+            </section>
         );
     };
+
+    const renderBalanceCard = () => {
+        const mainBalance = typeof balance?.balance === 'number' ? balance.balance : null;
+        if (dcashMode !== 'withdraw' || mainBalance === null) return null;
+        return (
+            <section aria-label={localize('Main wallet balance')} className='payments-dcash__section'>
+                <div className='payments-dcash__section-head'>
+                    <h3>
+                        <Wallet aria-hidden='true' size={17} />
+                        {localize('Main wallet balance')}
+                    </h3>
+                    <button
+                        aria-label={localize('Refresh balance')}
+                        className='payments-dcash__refresh'
+                        type='button'
+                        onClick={loadBalance}
+                    >
+                        <RefreshCw aria-hidden='true' size={14} />
+                    </button>
+                </div>
+                <p className='payments-dcash__balance-value'>
+                    {mainBalance} USD
+                    {isRefreshingBalance ? <span> {localize('Refreshing...')}</span> : null}
+                </p>
+                <p className='payments-dcash__rail-note'>
+                    {localize('Withdrawals are requested in USD and paid out in the market’s local currency.')}
+                </p>
+            </section>
+        );
+    };
+
+    const renderHowItWorksCard = () => (
+        <section aria-label={localize('How Mobile Services works')} className='payments-dcash__section'>
+            <div className='payments-dcash__section-head'>
+                <h3>
+                    <Info aria-hidden='true' size={17} />
+                    {localize('How it works')}
+                </h3>
+            </div>
+            <ol className='payments-dcash__steps-list'>
+                <li>
+                    <Link2 aria-hidden='true' size={15} />
+                    <span>{localize('Connect your Deriv account once — the authorization is managed by Deriv.')}</span>
+                </li>
+                <li>
+                    <Smartphone aria-hidden='true' size={15} />
+                    <span>
+                        {dcashMode === 'deposit'
+                            ? localize(
+                                  'Pick your market, confirm the mobile money push, and the funds land in your Deriv wallet.'
+                              )
+                            : localize(
+                                  'Request the code, confirm it, and the payout leaves for your phone in local currency.'
+                              )}
+                    </span>
+                </li>
+                <li>
+                    <ShieldCheck aria-hidden='true' size={15} />
+                    <span>{localize('Every transaction is tracked live by reference until it completes.')}</span>
+                </li>
+            </ol>
+        </section>
+    );
 
     const renderDepositForm = () => {
         if (activeDepositTx) {
@@ -879,27 +1072,6 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                     </div>
                 )}
 
-                <div>
-                    <label className='payments-dcash__label' htmlFor='dcash-deposit-country'>
-                        {localize('Market')}
-                    </label>
-                    <select
-                        className='payments-input'
-                        id='dcash-deposit-country'
-                        value={depositCountry}
-                        onChange={event => {
-                            setDepositCountry(event.target.value);
-                            setDepositFormError('');
-                        }}
-                    >
-                        {corridors.map(corridor => (
-                            <option key={corridor.country} value={corridor.country}>
-                                {corridor.name} ({corridor.currency})
-                            </option>
-                        ))}
-                    </select>
-                </div>
-
                 {depositChannel === 'mobile' ? (
                     <>
                         {requiresOperator && (
@@ -957,7 +1129,6 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                             setDepositFormError('');
                         }}
                     />
-                    {renderRatesLine(depositRates)}
                     {getDcashEstimatedUsd(depositAmount, depositRates) && (
                         <p className='payments-dcash__estimate'>
                             ≈ {getDcashEstimatedUsd(depositAmount, depositRates)} USD{' '}
@@ -1051,31 +1222,9 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     const renderWithdrawForm = () => {
         const operators = withdrawCorridor?.operators || [];
         const requiresOperator = Boolean(withdrawCorridor?.requiresOperator) && operators.length > 1;
-        const mainBalance = typeof balance?.balance === 'number' ? balance.balance : null;
 
         return (
             <div className='payments-dcash__form'>
-                <div>
-                    <label className='payments-dcash__label' htmlFor='dcash-withdraw-country'>
-                        {localize('Payout market')}
-                    </label>
-                    <select
-                        className='payments-input'
-                        id='dcash-withdraw-country'
-                        value={withdrawCountry}
-                        onChange={event => {
-                            setWithdrawCountry(event.target.value);
-                            setWithdrawFormError('');
-                        }}
-                    >
-                        {corridors.map(corridor => (
-                            <option key={corridor.country} value={corridor.country}>
-                                {corridor.name} ({corridor.currency})
-                            </option>
-                        ))}
-                    </select>
-                </div>
-
                 {requiresOperator && (
                     <div>
                         <label className='payments-dcash__label' htmlFor='dcash-withdraw-operator'>
@@ -1128,36 +1277,9 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                             setWithdrawFormError('');
                         }}
                     />
-                    {withdrawRates && Number(withdrawRates.withdrawRate) > 0 && (
-                        <p className='payments-dcash__rates'>
-                            <span>
-                                1 USD ≈ {withdrawRates.withdrawRate} {withdrawRates.currency}
-                            </span>
-                            {Number(withdrawRates.minWithdrawUsd) > 0 || Number(withdrawRates.maxWithdrawUsd) > 0 ? (
-                                <span>
-                                    {localize('Limits')}: {withdrawRates.minWithdrawUsd || 0} –{' '}
-                                    {withdrawRates.maxWithdrawUsd || localize('No max')} USD
-                                </span>
-                            ) : null}
-                        </p>
-                    )}
                     {getDcashEstimatedLocal(withdrawAmount, withdrawRates) && (
                         <p className='payments-dcash__estimate'>
                             ≈ {getDcashEstimatedLocal(withdrawAmount, withdrawRates)} {localize('to your phone')}
-                        </p>
-                    )}
-                    {mainBalance !== null && (
-                        <p className='payments-dcash__estimate'>
-                            {localize('Main wallet balance')}: {mainBalance} USD
-                            <button
-                                aria-label={localize('Refresh balance')}
-                                className='payments-dcash__refresh'
-                                type='button'
-                                onClick={loadBalance}
-                            >
-                                <RefreshCw aria-hidden='true' size={14} />
-                            </button>
-                            {isRefreshingBalance ? ` ${localize('Refreshing...')}` : ''}
                         </p>
                     )}
                 </div>
@@ -1255,8 +1377,11 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     };
 
     const renderHistory = () => (
-        <div className='payments-dcash__history'>
-            <div className='payments-dcash__history-header'>
+        <section
+            aria-label={localize('Recent transactions')}
+            className='payments-dcash__section payments-dcash__history'
+        >
+            <div className='payments-dcash__section-head'>
                 <h3>
                     <History aria-hidden='true' size={18} />
                     {localize('Recent transactions')}
@@ -1319,13 +1444,13 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             ) : (
                 <div className='payments-empty'>{localize('No D-Cash transactions yet.')}</div>
             )}
-        </div>
+        </section>
     );
 
     return (
         <div className='payments-dcash' data-testid='dcash-panel'>
             <div className='payments-dcash__header'>
-                <div>
+                <div className='payments-dcash__title'>
                     <h2>{localize('Mobile Services — D-Cash')}</h2>
                     <p>
                         {localize(
@@ -1333,6 +1458,23 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                         )}
                     </p>
                 </div>
+                {connected && (
+                    <div className='payments-dcash__header-actions'>
+                        <span className='payments-dcash__chip'>
+                            <ShieldCheck aria-hidden='true' size={14} />
+                            {localize('Connected')} · {connection?.deriv_primary_login_id || loginid}
+                        </span>
+                        <button
+                            className='payments-secondary-button'
+                            disabled={isDisconnecting}
+                            type='button'
+                            onClick={disconnectConnection}
+                        >
+                            <LogOut aria-hidden='true' size={16} />
+                            {isDisconnecting ? localize('Disconnecting...') : localize('Disconnect')}
+                        </button>
+                    </div>
+                )}
             </div>
 
             {renderConnectionArea()}
@@ -1343,70 +1485,110 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                 </div>
             )}
 
-            {connected && configured && !reconnectRequired && (
-                <>
-                    <div className='payments-mode-tabs' role='tablist' aria-label={localize('Mobile Services action')}>
-                        <button
-                            aria-controls='dcash-panel-deposit'
-                            aria-selected={dcashMode === 'deposit'}
-                            className={dcashMode === 'deposit' ? 'payments-mode-tabs__active' : ''}
-                            id='dcash-tab-deposit'
-                            role='tab'
-                            type='button'
-                            onClick={() => setDcashMode('deposit')}
-                        >
-                            <Smartphone aria-hidden='true' size={18} />
-                            {localize('Deposit')}
-                        </button>
-                        <button
-                            aria-controls='dcash-panel-withdraw'
-                            aria-selected={dcashMode === 'withdraw'}
-                            className={dcashMode === 'withdraw' ? 'payments-mode-tabs__active' : ''}
-                            id='dcash-tab-withdraw'
-                            role='tab'
-                            type='button'
-                            onClick={() => setDcashMode('withdraw')}
-                        >
-                            <Coins aria-hidden='true' size={18} />
-                            {localize('Withdraw')}
-                        </button>
+            {connected &&
+                configured &&
+                !reconnectRequired &&
+                (isCorridorsLoading || !corridors.length ? (
+                    // Without the provider's corridor list there is no honest
+                    // market to submit against — never fall back to a default
+                    // country silently.
+                    <div className='payments-note payments-dcash__markets-note'>
+                        <Info aria-hidden='true' size={18} />
+                        <span>
+                            {isCorridorsLoading
+                                ? localize('Loading the available markets...')
+                                : localize(
+                                      'The supported markets are temporarily unavailable. Please check again later.'
+                                  )}
+                        </span>
                     </div>
+                ) : (
+                    <div className='payments-dcash__workspace'>
+                        <div className='payments-dcash__main'>
+                            {renderMarketPicker()}
 
-                    {dcashMode === 'deposit' ? (
-                        <div aria-labelledby='dcash-tab-deposit' id='dcash-panel-deposit' role='tabpanel'>
-                            {renderDepositForm()}
-                        </div>
-                    ) : (
-                        <div aria-labelledby='dcash-tab-withdraw' id='dcash-panel-withdraw' role='tabpanel'>
-                            {withdrawTx && !withdrawCodeStage ? (
-                                <DcashTransactionView
-                                    error={viewError}
-                                    isChecking={isCheckingStatus}
-                                    isResending={isResending}
-                                    isSubmittingOtp={false}
-                                    onCheckStatus={checkTransactionStatus}
-                                    onNewTransaction={() => {
-                                        setWithdrawTx(null);
-                                        setWithdrawCode('');
-                                        setViewError('');
-                                    }}
-                                    onResend={resendWithdrawalCode}
-                                    onSubmitOtp={() => undefined}
-                                    transport={transport}
-                                    transaction={withdrawTx}
-                                />
+                            <div
+                                className='payments-mode-tabs'
+                                role='tablist'
+                                aria-label={localize('Mobile Services action')}
+                            >
+                                <button
+                                    aria-controls='dcash-panel-deposit'
+                                    aria-selected={dcashMode === 'deposit'}
+                                    className={dcashMode === 'deposit' ? 'payments-mode-tabs__active' : ''}
+                                    id='dcash-tab-deposit'
+                                    role='tab'
+                                    type='button'
+                                    onClick={() => setDcashMode('deposit')}
+                                >
+                                    <Smartphone aria-hidden='true' size={18} />
+                                    {localize('Deposit')}
+                                </button>
+                                <button
+                                    aria-controls='dcash-panel-withdraw'
+                                    aria-selected={dcashMode === 'withdraw'}
+                                    className={dcashMode === 'withdraw' ? 'payments-mode-tabs__active' : ''}
+                                    id='dcash-tab-withdraw'
+                                    role='tab'
+                                    type='button'
+                                    onClick={() => setDcashMode('withdraw')}
+                                >
+                                    <Coins aria-hidden='true' size={18} />
+                                    {localize('Withdraw')}
+                                </button>
+                            </div>
+
+                            {dcashMode === 'deposit' ? (
+                                <div
+                                    aria-labelledby='dcash-tab-deposit'
+                                    id='dcash-panel-deposit'
+                                    role='tabpanel'
+                                    className='payments-dcash__panel'
+                                >
+                                    {renderDepositForm()}
+                                </div>
                             ) : (
-                                <>
-                                    {renderWithdrawForm()}
-                                    {renderWithdrawCodeStep()}
-                                </>
+                                <div
+                                    aria-labelledby='dcash-tab-withdraw'
+                                    id='dcash-panel-withdraw'
+                                    role='tabpanel'
+                                    className='payments-dcash__panel'
+                                >
+                                    {withdrawTx && !withdrawCodeStage ? (
+                                        <DcashTransactionView
+                                            error={viewError}
+                                            isChecking={isCheckingStatus}
+                                            isResending={isResending}
+                                            isSubmittingOtp={false}
+                                            onCheckStatus={checkTransactionStatus}
+                                            onNewTransaction={() => {
+                                                setWithdrawTx(null);
+                                                setWithdrawCode('');
+                                                setViewError('');
+                                            }}
+                                            onResend={resendWithdrawalCode}
+                                            onSubmitOtp={() => undefined}
+                                            transport={transport}
+                                            transaction={withdrawTx}
+                                        />
+                                    ) : (
+                                        <>
+                                            {renderWithdrawForm()}
+                                            {renderWithdrawCodeStep()}
+                                        </>
+                                    )}
+                                </div>
                             )}
                         </div>
-                    )}
 
-                    {renderHistory()}
-                </>
-            )}
+                        <aside className='payments-dcash__rail' aria-label={localize('Mobile Services details')}>
+                            {renderRatesCard()}
+                            {renderBalanceCard()}
+                            {renderHowItWorksCard()}
+                            {renderHistory()}
+                        </aside>
+                    </div>
+                ))}
         </div>
     );
 };

@@ -313,14 +313,19 @@ export const validateDcashWithdrawAmount = (value: string, rates?: TDCashRates |
     return '';
 };
 
-/** Keeps digits only, so the display read-back always shows what will be sent. */
+/** Keeps digits only, so the display read-back always shows what will be sent.
+ * Market-agnostic by design: the corridor's dialing code is stripped when the
+ * caller typed the international form, and a single local trunk '0' is
+ * stripped for ANY market (Kenya, Tanzania, Uganda, ... dial local numbers
+ * with a leading 0). The corridor's nationalNumberLength still has the final
+ * say through validateDcashPhoneNumber. */
 export const normalizeDcashPhoneNumber = (phone: string, corridor?: TDCashCorridor | null) => {
     let digits = phone.replace(/\D/g, '');
     const dialingCode = `${corridor?.dialingCode || ''}`.replace(/\D/g, '');
 
     if (dialingCode && digits.startsWith(dialingCode)) {
         digits = digits.slice(dialingCode.length);
-    } else if (dialingCode === '254' && digits.startsWith('0')) {
+    } else if (dialingCode && digits.startsWith('0')) {
         digits = digits.slice(1);
     }
 
@@ -328,7 +333,7 @@ export const normalizeDcashPhoneNumber = (phone: string, corridor?: TDCashCorrid
 };
 
 export const validateDcashPhoneNumber = (phone: string, corridor?: TDCashCorridor | null) => {
-    if (!corridor) return 'Choose the payout market first.';
+    if (!corridor) return 'Choose your market first.';
     const { national } = normalizeDcashPhoneNumber(phone, corridor);
     const expected = Number(corridor.nationalNumberLength);
     if (!expected || national.length !== expected) {
@@ -460,8 +465,8 @@ export const getDcashTransactionAmountLabel = (transaction?: TDCashTransaction |
         return '';
     }
     const local = amounts.inputLocal ?? amounts.inputKes;
-    const currency = amounts.currency || amounts.quoteCurrency || 'KES';
-    return local !== undefined ? `${local} ${currency}` : '';
+    const currency = amounts.currency || amounts.quoteCurrency || '';
+    return local !== undefined ? `${local} ${currency}`.trim() : '';
 };
 
 export const getDcashEstimatedUsd = (localAmount: string, rates?: TDCashRates | null) => {

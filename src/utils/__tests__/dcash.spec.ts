@@ -107,6 +107,30 @@ describe('phone handling', () => {
         });
     });
 
+    it('strips the local trunk 0 for every market, not only Kenya', () => {
+        const tzCorridor: TDCashCorridor = {
+            country: 'TZ',
+            name: 'Tanzania',
+            currency: 'TZS',
+            dialingCode: '255',
+            nationalNumberLength: 9,
+        };
+        expect(normalizeDcashPhoneNumber('0712345678', tzCorridor)).toEqual({
+            dialingCode: '255',
+            national: '712345678',
+        });
+        expect(normalizeDcashPhoneNumber('0772123456', ugCorridor)).toEqual({
+            dialingCode: '256',
+            national: '772123456',
+        });
+        // International form still wins over the trunk-0 branch.
+        expect(normalizeDcashPhoneNumber('255712345678', tzCorridor)).toEqual({
+            dialingCode: '255',
+            national: '712345678',
+        });
+        expect(validateDcashPhoneNumber('0712345678', tzCorridor)).toBe('');
+    });
+
     it('rejects numbers that do not match the corridor length', () => {
         expect(validateDcashPhoneNumber('07123456', keCorridor)).toContain('9-digit');
         expect(validateDcashPhoneNumber('0712345678', keCorridor)).toBe('');

@@ -693,6 +693,12 @@
         justify-content: space-between;
         padding-bottom: 1.2rem;
 
+        @media (max-width: 760px) {
+            align-items: stretch;
+            flex-direction: column;
+            gap: 0.9rem;
+        }
+
         h2 {
             color: var(--text-prominent);
             font-size: 2rem;
@@ -702,7 +708,199 @@
         p {
             color: var(--text-less-prominent);
             margin: 0;
+            max-width: 62rem;
         }
+    }
+
+    &__header-actions {
+        align-items: center;
+        display: flex;
+        flex-shrink: 0;
+        flex-wrap: wrap;
+        gap: 0.8rem;
+    }
+
+    // The workspace claims the full page width like the payment agent flow:
+    // the transaction column on the left, live facts and history on the right.
+    &__workspace {
+        display: grid;
+        gap: 1.4rem;
+        grid-template-columns: minmax(0, 1fr) minmax(28rem, 38rem);
+        margin-top: 1.4rem;
+        min-width: 0;
+
+        @media (max-width: 1120px) {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    &__main {
+        display: flex;
+        flex-direction: column;
+        gap: 1.2rem;
+        min-width: 0;
+    }
+
+    &__rail {
+        display: flex;
+        flex-direction: column;
+        gap: 1.2rem;
+        min-width: 0;
+    }
+
+    &__section {
+        background: var(--general-main-1);
+        border: 1px solid var(--border-normal);
+        border-radius: 0.8rem;
+        min-width: 0;
+        padding: 1.2rem 1.3rem;
+    }
+
+    &__section-head {
+        align-items: center;
+        display: flex;
+        gap: 0.8rem;
+        justify-content: space-between;
+        margin-bottom: 0.9rem;
+
+        h3 {
+            align-items: center;
+            color: var(--text-prominent);
+            display: flex;
+            font-size: 1.45rem;
+            gap: 0.6rem;
+            margin: 0;
+
+            svg {
+                color: var(--brand-secondary);
+                flex-shrink: 0;
+            }
+        }
+
+        > span {
+            color: var(--text-less-prominent);
+            font-size: 1.15rem;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+    }
+
+    &__markets {
+        display: grid;
+        gap: 0.8rem;
+        grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr));
+    }
+
+    &__market {
+        align-items: flex-start;
+        background: var(--general-section-2);
+        border: 0.2rem solid var(--border-normal);
+        border-radius: 0.8rem;
+        color: var(--text-prominent);
+        cursor: pointer;
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        padding: 0.9rem 1rem;
+        text-align: left;
+        transition: border-color 0.15s ease;
+
+        &:hover,
+        &:focus-visible {
+            border-color: var(--border-active);
+            outline: none;
+        }
+
+        &--active {
+            border-color: var(--brand-secondary);
+            box-shadow: 0 0 0 0.1rem var(--brand-secondary) inset;
+        }
+    }
+
+    &__market-name {
+        font-size: 1.4rem;
+        font-weight: 800;
+    }
+
+    &__market-meta {
+        color: var(--text-less-prominent);
+        font-size: 1.15rem;
+        font-weight: 700;
+    }
+
+    &__markets-note {
+        margin-top: 1.4rem;
+    }
+
+    &__facts {
+        display: flex;
+        flex-direction: column;
+        gap: 0.7rem;
+        margin: 0;
+
+        > div {
+            align-items: baseline;
+            display: flex;
+            gap: 1rem;
+            justify-content: space-between;
+        }
+
+        dt {
+            color: var(--text-less-prominent);
+            font-size: 1.2rem;
+        }
+
+        dd {
+            color: var(--text-prominent);
+            font-size: 1.3rem;
+            font-weight: 800;
+            margin: 0;
+            text-align: right;
+        }
+    }
+
+    &__balance-value {
+        color: var(--text-prominent);
+        font-size: 1.8rem;
+        font-weight: 800;
+        margin: 0 0 0.4rem;
+
+        span {
+            color: var(--text-less-prominent);
+            font-size: 1.2rem;
+            font-weight: 700;
+        }
+    }
+
+    &__steps-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.8rem;
+        list-style: none;
+        margin: 0;
+        padding: 0;
+
+        li {
+            align-items: flex-start;
+            color: var(--text-prominent);
+            display: flex;
+            font-size: 1.25rem;
+            gap: 0.7rem;
+            line-height: 1.5;
+
+            svg {
+                color: var(--brand-secondary);
+                flex-shrink: 0;
+                margin-top: 0.2rem;
+            }
+        }
+    }
+
+    &__rail-note {
+        color: var(--text-less-prominent);
+        font-size: 1.2rem;
+        line-height: 1.5;
+        margin: 0;
     }
 
     &__connect {
@@ -737,15 +935,6 @@
         }
     }
 
-    &__connected {
-        align-items: center;
-        display: flex;
-        flex-wrap: wrap;
-        gap: 1rem;
-        justify-content: space-between;
-        margin-top: 1.2rem;
-    }
-
     &__chip {
         align-items: center;
         background: var(--transparent-success);
@@ -762,7 +951,10 @@
         display: flex;
         flex-direction: column;
         gap: 1.1rem;
-        margin-top: 1.2rem;
+    }
+
+    &__panel {
+        display: block;
     }
 
     &__channels {
@@ -793,15 +985,6 @@
         display: block;
         font-size: 1.15rem;
         margin-bottom: 0.4rem;
-    }
-
-    &__rates {
-        color: var(--text-less-prominent);
-        display: flex;
-        flex-wrap: wrap;
-        font-size: 1.15rem;
-        gap: 0.4rem 1.2rem;
-        margin: 0.5rem 0 0;
     }
 
     &__estimate {
@@ -951,6 +1134,12 @@
         }
     }
 
+    // Transaction progress uses four stages in the D-Cash flow (the shared
+    // default is three) — the grid must match or the last chip wraps.
+    .payments-withdraw-steps {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
     &__code-step {
         display: flex;
         flex-direction: column;
@@ -997,24 +1186,10 @@
     }
 
     &__history {
-        border-top: 1px solid var(--border-normal);
-        margin-top: 1.4rem;
-        padding-top: 1.2rem;
-    }
-
-    &__history-header {
-        align-items: center;
+        // The history is a rail section card; only the list scrolls so the
+        // rail never grows endlessly with the ledger.
         display: flex;
-        justify-content: space-between;
-
-        h3 {
-            align-items: center;
-            color: var(--text-prominent);
-            display: flex;
-            font-size: 1.6rem;
-            gap: 0.6rem;
-            margin: 0;
-        }
+        flex-direction: column;
     }
 
     &__history-list {
@@ -1022,12 +1197,14 @@
         flex-direction: column;
         gap: 0.7rem;
         list-style: none;
-        margin: 1rem 0 0;
+        margin: 0;
+        max-height: 30rem;
+        overflow-y: auto;
         padding: 0;
 
         li {
             align-items: center;
-            background: var(--general-main-1);
+            background: var(--general-section-2);
             border: 1px solid var(--border-normal);
             border-radius: 0.7rem;
             display: flex;
