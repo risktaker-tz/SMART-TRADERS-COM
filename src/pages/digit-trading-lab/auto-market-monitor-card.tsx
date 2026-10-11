@@ -34,14 +34,16 @@ import ToggleSwitch from '@/components/shared_ui/toggle-switch/toggle-switch';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import {
     AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS,
+    AUTO_MARKET_MONITOR_SIDE_FILTER_OPTIONS,
     AutoMarketMonitorRow,
     AutoMarketMonitorSettings,
     describeAutoMarketMonitorSettings,
     evaluateAutoMarketMonitorMarket,
+    normalizeAutoMarketMonitorSideFilter,
     rankAutoMarketMonitorMarkets,
 } from './auto-market-monitor-engine';
 import CollapsibleCard from './collapsible-card';
-import { HintsBehindQuestion, NumberField, QuestionHint } from './form-fields';
+import { DropdownField, HintsBehindQuestion, NumberField, QuestionHint } from './form-fields';
 import { readFreshMatchesLiveTick } from './matches-tool-engine';
 import {
     appendOverUnderDigit,
@@ -209,7 +211,8 @@ export const AutoMarketMonitorCard = ({
                 info?.group || '',
                 snapshot,
                 settingsRef.current.threshold,
-                state.subscribed
+                state.subscribed,
+                settingsRef.current.sideFilter
             );
         };
 
@@ -405,6 +408,13 @@ export const AutoMarketMonitorCard = ({
         recalculateRef.current();
     }, [settings.threshold]);
 
+    // Signal Side edits re-rank the existing windows immediately too —
+    // like a threshold change, a side-filter change never restarts the
+    // monitor or touches the subscriptions.
+    useEffect(() => {
+        recalculateRef.current();
+    }, [settings.sideFilter]);
+
     // Status line.
     useEffect(() => {
         if (!settings.enabled) {
@@ -414,11 +424,17 @@ export const AutoMarketMonitorCard = ({
         const qualifiedCount = rows.filter(row => row.qualifies).length;
         const liveCount = rows.filter(row => row.subscribed).length;
         const samplingCount = rows.filter(row => row.sampleSize < (windowRef.current ?? 0)).length;
+        const sideLabel =
+            settings.sideFilter === 'over'
+                ? 'OVER SIDE'
+                : settings.sideFilter === 'under'
+                  ? 'UNDER SIDE'
+                  : 'BOTH SIDES';
         setStatusText(
-            `MONITORING · ${liveCount} live · ${qualifiedCount} qualified` +
+            `MONITORING · ${sideLabel} · ${liveCount} live · ${qualifiedCount} qualified` +
                 (samplingCount > 0 ? ` · ${samplingCount} sampling` : '')
         );
-    }, [rows, settings.enabled]);
+    }, [rows, settings.enabled, settings.sideFilter]);
 
     // ── Selection helpers ───────────────────────────────────────────────
     const patchMarketGroup = (group: string, enabled: boolean) => {
@@ -472,7 +488,9 @@ export const AutoMarketMonitorCard = ({
         >
             <div className='dtl__mm-body'>
                 <HintsBehindQuestion>
-                    {/* Master toggle — DISABLED by default; MONITOR-ONLY. */}
+                    {/* Master toggle — DISABLED by default; MONITOR-ONLY.
+                        The Signal Side dropdown sits right next to it:
+                        Both (default) or ONE chosen side to scan only. */}
                     <div className='dtl__step-hedging-toolbar'>
                         <div className='dtl__mm-reset-heading'>
                             <div>
@@ -486,12 +504,35 @@ export const AutoMarketMonitorCard = ({
                                     />
                                 </span>
                             </div>
-                            <ToggleSwitch
-                                id='dtl-over-under-monitor-enabled'
-                                name='Auto Market Monitor'
-                                is_enabled={settings.enabled}
-                                handleToggle={() => onSettingsChange({ enabled: !settings.enabled })}
-                            />
+                            <div className='dtl__monitor-side-controls'>
+                                <div className='dtl__monitor-side-filter'>
+                                    <span className='dtl__mm-labelrow'>
+                                        <Text size='xs' color='prominent'>
+                                            Signal Side
+                                        </Text>
+                                        <QuestionHint
+                                            label='Signal Side'
+                                            text='Both scans every market for Strong Over AND Strong Under signals. Choose Over or Under to scan ONLY that signal side — the other side is not evaluated, reported or ranked until you switch back to Both.'
+                                        />
+                                    </span>
+                                    <DropdownField
+                                        noLabel
+                                        value={settings.sideFilter}
+                                        options={AUTO_MARKET_MONITOR_SIDE_FILTER_OPTIONS}
+                                        onChange={value =>
+                                            onSettingsChange({
+                                                sideFilter: normalizeAutoMarketMonitorSideFilter(value),
+                                            })
+                                        }
+                                    />
+                                </div>
+                                <ToggleSwitch
+                                    id='dtl-over-under-monitor-enabled'
+                                    name='Auto Market Monitor'
+                                    is_enabled={settings.enabled}
+                                    handleToggle={() => onSettingsChange({ enabled: !settings.enabled })}
+                                />
+                            </div>
                         </div>
                         <button
                             type='button'
@@ -510,6 +551,12 @@ export const AutoMarketMonitorCard = ({
                                 <strong>How it works</strong> — every selected market is monitored live on the shared
                                 connection with the same digit distribution the Over/Under tool already uses (your
                                 Ticks to Analyse window). No rescan cycles, no duplicate subscriptions.
+                            </Text>
+                            <Text size='xxs' color='general'>
+                                <strong>Signal Side</strong> — Both (the default) scans every selected market for Strong
+                                Over AND Strong Under signals. Choose Over or Under to scan ONLY the chosen signal side:
+                                its digits alone decide qualification, the other side is not evaluated, reported or
+                                ranked, and switching back to Both restores the full two-sided scan instantly.
                             </Text>
                             <Text size='xxs' color='general'>
                                 <strong>Qualification</strong> — Strong Over: digits 0, 1, 2 and 3 must EACH sit
@@ -657,13 +704,13 @@ export const AutoMarketMonitorCard = ({
                                         <span className='dtl__step-hedging-row-name'>{row.displayName}</span>
                                         <small className='dtl__monitor-row-group'>{row.groupName}</small>
                                     </span>
-                                    {row.side !== 'under' && (
+                                    {settings.sideFilter !== 'under' && row.side !== 'under' && (
                                         <span className='dtl__monitor-row-digits' title='Over digits 0–3 (%)'>
                                             <small>O</small>
                                             {percentageChain(row.overPercentages, 0)}
                                         </span>
                                     )}
-                                    {row.side !== 'over' && (
+                                    {settings.sideFilter !== 'over' && row.side !== 'over' && (
                                         <span className='dtl__monitor-row-digits' title='Under digits 6–9 (%)'>
                                             <small>U</small>
                                             {percentageChain(row.underPercentages, 6)}

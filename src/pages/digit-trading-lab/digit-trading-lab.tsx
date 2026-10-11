@@ -11259,6 +11259,7 @@ const DigitTradingLabInner = () => {
                         <AutoMarketMonitorCard
                             settings={{
                                 enabled: configs.over_under.autoMarketMonitorEnabled,
+                                sideFilter: configs.over_under.autoMarketMonitorSideFilter,
                                 threshold: configs.over_under.autoMarketMonitorThreshold,
                                 marketGroups: configs.over_under.autoMarketMonitorMarketGroups,
                                 markets: configs.over_under.autoMarketMonitorMarkets,
@@ -11266,6 +11267,9 @@ const DigitTradingLabInner = () => {
                             onSettingsChange={patch =>
                                 updateConfig('over_under', {
                                     ...(patch.enabled !== undefined ? { autoMarketMonitorEnabled: patch.enabled } : {}),
+                                    ...(patch.sideFilter !== undefined
+                                        ? { autoMarketMonitorSideFilter: patch.sideFilter }
+                                        : {}),
                                     ...(patch.threshold !== undefined ? { autoMarketMonitorThreshold: patch.threshold } : {}),
                                     ...(patch.marketGroups !== undefined
                                         ? { autoMarketMonitorMarketGroups: patch.marketGroups }

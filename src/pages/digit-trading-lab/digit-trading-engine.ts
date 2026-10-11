@@ -41,7 +41,9 @@ import {
 import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
 import {
     AUTO_MARKET_MONITOR_THRESHOLD_DEFAULT,
+    AutoMarketMonitorSide,
     normalizeAutoMarketMonitorSelection,
+    normalizeAutoMarketMonitorSideFilter,
     normalizeAutoMarketMonitorThreshold,
 } from './auto-market-monitor-engine';
 import {
@@ -308,6 +310,9 @@ export interface ContractTypeConfig {
      *                  every selected group monitored).
      */
     autoMarketMonitorEnabled: boolean;
+    /** Which signal side the Auto Market Monitor scans — 'both' (default)
+     * or ONE chosen side ('over' / 'under'). */
+    autoMarketMonitorSideFilter: AutoMarketMonitorSide;
     autoMarketMonitorThreshold: number;
     autoMarketMonitorMarketGroups: Record<string, boolean>;
     autoMarketMonitorMarkets: Record<string, boolean>;
@@ -710,6 +715,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     // Over/Under contract view; every group and market selected by
     // default, strict threshold 9.9%.
     autoMarketMonitorEnabled: false,
+    autoMarketMonitorSideFilter: 'both',
     autoMarketMonitorThreshold: AUTO_MARKET_MONITOR_THRESHOLD_DEFAULT,
     autoMarketMonitorMarketGroups: normalizeAutoMarketGroups(),
     autoMarketMonitorMarkets: {},
@@ -3417,6 +3423,7 @@ const mergeStoredConfig = (
         // clamped to its band, and both selection layers default to
         // everything selected (absent = enabled, the lab's convention).
         autoMarketMonitorEnabled: stored?.autoMarketMonitorEnabled === true,
+        autoMarketMonitorSideFilter: normalizeAutoMarketMonitorSideFilter(stored?.autoMarketMonitorSideFilter),
         autoMarketMonitorThreshold: normalizeAutoMarketMonitorThreshold(stored?.autoMarketMonitorThreshold),
         autoMarketMonitorMarketGroups: normalizeAutoMarketGroups(stored?.autoMarketMonitorMarketGroups),
         autoMarketMonitorMarkets: normalizeAutoMarketMonitorSelection(stored?.autoMarketMonitorMarkets),

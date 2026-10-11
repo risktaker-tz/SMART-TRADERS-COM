@@ -21,6 +21,14 @@
 //       - Over:  digit 4 below the threshold while Over already qualifies.
 //       - Under: digit 5 below the threshold while Under already qualifies.
 //
+// Signal side filter (default 'both'): the user may restrict the scan to
+// ONE side. With 'over' only the Over mandatory rule is evaluated (a
+// market meeting both rules still qualifies — reported as Over); with
+// 'under' only the Under mandatory rule is evaluated. The unscanned
+// side's qualification, additional indicator and ranking basis are never
+// reported while a filter is active. 'both' keeps the full two-sided
+// scan.
+//
 // Ranking (deterministic, lower qualifying percentages = stronger):
 //   1. Qualified markets before non-qualified ones.
 //   2. Lower "worst" percentage among the relevant mandatory digits first
@@ -56,8 +64,19 @@ export const AUTO_MARKET_MONITOR_GROUP_LABELS: Record<string, string> = Object.f
     AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS.map(option => [option.value, option.label])
 );
 
+// The Signal Side dropdown next to Enable Monitoring: Both (default — the
+// full two-sided scan), Over or Under (scan ONLY the chosen signal side).
+export const AUTO_MARKET_MONITOR_SIDE_FILTER_OPTIONS: Array<{ value: AutoMarketMonitorSide; label: string }> = [
+    { value: 'both', label: 'Both' },
+    { value: 'over', label: 'Over' },
+    { value: 'under', label: 'Under' },
+];
+
 export type AutoMarketMonitorSettings = {
     enabled: boolean;
+    /** Which signal side the monitor scans — 'both' (default) or ONE
+     * chosen side ('over' / 'under'). */
+    sideFilter: AutoMarketMonitorSide;
     threshold: number;
     marketGroups: Record<string, boolean>;
     markets: Record<string, boolean>;
@@ -131,11 +150,20 @@ const UNDER_MANDATORY_DIGITS = [6, 7, 8, 9];
 const OVER_ADDITIONAL_DIGIT = 4;
 const UNDER_ADDITIONAL_DIGIT = 5;
 
+export const normalizeAutoMarketMonitorSideFilter = (value: unknown): AutoMarketMonitorSide =>
+    value === 'over' || value === 'under' ? value : 'both';
+
 /**
  * Evaluate one market's live distribution against the monitor's threshold.
  * Returns a display row either way — a market whose sample is still
  * filling (or whose feed is not live yet) is shown with honest live
  * percentages but never qualifies.
+ *
+ * `sideFilter` restricts the scan to ONE signal side ('both' scans both).
+ * Only the chosen side's mandatory rule decides qualification — a market
+ * meeting BOTH rules still qualifies on the chosen side — and the
+ * unscanned side's additional indicator and ranking basis are never
+ * reported.
  */
 export const evaluateAutoMarketMonitorMarket = (
     symbol: string,
@@ -143,20 +171,24 @@ export const evaluateAutoMarketMonitorMarket = (
     group: string,
     snapshot: OverUnderDistributionSnapshot,
     thresholdInput: number,
-    subscribed: boolean
+    subscribed: boolean,
+    sideFilterInput: AutoMarketMonitorSide = 'both'
 ): AutoMarketMonitorRow => {
     const threshold = normalizeAutoMarketMonitorThreshold(thresholdInput);
+    const sideFilter = normalizeAutoMarketMonitorSideFilter(sideFilterInput);
     const percentages = snapshot.percentages.length === 10 ? snapshot.percentages : new Array(10).fill(0);
     const overPercentages = OVER_MANDATORY_DIGITS.map(digit => percentages[digit]);
     const underPercentages = UNDER_MANDATORY_DIGITS.map(digit => percentages[digit]);
     const over4Percentage = percentages[OVER_ADDITIONAL_DIGIT];
     const under5Percentage = percentages[UNDER_ADDITIONAL_DIGIT];
 
-    // Mandatory rules on a complete, live sample ONLY.
+    // Mandatory rules on a complete, live sample ONLY. With a side filter,
+    // only the chosen side's rule is evaluated — the other side is not
+    // scanned at all.
     const overQualified =
-        snapshot.ready && allStrictlyBelow(percentages, OVER_MANDATORY_DIGITS, threshold);
+        sideFilter !== 'under' && snapshot.ready && allStrictlyBelow(percentages, OVER_MANDATORY_DIGITS, threshold);
     const underQualified =
-        snapshot.ready && allStrictlyBelow(percentages, UNDER_MANDATORY_DIGITS, threshold);
+        sideFilter !== 'over' && snapshot.ready && allStrictlyBelow(percentages, UNDER_MANDATORY_DIGITS, threshold);
     const side: AutoMarketMonitorSide | null = overQualified && underQualified
         ? 'both'
         : overQualified
@@ -166,7 +198,9 @@ export const evaluateAutoMarketMonitorMarket = (
                 : null;
 
     // Additional strength indicators — strictly additive to the mandatory
-    // rules above; they can never qualify a market on their own.
+    // rules above; they can never qualify a market on their own. The
+    // unscanned side's indicator is never reported while a filter is
+    // active.
     const overAdditional = overQualified && percentages[OVER_ADDITIONAL_DIGIT] < threshold;
     const underAdditional = underQualified && percentages[UNDER_ADDITIONAL_DIGIT] < threshold;
     const additionalSide: AutoMarketMonitorSide | null = overAdditional && underAdditional
@@ -179,13 +213,20 @@ export const evaluateAutoMarketMonitorMarket = (
 
     const qualifies = side !== null;
     // Ranking basis: the qualified side's own metrics; for "both", the
-    // stronger side (lower worst mandatory percentage). Non-qualified rows
-    // still carry honest live metrics so the order stays stable.
+    // stronger side (lower worst mandatory percentage). With a side filter
+    // the chosen side IS the basis. Non-qualified rows still carry honest
+    // live metrics so the order stays stable.
     const basisDigits =
-        side === 'under' ? UNDER_MANDATORY_DIGITS
-        : side === 'both' && highestOf(percentages, UNDER_MANDATORY_DIGITS) < highestOf(percentages, OVER_MANDATORY_DIGITS)
+        sideFilter === 'under'
             ? UNDER_MANDATORY_DIGITS
-            : OVER_MANDATORY_DIGITS;
+            : sideFilter === 'over'
+              ? OVER_MANDATORY_DIGITS
+              : side === 'under'
+                ? UNDER_MANDATORY_DIGITS
+                : side === 'both' &&
+                    highestOf(percentages, UNDER_MANDATORY_DIGITS) < highestOf(percentages, OVER_MANDATORY_DIGITS)
+                  ? UNDER_MANDATORY_DIGITS
+                  : OVER_MANDATORY_DIGITS;
     const additionalDigit = basisDigits === UNDER_MANDATORY_DIGITS ? UNDER_ADDITIONAL_DIGIT : OVER_ADDITIONAL_DIGIT;
 
     return {
@@ -233,8 +274,17 @@ export const rankAutoMarketMonitorMarkets = (rows: AutoMarketMonitorRow[]): Auto
 };
 
 /** Human-readable summary of the monitor's settings (used in hints). */
-export const describeAutoMarketMonitorSettings = (settings: AutoMarketMonitorSettings): string =>
-    `Digits 0–3 and 6–9 must EACH sit strictly below ${settings.threshold.toFixed(2)}% for a market to qualify as ` +
-    `Strong Over, Strong Under, or Both. Digit 4 (Over) and digit 5 (Under) are additional strength indicators only. ` +
-    `Lower qualifying percentages rank stronger — click a market to select it for your own Over/Under operations. ` +
-    `The monitor never executes, purchases or initiates trades.`;
+export const describeAutoMarketMonitorSettings = (settings: AutoMarketMonitorSettings): string => {
+    const sideText =
+        settings.sideFilter === 'over'
+            ? 'Only the Over side is scanned: digits 0–3 decide qualification.'
+            : settings.sideFilter === 'under'
+              ? 'Only the Under side is scanned: digits 6–9 decide qualification.'
+              : 'Both sides are scanned.';
+    return (
+        `Digits 0–3 and 6–9 must EACH sit strictly below ${settings.threshold.toFixed(2)}% for a market to qualify as ` +
+        `Strong Over, Strong Under, or Both. ${sideText} Digit 4 (Over) and digit 5 (Under) are additional strength ` +
+        `indicators only. Lower qualifying percentages rank stronger — click a market to select it for your own ` +
+        `Over/Under operations. The monitor never executes, purchases or initiates trades.`
+    );
+};

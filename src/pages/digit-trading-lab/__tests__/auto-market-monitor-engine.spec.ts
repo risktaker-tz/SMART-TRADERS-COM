@@ -1,10 +1,12 @@
 import {
     AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS,
+    AUTO_MARKET_MONITOR_SIDE_FILTER_OPTIONS,
     AUTO_MARKET_MONITOR_THRESHOLD_DEFAULT,
     AutoMarketMonitorRow,
     describeAutoMarketMonitorSettings,
     evaluateAutoMarketMonitorMarket,
     normalizeAutoMarketMonitorSelection,
+    normalizeAutoMarketMonitorSideFilter,
     normalizeAutoMarketMonitorThreshold,
     rankAutoMarketMonitorMarkets,
 } from '../auto-market-monitor-engine';
@@ -60,10 +62,15 @@ const BOTH_WITH_OVER_EXTRA = {
     9: 9.8,
 };
 
+// Both mandatory rules hold at a 12% threshold AND both additional digits
+// (4 and 5) sit below it — sum 8×11 + 5 + 7 = 100. Used to prove the side
+// filter scans ONLY the chosen side.
+const BOTH_AT_12 = { 0: 11, 1: 11, 2: 11, 3: 11, 4: 5, 5: 7, 6: 11, 7: 11, 8: 11, 9: 11 };
+
 const evaluateRow = (
     percentagesByDigit: Record<number, number>,
     threshold = 9.9,
-    opts: { ready?: boolean; symbol?: string; group?: string } = {}
+    opts: { ready?: boolean; symbol?: string; group?: string; sideFilter?: 'over' | 'under' | 'both' } = {}
 ): AutoMarketMonitorRow =>
     evaluateAutoMarketMonitorMarket(
         opts.symbol ?? 'R_100',
@@ -71,7 +78,8 @@ const evaluateRow = (
         opts.group ?? 'continuous_indices',
         snapshotFromPercentages(percentagesByDigit, opts),
         threshold,
-        true
+        true,
+        opts.sideFilter ?? 'both'
     );
 
 describe('Auto Market Monitor engine — settings normalization', () => {
@@ -101,6 +109,23 @@ describe('Auto Market Monitor engine — settings normalization', () => {
             'daily_reset_indices',
             'jump_indices',
         ]);
+    });
+
+    it('normalizes the signal side filter to both/over/under with both as the default', () => {
+        expect(AUTO_MARKET_MONITOR_SIDE_FILTER_OPTIONS).toEqual([
+            { value: 'both', label: 'Both' },
+            { value: 'over', label: 'Over' },
+            { value: 'under', label: 'Under' },
+        ]);
+        expect(normalizeAutoMarketMonitorSideFilter('over')).toBe('over');
+        expect(normalizeAutoMarketMonitorSideFilter('under')).toBe('under');
+        expect(normalizeAutoMarketMonitorSideFilter('both')).toBe('both');
+        // Anything else — junk, undefined, other strings — falls back to
+        // the full two-sided scan.
+        expect(normalizeAutoMarketMonitorSideFilter(undefined)).toBe('both');
+        expect(normalizeAutoMarketMonitorSideFilter('BOTH')).toBe('both');
+        expect(normalizeAutoMarketMonitorSideFilter('even')).toBe('both');
+        expect(normalizeAutoMarketMonitorSideFilter(42)).toBe('both');
     });
 });
 
@@ -182,6 +207,106 @@ describe('Auto Market Monitor engine — qualification', () => {
         // qualifies; at 9.0% nothing qualifies.
         expect(evaluateRow(OVER_ONLY, 10.5).qualifies).toBe(true);
         expect(evaluateRow(OVER_ONLY, 9.0).qualifies).toBe(false);
+    });
+});
+
+describe('Auto Market Monitor engine — signal side filter', () => {
+    it('defaults to the full two-sided scan when no filter is passed', () => {
+        // Both rules hold at 12%: the unfiltered evaluation reports Both.
+        const row = evaluateRow(BOTH_AT_12, 12);
+        expect(row.qualifies).toBe(true);
+        expect(row.side).toBe('both');
+        expect(row.overAdditional).toBe(true);
+        expect(row.underAdditional).toBe(true);
+    });
+
+    it('scans ONLY the Over side when the filter is over', () => {
+        // A Strong Under market is invisible to an Over-only scan.
+        const underOnly = evaluateRow(UNDER_ONLY, 9.9, { sideFilter: 'over' });
+        expect(underOnly.qualifies).toBe(false);
+        expect(underOnly.side).toBeNull();
+
+        // Strong Over still qualifies exactly as before.
+        const overOnly = evaluateRow(OVER_ONLY, 9.9, { sideFilter: 'over' });
+        expect(overOnly.qualifies).toBe(true);
+        expect(overOnly.side).toBe('over');
+
+        // A market meeting BOTH rules qualifies on the chosen side —
+        // reported as Over, never as Both, while the filter is active.
+        const both = evaluateRow(BOTH_AT_12, 12, { sideFilter: 'over' });
+        expect(both.qualifies).toBe(true);
+        expect(both.side).toBe('over');
+        // The Over additional indicator is still reported; the Under one
+        // is not (that side is not scanned).
+        expect(both.overAdditional).toBe(true);
+        expect(both.underAdditional).toBe(false);
+        expect(both.additionalSide).toBe('over');
+        // Ranking basis is the chosen side's metrics (worst Over digit,
+        // digit 4 as the additional tiebreaker).
+        expect(both.rankBasisWorst).toBe(11);
+        expect(both.rankBasisAdditional).toBe(5);
+    });
+
+    it('scans ONLY the Under side when the filter is under', () => {
+        // A Strong Over market is invisible to an Under-only scan.
+        const overOnly = evaluateRow(OVER_ONLY, 9.9, { sideFilter: 'under' });
+        expect(overOnly.qualifies).toBe(false);
+        expect(overOnly.side).toBeNull();
+
+        // Strong Under still qualifies exactly as before.
+        const underOnly = evaluateRow(UNDER_ONLY, 9.9, { sideFilter: 'under' });
+        expect(underOnly.qualifies).toBe(true);
+        expect(underOnly.side).toBe('under');
+        expect(underOnly.underPercentages).toEqual([9.7, 9.6, 9.5, 9.4]);
+
+        // A market meeting BOTH rules qualifies on the chosen side —
+        // reported as Under, never as Both, while the filter is active.
+        const both = evaluateRow(BOTH_AT_12, 12, { sideFilter: 'under' });
+        expect(both.qualifies).toBe(true);
+        expect(both.side).toBe('under');
+        // The Under additional indicator is still reported; the Over one
+        // is not (that side is not scanned).
+        expect(both.underAdditional).toBe(true);
+        expect(both.overAdditional).toBe(false);
+        expect(both.additionalSide).toBe('under');
+        // Ranking basis is the chosen side's metrics (worst Under digit,
+        // digit 5 as the additional tiebreaker).
+        expect(both.rankBasisWorst).toBe(11);
+        expect(both.rankBasisAdditional).toBe(7);
+    });
+
+    it("never reports the unscanned side's additional indicator while a filter is active", () => {
+        // This distribution qualifies Under with digit 5 below threshold —
+        // but an Over-only scan must not report any Under strength.
+        const underWithExtra = { 0: 10.2, 1: 10.2, 2: 10.2, 3: 10.2, 4: 11, 5: 9, 6: 9.8, 7: 9.8, 8: 9.8, 9: 9.8 };
+        const bothFilter = evaluateRow(underWithExtra, 9.9);
+        expect(bothFilter.underAdditional).toBe(true);
+        const overFilter = evaluateRow(underWithExtra, 9.9, { sideFilter: 'over' });
+        expect(overFilter.qualifies).toBe(false);
+        expect(overFilter.underAdditional).toBe(false);
+        expect(overFilter.overAdditional).toBe(false);
+    });
+
+    it("keeps non-qualified rows honest on the chosen side's live metrics", () => {
+        // Under-only scan of a Strong Over distribution: the row shows the
+        // Under digits (the scanned side) and ranks on them, never on the
+        // unscanned Over digits.
+        const row = evaluateRow(OVER_ONLY, 9.9, { sideFilter: 'under' });
+        expect(row.qualifies).toBe(false);
+        expect(row.underPercentages).toEqual([10.5, 10.5, 10.5, 6.6]);
+        expect(row.rankBasisWorst).toBe(10.5);
+        expect(row.rankBasisAdditional).toBe(10.7); // digit 5
+    });
+
+    it('describes the active side filter in the settings summary', () => {
+        const base = { enabled: true, threshold: 9.9, marketGroups: {}, markets: {} };
+        expect(describeAutoMarketMonitorSettings({ ...base, sideFilter: 'both' })).toContain('Both sides are scanned');
+        expect(describeAutoMarketMonitorSettings({ ...base, sideFilter: 'over' })).toContain(
+            'Only the Over side is scanned'
+        );
+        expect(describeAutoMarketMonitorSettings({ ...base, sideFilter: 'under' })).toContain(
+            'Only the Under side is scanned'
+        );
     });
 });
 
@@ -279,6 +404,7 @@ describe('Auto Market Monitor engine — description', () => {
     it('documents the strict rule, the additional digits and the monitor-only guarantee', () => {
         const text = describeAutoMarketMonitorSettings({
             enabled: true,
+            sideFilter: 'both',
             threshold: 9.9,
             marketGroups: {},
             markets: {},

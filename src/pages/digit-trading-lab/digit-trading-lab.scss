@@ -6336,6 +6336,32 @@ body.dtl-card-dragging--active .dtl__sortable {
     text-align: center;
 }
 
+// Signal Side dropdown next to Enable Monitoring — compact control group
+// (label row above a narrow dropdown), aligned with the master toggle.
+.dtl__monitor-side-controls {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 0.8rem;
+}
+
+.dtl__monitor-side-filter {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 0.2rem;
+
+    .dtl__mm-labelrow {
+        margin-bottom: 0;
+    }
+
+    .dtl__dropdown-trigger {
+        min-width: 7.5rem;
+        padding: 0.35rem 0.7rem;
+        font-size: var(--text-size-xxs);
+    }
+}
+
 // ─── Step Index Hedging Automation — help, sequence builder, risk banner ─
 // Pure presentation, following the lab's existing field/list conventions.
 
