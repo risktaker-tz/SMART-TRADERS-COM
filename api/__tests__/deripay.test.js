@@ -665,9 +665,83 @@ describe('D-Cash market reads', () => {
         expect(response.statusCode).toBe(200);
         const data = parseBody(response).data;
         expect(Array.isArray(data)).toBe(true);
-        expect(data).toHaveLength(1);
-        expect(data[0].country).toBe('TZ');
-        expect(data[0].currency).toBe('TZS');
+        // The junk entry is dropped, the provider's own market passes through,
+        // and the legacy default market fills its gap so the picker never
+        // hides a supportable country the catalogue forgot to list.
+        expect(data).toHaveLength(2);
+        expect(data[0].country).toBe('KE');
+        expect(data[0].currency).toBe('KES');
+        expect(data[1].country).toBe('TZ');
+        expect(data[1].currency).toBe('TZS');
+    });
+
+    it('serves the catalogue that already lists the legacy default market exactly as the provider sent it', async () => {
+        const fetchMock = createCatalogueFetchMock([deripayResponse(200, CORRIDOR_PAYLOAD)]);
+        global.fetch = fetchMock;
+        const response = createResponse();
+
+        await handler(
+            createRequest({ headers: { authorization: `Bearer ${'x'.repeat(40)}` }, query: { action: 'corridors' } }),
+            response
+        );
+
+        expect(response.statusCode).toBe(200);
+        const data = parseBody(response).data;
+        // No duplicate legacy corridor, no reordering, provider fields win.
+        expect(data).toHaveLength(2);
+        const kenya = data.find(item => item.country === 'KE');
+        expect(kenya).toMatchObject({ country: 'KE', name: 'Kenya', currency: 'KES', operators: [{ code: 'mpesa' }] });
+    });
+
+    it('lists markets the provider adds later automatically — no code change needed', async () => {
+        const fetchMock = createCatalogueFetchMock([
+            deripayResponse(200, {
+                success: true,
+                data: {
+                    corridors: [
+                        {
+                            country: 'TZ',
+                            name: 'Tanzania',
+                            currency: 'TZS',
+                            dialingCode: '255',
+                            nationalNumberLength: 9,
+                        },
+                        // The provider switches Uganda on one day — whatever
+                        // arrives passes straight through to the picker.
+                        {
+                            country: 'UG',
+                            name: 'Uganda',
+                            currency: 'UGX',
+                            dialingCode: '256',
+                            nationalNumberLength: 9,
+                            requiresOperator: true,
+                            operators: [{ code: 'mtn', name: 'MTN' }],
+                        },
+                    ],
+                },
+            }),
+        ]);
+        global.fetch = fetchMock;
+        const response = createResponse();
+
+        await handler(
+            createRequest({ headers: { authorization: `Bearer ${'x'.repeat(40)}` }, query: { action: 'corridors' } }),
+            response
+        );
+
+        expect(response.statusCode).toBe(200);
+        const data = parseBody(response).data;
+        // Legacy default corridor + every provider market, in provider order,
+        // with the provider's own fields untouched.
+        expect(data.map(item => item.country)).toEqual(['KE', 'TZ', 'UG']);
+        const uganda = data.find(item => item.country === 'UG');
+        expect(uganda).toMatchObject({
+            name: 'Uganda',
+            currency: 'UGX',
+            dialingCode: '256',
+            requiresOperator: true,
+            operators: [{ code: 'mtn' }],
+        });
     });
 });
 

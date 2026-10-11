@@ -838,9 +838,11 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         return null;
     };
 
-    // The market list is the provider's live corridor catalogue — every market
-    // Deripay serves appears here for both deposits and withdrawals, and the
-    // pick below drives the active mode's market.
+    // The market picker is a single dropdown menu: every supportable country
+    // the provider serves (plus the guaranteed legacy default market) lives in
+    // the menu, the selection drives the active mode's market, and the
+    // workspace below carries ONLY the selected market's details — rates,
+    // limits, operators and forms all follow the pick with no contradictions.
     const renderMarketPicker = () => {
         const selectedCountry = dcashMode === 'deposit' ? depositCountry : withdrawCountry;
         const selectMarket = (country: string) => {
@@ -862,28 +864,24 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                         {corridors.length === 1 ? localize('market available') : localize('markets available')}
                     </span>
                 </div>
-                <div
-                    className='payments-dcash__markets'
-                    role='radiogroup'
-                    aria-label={dcashMode === 'deposit' ? localize('Deposit market') : localize('Payout market')}
-                >
-                    {corridors.map(corridor => (
-                        <button
-                            aria-checked={selectedCountry === corridor.country}
-                            className={`payments-dcash__market${
-                                selectedCountry === corridor.country ? ' payments-dcash__market--active' : ''
-                            }`}
-                            key={corridor.country}
-                            role='radio'
-                            type='button'
-                            onClick={() => selectMarket(corridor.country)}
-                        >
-                            <span className='payments-dcash__market-name'>{corridor.name}</span>
-                            <span className='payments-dcash__market-meta'>
-                                {corridor.currency} · +{corridor.dialingCode}
-                            </span>
-                        </button>
-                    ))}
+                <div className='payments-dcash__markets'>
+                    <select
+                        aria-label={dcashMode === 'deposit' ? localize('Deposit market') : localize('Payout market')}
+                        className='payments-dcash__market-select'
+                        value={selectedCountry}
+                        onChange={event => selectMarket(event.target.value)}
+                    >
+                        {!selectedCountry && (
+                            <option disabled value=''>
+                                {localize('Select a market...')}
+                            </option>
+                        )}
+                        {corridors.map(corridor => (
+                            <option key={corridor.country} value={corridor.country}>
+                                {corridor.name} — {corridor.currency} · +{corridor.dialingCode}
+                            </option>
+                        ))}
+                    </select>
                 </div>
             </section>
         );

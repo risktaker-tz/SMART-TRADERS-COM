@@ -792,29 +792,28 @@
         }
     }
 
-    // auto-FIT (not auto-fill): with few served corridors the cards STRETCH
-    // and the row always claims the full width — the same edge-to-edge
-    // reservation every payment agent card gets. Empty tracks never linger
-    // on the right.
+    // The market picker is a single dropdown menu holding every supportable
+    // country; the workspace below renders only the selected market's details.
     &__markets {
-        display: grid;
-        gap: 0.8rem;
-        grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
+        margin: 0;
     }
 
-    &__market {
-        align-items: flex-start;
-        background: var(--general-section-2);
+    &__market-select {
+        appearance: none;
+        background: var(--general-section-2)
+            url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1.5 1.5 6 6l4.5-4.5' fill='none' stroke='%2376839c' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+            no-repeat right 1.1rem center;
         border: 0.2rem solid var(--border-normal);
         border-radius: 0.8rem;
         color: var(--text-prominent);
         cursor: pointer;
-        display: flex;
-        flex-direction: column;
-        gap: 0.25rem;
-        padding: 0.9rem 1rem;
-        text-align: left;
+        font-family: inherit;
+        font-size: 1.4rem;
+        font-weight: 700;
+        padding: 0.9rem 3.4rem 0.9rem 1.1rem;
+        text-overflow: ellipsis;
         transition: border-color 0.15s ease;
+        width: 100%;
 
         &:hover,
         &:focus-visible {
@@ -822,21 +821,15 @@
             outline: none;
         }
 
-        &--active {
+        &:focus-visible {
             border-color: var(--brand-secondary);
             box-shadow: 0 0 0 0.1rem var(--brand-secondary) inset;
         }
-    }
 
-    &__market-name {
-        font-size: 1.4rem;
-        font-weight: 800;
-    }
-
-    &__market-meta {
-        color: var(--text-less-prominent);
-        font-size: 1.15rem;
-        font-weight: 700;
+        &:disabled {
+            cursor: default;
+            opacity: 0.6;
+        }
     }
 
     &__markets-note {

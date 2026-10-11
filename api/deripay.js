@@ -220,6 +220,26 @@ const corridorListFromPayload = data => {
     return Object.values(data).find(Array.isArray) || [];
 };
 
+// Kenya is the provider's original default market: its deposits move through
+// the legacy amount_kes contract that needs no country parameter at all, so
+// Kenya stays fully supported even when the newer corridor catalogue doesn't
+// list it (the live catalogue currently serves Tanzania only). The served
+// list is therefore the live catalogue PLUS the guaranteed legacy corridor —
+// catalogue entries always win for their own fields, the legacy corridor only
+// fills the gap, and any market the provider adds later appears untouched.
+const LEGACY_DEFAULT_CORRIDOR = Object.freeze({
+    country: 'KE',
+    currency: 'KES',
+    dialingCode: '254',
+    name: 'Kenya',
+    nationalNumberLength: 9,
+});
+
+const supportableCorridors = list => {
+    const countries = new Set(list.map(item => item.country));
+    return countries.has(LEGACY_DEFAULT_CORRIDOR.country) ? list : [LEGACY_DEFAULT_CORRIDOR, ...list];
+};
+
 /** Keeps the entries the market picker can actually use: a corridor object
  * with a two-letter country code. Nothing is invented — the provider's own
  * fields pass through untouched, so newly enabled markets appear as-is. */
@@ -644,8 +664,11 @@ module.exports = async (request, response) => {
                     const data = await deripayCatalogue('/api/corridors');
                     const list = normalizeCorridors(data);
                     // Refresh the last-good catalogue on every successful read.
+                    // The cache holds the provider's own catalogue only — the
+                    // legacy default corridor is a serve-time guarantee below,
+                    // never a cached fabrication.
                     if (list.length) corridorsCache = { at: Date.now(), list };
-                    sendJson(response, 200, { success: true, data: list });
+                    sendJson(response, 200, { success: true, data: supportableCorridors(list) });
                 } catch (error) {
                     // Stale-while-error: while the provider recovers, the last
                     // good catalogue keeps every market accessible instead of
@@ -653,7 +676,7 @@ module.exports = async (request, response) => {
                     const cached =
                         corridorsCache.list.length && Date.now() - corridorsCache.at <= CORRIDORS_CACHE_TTL_MS;
                     if (!cached) throw error;
-                    sendJson(response, 200, { success: true, data: corridorsCache.list });
+                    sendJson(response, 200, { success: true, data: supportableCorridors(corridorsCache.list) });
                 }
                 return;
             }

@@ -73,7 +73,7 @@ describe('<DcashPanel /> connected header privacy', () => {
 
         // Everything else around the badge stays intact.
         expect(screen.getByRole('button', { name: /Disconnect/i })).toBeInTheDocument();
-        expect(screen.getByText('Kenya')).toBeInTheDocument();
+        expect(screen.getByRole('combobox', { name: 'Deposit market' })).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: /Deposit/i })).toBeInTheDocument();
     });
 });
@@ -100,8 +100,11 @@ describe('<DcashPanel /> supported markets resilience', () => {
         render(<DcashPanel account={account} />);
 
         // The retry happens on its own — no user action — and the market the
-        // provider serves becomes fully accessible.
-        await waitFor(() => expect(screen.getByText('Kenya')).toBeInTheDocument(), { timeout: 4000 });
+        // provider serves becomes fully accessible in the dropdown.
+        await waitFor(() => expect(screen.getByRole('combobox', { name: 'Deposit market' })).toBeInTheDocument(), {
+            timeout: 4000,
+        });
+        expect(screen.getByRole('option', { name: /Kenya/ })).toBeInTheDocument();
         expect(corridorsCalls).toBeGreaterThanOrEqual(2);
         expect(
             screen.queryByText('The supported markets are temporarily unavailable. Please check again later.')
@@ -136,5 +139,60 @@ describe('<DcashPanel /> supported markets resilience', () => {
             screen.getByText('The supported markets are temporarily unavailable. Please check again later.')
         ).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    });
+
+    it('lists every supportable market in the dropdown and shows only the selected market’s details', async () => {
+        const TANZANIA_CORRIDOR = {
+            country: 'TZ',
+            name: 'Tanzania',
+            currency: 'TZS',
+            dialingCode: '255',
+            nationalNumberLength: 9,
+        };
+        mockDcashRequest.mockImplementation((action: string, options?: { query?: { country?: string } }) => {
+            if (action === 'status') {
+                return Promise.resolve({ connected: true, configured: true, authorization_status: 'active' });
+            }
+            if (action === 'corridors') {
+                return Promise.resolve([KENYA_CORRIDOR, TANZANIA_CORRIDOR]);
+            }
+            if (action === 'transactions') return Promise.resolve([]);
+            if (action === 'rates') {
+                return Promise.resolve(
+                    options?.query?.country === 'TZ'
+                        ? { currency: 'TZS', depositRate: 260, minDeposit: 500, maxDeposit: 500000 }
+                        : { currency: 'KES', depositRate: 129, minDeposit: 100, maxDeposit: 300000 }
+                );
+            }
+            return Promise.resolve({});
+        });
+
+        render(<DcashPanel account={account} />);
+
+        // Both supportable markets live in the dropdown menu.
+        const picker = await screen.findByRole('combobox', { name: 'Deposit market' });
+        expect(picker).toHaveValue('KE');
+        expect(screen.getByRole('option', { name: /Kenya — KES/ })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: /Tanzania — TZS/ })).toBeInTheDocument();
+
+        // The account's own market is selected and ONLY its details show.
+        expect(screen.getByPlaceholderText('Kenya number')).toBeInTheDocument();
+        expect(screen.getByText('Kenya (KES)')).toBeInTheDocument();
+        expect(await screen.findByText('100 – 300000 KES')).toBeInTheDocument();
+        expect(screen.queryByPlaceholderText('Tanzania number')).not.toBeInTheDocument();
+        expect(screen.queryByText('Tanzania (TZS)')).not.toBeInTheDocument();
+        expect(screen.queryByText('500 – 500000 TZS')).not.toBeInTheDocument();
+
+        // Picking the other market swaps every detail to it — nothing of the
+        // previous market lingers anywhere.
+        await userEvent.selectOptions(picker, 'TZ');
+
+        expect(picker).toHaveValue('TZ');
+        expect(screen.getByPlaceholderText('Tanzania number')).toBeInTheDocument();
+        expect(screen.getByText('Tanzania (TZS)')).toBeInTheDocument();
+        expect(await screen.findByText('500 – 500000 TZS')).toBeInTheDocument();
+        expect(screen.queryByPlaceholderText('Kenya number')).not.toBeInTheDocument();
+        expect(screen.queryByText('Kenya (KES)')).not.toBeInTheDocument();
+        expect(screen.queryByText('100 – 300000 KES')).not.toBeInTheDocument();
     });
 });
