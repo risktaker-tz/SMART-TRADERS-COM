@@ -737,9 +737,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                 <div className='payments-note'>
                     <Info aria-hidden='true' size={18} />
                     <span>
-                        {localize(
-                            'Mobile Services (D-Cash) is not active on this deployment yet. It will appear here once the service is switched on.'
-                        )}
+                        {localize('Mobile Services (D-Cash) is temporarily unavailable. Please check back later.')}
                     </span>
                 </div>
             );

@@ -103,11 +103,9 @@ const fail = (statusCode, code, message, extra = {}) => {
 
 const requireDeripayConfig = () => {
     if (!DERIPAY_API_URL) {
-        fail(
-            503,
-            'DCASH_NOT_CONFIGURED',
-            'Mobile Services is not configured yet. Set the DERIPAY_API_URL deployment variable to activate it.'
-        );
+        // Machine-readable code only — the text stays generic so no
+        // deployment/configuration detail ever reaches a site user.
+        fail(503, 'DCASH_NOT_CONFIGURED', 'Mobile Services is temporarily unavailable. Please try again later.');
     }
 };
 
