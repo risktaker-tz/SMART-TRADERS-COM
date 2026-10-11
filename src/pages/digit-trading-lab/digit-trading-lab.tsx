@@ -11263,6 +11263,11 @@ const DigitTradingLabInner = () => {
                                 threshold: configs.over_under.autoMarketMonitorThreshold,
                                 marketGroups: configs.over_under.autoMarketMonitorMarketGroups,
                                 markets: configs.over_under.autoMarketMonitorMarkets,
+                                soundAlerts: configs.over_under.autoMarketMonitorSoundAlerts,
+                                foundSound: configs.over_under.autoMarketMonitorFoundSound,
+                                disqualifiedSound: configs.over_under.autoMarketMonitorDisqualifiedSound,
+                                voiceFound: configs.over_under.autoMarketMonitorVoiceFound,
+                                voiceDisqualified: configs.over_under.autoMarketMonitorVoiceDisqualified,
                             }}
                             onSettingsChange={patch =>
                                 updateConfig('over_under', {
@@ -11275,6 +11280,21 @@ const DigitTradingLabInner = () => {
                                         ? { autoMarketMonitorMarketGroups: patch.marketGroups }
                                         : {}),
                                     ...(patch.markets !== undefined ? { autoMarketMonitorMarkets: patch.markets } : {}),
+                                    ...(patch.soundAlerts !== undefined
+                                        ? { autoMarketMonitorSoundAlerts: patch.soundAlerts }
+                                        : {}),
+                                    ...(patch.foundSound !== undefined
+                                        ? { autoMarketMonitorFoundSound: patch.foundSound }
+                                        : {}),
+                                    ...(patch.disqualifiedSound !== undefined
+                                        ? { autoMarketMonitorDisqualifiedSound: patch.disqualifiedSound }
+                                        : {}),
+                                    ...(patch.voiceFound !== undefined
+                                        ? { autoMarketMonitorVoiceFound: patch.voiceFound }
+                                        : {}),
+                                    ...(patch.voiceDisqualified !== undefined
+                                        ? { autoMarketMonitorVoiceDisqualified: patch.voiceDisqualified }
+                                        : {}),
                                 })
                             }
                             markets={digitMarkets}

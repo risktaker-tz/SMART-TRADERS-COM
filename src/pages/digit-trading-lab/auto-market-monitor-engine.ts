@@ -41,6 +41,7 @@
 //   mandatory percentage is lower) and displayed as Both.
 // ═══════════════════════════════════════════════════════════════════════
 
+import type { TMonitorNotificationSettings } from './auto-market-monitor-sounds';
 import type { OverUnderDistributionSnapshot } from './over-under-tool-engine';
 
 export type AutoMarketMonitorSide = 'over' | 'under' | 'both';
@@ -80,6 +81,14 @@ export type AutoMarketMonitorSettings = {
     threshold: number;
     marketGroups: Record<string, boolean>;
     markets: Record<string, boolean>;
+    /** Sound + voice alerts for qualification changes — the settings the
+     * Notifications section of the card edits (site sounds default ON with
+     * Announcement / Severe error, voice defaults ON for both events). */
+    soundAlerts: boolean;
+    foundSound: TMonitorNotificationSettings['foundSound'];
+    disqualifiedSound: TMonitorNotificationSettings['disqualifiedSound'];
+    voiceFound: boolean;
+    voiceDisqualified: boolean;
 };
 
 export type AutoMarketMonitorRow = {

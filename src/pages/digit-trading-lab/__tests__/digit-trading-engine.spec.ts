@@ -210,6 +210,56 @@ describe('Trading Lab settlement sounds', () => {
     });
 });
 
+describe('Auto Market Monitor notification settings persistence', () => {
+    it('defaults both notification channels ON with Announcement / Severe error when nothing is stored', () => {
+        localStorage.removeItem('digit_trading_lab_config');
+        const config = loadAllConfigs().over_under;
+        expect(config.autoMarketMonitorSoundAlerts).toBe(true);
+        expect(config.autoMarketMonitorFoundSound).toBe('announcement');
+        expect(config.autoMarketMonitorDisqualifiedSound).toBe('severe-error');
+        expect(config.autoMarketMonitorVoiceFound).toBe(true);
+        expect(config.autoMarketMonitorVoiceDisqualified).toBe(true);
+    });
+
+    it('round-trips explicit user choices and turns a channel off only on an explicit false', () => {
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                over_under: {
+                    autoMarketMonitorSoundAlerts: false,
+                    autoMarketMonitorFoundSound: 'job-done',
+                    autoMarketMonitorDisqualifiedSound: 'error',
+                    autoMarketMonitorVoiceFound: false,
+                },
+            })
+        );
+        const config = loadAllConfigs().over_under;
+        expect(config.autoMarketMonitorSoundAlerts).toBe(false);
+        expect(config.autoMarketMonitorFoundSound).toBe('job-done');
+        expect(config.autoMarketMonitorDisqualifiedSound).toBe('error');
+        expect(config.autoMarketMonitorVoiceFound).toBe(false);
+        // The disqualified voice was never explicitly switched off.
+        expect(config.autoMarketMonitorVoiceDisqualified).toBe(true);
+        localStorage.removeItem('digit_trading_lab_config');
+    });
+
+    it('falls back to the documented sounds when a stored sound id is invalid', () => {
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                over_under: {
+                    autoMarketMonitorFoundSound: 'not-a-sound',
+                    autoMarketMonitorDisqualifiedSound: 42,
+                },
+            })
+        );
+        const config = loadAllConfigs().over_under;
+        expect(config.autoMarketMonitorFoundSound).toBe('announcement');
+        expect(config.autoMarketMonitorDisqualifiedSound).toBe('severe-error');
+        localStorage.removeItem('digit_trading_lab_config');
+    });
+});
+
 describe('Accumulator configuration — zip-faithful fixed stake', () => {
     it('loads accumulators with no money management and the verified accumulator defaults', () => {
         localStorage.removeItem('digit_trading_lab_config');

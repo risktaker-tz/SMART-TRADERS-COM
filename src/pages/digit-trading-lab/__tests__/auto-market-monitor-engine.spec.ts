@@ -10,6 +10,7 @@ import {
     normalizeAutoMarketMonitorThreshold,
     rankAutoMarketMonitorMarkets,
 } from '../auto-market-monitor-engine';
+import { MONITOR_NOTIFICATION_DEFAULTS } from '../auto-market-monitor-sounds';
 import { createOverUnderDistributionFromCounts } from '../over-under-tool-engine';
 
 // Fixtures use integer counts on a 10,000-tick sample (0.01% granularity),
@@ -299,7 +300,13 @@ describe('Auto Market Monitor engine — signal side filter', () => {
     });
 
     it('describes the active side filter in the settings summary', () => {
-        const base = { enabled: true, threshold: 9.9, marketGroups: {}, markets: {} };
+        const base = {
+            enabled: true,
+            threshold: 9.9,
+            marketGroups: {},
+            markets: {},
+            ...MONITOR_NOTIFICATION_DEFAULTS,
+        };
         expect(describeAutoMarketMonitorSettings({ ...base, sideFilter: 'both' })).toContain('Both sides are scanned');
         expect(describeAutoMarketMonitorSettings({ ...base, sideFilter: 'over' })).toContain(
             'Only the Over side is scanned'
@@ -408,6 +415,7 @@ describe('Auto Market Monitor engine — description', () => {
             threshold: 9.9,
             marketGroups: {},
             markets: {},
+            ...MONITOR_NOTIFICATION_DEFAULTS,
         });
         expect(text).toContain('strictly below 9.90%');
         expect(text).toContain('Digit 4');

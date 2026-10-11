@@ -26,7 +26,7 @@
 // monitor NEVER executes, purchases or initiates trades, owns no money
 // management and stays separate from the Trade Settings card.
 // ═══════════════════════════════════════════════════════════════════════
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
 import Icon from '@/components/shared_ui/icon/icon';
 import Text from '@/components/shared_ui/text';
@@ -42,6 +42,21 @@ import {
     normalizeAutoMarketMonitorSideFilter,
     rankAutoMarketMonitorMarkets,
 } from './auto-market-monitor-engine';
+import {
+    buildAutoMarketMonitorNotificationBatch,
+    createMonitorDomPlayback,
+    createMonitorNotificationSequencer,
+    deriveAutoMarketMonitorEvents,
+    filterAutoMarketMonitorEventsByCooldown,
+    MONITOR_DISQUALIFIED_SOUND_DEFAULT,
+    MONITOR_FOUND_SOUND_DEFAULT,
+    MONITOR_SOUND_OPTIONS,
+    normalizeMonitorSoundId,
+    type TMonitorCooldownMap,
+    type TMonitorDomPlayback,
+    type TMonitorNotificationSequencer,
+    type TMonitorQualifiedState,
+} from './auto-market-monitor-sounds';
 import CollapsibleCard from './collapsible-card';
 import { DropdownField, HintsBehindQuestion, NumberField, QuestionHint } from './form-fields';
 import { readFreshMatchesLiveTick } from './matches-tool-engine';
@@ -415,6 +430,79 @@ export const AutoMarketMonitorCard = ({
         recalculateRef.current();
     }, [settings.sideFilter]);
 
+    // ── Notifications (sound + voice) ───────────────────────────────────
+    // Every publish derives found / disqualified events from the ranked
+    // rows (per signal side), damps threshold flapping with a short
+    // per-signal cooldown and hands ONE batch to the FIFO sequencer —
+    // the site sounds chain first, the voice sentence follows, batches
+    // queue and never overlap. The Advanced Candle Master's voice alerts
+    // are the accuracy inspiration; the delivery here adds the
+    // non-intrusive queueing.
+    const prevQualifiedRef = useRef<TMonitorQualifiedState>(new Map());
+    const cooldownRef = useRef<TMonitorCooldownMap>(new Map());
+    const sequencerRef = useRef<TMonitorNotificationSequencer | null>(null);
+    const playbackRef = useRef<TMonitorDomPlayback | null>(null);
+    // Latest notification settings for per-publish reads (toggling a
+    // setting applies to the next publish without restarting anything).
+    const notificationSettingsRef = useRef({
+        soundAlerts: settings.soundAlerts,
+        foundSound: settings.foundSound,
+        disqualifiedSound: settings.disqualifiedSound,
+        voiceFound: settings.voiceFound,
+        voiceDisqualified: settings.voiceDisqualified,
+    });
+    notificationSettingsRef.current = {
+        soundAlerts: settings.soundAlerts,
+        foundSound: settings.foundSound,
+        disqualifiedSound: settings.disqualifiedSound,
+        voiceFound: settings.voiceFound,
+        voiceDisqualified: settings.voiceDisqualified,
+    };
+
+    const stopMonitorNotifications = useCallback(() => {
+        if (sequencerRef.current) {
+            sequencerRef.current.stop();
+            sequencerRef.current = null;
+        }
+        if (playbackRef.current) {
+            playbackRef.current.stop();
+            playbackRef.current = null;
+        }
+    }, []);
+
+    useEffect(() => {
+        if (!settings.enabled) {
+            // OFF — forget the observation baseline and silence everything.
+            prevQualifiedRef.current = new Map();
+            cooldownRef.current = new Map();
+            stopMonitorNotifications();
+            return;
+        }
+        const { events, next } = deriveAutoMarketMonitorEvents(prevQualifiedRef.current, rows);
+        prevQualifiedRef.current = next;
+        if (!events.length) return;
+        const { allowed, updated } = filterAutoMarketMonitorEventsByCooldown(events, cooldownRef.current, Date.now());
+        cooldownRef.current = updated;
+        if (!allowed.length) return;
+        const batch = buildAutoMarketMonitorNotificationBatch(allowed, notificationSettingsRef.current);
+        if (!batch.sounds.length && !batch.voice) return;
+        if (!playbackRef.current) playbackRef.current = createMonitorDomPlayback();
+        if (!sequencerRef.current) {
+            sequencerRef.current = createMonitorNotificationSequencer(playbackRef.current);
+        }
+        sequencerRef.current.enqueue(batch);
+    }, [rows, settings.enabled, stopMonitorNotifications]);
+
+    // A Signal Side change re-observes every market under the new scan
+    // scope — a UI change, NOT a market disqualification, so the
+    // observation baseline resets silently (cooldowns stay).
+    useEffect(() => {
+        prevQualifiedRef.current = new Map();
+    }, [settings.sideFilter]);
+
+    // Leaving the card must never leave speech or sounds behind.
+    useEffect(() => () => stopMonitorNotifications(), [stopMonitorNotifications]);
+
     // Status line.
     useEffect(() => {
         if (!settings.enabled) {
@@ -553,6 +641,13 @@ export const AutoMarketMonitorCard = ({
                                 management stay yours). The monitor cannot purchase anything and stays separate from
                                 Trade Settings.
                             </Text>
+                            <Text size='xxs' color='general'>
+                                <strong>Notifications</strong> — the monitor alerts you the moment a market qualifies
+                                and the moment a qualified market is disqualified: the Announcement sound (default) plus
+                                a spoken market name for found signals, the Severe error sound (default) plus a spoken
+                                disqualification for lost signals. Sound and voice are switched independently in the
+                                Notifications section, and every alert is queued so none of them ever overlaps another.
+                            </Text>
                         </div>
                     )}
 
@@ -615,6 +710,124 @@ export const AutoMarketMonitorCard = ({
                             max={25}
                             step={0.1}
                         />
+                    </div>
+
+                    {/* Notifications — sound + voice alerts for
+                        qualification changes. Sound alerts default ON with
+                        the Announcement / Severe error assignment, voice
+                        alerts default ON and name the market; every channel
+                        is switchable right here and batches queue so alerts
+                        never overlap. */}
+                    <div className='dtl__mm-reset-heading'>
+                        <div>
+                            <span className='dtl__mm-labelrow'>
+                                <Text size='xs' color='prominent'>
+                                    Notifications
+                                </Text>
+                                <QuestionHint
+                                    label='Notifications'
+                                    text='Alerts fire when a market qualifies and when a qualified market is disqualified. Sound alerts play the site sounds with a per-event picker (Silent silences one event); voice alerts speak the market name with its signal side. Both channels are ON by default and switch independently — alerts queue so they never talk over each other.'
+                                />
+                            </span>
+                        </div>
+                    </div>
+                    <div className='dtl__step-hedging-toolbar'>
+                        <div className='dtl__mm-reset-heading'>
+                            <div>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='prominent'>
+                                        Sound alerts
+                                    </Text>
+                                    <QuestionHint
+                                        label='Sound alerts'
+                                        text='Play the site notification sounds: Announcement when a market qualifies, Severe error when it is disqualified — both by default. Pick a different sound per event below; Silent silences that event.'
+                                    />
+                                </span>
+                            </div>
+                            <ToggleSwitch
+                                id='dtl-monitor-sound-alerts'
+                                name='Sound alerts'
+                                is_enabled={settings.soundAlerts}
+                                handleToggle={() => onSettingsChange({ soundAlerts: !settings.soundAlerts })}
+                            />
+                        </div>
+                    </div>
+                    {settings.soundAlerts && (
+                        <>
+                            <div className='dtl__mm-row'>
+                                <DropdownField
+                                    label='Qualified market found'
+                                    hint='The sound played the moment a market qualifies as Strong Over, Strong Under or Both. Default Announcement — Silent turns the sound for this event off.'
+                                    value={settings.foundSound}
+                                    options={MONITOR_SOUND_OPTIONS}
+                                    onChange={value =>
+                                        onSettingsChange({
+                                            foundSound: normalizeMonitorSoundId(value, MONITOR_FOUND_SOUND_DEFAULT),
+                                        })
+                                    }
+                                />
+                            </div>
+                            <div className='dtl__mm-row'>
+                                <DropdownField
+                                    label='Market disqualified'
+                                    hint='The sound played the moment a qualified market stops qualifying. Default Severe error — Silent turns the sound for this event off.'
+                                    value={settings.disqualifiedSound}
+                                    options={MONITOR_SOUND_OPTIONS}
+                                    onChange={value =>
+                                        onSettingsChange({
+                                            disqualifiedSound: normalizeMonitorSoundId(
+                                                value,
+                                                MONITOR_DISQUALIFIED_SOUND_DEFAULT
+                                            ),
+                                        })
+                                    }
+                                />
+                            </div>
+                        </>
+                    )}
+                    <div className='dtl__step-hedging-toolbar'>
+                        <div className='dtl__mm-reset-heading'>
+                            <div>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='prominent'>
+                                        Voice — market found
+                                    </Text>
+                                    <QuestionHint
+                                        label='Voice — market found'
+                                        text='Speaks which market qualified and for which signal — e.g. "Strong Over signal found on Volatility 100 Index". ON by default; several markets are grouped into one short sentence, strongest first.'
+                                    />
+                                </span>
+                            </div>
+                            <ToggleSwitch
+                                id='dtl-monitor-voice-found'
+                                name='Voice market found'
+                                is_enabled={settings.voiceFound}
+                                handleToggle={() => onSettingsChange({ voiceFound: !settings.voiceFound })}
+                            />
+                        </div>
+                    </div>
+                    <div className='dtl__step-hedging-toolbar'>
+                        <div className='dtl__mm-reset-heading'>
+                            <div>
+                                <span className='dtl__mm-labelrow'>
+                                    <Text size='xs' color='prominent'>
+                                        Voice — disqualification
+                                    </Text>
+                                    <QuestionHint
+                                        label='Voice — disqualification'
+                                        text='Speaks when a qualified market is disqualified — e.g. "Strong Over signal disqualified on Volatility 100 Index". ON by default; the sentence queues after any other alert so voices never overlap.'
+                                    />
+                                </span>
+                            </div>
+                            <ToggleSwitch
+                                id='dtl-monitor-voice-disqualified'
+                                name='Voice disqualification'
+                                is_enabled={settings.voiceDisqualified}
+                                handleToggle={() =>
+                                    onSettingsChange({ voiceDisqualified: !settings.voiceDisqualified })
+                                }
+                            />
+                        </div>
                     </div>
 
                     {/* Market categories — every group and market the

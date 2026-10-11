@@ -47,6 +47,12 @@ import {
     normalizeAutoMarketMonitorThreshold,
 } from './auto-market-monitor-engine';
 import {
+    MONITOR_DISQUALIFIED_SOUND_DEFAULT,
+    MONITOR_FOUND_SOUND_DEFAULT,
+    normalizeMonitorSoundId,
+    type TMonitorSoundId,
+} from './auto-market-monitor-sounds';
+import {
     DEFAULT_OVER_UNDER_AUTO_DURATIONS,
     DEFAULT_OVER_UNDER_BARRIERS,
     normalizeOverUnderAutoDurations,
@@ -316,6 +322,16 @@ export interface ContractTypeConfig {
     autoMarketMonitorThreshold: number;
     autoMarketMonitorMarketGroups: Record<string, boolean>;
     autoMarketMonitorMarkets: Record<string, boolean>;
+    /** Auto Market Monitor notifications — the site-sound channel (default
+     * ON: Announcement on qualification, Severe error on disqualification,
+     * per-event sounds selectable in the card) and the voice channel
+     * (default ON: speaks the market name with its signal side for both
+     * events). Only an explicit stored false turns a channel off. */
+    autoMarketMonitorSoundAlerts: boolean;
+    autoMarketMonitorFoundSound: TMonitorSoundId;
+    autoMarketMonitorDisqualifiedSound: TMonitorSoundId;
+    autoMarketMonitorVoiceFound: boolean;
+    autoMarketMonitorVoiceDisqualified: boolean;
     evenOddAutoScan: boolean;
     evenOddAutoPurchase: boolean;
     evenOddScannerScope: EvenOddToolScope;
@@ -719,6 +735,15 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     autoMarketMonitorThreshold: AUTO_MARKET_MONITOR_THRESHOLD_DEFAULT,
     autoMarketMonitorMarketGroups: normalizeAutoMarketGroups(),
     autoMarketMonitorMarkets: {},
+    // Auto Market Monitor notifications — sound alerts ON (Announcement on
+    // found, Severe error on disqualification) and voice alerts ON (the
+    // spoken market names are the default notification), exactly as the
+    // monitor's Notifications section documents.
+    autoMarketMonitorSoundAlerts: true,
+    autoMarketMonitorFoundSound: MONITOR_FOUND_SOUND_DEFAULT,
+    autoMarketMonitorDisqualifiedSound: MONITOR_DISQUALIFIED_SOUND_DEFAULT,
+    autoMarketMonitorVoiceFound: true,
+    autoMarketMonitorVoiceDisqualified: true,
     evenOddAutoScan: false,
     evenOddAutoPurchase: false,
     evenOddScannerScope: 'both',
@@ -3427,6 +3452,21 @@ const mergeStoredConfig = (
         autoMarketMonitorThreshold: normalizeAutoMarketMonitorThreshold(stored?.autoMarketMonitorThreshold),
         autoMarketMonitorMarketGroups: normalizeAutoMarketGroups(stored?.autoMarketMonitorMarketGroups),
         autoMarketMonitorMarkets: normalizeAutoMarketMonitorSelection(stored?.autoMarketMonitorMarkets),
+        // Auto Market Monitor notifications — both channels default ON
+        // (only an explicit stored false turns one off) and invalid stored
+        // sound ids fall back to the documented defaults instead of ever
+        // reaching the audio layer.
+        autoMarketMonitorSoundAlerts: stored?.autoMarketMonitorSoundAlerts !== false,
+        autoMarketMonitorFoundSound: normalizeMonitorSoundId(
+            stored?.autoMarketMonitorFoundSound,
+            MONITOR_FOUND_SOUND_DEFAULT
+        ),
+        autoMarketMonitorDisqualifiedSound: normalizeMonitorSoundId(
+            stored?.autoMarketMonitorDisqualifiedSound,
+            MONITOR_DISQUALIFIED_SOUND_DEFAULT
+        ),
+        autoMarketMonitorVoiceFound: stored?.autoMarketMonitorVoiceFound !== false,
+        autoMarketMonitorVoiceDisqualified: stored?.autoMarketMonitorVoiceDisqualified !== false,
         trendScannerEnabled: stored?.trendScannerEnabled === true,
         trendScannerTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerTimeframe as string) ? stored?.trendScannerTimeframe : '1h') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
         trendScannerDirection: (stored?.trendScannerDirection === 'bullish' || stored?.trendScannerDirection === 'bearish') ? stored.trendScannerDirection : 'both',

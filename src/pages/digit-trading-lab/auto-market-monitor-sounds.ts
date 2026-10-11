@@ -1,0 +1,447 @@
+// ═══════════════════════════════════════════════════════════════════════
+// TRADING LAB — OVER/UNDER AUTO MARKET MONITOR NOTIFICATIONS
+//
+// Sound + voice notifications for the Auto Market Monitor card, built on
+// the site's EXISTING notification sound set (the bot builder's
+// Silent / Announcement / Earned money / Job done / Error / Severe error
+// — the same ids as the globally mounted <audio> elements in
+// app-content.jsx) and the Advanced Candle Master's voice-alert approach
+// (Web Speech API announcing exactly what happened).
+//
+// Event model (pure, deterministic):
+//   • A market "signal" is one side (Over / Under) of one row. A row
+//     reporting side 'both' carries BOTH signals.
+//   • FOUND       — a signal that was not qualified in the previous
+//                   publish and qualifies now (first observation of an
+//                   already-qualified signal counts as found).
+//   • DISQUALIFIED — a signal that was qualified and is not any more.
+//   • Rows that vanish from the scan (deselected market, discovery
+//     change) leave SILENTLY — a UI change is not a disqualification.
+//
+// Non-intrusive delivery:
+//   • Every publish cycle produces AT MOST one notification batch — one
+//     sound chain + one spoken sentence (markets grouped per side).
+//   • A short per-signal cooldown damps threshold flapping so a market
+//     oscillating around the qualification edge cannot spam alerts.
+//   • A strict FIFO sequencer plays the batch's sounds first and speaks
+//     only after they finish — sound and voice never overlap, and
+//     consecutive batches queue instead of interrupting each other.
+// ═══════════════════════════════════════════════════════════════════════
+
+// The sound ids match the bot builder's NOTIFICATION_SOUND values AND the
+// globally mounted <audio> element ids ('announcement', 'earned-money',
+// 'job-done', 'error', 'severe-error') — no new assets, no duplicates.
+export type TMonitorSoundId = 'silent' | 'announcement' | 'earned-money' | 'job-done' | 'error' | 'severe-error';
+
+export type TMonitorSignalSide = 'over' | 'under';
+
+export type TMonitorNotificationEvent = {
+    symbol: string;
+    displayName: string;
+    side: TMonitorSignalSide;
+    type: 'found' | 'disqualified';
+};
+
+/** Structural subset of the monitor row the notification engine needs —
+ * AutoMarketMonitorRow satisfies it without importing it (no cycle). */
+export type TMonitorSignalObservation = {
+    symbol: string;
+    displayName: string;
+    qualifies: boolean;
+    side: 'over' | 'under' | 'both' | null;
+};
+
+export const MONITOR_SOUND_OPTIONS: Array<{ value: TMonitorSoundId; label: string }> = [
+    { value: 'silent', label: 'Silent' },
+    { value: 'announcement', label: 'Announcement' },
+    { value: 'earned-money', label: 'Earned money' },
+    { value: 'job-done', label: 'Job done' },
+    { value: 'error', label: 'Error' },
+    { value: 'severe-error', label: 'Severe error' },
+];
+
+export const MONITOR_FOUND_SOUND_DEFAULT: TMonitorSoundId = 'announcement';
+export const MONITOR_DISQUALIFIED_SOUND_DEFAULT: TMonitorSoundId = 'severe-error';
+
+/** Damping window per market signal — repeated transitions of the SAME
+ * signal inside the window stay silent (the ranking list still shows the
+ * live state). Long enough to stop flapping spam, short enough to stay
+ * immediately informative. */
+export const MONITOR_NOTIFY_COOLDOWN_MS = 15000;
+
+/** Voice sentences name at most this many markets (strongest first, the
+ * monitor's own ranking order); the rest are summarised as "and N more". */
+export const MONITOR_VOICE_MAX_NAMES = 5;
+
+export const isMonitorSoundId = (value: unknown): value is TMonitorSoundId =>
+    MONITOR_SOUND_OPTIONS.some(option => option.value === value);
+
+export const normalizeMonitorSoundId = (value: unknown, fallback: TMonitorSoundId): TMonitorSoundId =>
+    isMonitorSoundId(value) ? value : fallback;
+
+export type TMonitorNotificationSettings = {
+    /** Master switch for the site-sound channel. */
+    soundAlerts: boolean;
+    /** Sound played when a market qualifies ('silent' = off for the event). */
+    foundSound: TMonitorSoundId;
+    /** Sound played when a qualified market stops qualifying. */
+    disqualifiedSound: TMonitorSoundId;
+    /** Speak which market qualified and for which signal. */
+    voiceFound: boolean;
+    /** Speak which qualified market has been disqualified. */
+    voiceDisqualified: boolean;
+};
+
+export const MONITOR_NOTIFICATION_DEFAULTS: TMonitorNotificationSettings = {
+    soundAlerts: true,
+    foundSound: MONITOR_FOUND_SOUND_DEFAULT,
+    disqualifiedSound: MONITOR_DISQUALIFIED_SOUND_DEFAULT,
+    voiceFound: true,
+    voiceDisqualified: true,
+};
+
+// ─── Transition detection ───────────────────────────────────────────────
+
+export const monitorSignalKey = (symbol: string, side: TMonitorSignalSide): string => `${symbol}::${side}`;
+
+export type TMonitorQualifiedState = Map<string, boolean>;
+
+const signalQualified = (row: TMonitorSignalObservation, side: TMonitorSignalSide): boolean =>
+    row.qualifies && (row.side === side || row.side === 'both');
+
+/**
+ * Compare the previous per-signal qualification state with the fresh
+ * ranked rows and derive the found / disqualified events. The returned
+ * `next` state must replace the caller's `previous` map — it is the
+ * observation baseline for the next publish, events or no events.
+ */
+export const deriveAutoMarketMonitorEvents = (
+    previous: TMonitorQualifiedState,
+    rows: TMonitorSignalObservation[]
+): { events: TMonitorNotificationEvent[]; next: TMonitorQualifiedState } => {
+    const events: TMonitorNotificationEvent[] = [];
+    const next: TMonitorQualifiedState = new Map();
+    rows.forEach(row => {
+        (['over', 'under'] as TMonitorSignalSide[]).forEach(side => {
+            const key = monitorSignalKey(row.symbol, side);
+            const now = signalQualified(row, side);
+            const before = previous.get(key);
+            next.set(key, now);
+            if (before === undefined) {
+                // First observation — an already-qualified signal is
+                // announced (fresh session, fresh scan scope); a watching
+                // one is only recorded.
+                if (now) {
+                    events.push({ symbol: row.symbol, displayName: row.displayName, side, type: 'found' });
+                }
+                return;
+            }
+            if (now !== before) {
+                events.push({
+                    symbol: row.symbol,
+                    displayName: row.displayName,
+                    side,
+                    type: now ? 'found' : 'disqualified',
+                });
+            }
+        });
+    });
+    // Signals whose market vanished from the scan simply drop out of the
+    // state — silently by design.
+    return { events, next };
+};
+
+// ─── Flapping damping ───────────────────────────────────────────────────
+
+export type TMonitorCooldownMap = Map<string, number>;
+
+export const filterAutoMarketMonitorEventsByCooldown = (
+    events: TMonitorNotificationEvent[],
+    lastNotified: TMonitorCooldownMap,
+    now: number,
+    cooldownMs: number = MONITOR_NOTIFY_COOLDOWN_MS
+): { allowed: TMonitorNotificationEvent[]; updated: TMonitorCooldownMap } => {
+    const updated = new Map(lastNotified);
+    const allowed = events.filter(event => {
+        const key = monitorSignalKey(event.symbol, event.side);
+        const last = updated.get(key);
+        if (typeof last === 'number' && now - last < cooldownMs) return false;
+        updated.set(key, now);
+        return true;
+    });
+    return { allowed, updated };
+};
+
+// ─── Batch builders ─────────────────────────────────────────────────────
+
+export type TMonitorNotificationBatch = {
+    /** Site sounds to chain, in order, before any voice. */
+    sounds: TMonitorSoundId[];
+    /** One spoken sentence for the whole batch (or null). */
+    voice: string | null;
+};
+
+const joinMonitorNames = (names: string[]): string => {
+    if (names.length === 0) return '';
+    if (names.length === 1) return names[0];
+    if (names.length === 2) return `${names[0]} and ${names[1]}`;
+    return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+};
+
+const namesForVoice = (names: string[]): string => {
+    if (names.length <= MONITOR_VOICE_MAX_NAMES) return joinMonitorNames(names);
+    const remaining = names.length - MONITOR_VOICE_MAX_NAMES;
+    return `${joinMonitorNames(names.slice(0, MONITOR_VOICE_MAX_NAMES))} and ${remaining} more`;
+};
+
+export const buildAutoMarketMonitorFoundVoice = (events: TMonitorNotificationEvent[]): string | null => {
+    const bySide: Record<TMonitorSignalSide, string[]> = { over: [], under: [] };
+    events.forEach(event => bySide[event.side].push(event.displayName));
+    const parts: string[] = [];
+    (['over', 'under'] as TMonitorSignalSide[]).forEach(side => {
+        const names = bySide[side];
+        if (!names.length) return;
+        const signalWord = names.length === 1 ? 'signal' : 'signals';
+        parts.push(`Strong ${side === 'over' ? 'Over' : 'Under'} ${signalWord} found on ${namesForVoice(names)}`);
+    });
+    return parts.length ? parts.join('. ') : null;
+};
+
+export const buildAutoMarketMonitorDisqualifiedVoice = (events: TMonitorNotificationEvent[]): string | null => {
+    const bySide: Record<TMonitorSignalSide, string[]> = { over: [], under: [] };
+    events.forEach(event => bySide[event.side].push(event.displayName));
+    const parts: string[] = [];
+    (['over', 'under'] as TMonitorSignalSide[]).forEach(side => {
+        const names = bySide[side];
+        if (!names.length) return;
+        const signalWord = names.length === 1 ? 'signal' : 'signals';
+        parts.push(
+            `Strong ${side === 'over' ? 'Over' : 'Under'} ${signalWord} disqualified on ${namesForVoice(names)}`
+        );
+    });
+    return parts.length ? parts.join('. ') : null;
+};
+
+export const buildAutoMarketMonitorSoundBatch = (
+    events: TMonitorNotificationEvent[],
+    settings: TMonitorNotificationSettings
+): TMonitorSoundId[] => {
+    if (!settings.soundAlerts || !events.length) return [];
+    const sounds: TMonitorSoundId[] = [];
+    if (events.some(event => event.type === 'found') && settings.foundSound !== 'silent') {
+        sounds.push(settings.foundSound);
+    }
+    if (events.some(event => event.type === 'disqualified') && settings.disqualifiedSound !== 'silent') {
+        sounds.push(settings.disqualifiedSound);
+    }
+    return sounds;
+};
+
+export const buildAutoMarketMonitorVoiceMessage = (
+    events: TMonitorNotificationEvent[],
+    settings: TMonitorNotificationSettings
+): string | null => {
+    if (!events.length) return null;
+    const parts: string[] = [];
+    if (settings.voiceFound) {
+        const found = buildAutoMarketMonitorFoundVoice(events.filter(event => event.type === 'found'));
+        if (found) parts.push(found);
+    }
+    if (settings.voiceDisqualified) {
+        const disqualified = buildAutoMarketMonitorDisqualifiedVoice(
+            events.filter(event => event.type === 'disqualified')
+        );
+        if (disqualified) parts.push(disqualified);
+    }
+    return parts.length ? parts.join('. ') : null;
+};
+
+export const buildAutoMarketMonitorNotificationBatch = (
+    events: TMonitorNotificationEvent[],
+    settings: TMonitorNotificationSettings
+): TMonitorNotificationBatch => ({
+    sounds: buildAutoMarketMonitorSoundBatch(events, settings),
+    voice: buildAutoMarketMonitorVoiceMessage(events, settings),
+});
+
+// ─── FIFO sequencer (pure — playback primitives injected) ───────────────
+
+export type TMonitorPlaybackPair = {
+    /** Fire one sound; MUST call finished() when it ends (or immediately
+     * when it could not play — the queue must never stall). */
+    playSound: (soundId: TMonitorSoundId, finished: () => void) => void;
+    /** Speak one sentence; MUST call finished() when it ends. */
+    speak: (text: string, finished: () => void) => void;
+};
+
+const MONITOR_NOTIFICATION_QUEUE_MAX = 3;
+
+export const createMonitorNotificationSequencer = (playback: TMonitorPlaybackPair) => {
+    const queue: TMonitorNotificationBatch[] = [];
+    let running = false;
+    let stopped = false;
+
+    const runNext = () => {
+        if (stopped || running) return;
+        const batch = queue.shift();
+        if (!batch) return;
+        running = true;
+
+        const afterVoice = () => {
+            running = false;
+            runNext();
+        };
+
+        const speakVoice = () => {
+            if (stopped) {
+                running = false;
+                return;
+            }
+            if (!batch.voice) {
+                afterVoice();
+                return;
+            }
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                afterVoice();
+            };
+            playback.speak(batch.voice, finish);
+        };
+
+        const playSoundAt = (index: number) => {
+            if (stopped) {
+                running = false;
+                return;
+            }
+            if (index >= batch.sounds.length) {
+                speakVoice();
+                return;
+            }
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                playSoundAt(index + 1);
+            };
+            playback.playSound(batch.sounds[index], finish);
+        };
+
+        playSoundAt(0);
+    };
+
+    return {
+        /** Queue one batch (sounds then voice). Empty batches are ignored;
+         * a full queue drops the OLDEST batch — the newest events matter. */
+        enqueue(batch: TMonitorNotificationBatch) {
+            if (stopped) return;
+            if (!batch.sounds.length && !batch.voice) return;
+            while (queue.length >= MONITOR_NOTIFICATION_QUEUE_MAX) queue.shift();
+            queue.push(batch);
+            runNext();
+        },
+        /** Terminal flush — pending batches are dropped and the running
+         * chain halts at its next step boundary. */
+        stop() {
+            stopped = true;
+            queue.length = 0;
+        },
+        size: () => queue.length,
+        isStopped: () => stopped,
+    };
+};
+
+export type TMonitorNotificationSequencer = ReturnType<typeof createMonitorNotificationSequencer>;
+
+// ─── DOM playback primitives (browser only; tests inject fakes) ─────────
+
+export type TMonitorDomPlayback = TMonitorPlaybackPair & { stop: () => void };
+
+export const createMonitorDomPlayback = (): TMonitorDomPlayback => {
+    let activeAudio: HTMLAudioElement | null = null;
+    let speaking = false;
+
+    return {
+        playSound(soundId, finished) {
+            if (soundId === 'silent') {
+                finished();
+                return;
+            }
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                finished();
+            };
+            try {
+                if (typeof document === 'undefined') {
+                    finish();
+                    return;
+                }
+                const element = document.getElementById(soundId);
+                if (!(element instanceof HTMLAudioElement)) {
+                    finish();
+                    return;
+                }
+                activeAudio = element;
+                element.currentTime = 0;
+                const playback = element.play();
+                if (playback && typeof playback.catch === 'function') {
+                    // Autoplay blocks and similar failures must never stall
+                    // the queue — the alert simply continues without sound.
+                    playback.catch(() => finish());
+                }
+                element.addEventListener('ended', finish, { once: true });
+                // Safety net in case 'ended' never fires (missing metadata).
+                setTimeout(finish, 4000);
+            } catch {
+                finish();
+            }
+        },
+        speak(text, finished) {
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                speaking = false;
+                finished();
+            };
+            try {
+                if (typeof window === 'undefined' || !window.speechSynthesis) {
+                    finish();
+                    return;
+                }
+                const utterance = new SpeechSynthesisUtterance(text);
+                utterance.rate = 0.95;
+                utterance.pitch = 1;
+                utterance.volume = 1;
+                utterance.onend = finish;
+                utterance.onerror = finish;
+                speaking = true;
+                window.speechSynthesis.speak(utterance);
+                // Safety net — a wedged synth must never block the queue.
+                setTimeout(finish, 20000);
+            } catch {
+                finish();
+            }
+        },
+        stop() {
+            try {
+                if (activeAudio) {
+                    activeAudio.pause();
+                    activeAudio.currentTime = 0;
+                    activeAudio = null;
+                }
+                // Only this feature speaks on the lab page — cutting our own
+                // sentence on teardown is safe and professional.
+                if (speaking && typeof window !== 'undefined' && window.speechSynthesis) {
+                    window.speechSynthesis.cancel();
+                    speaking = false;
+                }
+            } catch {
+                /* teardown is best-effort by design */
+            }
+        },
+    };
+};
