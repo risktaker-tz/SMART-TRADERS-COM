@@ -1,0 +1,850 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
+/**
+ * D-Cash (Mobile Services) — Deripay third-party Deriv transactions proxy.
+ *
+ * Contract: the "Deripay Third-Party Deriv Transactions API" handoff spec.
+ * Security rules enforced here (they are part of that contract):
+ *   - The Deripay API key and base URL exist ONLY on the backend; the browser
+ *     never sees either and must call THIS proxy, never Deripay directly.
+ *   - No `Authorization: Bearer ...` is ever sent to Deripay — partner calls
+ *     authenticate with `X-API-Key` only. The customer's Deriv bearer token is
+ *     used once per connect to authorize the Deripay connection and is never
+ *     stored by this service.
+ *   - `connection_id` is stored server-side (Supabase, service role) against
+ *     the authenticated Deriv login and is NEVER returned to the browser —
+ *     transaction records are sanitized before leaving this function.
+ *   - No Deriv tokens, verification codes, API keys, connection ids, M-Pesa
+ *     callback payloads or raw provider responses are logged.
+ *
+ * The customer authenticates every request to this proxy with their own Deriv
+ * OAuth bearer token (validated against Deriv's REST accounts endpoint), so a
+ * customer can only ever reach their own connection.
+ */
+const { createClient } = require('@supabase/supabase-js');
+const {
+    consumeRateLimit,
+    getBearerToken,
+    isOriginAllowed,
+    listDerivAccountsForToken,
+    normalizeDerivLoginid,
+    prepareCors,
+    readJsonBody,
+    sendJson,
+} = require('./_security');
+
+/**
+ * Deployment configuration — the two values the Vercel project must configure
+ * (DERIPAY_API_URL + DERIPAY_API_KEY), exactly as the spec's own backend
+ * wrapper reads them (`process.env.DERIPAY_API_URL`, `process.env.DERIPAY_API_KEY`).
+ * The API key mirrors the deployment-fallback convention used by
+ * api/copy-trading.js so the service works before dashboard env vars are set;
+ * explicit environment values always take precedence. The base URL is issued
+ * per partner during onboarding and is therefore environment-configuration
+ * only — it is never invented here. Both values stay server-side.
+ */
+const DERIPAY_API_URL = (process.env.DERIPAY_API_URL || '').replace(/\/+$/, '');
+const DERIPAY_API_KEY = process.env.DERIPAY_API_KEY || 'deripay_sk_5X14vPBiU3Jke7kj-2wMH2qUJVc7C7E4YnmKQFLtvF4';
+const SUPABASE_URL = process.env.SUPABASE_URL || 'https://dlqubqbeemtjrqdbrvag.supabase.co';
+const SUPABASE_SERVICE_ROLE_KEY =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SERVICE_KEY ||
+    'sb_secret_QiytDTDvvr8x_Brp2V0cgg_iF1f12Kv';
+// The new-platform Deriv OAuth client id the customer authorizes (the same
+// application the site logs in with). Legacy numeric app ids are not accepted.
+const DERIV_OAUTH_CLIENT_ID = process.env.APP_ID || '33Iv4avyjrjcCHpv0zWZi';
+
+const MAX_BODY_BYTES = 16 * 1024;
+const MONITOR_HARD_STOP_MS = 55 * 1000; // stays under the function maxDuration
+const DERIPAY_TIMEOUT_MS = 30 * 1000; // spec's own wrapper default
+
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
+const PHONE_PATTERN = /^[+0-9][0-9 ()-]{5,19}$/;
+const COUNTRY_PATTERN = /^[A-Za-z]{2}$/;
+const OPERATOR_PATTERN = /^[a-z0-9_]{2,32}$/;
+const TRANSACTION_ID_PATTERN = /^[A-Za-z0-9]{10,64}$/;
+const OTP_PATTERN = /^[A-Za-z0-9]{3,12}$/; // spec: 3-12 ASCII letters or digits
+const LOGINID_PATTERN = /^[A-Za-z0-9]{2,32}$/;
+
+// Per-action rate limiting (per client address, mirroring api/_security.js).
+const RATE_LIMITS = {
+    status: [90, 5 * 60 * 1000],
+    connect: [6, 5 * 60 * 1000],
+    disconnect: [10, 5 * 60 * 1000],
+    corridors: [30, 5 * 60 * 1000],
+    rates: [90, 5 * 60 * 1000],
+    balance: [90, 5 * 60 * 1000],
+    deposit: [12, 5 * 60 * 1000],
+    otp: [20, 5 * 60 * 1000],
+    'withdraw-verify': [12, 5 * 60 * 1000],
+    'withdraw-resend': [10, 5 * 60 * 1000],
+    withdraw: [20, 5 * 60 * 1000],
+    transaction: [150, 5 * 60 * 1000],
+    transactions: [40, 5 * 60 * 1000],
+    'default-phone': [10, 5 * 60 * 1000],
+    monitor: [40, 5 * 60 * 1000],
+};
+
+const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+});
+
+class ActionError extends Error {
+    constructor(statusCode, code, message, extra = {}) {
+        super(message);
+        this.statusCode = statusCode;
+        this.code = code;
+        this.extra = extra;
+    }
+}
+
+const fail = (statusCode, code, message, extra = {}) => {
+    throw new ActionError(statusCode, code, message, extra);
+};
+
+const requireDeripayConfig = () => {
+    if (!DERIPAY_API_URL) {
+        fail(
+            503,
+            'DCASH_NOT_CONFIGURED',
+            'Mobile Services is not configured yet. Set the DERIPAY_API_URL deployment variable to activate it.'
+        );
+    }
+};
+
+/**
+ * Single server-side Deripay call site. Attaches only the headers the spec
+ * requires — X-API-Key, Accept, Content-Type and (when money-moving) the
+ * Idempotency-Key. Never sends a bearer token to Deripay.
+ */
+const deripayTimeoutSignal = () => {
+    try {
+        return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(DERIPAY_TIMEOUT_MS)
+            : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
+/**
+ * Performs the upstream call and reads its body. Everything after the managed
+ * try/catch stays await-only in THIS function: the repo's babel regenerator
+ * transform keeps a completed try region armed, so a SYNCHRONOUS throw raised
+ * later in the same function is re-dispatched into this catch clause (this
+ * misrouting was reproduced against the repo's babel config; plain Node does
+ * not do it). The response/error classification therefore lives in deripay().
+ */
+const deripayFetch = async (path, { method = 'GET', body, idempotencyKey, signal } = {}) => {
+    const headers = {
+        'X-API-Key': DERIPAY_API_KEY,
+        Accept: 'application/json',
+    };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+
+    let response;
+    try {
+        response = await fetch(`${DERIPAY_API_URL}${path}`, {
+            method,
+            headers,
+            body: body === undefined ? undefined : JSON.stringify(body),
+            cache: 'no-store',
+            signal: signal === undefined ? deripayTimeoutSignal() : signal,
+        });
+    } catch (error) {
+        if (error && error.name === 'AbortError')
+            fail(504, 'DCASH_TIMEOUT', 'Mobile Services timed out. Retry the same request.');
+        fail(502, 'DCASH_UNREACHABLE', 'Mobile Services is unreachable right now. Retry the same request.');
+    }
+
+    const raw = await response.text().catch(() => '');
+    return { raw, response };
+};
+
+/** Single server-side Deripay call site. Attaches only the headers the spec
+ * requires — X-API-Key, Accept, Content-Type and (when money-moving) the
+ * Idempotency-Key. Never sends a bearer token to Deripay. */
+const deripay = async (path, options = {}) => {
+    const { raw, response } = await deripayFetch(path, options);
+
+    let payload = null;
+    try {
+        payload = raw ? JSON.parse(raw) : null;
+    } catch {
+        payload = null;
+    }
+
+    if (!response.ok || (payload && payload.success === false)) {
+        const upstreamError = payload && payload.error ? payload.error : {};
+        fail(
+            response.status >= 500 ? 502 : response.status || 502,
+            String(upstreamError.code || (response.ok ? 'DCASH_ERROR' : `DCASH_HTTP_${response.status}`)),
+            String(upstreamError.message || 'Mobile Services request failed.'),
+            response.status === 429
+                ? { retryAfterSeconds: Number(response.headers.get('retry-after')) || undefined }
+                : {}
+        );
+    }
+
+    return payload && payload.data !== undefined ? payload.data : payload;
+};
+
+const authenticate = async request => {
+    const token = getBearerToken(request);
+    if (!token) fail(401, 'DCASH_UNAUTHENTICATED', 'Log in with your Deriv account to use Mobile Services.');
+    let accounts;
+    try {
+        accounts = await listDerivAccountsForToken(token);
+        if (!accounts.length) {
+            fail(403, 'DCASH_DERIV_AUTH_FAILED', 'No Deriv Options account was returned for this login. Log in again.');
+        }
+    } catch (error) {
+        if (error instanceof ActionError) throw error;
+        fail(
+            error.statusCode === 401 || error.statusCode === 403 ? 401 : 502,
+            'DCASH_DERIV_AUTH_FAILED',
+            'Your Deriv login could not be verified. Log in again.'
+        );
+    }
+    return { token, loginid: normalizeDerivLoginid(accounts[0].loginid), accounts };
+};
+
+const externalCustomerIdFor = loginid => `st_${loginid}`;
+
+const findConnectionRow = async loginid => {
+    const { data, error } = await supabase
+        .from('dcash_connections')
+        .select('*')
+        .eq('deriv_primary_login_id', loginid)
+        .maybeSingle();
+    if (error) fail(502, 'DCASH_STORAGE_ERROR', 'The Mobile Services connection store is unavailable.');
+    return data || null;
+};
+
+const saveConnectionRow = async row => {
+    const { error } = await supabase.from('dcash_connections').upsert(
+        {
+            external_customer_id: externalCustomerIdFor(row.derivPrimaryLoginId),
+            deripay_connection_id: row.deripayConnectionId,
+            deriv_client_id: row.derivClientId,
+            deriv_primary_login_id: row.derivPrimaryLoginId,
+            authorization_status: row.authorizationStatus || 'active',
+            default_phone_number: row.defaultPhoneNumber ?? null,
+            reauthorized_at: row.reauthorizedAt ?? null,
+            updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'deriv_primary_login_id' }
+    );
+    if (error) fail(502, 'DCASH_STORAGE_ERROR', 'The Mobile Services connection could not be saved.');
+};
+
+const deleteConnectionRow = async loginid => {
+    const { error } = await supabase.from('dcash_connections').delete().eq('deriv_primary_login_id', loginid);
+    if (error) fail(502, 'DCASH_STORAGE_ERROR', 'The Mobile Services connection could not be removed.');
+};
+
+const updateConnectionStatus = async (loginid, authorizationStatus) => {
+    await supabase
+        .from('dcash_connections')
+        .update({ authorization_status: authorizationStatus, updated_at: new Date().toISOString() })
+        .eq('deriv_primary_login_id', loginid);
+};
+
+/** Connection summary for the browser — never includes connection_id. */
+const sanitizedConnection = row => ({
+    connected: true,
+    authorization_status: row.authorization_status || 'active',
+    deriv_primary_login_id: row.deriv_primary_login_id,
+    default_phone_number: row.default_phone_number || '',
+    connected_at: row.created_at || null,
+    reauthorized_at: row.reauthorized_at || null,
+});
+
+/**
+ * Transaction record for the browser — stable partner fields only. Strips the
+ * sensitive connection reference and the diagnostic provider objects the spec
+ * says not to copy wholesale.
+ */
+const sanitizedTransaction = record => {
+    if (!record || typeof record !== 'object') return record;
+    const {
+        connectionId: _strippedConnection,
+        mpesa: _mpesa,
+        payclave: _payclave,
+        deriv: _deriv,
+        b2c: _b2c,
+        auditTrail: _auditTrail,
+        ...safe
+    } = record;
+    return safe;
+};
+
+const requireConnection = async loginid => {
+    const row = await findConnectionRow(loginid);
+    if (!row) fail(404, 'DCASH_NOT_CONNECTED', 'Connect your Deriv account to Mobile Services first.');
+    return row;
+};
+
+/** Live connection state from Deripay; Deripay itself decides reconnect_required. */
+const refreshConnectionStatus = async row => {
+    try {
+        const data = await deripay(`/api/deriv/connections/${encodeURIComponent(row.deripay_connection_id)}`);
+        const status = String(data?.deriv_account?.authorization_status || '').trim();
+        if (status && status !== row.authorization_status) {
+            await updateConnectionStatus(row.deriv_primary_login_id, status);
+            row.authorization_status = status;
+        }
+    } catch (error) {
+        if (isReconnectCode(error.code)) {
+            await updateConnectionStatus(row.deriv_primary_login_id, 'reconnect_required');
+            row.authorization_status = 'reconnect_required';
+        }
+        // Status refresh is best-effort: report the stored durable signal.
+    }
+    return row;
+};
+
+const RECONNECT_CODE_FRAGMENTS = ['DERIV_RECONNECT_REQUIRED', 'DERIV_AUTH_FAILED', 'SESSION_APP_MISMATCH'];
+const isReconnectCode = code =>
+    Boolean(code) &&
+    (code === 'DERIV_SESSION_EXPIRED' || RECONNECT_CODE_FRAGMENTS.some(fragment => code.includes(fragment)));
+
+const respondError = (response, error) => {
+    if (error instanceof ActionError) {
+        if (error.extra && error.extra.retryAfterSeconds) {
+            response.setHeader('Retry-After', String(error.extra.retryAfterSeconds));
+        }
+        sendJson(response, error.statusCode, { success: false, error: { code: error.code, message: error.message } });
+        return;
+    }
+    sendJson(response, 500, {
+        success: false,
+        error: { code: 'DCASH_INTERNAL_ERROR', message: 'Mobile Services request failed.' },
+    });
+};
+
+const getQueryValue = (request, key) => {
+    const value = request.query && request.query[key];
+    return Array.isArray(value) ? String(value[0] || '') : String(value || '');
+};
+
+const validatePositiveInteger = (value, code, label) => {
+    const raw = String(value === undefined || value === null ? '' : value).trim();
+    if (!/^\d+$/.test(raw) || Number(raw) <= 0) fail(400, code, `${label} must be a whole number of currency units.`);
+    return Number(raw);
+};
+
+const validateUsdAmount = value => {
+    const raw = String(value === undefined || value === null ? '' : value).trim();
+    if (!/^\d+(\.\d{1,2})?$/.test(raw) || Number(raw) <= 0) {
+        fail(400, 'WITHDRAWAL_INVALID_WITHDRAWAL_AMOUNT', 'Enter a USD amount up to two decimal places.');
+    }
+    return Number(raw);
+};
+
+const validatePhone = value => {
+    const raw = String(value || '').trim();
+    if (!PHONE_PATTERN.test(raw)) fail(400, 'DCASH_INVALID_PHONE', 'Enter a valid mobile money number.');
+    return raw;
+};
+
+const consumeActionRate = (request, response, action) => {
+    const [maximum, windowMs] = RATE_LIMITS[action] || [60, 5 * 60 * 1000];
+    const rate = consumeRateLimit(request, `deripay:${action}`, maximum, windowMs);
+    if (!rate.allowed) {
+        response.setHeader('Retry-After', String(rate.retryAfterSeconds));
+        fail(429, 'DCASH_RATE_LIMITED', 'Too many Mobile Services requests. Wait a moment and try again.');
+    }
+};
+
+const readActionBody = async request => {
+    const body = await readJsonBody(request, MAX_BODY_BYTES);
+    return body && typeof body === 'object' ? body : {};
+};
+
+module.exports = async (request, response) => {
+    const { handled } = prepareCors(request, response, 'GET, POST, PATCH, OPTIONS');
+    if (handled) return;
+
+    // Same-origin enforcement (mirrors api/deriv-token.js): a browser origin
+    // that is not this deployment never reaches a partner route.
+    if (request.headers.origin && !isOriginAllowed(request.headers.origin, request.headers.host)) {
+        sendJson(response, 403, {
+            success: false,
+            error: { code: 'DCASH_UNSUPPORTED_ORIGIN', message: 'Unsupported request origin.' },
+        });
+        return;
+    }
+
+    const action = getQueryValue(request, 'action').trim();
+
+    try {
+        if (!action) fail(400, 'DCASH_INVALID_ACTION', 'A Mobile Services action is required.');
+        consumeActionRate(request, response, action);
+
+        switch (action) {
+            // ------------------------------------------------- customer connection
+            case 'status': {
+                const { loginid } = await authenticate(request);
+                // An unconfigured deployment is reported honestly (no mock
+                // data) so the UI can explain that the service is not active.
+                if (!DERIPAY_API_URL) {
+                    sendJson(response, 200, { success: true, data: { connected: false, configured: false } });
+                    return;
+                }
+                const row = await findConnectionRow(loginid);
+                if (!row) {
+                    sendJson(response, 200, {
+                        success: true,
+                        data: { connected: false, configured: true, deriv_primary_login_id: loginid },
+                    });
+                    return;
+                }
+                await refreshConnectionStatus(row);
+                sendJson(response, 200, { success: true, data: { configured: true, ...sanitizedConnection(row) } });
+                return;
+            }
+
+            case 'connect': {
+                const { token, loginid, accounts } = await authenticate(request);
+                requireDeripayConfig();
+                const body = await readActionBody(request);
+                // Prefer the explicit preferred account only when it is one of
+                // the token's real USD logins (the spec requires a real USD
+                // account; demo/non-USD accounts are not eligible).
+                const preferred = normalizeDerivLoginid(body.preferred_account_id || '');
+                const preferredAccount = preferred
+                    ? accounts.find(
+                          item =>
+                              item.loginid === preferred &&
+                              !item.is_virtual &&
+                              String(item.currency || '').toUpperCase() === 'USD'
+                      )
+                    : null;
+
+                // Spec flow step 3: the backend authorizes the connection with
+                // the customer's fresh Deriv OAuth bearer token. The token is
+                // forwarded once and never stored.
+                const data = await deripay('/api/deriv/customers/authorize', {
+                    method: 'POST',
+                    body: {
+                        client_id: DERIV_OAUTH_CLIENT_ID,
+                        external_customer_id: externalCustomerIdFor(loginid),
+                        deriv_api_token: token,
+                        ...(Number.isFinite(Number(body.token_expires_in)) && Number(body.token_expires_in) > 0
+                            ? { token_expires_in: Number(body.token_expires_in) }
+                            : {}),
+                        ...(preferredAccount ? { preferred_account_id: preferredAccount.loginid } : {}),
+                    },
+                });
+
+                const connectionId = String(data?.connection_id || '');
+                if (!connectionId) fail(502, 'DCASH_CONNECT_FAILED', 'Mobile Services did not return a connection.');
+
+                const primaryLoginId = normalizeDerivLoginid(data?.deriv_account?.primary_login_id) || loginid;
+                const authorizationStatus =
+                    String(data?.deriv_account?.authorization_status || 'active') === 'reconnect_required'
+                        ? 'reconnect_required'
+                        : 'active';
+
+                await saveConnectionRow({
+                    derivPrimaryLoginId: primaryLoginId,
+                    deripayConnectionId: connectionId,
+                    derivClientId: DERIV_OAUTH_CLIENT_ID,
+                    authorizationStatus,
+                    reauthorizedAt: new Date().toISOString(),
+                    defaultPhoneNumber: data?.default_phone_number || null,
+                });
+
+                const freshRow = await findConnectionRow(primaryLoginId);
+                sendJson(response, 200, {
+                    success: true,
+                    data: {
+                        configured: true,
+                        ...(freshRow
+                            ? sanitizedConnection(freshRow)
+                            : {
+                                  connected: true,
+                                  authorization_status: authorizationStatus,
+                                  deriv_primary_login_id: primaryLoginId,
+                              }),
+                    },
+                });
+                return;
+            }
+
+            case 'disconnect': {
+                const { loginid } = await authenticate(request);
+                await deleteConnectionRow(loginid);
+                sendJson(response, 200, { success: true, data: { connected: false } });
+                return;
+            }
+
+            case 'default-phone': {
+                const { loginid } = await authenticate(request);
+                const row = await requireConnection(loginid);
+                const body = await readActionBody(request);
+                const phone = validatePhone(body.phone_number);
+                const data = await deripay(
+                    `/api/deriv/connections/${encodeURIComponent(row.deripay_connection_id)}/default-phone`,
+                    { method: 'PATCH', body: { phone_number: phone } }
+                );
+                const stored = String(data?.deriv_account?.default_phone_number || '').replace(/[^0-9]/g, '');
+                await supabase
+                    .from('dcash_connections')
+                    .update({
+                        default_phone_number: stored && stored.length >= 9 ? stored : null,
+                        updated_at: new Date().toISOString(),
+                    })
+                    .eq('deriv_primary_login_id', loginid);
+                sendJson(response, 200, { success: true, data: { default_phone_number: stored || '' } });
+                return;
+            }
+
+            // ------------------------------------------------------------- markets
+            case 'corridors': {
+                authenticate(request);
+                requireDeripayConfig();
+                const data = await deripay('/api/corridors');
+                sendJson(response, 200, { success: true, data });
+                return;
+            }
+
+            case 'rates': {
+                authenticate(request);
+                requireDeripayConfig();
+                const country = getQueryValue(request, 'country').trim().toUpperCase();
+                if (country && !COUNTRY_PATTERN.test(country)) {
+                    fail(400, 'DCASH_INVALID_COUNTRY', 'Unsupported market.');
+                }
+                const data = await deripay(`/api/rates${country ? `?country=${encodeURIComponent(country)}` : ''}`);
+                sendJson(response, 200, { success: true, data });
+                return;
+            }
+
+            // --------------------------------------------------------- balance
+            case 'balance': {
+                const { loginid } = await authenticate(request);
+                const row = await requireConnection(loginid);
+                const data = await deripay(
+                    `/api/deriv/connections/${encodeURIComponent(row.deripay_connection_id)}/balance`
+                );
+                sendJson(response, 200, { success: true, data });
+                return;
+            }
+
+            // --------------------------------------------------------- deposits
+            case 'deposit': {
+                const { loginid } = await authenticate(request);
+                const row = await requireConnection(loginid);
+                const body = await readActionBody(request);
+
+                const idempotencyKey = String(body.idempotency_key || '').trim();
+                if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
+                    fail(
+                        400,
+                        'DEPOSIT_INVALID_REQUEST',
+                        'A unique deposit reference is required. Retry the same deposit to reuse it.'
+                    );
+                }
+                const phone = validatePhone(body.phone_number);
+                const country = String(body.country || '')
+                    .trim()
+                    .toUpperCase();
+                if (country && !COUNTRY_PATTERN.test(country))
+                    fail(400, 'DEPOSIT_INVALID_REQUEST', 'Unsupported market.');
+                const operator = String(body.operator || '').trim();
+                if (operator && !OPERATOR_PATTERN.test(operator))
+                    fail(400, 'DEPOSIT_INVALID_REQUEST', 'Unsupported operator.');
+
+                // Kenya uses the legacy amount_kes field; every other market
+                // takes `amount` in whole units of its own currency. Local
+                // amounts are whole units — a decimal part is rejected, never
+                // rounded (spec rule).
+                let payload;
+                if (!country || country === 'KE') {
+                    if (body.amount !== undefined && body.amount !== null && body.amount !== '') {
+                        fail(400, 'DEPOSIT_INVALID_REQUEST', 'Kenyan deposits take whole shillings in amount_kes.');
+                    }
+                    payload = {
+                        amount_kes: validatePositiveInteger(
+                            body.amount_kes,
+                            'DEPOSIT_INVALID_DEPOSIT_AMOUNT',
+                            'The deposit amount'
+                        ),
+                    };
+                } else {
+                    if (body.amount_kes !== undefined && body.amount_kes !== null && body.amount_kes !== '') {
+                        fail(400, 'DEPOSIT_INVALID_REQUEST', 'Non-Kenyan deposits take `amount`, not amount_kes.');
+                    }
+                    payload = {
+                        amount: validatePositiveInteger(
+                            body.amount,
+                            'DEPOSIT_INVALID_DEPOSIT_AMOUNT',
+                            'The deposit amount'
+                        ),
+                    };
+                }
+
+                const accountLoginId = normalizeDerivLoginid(body.account_login_id || '');
+                const data = await deripay('/api/mpesa/deposit', {
+                    method: 'POST',
+                    idempotencyKey,
+                    body: {
+                        connection_id: row.deripay_connection_id,
+                        phone_number: phone,
+                        ...(country ? { country } : {}),
+                        ...payload,
+                        ...(operator ? { operator } : {}),
+                        ...(accountLoginId && LOGINID_PATTERN.test(accountLoginId)
+                            ? { account_login_id: accountLoginId }
+                            : {}),
+                    },
+                });
+
+                sendJson(response, 200, { success: true, data: sanitizedTransaction(data) });
+                return;
+            }
+
+            case 'crypto-deposit': {
+                const { loginid } = await authenticate(request);
+                const row = await requireConnection(loginid);
+                const body = await readActionBody(request);
+                const idempotencyKey = String(body.idempotency_key || '').trim();
+                if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
+                    fail(
+                        400,
+                        'DEPOSIT_INVALID_REQUEST',
+                        'A unique deposit reference is required. Retry the same deposit to reuse it.'
+                    );
+                }
+                const accountLoginId = normalizeDerivLoginid(body.account_login_id || '');
+                const data = await deripay('/api/crypto/deposit', {
+                    method: 'POST',
+                    idempotencyKey,
+                    body: {
+                        connection_id: row.deripay_connection_id,
+                        amount_kes: validatePositiveInteger(
+                            body.amount_kes,
+                            'DEPOSIT_INVALID_DEPOSIT_AMOUNT',
+                            'The deposit amount'
+                        ),
+                        ...(accountLoginId && LOGINID_PATTERN.test(accountLoginId)
+                            ? { account_login_id: accountLoginId }
+                            : {}),
+                    },
+                });
+                sendJson(response, 200, {
+                    success: true,
+                    data: {
+                        transaction: sanitizedTransaction(data?.transaction),
+                        checkoutUrl: String(data?.checkoutUrl || ''),
+                        checkoutId: String(data?.checkoutId || ''),
+                        invoiceNumber: String(data?.invoiceNumber || ''),
+                        amountDue: String(data?.amountDue || ''),
+                        currencyCode: String(data?.currencyCode || ''),
+                        expiresAt: String(data?.expiresAt || ''),
+                    },
+                });
+                return;
+            }
+
+            case 'otp': {
+                const { loginid } = await authenticate(request);
+                const row = await requireConnection(loginid);
+                const body = await readActionBody(request);
+                const transactionId = String(body.transaction_id || '').trim();
+                if (!TRANSACTION_ID_PATTERN.test(transactionId))
+                    fail(400, 'TRANSACTION_STATUS_INVALID_TRANSACTION_ID', 'Invalid transaction reference.');
+                const otp = String(body.otp || '').trim();
+                if (!OTP_PATTERN.test(otp))
+                    fail(400, 'DEPOSIT_OTP_INVALID', 'Enter the code your network sent (3-12 letters or digits).');
+                const data = await deripay(`/api/mpesa/transactions/${encodeURIComponent(transactionId)}/otp`, {
+                    method: 'POST',
+                    body: { connection_id: row.deripay_connection_id, otp },
+                });
+                sendJson(response, 200, { success: true, data: sanitizedTransaction(data) });
+                return;
+            }
+
+            // ------------------------------------------------------- withdrawals
+            case 'withdraw-verify': {
+                const { loginid } = await authenticate(request);
+                const row = await requireConnection(loginid);
+                const body = await readActionBody(request);
+                const idempotencyKey = String(body.idempotency_key || '').trim();
+                if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
+                    fail(
+                        400,
+                        'WITHDRAWAL_INVALID_REQUEST',
+                        'A unique withdrawal reference is required. Retry the same withdrawal to reuse it.'
+                    );
+                }
+                const phone = validatePhone(body.phone_number);
+                const amountUsd = validateUsdAmount(body.amount_usd);
+                const country = String(body.country || '')
+                    .trim()
+                    .toUpperCase();
+                if (country && !COUNTRY_PATTERN.test(country))
+                    fail(400, 'WITHDRAWAL_INVALID_REQUEST', 'Unsupported market.');
+                const operator = String(body.operator || '').trim();
+                if (operator && !OPERATOR_PATTERN.test(operator))
+                    fail(400, 'WITHDRAWAL_INVALID_REQUEST', 'Unsupported operator.');
+                const accountLoginId = normalizeDerivLoginid(body.account_login_id || '');
+
+                const data = await deripay('/api/mpesa/withdrawal-verification', {
+                    method: 'POST',
+                    idempotencyKey,
+                    body: {
+                        connection_id: row.deripay_connection_id,
+                        phone_number: phone,
+                        amount_usd: amountUsd,
+                        ...(country ? { country } : {}),
+                        ...(operator ? { operator } : {}),
+                        ...(accountLoginId && LOGINID_PATTERN.test(accountLoginId)
+                            ? { account_login_id: accountLoginId }
+                            : {}),
+                    },
+                });
+                sendJson(response, 200, { success: true, data: sanitizedTransaction(data) });
+                return;
+            }
+
+            case 'withdraw-resend': {
+                const { loginid } = await authenticate(request);
+                const row = await requireConnection(loginid);
+                const body = await readActionBody(request);
+                const transactionId = String(body.transaction_id || '').trim();
+                if (!TRANSACTION_ID_PATTERN.test(transactionId))
+                    fail(400, 'TRANSACTION_STATUS_INVALID_TRANSACTION_ID', 'Invalid transaction reference.');
+                const data = await deripay('/api/mpesa/withdrawal-verification/resend', {
+                    method: 'POST',
+                    body: { connection_id: row.deripay_connection_id, transaction_id: transactionId },
+                });
+                sendJson(response, 200, { success: true, data: sanitizedTransaction(data) });
+                return;
+            }
+
+            case 'withdraw': {
+                const { loginid } = await authenticate(request);
+                const row = await requireConnection(loginid);
+                const body = await readActionBody(request);
+                const transactionId = String(body.transaction_id || '').trim();
+                if (!TRANSACTION_ID_PATTERN.test(transactionId))
+                    fail(400, 'TRANSACTION_STATUS_INVALID_TRANSACTION_ID', 'Invalid transaction reference.');
+                // Must stay a JSON string so leading zeroes survive (spec).
+                const verificationCode = String(
+                    body.verification_code === undefined || body.verification_code === null
+                        ? ''
+                        : body.verification_code
+                ).trim();
+                if (!/^\d{6}$/.test(verificationCode))
+                    fail(400, 'WITHDRAWAL_INVALID_OTP', 'Enter the 6-digit verification code from Deriv.');
+                const data = await deripay('/api/mpesa/withdraw', {
+                    method: 'POST',
+                    body: {
+                        connection_id: row.deripay_connection_id,
+                        transaction_id: transactionId,
+                        verification_code: verificationCode,
+                    },
+                });
+                sendJson(response, 200, { success: true, data: sanitizedTransaction(data) });
+                return;
+            }
+
+            // ------------------------------------------------- transaction reads
+            case 'transaction': {
+                const { loginid } = await authenticate(request);
+                const row = await requireConnection(loginid);
+                const transactionId = getQueryValue(request, 'transaction_id').trim();
+                if (!TRANSACTION_ID_PATTERN.test(transactionId))
+                    fail(400, 'TRANSACTION_STATUS_INVALID_TRANSACTION_ID', 'Invalid transaction reference.');
+                const data = await deripay(
+                    `/api/mpesa/transactions/${encodeURIComponent(transactionId)}?connection_id=${encodeURIComponent(row.deripay_connection_id)}`
+                );
+                sendJson(response, 200, { success: true, data: sanitizedTransaction(data) });
+                return;
+            }
+
+            case 'transactions': {
+                const { loginid } = await authenticate(request);
+                const row = await requireConnection(loginid);
+                const data = await deripay(
+                    `/api/mpesa/transactions?connection_id=${encodeURIComponent(row.deripay_connection_id)}`
+                );
+                const list = Array.isArray(data) ? data : Array.isArray(data?.transactions) ? data.transactions : [];
+                sendJson(response, 200, { success: true, data: list.map(sanitizedTransaction) });
+                return;
+            }
+
+            // --------------------------------------------- SSE monitor (relayed)
+            // The upstream stream is opened here (server side, X-API-Key
+            // attached) and relayed to the browser as an authenticated,
+            // customer-scoped text/event-stream — the browser never talks to
+            // Deripay and never sees the API key. The upstream intentionally
+            // closes non-terminal streams after ~25s; the client reconnects
+            // with bounded backoff per the spec.
+            case 'monitor': {
+                const { loginid } = await authenticate(request);
+                const row = await requireConnection(loginid);
+                const transactionId = getQueryValue(request, 'transaction_id').trim();
+                if (!TRANSACTION_ID_PATTERN.test(transactionId))
+                    fail(400, 'TRANSACTION_STATUS_INVALID_TRANSACTION_ID', 'Invalid transaction reference.');
+
+                let upstream;
+                try {
+                    upstream = await fetch(
+                        `${DERIPAY_API_URL}/api/mpesa/transactions/${encodeURIComponent(transactionId)}/monitor?connection_id=${encodeURIComponent(row.deripay_connection_id)}`,
+                        {
+                            headers: { 'X-API-Key': DERIPAY_API_KEY, Accept: 'text/event-stream' },
+                            cache: 'no-store',
+                        }
+                    );
+                    if (!upstream.ok || !upstream.body) {
+                        fail(
+                            502,
+                            'DCASH_MONITOR_UNAVAILABLE',
+                            'The live transaction stream is unavailable. Use status checks instead.'
+                        );
+                    }
+                } catch (error) {
+                    if (error instanceof ActionError) throw error;
+                    fail(502, 'DCASH_UNREACHABLE', 'Mobile Services is unreachable right now.');
+                }
+
+                response.statusCode = 200;
+                response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+                response.setHeader('Cache-Control', 'no-store, no-transform');
+                response.setHeader('Connection', 'keep-alive');
+                response.setHeader('X-Accel-Buffering', 'no');
+                if (typeof response.flushHeaders === 'function') response.flushHeaders();
+
+                const controller = new AbortController();
+                const closeUpstream = () => controller.abort();
+                request.on('close', closeUpstream);
+                request.on('error', closeUpstream);
+                const hardStop = setTimeout(closeUpstream, MONITOR_HARD_STOP_MS);
+
+                try {
+                    for await (const chunk of upstream.body) {
+                        if (controller.signal.aborted) break;
+                        if (!response.write(Buffer.from(chunk))) {
+                            await new Promise(resolve => response.once('drain', resolve));
+                        }
+                    }
+                } catch {
+                    // Client disconnect or upstream close: end the relay quietly.
+                } finally {
+                    clearTimeout(hardStop);
+                    response.end();
+                }
+                return;
+            }
+
+            default:
+                fail(400, 'DCASH_INVALID_ACTION', 'Unknown Mobile Services action.');
+        }
+    } catch (error) {
+        respondError(response, error);
+    }
+};

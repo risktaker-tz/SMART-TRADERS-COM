@@ -6,6 +6,9 @@
   "functions": {
     "api/copy-trading.js": {
       "maxDuration": 60
+    },
+    "api/deripay.js": {
+      "maxDuration": 60
     }
   },
   "redirects": [

@@ -13,6 +13,7 @@ import {
     RefreshCw,
     Search,
     ShieldCheck,
+    Smartphone,
     Star,
     WalletCards,
 } from 'lucide-react';
@@ -41,6 +42,7 @@ import {
     validatePaymentAmount,
 } from '@/utils/payment-agents';
 import { localize } from '@deriv-com/translations';
+import DcashPanel from './dcash-panel';
 import './payments.scss';
 
 type TOperationStatus = {
@@ -69,6 +71,8 @@ type TWithdrawalChallenge = {
     expiresAt: number | null;
     requestId: string;
 };
+
+type TPaymentService = 'payment_agent' | 'mobile_services';
 
 const getErrorMessage = (error: unknown) => {
     if (error instanceof PaymentAgentApiError) {
@@ -153,6 +157,7 @@ const Payments = () => {
     const [needsPaymentReconnect, setNeedsPaymentReconnect] = useState(false);
     const [hasRequestedWithdrawCode, setHasRequestedWithdrawCode] = useState(false);
     const [favoriteAgentIds, setFavoriteAgentIds] = useState<string[]>([]);
+    const [paymentService, setPaymentService] = useState<TPaymentService>('payment_agent');
 
     const activeAgent = useMemo(() => {
         const listedAgent = agents.find(agent => `${agent.id}` === selectedAgentId);
@@ -916,309 +921,366 @@ const Payments = () => {
                     </div>
                 </div>
 
-                <div className='payments-mode-tabs' role='tablist' aria-label={localize('Payment action')}>
+                <div
+                    className='payments-service-switch'
+                    role='radiogroup'
+                    aria-label={localize('Payment service')}
+                    data-testid='payments-service-switch'
+                >
                     <button
-                        aria-controls='payments-panel-deposit'
-                        aria-selected={paymentMode === 'deposit'}
-                        className={paymentMode === 'deposit' ? 'payments-mode-tabs__active' : ''}
-                        id='payments-tab-deposit'
-                        role='tab'
+                        aria-checked={paymentService === 'payment_agent'}
+                        className={`payments-service-switch__option${
+                            paymentService === 'payment_agent' ? ' payments-service-switch__option--active' : ''
+                        }`}
+                        data-testid='service-option-payment-agent'
+                        role='radio'
                         type='button'
-                        onClick={() => selectPaymentMode('deposit')}
+                        onClick={() => setPaymentService('payment_agent')}
                     >
-                        <WalletCards aria-hidden='true' size={18} />
-                        {localize('Deposit')}
+                        <ShieldCheck aria-hidden='true' size={20} />
+                        <span>
+                            <strong>{localize('Payment Agent')}</strong>
+                            <small>{localize('Deriv-listed agents')}</small>
+                        </span>
                     </button>
                     <button
-                        aria-controls='payments-panel-withdraw'
-                        aria-selected={paymentMode === 'withdraw'}
-                        className={paymentMode === 'withdraw' ? 'payments-mode-tabs__active' : ''}
-                        id='payments-tab-withdraw'
-                        role='tab'
+                        aria-checked={paymentService === 'mobile_services'}
+                        className={`payments-service-switch__option${
+                            paymentService === 'mobile_services' ? ' payments-service-switch__option--active' : ''
+                        }`}
+                        data-testid='service-option-mobile-services'
+                        role='radio'
                         type='button'
-                        onClick={() => selectPaymentMode('withdraw')}
+                        onClick={() => setPaymentService('mobile_services')}
                     >
-                        <CheckCircle2 aria-hidden='true' size={18} />
-                        {localize('Withdraw')}
+                        <Smartphone aria-hidden='true' size={20} />
+                        <span>
+                            <strong>{localize('Mobile Services')}</strong>
+                            <small>{localize('D-Cash mobile money')}</small>
+                        </span>
                     </button>
                 </div>
 
-                {status && (
-                    <div className={`payments-status payments-status--${status.tone}`}>
-                        <span>{status.text}</span>
-                        {needsPaymentReconnect && (
-                            <button type='button' onClick={reconnectWithPaymentPermission}>
-                                {localize('Reconnect with payment permission')}
+                {paymentService === 'payment_agent' && (
+                    <>
+                        <div className='payments-mode-tabs' role='tablist' aria-label={localize('Payment action')}>
+                            <button
+                                aria-controls='payments-panel-deposit'
+                                aria-selected={paymentMode === 'deposit'}
+                                className={paymentMode === 'deposit' ? 'payments-mode-tabs__active' : ''}
+                                id='payments-tab-deposit'
+                                role='tab'
+                                type='button'
+                                onClick={() => selectPaymentMode('deposit')}
+                            >
+                                <WalletCards aria-hidden='true' size={18} />
+                                {localize('Deposit')}
                             </button>
-                        )}
-                    </div>
-                )}
-
-                {paymentMode === 'deposit' && (
-                    <div
-                        aria-labelledby='payments-tab-deposit'
-                        className='payments-mode-content'
-                        id='payments-panel-deposit'
-                        role='tabpanel'
-                    >
-                        <div className='payments-flow-card payments-flow-card--deposit'>
-                            {activeAgent ? (
-                                <>
-                                    {renderAgentWorkspaceHeader()}
-                                    <div className='payments-agent-workspace'>
-                                        {renderAgentDetails()}
-                                        <aside className='payments-action-panel'>
-                                            <div className='payments-panel__header'>
-                                                <div>
-                                                    <h2>{localize('Deposit')}</h2>
-                                                    <p>{localize('Share the nickname shown above with this agent.')}</p>
-                                                </div>
-                                                <WalletCards aria-hidden='true' size={22} />
-                                            </div>
-                                            <div className='payments-note'>
-                                                <Info aria-hidden='true' size={18} />
-                                                <span>
-                                                    {depositEnabled
-                                                        ? localize(
-                                                              'Contact the selected agent, agree on the local payment method and fee, then share your Deriv nickname. The agent uses that nickname to send the deposit to your Deriv wallet.'
-                                                          )
-                                                        : localize(
-                                                              'Deriv has disabled payment-agent deposits for this account.'
-                                                          )}
-                                                </span>
-                                            </div>
-                                        </aside>
-                                    </div>
-                                </>
-                            ) : (
-                                renderAgentList()
-                            )}
+                            <button
+                                aria-controls='payments-panel-withdraw'
+                                aria-selected={paymentMode === 'withdraw'}
+                                className={paymentMode === 'withdraw' ? 'payments-mode-tabs__active' : ''}
+                                id='payments-tab-withdraw'
+                                role='tab'
+                                type='button'
+                                onClick={() => selectPaymentMode('withdraw')}
+                            >
+                                <CheckCircle2 aria-hidden='true' size={18} />
+                                {localize('Withdraw')}
+                            </button>
                         </div>
-                    </div>
-                )}
 
-                {paymentMode === 'withdraw' && (
-                    <div
-                        aria-labelledby='payments-tab-withdraw'
-                        className='payments-mode-content'
-                        id='payments-panel-withdraw'
-                        role='tabpanel'
-                    >
-                        <div className='payments-flow-card payments-flow-card--withdraw'>
-                            {activeAgent ? (
-                                <>
-                                    {renderAgentWorkspaceHeader()}
-                                    <div className='payments-agent-workspace'>
-                                        {renderAgentDetails()}
-                                        <aside className='payments-action-panel'>
-                                            <div className='payments-panel__header'>
-                                                <div>
-                                                    <h2>{localize('Withdraw')}</h2>
-                                                    <p>{localize('Enter the amount, verify, and confirm.')}</p>
-                                                </div>
-                                                <Mail aria-hidden='true' size={22} />
-                                            </div>
-                                            <div
-                                                className='payments-withdraw-steps'
-                                                aria-label={localize('Withdrawal steps')}
-                                            >
-                                                <span className='payments-withdraw-steps__item payments-withdraw-steps__item--active'>
-                                                    {localize('1. Amount')}
-                                                </span>
-                                                <span
-                                                    className={`payments-withdraw-steps__item${
-                                                        hasRequestedWithdrawCode
-                                                            ? ' payments-withdraw-steps__item--active'
-                                                            : ''
-                                                    }`}
-                                                >
-                                                    {localize('2. Code')}
-                                                </span>
-                                                <span
-                                                    className={`payments-withdraw-steps__item${
-                                                        withdrawReceipt ? ' payments-withdraw-steps__item--active' : ''
-                                                    }`}
-                                                >
-                                                    {localize('3. Track')}
-                                                </span>
-                                            </div>
-                                            <div className='payments-selected-agent'>
-                                                <span>{localize('Selected agent')}</span>
-                                                <strong>{getAgentName(activeAgent)}</strong>
-                                                {agentBounds.min || agentBounds.max ? (
-                                                    <small>
-                                                        {localize('Limits')}: {agentBounds.min || 0} -{' '}
-                                                        {agentBounds.max || localize('No max')}{' '}
-                                                        {account?.currency || ''}
-                                                    </small>
-                                                ) : null}
-                                            </div>
-                                            {!withdrawEnabled && (
-                                                <div className='payments-note'>
-                                                    <Info aria-hidden='true' size={18} />
-                                                    <span>
-                                                        {localize(
-                                                            'Deriv has disabled payment-agent withdrawals for this account.'
-                                                        )}
-                                                    </span>
-                                                </div>
-                                            )}
-                                            <input
-                                                aria-describedby={
-                                                    withdrawAmountError ? 'payments-withdraw-amount-error' : undefined
-                                                }
-                                                aria-invalid={Boolean(withdrawAmountError)}
-                                                className='payments-input'
-                                                disabled={isWithdrawalInFlight}
-                                                inputMode='decimal'
-                                                value={withdrawAmount}
-                                                placeholder={`${localize('Amount')} ${account?.currency || ''}`.trim()}
-                                                onChange={event => {
-                                                    setWithdrawAmount(event.target.value);
-                                                    setWithdrawAmountError('');
-                                                    setWithdrawCode('');
-                                                    setWithdrawChallenge(null);
-                                                    setHasRequestedWithdrawCode(false);
-                                                }}
-                                                onBlur={() =>
-                                                    setWithdrawAmountError(
-                                                        validatePaymentAmount(withdrawAmount, activeAgent)
-                                                    )
-                                                }
-                                            />
-                                            {withdrawAmountError && (
-                                                <p
-                                                    className='payments-field-error'
-                                                    id='payments-withdraw-amount-error'
-                                                    role='alert'
-                                                >
-                                                    {withdrawAmountError}
-                                                </p>
-                                            )}
-                                            <button
-                                                className='payments-secondary-button'
-                                                type='button'
-                                                disabled={
-                                                    !account ||
-                                                    !withdrawEnabled ||
-                                                    !isWithdrawAmountValid ||
-                                                    isRequestingCode ||
-                                                    isWithdrawalInFlight
-                                                }
-                                                onClick={requestCode}
-                                            >
-                                                {isRequestingCode
-                                                    ? localize('Requesting...')
-                                                    : localize('Request verification code')}
-                                            </button>
-                                            <input
-                                                aria-label={localize('Withdrawal verification code')}
-                                                className='payments-input'
-                                                disabled={isWithdrawalInFlight}
-                                                inputMode='numeric'
-                                                maxLength={6}
-                                                value={withdrawCode}
-                                                placeholder={localize('6-digit verification code')}
-                                                onChange={event =>
-                                                    setWithdrawCode(event.target.value.replace(/\D/g, '').slice(0, 6))
-                                                }
-                                            />
-                                            <button
-                                                className='payments-primary-button'
-                                                type='button'
-                                                disabled={
-                                                    !account ||
-                                                    !withdrawEnabled ||
-                                                    !hasRequestedWithdrawCode ||
-                                                    !isWithdrawAmountValid ||
-                                                    !isWithdrawCodeValid ||
-                                                    isSubmittingWithdrawal ||
-                                                    isWithdrawalInFlight
-                                                }
-                                                onClick={submitWithdrawal}
-                                            >
-                                                {isSubmittingWithdrawal
-                                                    ? localize('Submitting...')
-                                                    : localize('Confirm withdrawal')}
-                                            </button>
-                                            {withdrawReceipt && (
-                                                <div className='payments-receipt'>
-                                                    <div>
-                                                        <span>{localize('Payment agent')}</span>
-                                                        <strong>
-                                                            {withdrawReceipt.agentName} ({withdrawReceipt.agentId})
-                                                        </strong>
-                                                    </div>
-                                                    <div>
-                                                        <span>{localize('Amount')}</span>
-                                                        <strong>
-                                                            {withdrawReceipt.amount} {withdrawReceipt.currency}
-                                                        </strong>
-                                                    </div>
-                                                    <div>
-                                                        <span>{localize('Request ID')}</span>
-                                                        <strong>{withdrawReceipt.requestId}</strong>
-                                                    </div>
-                                                    <div>
-                                                        <span>{localize('Withdrawal status')}</span>
-                                                        <strong>{withdrawReceipt.status}</strong>
-                                                    </div>
-                                                    {withdrawReceipt.transactionId && (
+                        {status && (
+                            <div className={`payments-status payments-status--${status.tone}`}>
+                                <span>{status.text}</span>
+                                {needsPaymentReconnect && (
+                                    <button type='button' onClick={reconnectWithPaymentPermission}>
+                                        {localize('Reconnect with payment permission')}
+                                    </button>
+                                )}
+                            </div>
+                        )}
+
+                        {paymentMode === 'deposit' && (
+                            <div
+                                aria-labelledby='payments-tab-deposit'
+                                className='payments-mode-content'
+                                id='payments-panel-deposit'
+                                role='tabpanel'
+                            >
+                                <div className='payments-flow-card payments-flow-card--deposit'>
+                                    {activeAgent ? (
+                                        <>
+                                            {renderAgentWorkspaceHeader()}
+                                            <div className='payments-agent-workspace'>
+                                                {renderAgentDetails()}
+                                                <aside className='payments-action-panel'>
+                                                    <div className='payments-panel__header'>
                                                         <div>
-                                                            <span>{localize('Deriv transaction ID')}</span>
-                                                            <strong>{withdrawReceipt.transactionId}</strong>
+                                                            <h2>{localize('Deposit')}</h2>
+                                                            <p>
+                                                                {localize(
+                                                                    'Share the nickname shown above with this agent.'
+                                                                )}
+                                                            </p>
+                                                        </div>
+                                                        <WalletCards aria-hidden='true' size={22} />
+                                                    </div>
+                                                    <div className='payments-note'>
+                                                        <Info aria-hidden='true' size={18} />
+                                                        <span>
+                                                            {depositEnabled
+                                                                ? localize(
+                                                                      'Contact the selected agent, agree on the local payment method and fee, then share your Deriv nickname. The agent uses that nickname to send the deposit to your Deriv wallet.'
+                                                                  )
+                                                                : localize(
+                                                                      'Deriv has disabled payment-agent deposits for this account.'
+                                                                  )}
+                                                        </span>
+                                                    </div>
+                                                </aside>
+                                            </div>
+                                        </>
+                                    ) : (
+                                        renderAgentList()
+                                    )}
+                                </div>
+                            </div>
+                        )}
+
+                        {paymentMode === 'withdraw' && (
+                            <div
+                                aria-labelledby='payments-tab-withdraw'
+                                className='payments-mode-content'
+                                id='payments-panel-withdraw'
+                                role='tabpanel'
+                            >
+                                <div className='payments-flow-card payments-flow-card--withdraw'>
+                                    {activeAgent ? (
+                                        <>
+                                            {renderAgentWorkspaceHeader()}
+                                            <div className='payments-agent-workspace'>
+                                                {renderAgentDetails()}
+                                                <aside className='payments-action-panel'>
+                                                    <div className='payments-panel__header'>
+                                                        <div>
+                                                            <h2>{localize('Withdraw')}</h2>
+                                                            <p>{localize('Enter the amount, verify, and confirm.')}</p>
+                                                        </div>
+                                                        <Mail aria-hidden='true' size={22} />
+                                                    </div>
+                                                    <div
+                                                        className='payments-withdraw-steps'
+                                                        aria-label={localize('Withdrawal steps')}
+                                                    >
+                                                        <span className='payments-withdraw-steps__item payments-withdraw-steps__item--active'>
+                                                            {localize('1. Amount')}
+                                                        </span>
+                                                        <span
+                                                            className={`payments-withdraw-steps__item${
+                                                                hasRequestedWithdrawCode
+                                                                    ? ' payments-withdraw-steps__item--active'
+                                                                    : ''
+                                                            }`}
+                                                        >
+                                                            {localize('2. Code')}
+                                                        </span>
+                                                        <span
+                                                            className={`payments-withdraw-steps__item${
+                                                                withdrawReceipt
+                                                                    ? ' payments-withdraw-steps__item--active'
+                                                                    : ''
+                                                            }`}
+                                                        >
+                                                            {localize('3. Track')}
+                                                        </span>
+                                                    </div>
+                                                    <div className='payments-selected-agent'>
+                                                        <span>{localize('Selected agent')}</span>
+                                                        <strong>{getAgentName(activeAgent)}</strong>
+                                                        {agentBounds.min || agentBounds.max ? (
+                                                            <small>
+                                                                {localize('Limits')}: {agentBounds.min || 0} -{' '}
+                                                                {agentBounds.max || localize('No max')}{' '}
+                                                                {account?.currency || ''}
+                                                            </small>
+                                                        ) : null}
+                                                    </div>
+                                                    {!withdrawEnabled && (
+                                                        <div className='payments-note'>
+                                                            <Info aria-hidden='true' size={18} />
+                                                            <span>
+                                                                {localize(
+                                                                    'Deriv has disabled payment-agent withdrawals for this account.'
+                                                                )}
+                                                            </span>
                                                         </div>
                                                     )}
-                                                    <small>
-                                                        {withdrawalStatus === 'complete'
-                                                            ? localize(
-                                                                  'Deriv confirmed that the wallet transfer reached this payment agent. Contact the selected agent for the separate off-platform settlement.'
-                                                              )
-                                                            : localize(
-                                                                  'This is a tracked request, not proof of completion. Do not submit it again while the status is pending.'
-                                                              )}
-                                                    </small>
+                                                    <input
+                                                        aria-describedby={
+                                                            withdrawAmountError
+                                                                ? 'payments-withdraw-amount-error'
+                                                                : undefined
+                                                        }
+                                                        aria-invalid={Boolean(withdrawAmountError)}
+                                                        className='payments-input'
+                                                        disabled={isWithdrawalInFlight}
+                                                        inputMode='decimal'
+                                                        value={withdrawAmount}
+                                                        placeholder={`${localize('Amount')} ${account?.currency || ''}`.trim()}
+                                                        onChange={event => {
+                                                            setWithdrawAmount(event.target.value);
+                                                            setWithdrawAmountError('');
+                                                            setWithdrawCode('');
+                                                            setWithdrawChallenge(null);
+                                                            setHasRequestedWithdrawCode(false);
+                                                        }}
+                                                        onBlur={() =>
+                                                            setWithdrawAmountError(
+                                                                validatePaymentAmount(withdrawAmount, activeAgent)
+                                                            )
+                                                        }
+                                                    />
+                                                    {withdrawAmountError && (
+                                                        <p
+                                                            className='payments-field-error'
+                                                            id='payments-withdraw-amount-error'
+                                                            role='alert'
+                                                        >
+                                                            {withdrawAmountError}
+                                                        </p>
+                                                    )}
                                                     <button
                                                         className='payments-secondary-button'
                                                         type='button'
-                                                        disabled={!account || isCheckingWithdrawal}
-                                                        onClick={checkWithdrawal}
+                                                        disabled={
+                                                            !account ||
+                                                            !withdrawEnabled ||
+                                                            !isWithdrawAmountValid ||
+                                                            isRequestingCode ||
+                                                            isWithdrawalInFlight
+                                                        }
+                                                        onClick={requestCode}
                                                     >
-                                                        {isCheckingWithdrawal
-                                                            ? localize('Checking...')
-                                                            : localize('Check status')}
+                                                        {isRequestingCode
+                                                            ? localize('Requesting...')
+                                                            : localize('Request verification code')}
                                                     </button>
+                                                    <input
+                                                        aria-label={localize('Withdrawal verification code')}
+                                                        className='payments-input'
+                                                        disabled={isWithdrawalInFlight}
+                                                        inputMode='numeric'
+                                                        maxLength={6}
+                                                        value={withdrawCode}
+                                                        placeholder={localize('6-digit verification code')}
+                                                        onChange={event =>
+                                                            setWithdrawCode(
+                                                                event.target.value.replace(/\D/g, '').slice(0, 6)
+                                                            )
+                                                        }
+                                                    />
                                                     <button
-                                                        className='payments-screenshot-button'
+                                                        className='payments-primary-button'
                                                         type='button'
-                                                        disabled={!account || !withdrawReceipt.requestId}
-                                                        onClick={downloadWithdrawalScreenshot}
+                                                        disabled={
+                                                            !account ||
+                                                            !withdrawEnabled ||
+                                                            !hasRequestedWithdrawCode ||
+                                                            !isWithdrawAmountValid ||
+                                                            !isWithdrawCodeValid ||
+                                                            isSubmittingWithdrawal ||
+                                                            isWithdrawalInFlight
+                                                        }
+                                                        onClick={submitWithdrawal}
                                                     >
-                                                        <Camera aria-hidden='true' size={16} />
-                                                        <Download aria-hidden='true' size={16} />
-                                                        {withdrawalStatus === 'complete'
-                                                            ? localize('Download withdrawal proof')
-                                                            : localize('Download request receipt')}
+                                                        {isSubmittingWithdrawal
+                                                            ? localize('Submitting...')
+                                                            : localize('Confirm withdrawal')}
                                                     </button>
-                                                </div>
-                                            )}
-                                        </aside>
-                                    </div>
-                                </>
-                            ) : (
-                                renderAgentList()
-                            )}
-                        </div>
-                    </div>
+                                                    {withdrawReceipt && (
+                                                        <div className='payments-receipt'>
+                                                            <div>
+                                                                <span>{localize('Payment agent')}</span>
+                                                                <strong>
+                                                                    {withdrawReceipt.agentName} (
+                                                                    {withdrawReceipt.agentId})
+                                                                </strong>
+                                                            </div>
+                                                            <div>
+                                                                <span>{localize('Amount')}</span>
+                                                                <strong>
+                                                                    {withdrawReceipt.amount} {withdrawReceipt.currency}
+                                                                </strong>
+                                                            </div>
+                                                            <div>
+                                                                <span>{localize('Request ID')}</span>
+                                                                <strong>{withdrawReceipt.requestId}</strong>
+                                                            </div>
+                                                            <div>
+                                                                <span>{localize('Withdrawal status')}</span>
+                                                                <strong>{withdrawReceipt.status}</strong>
+                                                            </div>
+                                                            {withdrawReceipt.transactionId && (
+                                                                <div>
+                                                                    <span>{localize('Deriv transaction ID')}</span>
+                                                                    <strong>{withdrawReceipt.transactionId}</strong>
+                                                                </div>
+                                                            )}
+                                                            <small>
+                                                                {withdrawalStatus === 'complete'
+                                                                    ? localize(
+                                                                          'Deriv confirmed that the wallet transfer reached this payment agent. Contact the selected agent for the separate off-platform settlement.'
+                                                                      )
+                                                                    : localize(
+                                                                          'This is a tracked request, not proof of completion. Do not submit it again while the status is pending.'
+                                                                      )}
+                                                            </small>
+                                                            <button
+                                                                className='payments-secondary-button'
+                                                                type='button'
+                                                                disabled={!account || isCheckingWithdrawal}
+                                                                onClick={checkWithdrawal}
+                                                            >
+                                                                {isCheckingWithdrawal
+                                                                    ? localize('Checking...')
+                                                                    : localize('Check status')}
+                                                            </button>
+                                                            <button
+                                                                className='payments-screenshot-button'
+                                                                type='button'
+                                                                disabled={!account || !withdrawReceipt.requestId}
+                                                                onClick={downloadWithdrawalScreenshot}
+                                                            >
+                                                                <Camera aria-hidden='true' size={16} />
+                                                                <Download aria-hidden='true' size={16} />
+                                                                {withdrawalStatus === 'complete'
+                                                                    ? localize('Download withdrawal proof')
+                                                                    : localize('Download request receipt')}
+                                                            </button>
+                                                        </div>
+                                                    )}
+                                                </aside>
+                                            </div>
+                                        </>
+                                    ) : (
+                                        renderAgentList()
+                                    )}
+                                </div>
+                            </div>
+                        )}
+
+                        {statistics && (
+                            <div className='payments-footer-note'>
+                                {localize(
+                                    'Agent directory refreshed from Deriv. Available currencies and countries depend on Deriv availability.'
+                                )}
+                            </div>
+                        )}
+                    </>
                 )}
 
-                {statistics && (
-                    <div className='payments-footer-note'>
-                        {localize(
-                            'Agent directory refreshed from Deriv. Available currencies and countries depend on Deriv availability.'
-                        )}
-                    </div>
-                )}
+                {paymentService === 'mobile_services' && <DcashPanel account={account} />}
             </div>
         </section>
     );
