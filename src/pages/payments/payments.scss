@@ -841,6 +841,15 @@
 
     &__markets-note {
         margin-top: 1.4rem;
+
+        // The retry control rides along with the honest note — pinned to the
+        // end of the row and never stretched or squashed by the wrapped text.
+        .payments-dcash__markets-retry {
+            align-self: center;
+            flex-shrink: 0;
+            margin-left: auto;
+            white-space: nowrap;
+        }
     }
 
     &__facts {

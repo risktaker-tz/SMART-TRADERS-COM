@@ -197,6 +197,61 @@ const deripay = async (path, options = {}) => {
     return payload && payload.data !== undefined ? payload.data : payload;
 };
 
+// ---------------------------------------------------------- market catalogue
+// The corridor list is a read-only public catalogue that changes rarely, so
+// the last successful list is kept in module scope. When the provider (or the
+// Deriv token check in front of it) hiccups, the bounded retry below rides
+// the failure out inside the same request and the last-good cache keeps every
+// available market visible instead of blanking the customer's workspace.
+// Only the public catalogue is cached — never anything customer-specific.
+const CORRIDORS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CATALOGUE_RETRY_DELAYS_MS = [400, 1200];
+let corridorsCache = { at: 0, list: [] };
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/** Reduces whatever wrapper the provider used to the plain corridor array. */
+const corridorListFromPayload = data => {
+    if (Array.isArray(data)) return data;
+    if (!data || typeof data !== 'object') return [];
+    for (const key of ['corridors', 'markets', 'data', 'results', 'items']) {
+        if (Array.isArray(data[key])) return data[key];
+    }
+    return Object.values(data).find(Array.isArray) || [];
+};
+
+/** Keeps the entries the market picker can actually use: a corridor object
+ * with a two-letter country code. Nothing is invented — the provider's own
+ * fields pass through untouched, so newly enabled markets appear as-is. */
+const normalizeCorridors = data =>
+    corridorListFromPayload(data)
+        .filter(item => item && typeof item === 'object' && !Array.isArray(item))
+        .map(item => {
+            const country = typeof item.country === 'string' ? item.country.trim().toUpperCase() : '';
+            return /^[A-Z]{2}$/.test(country) ? { ...item, country } : null;
+        })
+        .filter(Boolean);
+
+/** Read-only catalogue GET with bounded retries. Transient failures (provider
+ * timeout, unreachable, 5xx, provider rate limit) are retried inside this one
+ * request; definitive 4xx failures surface immediately. Money-moving calls
+ * stay single-shot by design. */
+const deripayCatalogue = async path => {
+    let lastError;
+    for (let attempt = 0; attempt <= CATALOGUE_RETRY_DELAYS_MS.length; attempt += 1) {
+        try {
+            return await deripay(path);
+        } catch (error) {
+            lastError = error;
+            const status = error instanceof ActionError ? error.statusCode : 0;
+            const transient = status === 0 || status === 429 || status >= 500;
+            if (!transient || attempt === CATALOGUE_RETRY_DELAYS_MS.length) throw error;
+            await sleep(CATALOGUE_RETRY_DELAYS_MS[attempt]);
+        }
+    }
+    throw lastError;
+};
+
 const authenticate = async request => {
     const token = getBearerToken(request);
     if (!token) fail(401, 'DCASH_UNAUTHENTICATED', 'Log in with your Deriv account to use Mobile Services.');
@@ -583,21 +638,36 @@ module.exports = async (request, response) => {
 
             // ------------------------------------------------------------- markets
             case 'corridors': {
-                authenticate(request);
+                await authenticate(request);
                 requireDeripayConfig();
-                const data = await deripay('/api/corridors');
-                sendJson(response, 200, { success: true, data });
+                try {
+                    const data = await deripayCatalogue('/api/corridors');
+                    const list = normalizeCorridors(data);
+                    // Refresh the last-good catalogue on every successful read.
+                    if (list.length) corridorsCache = { at: Date.now(), list };
+                    sendJson(response, 200, { success: true, data: list });
+                } catch (error) {
+                    // Stale-while-error: while the provider recovers, the last
+                    // good catalogue keeps every market accessible instead of
+                    // showing the customer an empty workspace.
+                    const cached =
+                        corridorsCache.list.length && Date.now() - corridorsCache.at <= CORRIDORS_CACHE_TTL_MS;
+                    if (!cached) throw error;
+                    sendJson(response, 200, { success: true, data: corridorsCache.list });
+                }
                 return;
             }
 
             case 'rates': {
-                authenticate(request);
+                await authenticate(request);
                 requireDeripayConfig();
                 const country = getQueryValue(request, 'country').trim().toUpperCase();
                 if (country && !COUNTRY_PATTERN.test(country)) {
                     fail(400, 'DCASH_INVALID_COUNTRY', 'Unsupported market.');
                 }
-                const data = await deripay(`/api/rates${country ? `?country=${encodeURIComponent(country)}` : ''}`);
+                const data = await deripayCatalogue(
+                    `/api/rates${country ? `?country=${encodeURIComponent(country)}` : ''}`
+                );
                 sendJson(response, 200, { success: true, data });
                 return;
             }

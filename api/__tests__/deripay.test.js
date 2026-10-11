@@ -502,6 +502,173 @@ describe('D-Cash market reads', () => {
         expect(response.statusCode).toBe(401);
         expect(parseBody(response).error.code).toBe('DERIV_RECONNECT_REQUIRED');
     });
+
+    const CORRIDOR_PAYLOAD = {
+        success: true,
+        data: {
+            corridors: [
+                {
+                    country: 'KE',
+                    name: 'Kenya',
+                    currency: 'KES',
+                    minDeposit: 100,
+                    maxDeposit: 300000,
+                    dialingCode: '254',
+                    nationalNumberLength: 9,
+                    operators: [{ code: 'mpesa', name: 'M-Pesa' }],
+                },
+                {
+                    country: 'TZ',
+                    name: 'Tanzania',
+                    currency: 'TZS',
+                    dialingCode: '255',
+                    nationalNumberLength: 9,
+                    requiresOperator: true,
+                },
+            ],
+        },
+    };
+
+    const deripayResponse = (status, payload) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        headers: { get: () => null },
+        text: async () => JSON.stringify(payload),
+    });
+
+    /** Deriv token check always succeeds; the Deripay side is scriptable.
+     * When the script runs dry the last scripted response repeats, so retry
+     * storms stay deterministic. */
+    const createCatalogueFetchMock = deripayResults => {
+        const queue = [...deripayResults];
+        let last;
+        return jest.fn(async (url, init) => {
+            const target = String(url);
+            if (target.includes(DERIV_ACCOUNTS_URL)) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        data: [{ account_id: 'CR123', account_type: 'real', currency: 'USD', is_virtual: 0 }],
+                    }),
+                };
+            }
+            if (target.includes(DERIPAY_URL)) {
+                lastDeripayCall = { url: target, init };
+                let result;
+                if (queue.length) {
+                    const next = queue.shift();
+                    result = typeof next === 'function' ? next() : next;
+                } else {
+                    result = last;
+                }
+                last = result;
+                if (result instanceof Error) throw result;
+                return result;
+            }
+            throw new Error(`unexpected fetch target: ${target}`);
+        });
+    };
+
+    const deripayCallCount = fetchMock =>
+        fetchMock.mock.calls.filter(([url]) => String(url).includes(DERIPAY_URL)).length;
+
+    it('refuses corridors and rates without a Deriv session — the read is authenticated', async () => {
+        const fetchMock = createCatalogueFetchMock([deripayResponse(200, CORRIDOR_PAYLOAD)]);
+        global.fetch = fetchMock;
+
+        const corridorsResponse = createResponse();
+        await handler(createRequest({ query: { action: 'corridors' } }), corridorsResponse);
+
+        expect(corridorsResponse.statusCode).toBe(401);
+        expect(parseBody(corridorsResponse).error.code).toBe('DCASH_UNAUTHENTICATED');
+
+        const ratesResponse = createResponse();
+        await handler(createRequest({ query: { action: 'rates' } }), ratesResponse);
+
+        expect(ratesResponse.statusCode).toBe(401);
+        expect(parseBody(ratesResponse).error.code).toBe('DCASH_UNAUTHENTICATED');
+        // The provider was never contacted without a verified customer.
+        expect(deripayCallCount(fetchMock)).toBe(0);
+    });
+
+    it('retries a transient provider outage inside the same corridors request before failing', async () => {
+        const providerDown = () => deripayResponse(502, { success: false, error: { code: 'PROVIDER_DOWN' } });
+        const fetchMock = createCatalogueFetchMock([providerDown(), providerDown(), providerDown()]);
+        global.fetch = fetchMock;
+        const response = createResponse();
+
+        await handler(
+            createRequest({ headers: { authorization: `Bearer ${'x'.repeat(40)}` }, query: { action: 'corridors' } }),
+            response
+        );
+
+        expect(response.statusCode).toBe(502);
+        // One customer request → three upstream attempts (initial + 2 retries).
+        expect(deripayCallCount(fetchMock)).toBe(3);
+    });
+
+    it('keeps every market accessible from the last good catalogue while the provider is down', async () => {
+        const fetchMock = createCatalogueFetchMock([
+            deripayResponse(200, CORRIDOR_PAYLOAD),
+            deripayResponse(502, { success: false, error: { code: 'PROVIDER_DOWN' } }),
+        ]);
+        global.fetch = fetchMock;
+
+        const goodResponse = createResponse();
+        await handler(
+            createRequest({ headers: { authorization: `Bearer ${'x'.repeat(40)}` }, query: { action: 'corridors' } }),
+            goodResponse
+        );
+
+        expect(goodResponse.statusCode).toBe(200);
+        expect(parseBody(goodResponse).data).toHaveLength(2);
+
+        // Provider goes down: the cached catalogue answers instead of an error.
+        const cachedResponse = createResponse();
+        await handler(
+            createRequest({ headers: { authorization: `Bearer ${'x'.repeat(40)}` }, query: { action: 'corridors' } }),
+            cachedResponse
+        );
+
+        expect(cachedResponse.statusCode).toBe(200);
+        expect(parseBody(cachedResponse).data).toEqual(parseBody(goodResponse).data);
+        // The upstream was genuinely re-attempted before falling back.
+        expect(deripayCallCount(fetchMock)).toBeGreaterThan(1);
+    });
+
+    it('normalizes whatever wrapper the provider used into a plain corridor list', async () => {
+        const fetchMock = createCatalogueFetchMock([
+            deripayResponse(200, {
+                success: true,
+                data: {
+                    markets: [
+                        {
+                            country: 'tz',
+                            name: 'Tanzania',
+                            currency: 'TZS',
+                            dialingCode: '255',
+                            nationalNumberLength: 9,
+                        },
+                        { not_a_market: true },
+                    ],
+                },
+            }),
+        ]);
+        global.fetch = fetchMock;
+        const response = createResponse();
+
+        await handler(
+            createRequest({ headers: { authorization: `Bearer ${'x'.repeat(40)}` }, query: { action: 'corridors' } }),
+            response
+        );
+
+        expect(response.statusCode).toBe(200);
+        const data = parseBody(response).data;
+        expect(Array.isArray(data)).toBe(true);
+        expect(data).toHaveLength(1);
+        expect(data[0].country).toBe('TZ');
+        expect(data[0].currency).toBe('TZS');
+    });
 });
 
 describe('Mobile Services master switch (admin maintenance control)', () => {

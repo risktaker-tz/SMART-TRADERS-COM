@@ -224,7 +224,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         }
     };
 
-    const loadCorridors = async () => {
+    const loadCorridors = async (attempt = 0) => {
         if (!token) return;
         setIsCorridorsLoading(true);
         try {
@@ -234,9 +234,18 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             const list = Array.isArray(data) ? data : data?.corridors || [];
             setCorridors(list);
         } catch (error) {
-            if (!isDcashReconnectError(error)) {
-                setPanelStatus({ tone: 'error', text: getDcashErrorMessage(error) });
+            if (isDcashReconnectError(error)) return;
+            // The market list must never blank the workspace on a transient
+            // provider hiccup: network failures, rate limits and server errors
+            // get two quiet automatic retries before the user is told.
+            const status = error instanceof DcashApiError ? error.status : 0;
+            const transient = status === 0 || status === 429 || status >= 500;
+            if (transient && attempt < 2) {
+                await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 800 : 2000));
+                await loadCorridors(attempt + 1);
+                return;
             }
+            setPanelStatus({ tone: 'error', text: getDcashErrorMessage(error) });
         } finally {
             setIsCorridorsLoading(false);
         }
@@ -1462,7 +1471,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                     <div className='payments-dcash__header-actions'>
                         <span className='payments-dcash__chip'>
                             <ShieldCheck aria-hidden='true' size={14} />
-                            {localize('Connected')} · {connection?.deriv_primary_login_id || loginid}
+                            {localize('Connected')}
                         </span>
                         <button
                             className='payments-secondary-button'
@@ -1491,7 +1500,8 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                 (isCorridorsLoading || !corridors.length ? (
                     // Without the provider's corridor list there is no honest
                     // market to submit against — never fall back to a default
-                    // country silently.
+                    // country silently. The retry control keeps a transient
+                    // failure actionable instead of a dead end.
                     <div className='payments-note payments-dcash__markets-note'>
                         <Info aria-hidden='true' size={18} />
                         <span>
@@ -1501,6 +1511,15 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                                       'The supported markets are temporarily unavailable. Please check again later.'
                                   )}
                         </span>
+                        {!isCorridorsLoading && (
+                            <button
+                                className='payments-secondary-button payments-dcash__markets-retry'
+                                type='button'
+                                onClick={() => loadCorridors()}
+                            >
+                                {localize('Retry')}
+                            </button>
+                        )}
                     </div>
                 ) : (
                     <div className='payments-dcash__workspace'>

@@ -1,0 +1,140 @@
+import { DcashApiError } from '@/utils/dcash';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import DcashPanel from '../dcash-panel';
+
+// The transport is the only seam the panel needs mocked: every scenario
+// scripts the per-action responses, exactly like the backend proxy would
+// answer. Everything else (validation, statuses, labels) is the real module.
+const mockDcashRequest = jest.fn();
+
+jest.mock('@/utils/dcash', () => ({
+    __esModule: true,
+    ...jest.requireActual('@/utils/dcash'),
+    dcashRequest: (action: string, options?: unknown) => mockDcashRequest(action, options),
+}));
+
+jest.mock('@/utils/deriv-oauth', () => ({
+    __esModule: true,
+    generateDerivOAuthUrl: jest.fn(async () => 'https://oauth.deriv.test/authorize'),
+    setStoredOauthReturnPath: jest.fn(),
+}));
+
+jest.mock('../use-dcash-transaction-monitor', () => ({
+    __esModule: true,
+    useDcashTransactionMonitor: () => ({ transport: null, checkNow: jest.fn() }),
+    fetchDcashTransactionOnce: jest.fn(),
+}));
+
+const account = {
+    country: 'ke',
+    currency: 'USD',
+    isVirtual: false,
+    loginid: 'ROT12345',
+    token: 'token-1',
+};
+
+const KENYA_CORRIDOR = {
+    country: 'KE',
+    name: 'Kenya',
+    currency: 'KES',
+    dialingCode: '254',
+    nationalNumberLength: 9,
+};
+
+const connectedResponses = ({ corridors }: { corridors: () => Promise<unknown> }) =>
+    mockDcashRequest.mockImplementation((action: string) => {
+        if (action === 'status') {
+            return Promise.resolve({ connected: true, configured: true, authorization_status: 'active' });
+        }
+        if (action === 'corridors') return corridors();
+        if (action === 'transactions') return Promise.resolve([]);
+        if (action === 'rates') {
+            return Promise.resolve({ currency: 'KES', depositRate: 129, minDeposit: 100, maxDeposit: 300000 });
+        }
+        return Promise.resolve({});
+    });
+
+beforeEach(() => {
+    mockDcashRequest.mockReset();
+});
+
+describe('<DcashPanel /> connected header privacy', () => {
+    it('shows only the Connected badge — never the account number', async () => {
+        connectedResponses({ corridors: () => Promise.resolve([KENYA_CORRIDOR]) });
+        render(<DcashPanel account={account} />);
+
+        await waitFor(() => expect(screen.getByText('Connected')).toBeInTheDocument());
+
+        // The badge carries nothing but the word — no login id, no masked hint.
+        const chip = screen.getByText('Connected').closest('span');
+        expect(chip?.textContent).toBe('Connected');
+        expect(screen.getByTestId('dcash-panel').textContent).not.toContain('ROT12345');
+
+        // Everything else around the badge stays intact.
+        expect(screen.getByRole('button', { name: /Disconnect/i })).toBeInTheDocument();
+        expect(screen.getByText('Kenya')).toBeInTheDocument();
+        expect(screen.getByRole('tab', { name: /Deposit/i })).toBeInTheDocument();
+    });
+});
+
+describe('<DcashPanel /> supported markets resilience', () => {
+    it('rides out a transient corridors failure with the automatic retry and opens the workspace', async () => {
+        let corridorsCalls = 0;
+        connectedResponses({
+            corridors: () => {
+                corridorsCalls += 1;
+                if (corridorsCalls === 1) {
+                    return Promise.reject(
+                        new DcashApiError(
+                            'Mobile Services is unreachable right now. Retry the same request.',
+                            502,
+                            'DCASH_UNREACHABLE'
+                        )
+                    );
+                }
+                return Promise.resolve([KENYA_CORRIDOR]);
+            },
+        });
+
+        render(<DcashPanel account={account} />);
+
+        // The retry happens on its own — no user action — and the market the
+        // provider serves becomes fully accessible.
+        await waitFor(() => expect(screen.getByText('Kenya')).toBeInTheDocument(), { timeout: 4000 });
+        expect(corridorsCalls).toBeGreaterThanOrEqual(2);
+        expect(
+            screen.queryByText('The supported markets are temporarily unavailable. Please check again later.')
+        ).not.toBeInTheDocument();
+    });
+
+    it('keeps the failure honest with a working Retry control when the markets stay unavailable', async () => {
+        let corridorsCalls = 0;
+        connectedResponses({
+            corridors: () => {
+                corridorsCalls += 1;
+                return Promise.reject(new DcashApiError('Mobile Services request failed.', 400, 'DCASH_INVALID'));
+            },
+        });
+
+        render(<DcashPanel account={account} />);
+
+        await waitFor(() =>
+            expect(
+                screen.getByText('The supported markets are temporarily unavailable. Please check again later.')
+            ).toBeInTheDocument()
+        );
+        expect(screen.getByText('Connected')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Disconnect/i })).toBeInTheDocument();
+
+        const callsBeforeRetry = corridorsCalls;
+        await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+        await waitFor(() => expect(corridorsCalls).toBeGreaterThan(callsBeforeRetry));
+        // Still failing, still honest — and the Retry control remains usable.
+        expect(
+            screen.getByText('The supported markets are temporarily unavailable. Please check again later.')
+        ).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    });
+});
