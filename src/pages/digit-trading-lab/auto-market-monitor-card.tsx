@@ -489,8 +489,8 @@ export const AutoMarketMonitorCard = ({
             <div className='dtl__mm-body'>
                 <HintsBehindQuestion>
                     {/* Master toggle — DISABLED by default; MONITOR-ONLY.
-                        The Signal Side dropdown sits right next to it:
-                        Both (default) or ONE chosen side to scan only. */}
+                        The toggle stands alone on its row; the Signal Side
+                        dropdown lives in its own section below. */}
                     <div className='dtl__step-hedging-toolbar'>
                         <div className='dtl__mm-reset-heading'>
                             <div>
@@ -504,35 +504,12 @@ export const AutoMarketMonitorCard = ({
                                     />
                                 </span>
                             </div>
-                            <div className='dtl__monitor-side-controls'>
-                                <div className='dtl__monitor-side-filter'>
-                                    <span className='dtl__mm-labelrow'>
-                                        <Text size='xs' color='prominent'>
-                                            Signal Side
-                                        </Text>
-                                        <QuestionHint
-                                            label='Signal Side'
-                                            text='Both scans every market for Strong Over AND Strong Under signals. Choose Over or Under to scan ONLY that signal side — the other side is not evaluated, reported or ranked until you switch back to Both.'
-                                        />
-                                    </span>
-                                    <DropdownField
-                                        noLabel
-                                        value={settings.sideFilter}
-                                        options={AUTO_MARKET_MONITOR_SIDE_FILTER_OPTIONS}
-                                        onChange={value =>
-                                            onSettingsChange({
-                                                sideFilter: normalizeAutoMarketMonitorSideFilter(value),
-                                            })
-                                        }
-                                    />
-                                </div>
-                                <ToggleSwitch
-                                    id='dtl-over-under-monitor-enabled'
-                                    name='Auto Market Monitor'
-                                    is_enabled={settings.enabled}
-                                    handleToggle={() => onSettingsChange({ enabled: !settings.enabled })}
-                                />
-                            </div>
+                            <ToggleSwitch
+                                id='dtl-over-under-monitor-enabled'
+                                name='Auto Market Monitor'
+                                is_enabled={settings.enabled}
+                                handleToggle={() => onSettingsChange({ enabled: !settings.enabled })}
+                            />
                         </div>
                         <button
                             type='button'
@@ -578,6 +555,34 @@ export const AutoMarketMonitorCard = ({
                             </Text>
                         </div>
                     )}
+
+                    {/* Signal Side — its own section (the Enable Monitoring
+                        toggle stays alone on its row above). Both is the
+                        default full two-sided scan; Over / Under scan ONLY
+                        the chosen signal side. */}
+                    <div className='dtl__mm-reset-heading'>
+                        <div>
+                            <span className='dtl__mm-labelrow'>
+                                <Text size='xs' color='prominent'>
+                                    Signal Side
+                                </Text>
+                                <QuestionHint
+                                    label='Signal Side'
+                                    text='Both (the default) scans every market for Strong Over AND Strong Under signals. Choose Over or Under to scan ONLY that signal side — the other side is not evaluated, reported or ranked until you switch back to Both.'
+                                />
+                            </span>
+                        </div>
+                    </div>
+                    <div className='dtl__mm-row'>
+                        <DropdownField
+                            noLabel
+                            value={settings.sideFilter}
+                            options={AUTO_MARKET_MONITOR_SIDE_FILTER_OPTIONS}
+                            onChange={value =>
+                                onSettingsChange({ sideFilter: normalizeAutoMarketMonitorSideFilter(value) })
+                            }
+                        />
+                    </div>
 
                     {/* Qualification threshold — editable, default 9.9%. */}
                     <div className='dtl__mm-reset-heading'>
