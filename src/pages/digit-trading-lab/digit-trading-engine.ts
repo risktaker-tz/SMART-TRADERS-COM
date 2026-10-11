@@ -2482,11 +2482,25 @@ export function isPurchaseBlocked(isInFlight: boolean, speed: TickSpeed, isWaiti
     return isInFlight || (speed !== 'fast' && isWaitingForSettlement);
 }
 
+/** The Deriv buy endpoint's explicit rejection for a proposal id it no
+ * longer knows — the quote expired or was superseded between proposal and
+ * buy (tick-contract quotes are short-lived). Matches the server message
+ * ("Unknown contract proposal.") and the camelCase error code
+ * (UnknownContractProposal) regardless of any wrapper prefix. */
+export function isUnknownContractProposalError(message: string): boolean {
+    return message.replace(/\s+/g, '').toLowerCase().includes('unknowncontractproposal');
+}
+
 export function shouldRetryPurchaseAttempt(error: string): boolean {
     return error.startsWith('Proposal failed:') ||
         error.startsWith('Proposal rejected:') ||
         error === 'No proposal response' ||
         error === 'No proposal ID received' ||
+        // An EXPLICIT buy rejection naming the proposal id as unknown comes
+        // from an answered API call — no contract was created — so re-purchasing
+        // from a fresh proposal can never duplicate one. Network-ambiguous buy
+        // failures ('Buy failed: …') deliberately stay non-retryable.
+        (error.startsWith('Buy rejected:') && isUnknownContractProposalError(error)) ||
         error.startsWith('Hedge legs were acknowledged at different entry ticks');
 }
 
@@ -2741,6 +2755,11 @@ export function waitForPurchaseRetry(delay: number, control: PurchaseExecutionCo
 type HotProposal = {
     id: string;
     askPrice: number;
+    /** Local publish time. Tick-contract quotes are short-lived — a push
+     * older than the freshness window below carries an id that is already
+     * dead server-side, and buying it is rejected as an unknown contract
+     * proposal. */
+    publishedAt: number;
 };
 
 type HotProposalStream = {
@@ -2762,6 +2781,18 @@ const hotProposalStreams = new Map<string, HotProposalStream>();
  * see PurchaseExecutionControl.useHotProposal.
  */
 const HOT_PROPOSAL_FALLBACK_WAIT_MS = 120;
+
+/**
+ * How old a pushed hot proposal may be when it is served. Deriv
+ * re-publishes the subscribed proposal on every tick and retires the
+ * previous quote quickly — buying an id from an older push is rejected
+ * with "Unknown contract proposal". The window covers the tick cadence of
+ * every digit-tradeable market (1–2 s) with margin, so a healthy stream
+ * still serves its latest push instantly; anything older is treated as
+ * consumed and the purchase falls through to the bounded wait / fresh
+ * request exactly as before.
+ */
+const HOT_PROPOSAL_MAX_AGE_MS = 2500;
 
 /**
  * Upper bound on simultaneously live hot-proposal streams. Each distinct
@@ -2877,6 +2908,7 @@ function normalizeProposal(response: any, fallbackStake: number): HotProposal | 
     return {
         id,
         askPrice: parseFloat(response?.proposal?.ask_price) || fallbackStake,
+        publishedAt: Date.now(),
     };
 }
 
@@ -2906,6 +2938,29 @@ async function initializeHotProposalStream(
     return initial;
 }
 
+/** Re-arm a hot proposal stream whose pushes have gone quiet (e.g. after a
+ * socket reconnect the old subscription id is dead and no new proposal
+ * would ever arrive, pinning every future purchase to the fresh-request
+ * fallback). The dead subscription is forgotten and a fresh subscribed
+ * stream opens in the background — the purchase that noticed the staleness
+ * continues through its own bounded wait / fresh-request fallback meanwhile. */
+function rearmQuietHotProposalStream(stream: HotProposalStream, params: DigitContractPurchaseParams): void {
+    if (stream.initializing) return;
+    const deadSubscriptionId = stream.subscriptionId;
+    stream.subscriptionId = null;
+    stream.latest = null;
+    stream.messageSubscription?.unsubscribe?.();
+    stream.messageSubscription = null;
+    if (deadSubscriptionId && api_base?.api) {
+        try { api_base.api.send({ forget: deadSubscriptionId }); } catch { /* best-effort */ }
+    }
+    stream.initializing = initializeHotProposalStream(params, stream)
+        .catch(() => null)
+        .finally(() => {
+            if (stream) stream.initializing = null;
+        });
+}
+
 async function takeHotProposal(params: DigitContractPurchaseParams): Promise<HotProposal | null> {
     const key = getHotProposalKey(params);
     let stream = hotProposalStreams.get(key);
@@ -2932,8 +2987,17 @@ async function takeHotProposal(params: DigitContractPurchaseParams): Promise<Hot
     }
     if (stream.initializing) await stream.initializing;
     if (stream.latest && stream.latest.id !== stream.lastConsumedId) {
+        if (Date.now() - stream.latest.publishedAt <= HOT_PROPOSAL_MAX_AGE_MS) {
+            stream.lastConsumedId = stream.latest.id;
+            return stream.latest;
+        }
+        // The last push is older than the freshness window — its quote has
+        // been superseded server-side and buying it would be rejected as an
+        // unknown contract proposal. Consume it silently (never re-served),
+        // re-arm the quiet stream in the background, and let this purchase
+        // continue through the bounded wait / fresh-request fallback below.
         stream.lastConsumedId = stream.latest.id;
-        return stream.latest;
+        rearmQuietHotProposalStream(stream, params);
     }
     const proposal = await new Promise<HotProposal | null>(resolve => {
         const onProposal = (next: HotProposal | null) => {
@@ -3102,7 +3166,35 @@ export async function purchaseDigitContract(
     };
 
     try {
-        const response: any = await api_base.api.send(buyRequest);
+        let response: any = await api_base.api.send(buyRequest);
+        if (
+            response?.error &&
+            isPurchaseExecutionActive(control) &&
+            isUnknownContractProposalError(String(response.error.message || response.error.code || ''))
+        ) {
+            // The buy was EXPLICITLY rejected — an answered API call, so no
+            // contract was created — and the rejection names the proposal id
+            // itself as unknown: the quoted proposal expired or was superseded
+            // between proposal and buy (tick-contract quotes are short-lived).
+            // One immediate fresh proposal → buy recovers the purchase without
+            // surfacing an operational hiccup as a fatal error; retrying can
+            // never duplicate a contract because the first buy created none.
+            const freshProposal: any = await api_base.api.send(proposalReq);
+            if (!isPurchaseExecutionActive(control)) {
+                abortCopyTradeMirroring(copySourceId);
+                return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before buy' };
+            }
+            if (freshProposal?.error) {
+                abortCopyTradeMirroring(copySourceId);
+                return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Proposal rejected: ${String(freshProposal.error.message || freshProposal.error.code || 'Proposal rejected')}` };
+            }
+            if (freshProposal?.proposal?.id) {
+                response = await api_base.api.send({
+                    buy: String(freshProposal.proposal.id),
+                    price: parseFloat(freshProposal.proposal.ask_price) || params.stake,
+                });
+            }
+        }
         if (response?.error) {
             const errMsg = response.error.message || response.error.code || 'Purchase failed';
             abortCopyTradeMirroring(copySourceId);

@@ -24,6 +24,7 @@ import {
     hasExecutionPrediction,
     isContinuousExecutionMode,
     isPurchaseBlocked,
+    isUnknownContractProposalError,
     loadAllConfigs,
     parseStakeList,
     processTradeResult,
@@ -738,6 +739,15 @@ describe('Trading Lab purchase serialization', () => {
         expect(shouldRetryPurchaseAttempt('Proposal rejected: rate limit')).toBe(true);
         expect(shouldRetryPurchaseAttempt('Buy failed: socket closed')).toBe(false);
         expect(shouldRetryPurchaseAttempt('Buy rejected: price moved')).toBe(false);
+        // An explicit Deriv answer naming the proposal id as unknown means no
+        // contract was created — re-purchasing from a fresh proposal is safe.
+        expect(shouldRetryPurchaseAttempt('Buy rejected: Unknown contract proposal')).toBe(true);
+        expect(shouldRetryPurchaseAttempt('Buy rejected: Unknown contract proposal.')).toBe(true);
+        // The hedge-batch path keeps its own (unchanged) retry vocabulary.
+        expect(shouldRetryPurchaseAttempt('Hedge buy failed: Unknown contract proposal')).toBe(false);
+        expect(isUnknownContractProposalError('Unknown contract proposal.')).toBe(true);
+        expect(isUnknownContractProposalError('Buy rejected: UnknownContractProposal')).toBe(true);
+        expect(isUnknownContractProposalError('Insufficient balance')).toBe(false);
     });
 });
 
@@ -1333,6 +1343,193 @@ describe('Trading Lab proposal payloads', () => {
         expect(send.mock.calls[1][0]).toEqual({ buy: 'hot-proposal-1', price: 0.35 });
         clearHotProposalSubscriptions();
         expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
+
+    it('never buys a stale hot proposal — the quiet stream is re-armed and the purchase continues', async () => {
+        const unsubscribe = jest.fn();
+        const subscribers: Array<(frame: { data: any }) => void> = [];
+        let proposalSeq = 0;
+        const send = jest.fn((request: Record<string, unknown>) => {
+            if ('forget' in request) return Promise.resolve({ forget: true });
+            if ('buy' in request) {
+                return Promise.resolve({ buy: { contract_id: `contract-${String(request.buy)}`, buy_price: '0.35' } });
+            }
+            proposalSeq += 1;
+            const subscribed = request.subscribe === 1;
+            return Promise.resolve({
+                proposal: { id: subscribed ? `hot-${proposalSeq}` : `fresh-${proposalSeq}`, ask_price: '0.35' },
+                ...(subscribed ? { subscription: { id: `hot-sub-${proposalSeq}` } } : {}),
+            });
+        });
+        (api_base as unknown as { api: unknown }).api = {
+            send,
+            onMessage: jest.fn(() => ({
+                subscribe: jest.fn((handler: (frame: { data: any }) => void) => {
+                    subscribers.push(handler);
+                    return { unsubscribe };
+                }),
+            })),
+        };
+
+        const nowSpy = jest.spyOn(Date, 'now');
+        try {
+            nowSpy.mockReturnValue(1_000_000);
+            const params = {
+                symbol: 'R_100',
+                currency: 'USD',
+                stake: 0.35,
+                contractType: 'DIGITEVEN' as const,
+                duration: 1,
+                durationUnit: 't' as const,
+            };
+
+            // First purchase — consumes the stream's brand-new initial proposal.
+            const first = await purchaseDigitContract(params, { useHotProposal: true });
+            expect(first?.error).toBeUndefined();
+            expect(send.mock.calls[1][0]).toEqual({ buy: 'hot-1', price: 0.35 });
+
+            // One more proposal push arrives, then the stream goes quiet while
+            // time advances past the freshness window (server-side the quoted
+            // id is already dead).
+            subscribers[0]?.({ data: { msg_type: 'proposal', proposal: { id: 'stale-1', ask_price: '0.35' }, subscription: { id: 'hot-sub-1' } } });
+            nowSpy.mockReturnValue(1_000_000 + 5_000);
+
+            // The second purchase must NEVER buy the dead id: the quiet stream
+            // is re-armed and the purchase lands on the re-armed fresh quote.
+            const second = await purchaseDigitContract(params, { useHotProposal: true });
+            expect(second?.error).toBeUndefined();
+            const boughtIds = send.mock.calls
+                .filter(call => 'buy' in (call[0] as Record<string, unknown>))
+                .map(call => String((call[0] as Record<string, unknown>).buy));
+            expect(boughtIds).toEqual(['hot-1', 'hot-2']);
+            const forgetCalls = send.mock.calls
+                .map(call => call[0] as Record<string, unknown>)
+                .filter(request => 'forget' in request);
+            expect(forgetCalls).toEqual([expect.objectContaining({ forget: 'hot-sub-1' })]);
+            const subscribedRequests = send.mock.calls
+                .map(call => call[0] as Record<string, unknown>)
+                .filter(request => request.proposal === 1 && request.subscribe === 1);
+            expect(subscribedRequests.length).toBe(2);
+        } finally {
+            nowSpy.mockRestore();
+            clearHotProposalSubscriptions();
+            expect(unsubscribe).toHaveBeenCalled();
+        }
+    });
+
+    it('falls back to the fresh proposal request while the re-armed stream is still initializing', async () => {
+        const unsubscribe = jest.fn();
+        const subscribers: Array<(frame: { data: any }) => void> = [];
+        let proposalSeq = 0;
+        let hangRearm = false;
+        const send = jest.fn((request: Record<string, unknown>) => {
+            if ('forget' in request) return Promise.resolve({ forget: true });
+            if ('buy' in request) {
+                return Promise.resolve({ buy: { contract_id: `contract-${String(request.buy)}`, buy_price: '0.35' } });
+            }
+            if (hangRearm && request.subscribe === 1) return new Promise<never>(() => undefined);
+            proposalSeq += 1;
+            const subscribed = request.subscribe === 1;
+            return Promise.resolve({
+                proposal: { id: subscribed ? `hot-${proposalSeq}` : `fresh-${proposalSeq}`, ask_price: '0.35' },
+                ...(subscribed ? { subscription: { id: `hot-sub-${proposalSeq}` } } : {}),
+            });
+        });
+        (api_base as unknown as { api: unknown }).api = {
+            send,
+            onMessage: jest.fn(() => ({
+                subscribe: jest.fn((handler: (frame: { data: any }) => void) => {
+                    subscribers.push(handler);
+                    return { unsubscribe };
+                }),
+            })),
+        };
+
+        const nowSpy = jest.spyOn(Date, 'now');
+        try {
+            nowSpy.mockReturnValue(1_000_000);
+            const params = {
+                symbol: 'R_100',
+                currency: 'USD',
+                stake: 0.35,
+                contractType: 'DIGITEVEN' as const,
+                duration: 1,
+                durationUnit: 't' as const,
+            };
+
+            const first = await purchaseDigitContract(params, { useHotProposal: true });
+            expect(first?.error).toBeUndefined();
+
+            subscribers[0]?.({ data: { msg_type: 'proposal', proposal: { id: 'stale-1', ask_price: '0.35' }, subscription: { id: 'hot-sub-1' } } });
+            nowSpy.mockReturnValue(1_000_000 + 5_000);
+            hangRearm = true;
+
+            // The re-arm never answers within the bounded wait — the purchase
+            // proceeds through the exact fresh-request path and still succeeds.
+            const second = await purchaseDigitContract(params, { useHotProposal: true });
+            expect(second?.error).toBeUndefined();
+            const boughtIds = send.mock.calls
+                .filter(call => 'buy' in (call[0] as Record<string, unknown>))
+                .map(call => String((call[0] as Record<string, unknown>).buy));
+            expect(boughtIds).toEqual(['hot-1', 'fresh-2']);
+            const freshRequests = send.mock.calls
+                .map(call => call[0] as Record<string, unknown>)
+                .filter(request => request.proposal === 1 && request.subscribe !== 1);
+            expect(freshRequests.length).toBe(1);
+            const forgetCalls = send.mock.calls
+                .map(call => call[0] as Record<string, unknown>)
+                .filter(request => 'forget' in request);
+            expect(forgetCalls).toEqual([expect.objectContaining({ forget: 'hot-sub-1' })]);
+        } finally {
+            nowSpy.mockRestore();
+            clearHotProposalSubscriptions();
+        }
+    });
+
+    it('recovers an unknown-proposal buy rejection with one immediate fresh proposal and buy', async () => {
+        const send = jest.fn()
+            .mockResolvedValueOnce({ proposal: { id: 'p-1', ask_price: '0.35' } })
+            .mockResolvedValueOnce({ error: { code: 'UnknownContractProposal', message: 'Unknown contract proposal.' } })
+            .mockResolvedValueOnce({ proposal: { id: 'p-2', ask_price: '0.36' } })
+            .mockResolvedValueOnce({ buy: { contract_id: 'c-2', buy_price: '0.36', payout: '0.70', balance_after: '100' } });
+        (api_base as unknown as { api: unknown }).api = { send };
+
+        const result = await purchaseDigitContract({
+            symbol: 'R_100',
+            currency: 'USD',
+            stake: 0.35,
+            contractType: 'DIGITEVEN',
+            duration: 1,
+            durationUnit: 't',
+        });
+
+        expect(result?.error).toBeUndefined();
+        expect(result?.contract_id).toBe('c-2');
+        expect(result?.buy_price).toBe(0.36);
+        expect(send).toHaveBeenCalledTimes(4);
+        expect(send.mock.calls[1][0]).toEqual({ buy: 'p-1', price: 0.35 });
+        expect(send.mock.calls[2][0]).toEqual(expect.objectContaining({ proposal: 1 }));
+        expect(send.mock.calls[3][0]).toEqual({ buy: 'p-2', price: 0.36 });
+    });
+
+    it('surfaces a proposal rejection honestly when the unknown-proposal recovery itself fails', async () => {
+        const send = jest.fn()
+            .mockResolvedValueOnce({ proposal: { id: 'p-9', ask_price: '0.35' } })
+            .mockResolvedValueOnce({ error: { code: 'UnknownContractProposal', message: 'Unknown contract proposal.' } })
+            .mockResolvedValueOnce({ error: { code: 'RateLimit', message: 'Too many requests' } });
+        (api_base as unknown as { api: unknown }).api = { send };
+
+        const result = await purchaseDigitContract({
+            symbol: 'R_100',
+            currency: 'USD',
+            stake: 0.35,
+            contractType: 'DIGITEVEN',
+            duration: 1,
+            durationUnit: 't',
+        });
+
+        expect(result?.error).toBe('Proposal rejected: Too many requests');
+        expect(send).toHaveBeenCalledTimes(3);
     });
 
     it('omits barrier for contracts that do not accept one', async () => {

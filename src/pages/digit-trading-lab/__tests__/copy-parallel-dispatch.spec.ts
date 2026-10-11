@@ -128,6 +128,25 @@ describe('parallel mirror dispatch routing', () => {
         expect(mockAbortExecution.mock.calls[0][0]).toBe('src-1');
     });
 
+    it('keeps the mirror dispatch alive when an unknown-proposal rejection recovers through the fresh retry', async () => {
+        const send = jest.fn()
+            .mockResolvedValueOnce({ proposal: { id: 'p-5', ask_price: '10' } })
+            .mockResolvedValueOnce({ error: { code: 'UnknownContractProposal', message: 'Unknown contract proposal.' } })
+            .mockResolvedValueOnce({ proposal: { id: 'p-5b', ask_price: '10' } })
+            .mockResolvedValueOnce({ buy: { contract_id: 'c-5', buy_price: '10', payout: '19', balance_after: '100' } });
+        installApi(send);
+
+        const result = await purchaseDigitContract(baseParams);
+
+        // The purchase ultimately executed through the fresh retry — the
+        // dispatch stays alive and no abort is signaled.
+        expect(result?.error).toBeUndefined();
+        expect(send).toHaveBeenCalledTimes(4);
+        await flushAsync();
+        expect(mockNotifyPurchase).toHaveBeenCalledTimes(1);
+        expect(mockAbortExecution).not.toHaveBeenCalled();
+    });
+
     it('surfaces buy failures with an honest error and never blocks on the copy system', async () => {
         // Even if the mirror service itself were completely broken, the buy
         // result path is unaffected — the dispatch helpers swallow their own
