@@ -114,7 +114,7 @@ beforeEach(() => {
     };
 });
 
-describe('D-Cash admin statistics (partner commission dashboard)', () => {
+describe('Mobile Payments admin statistics (partner commission dashboard)', () => {
     it('requires an admin session', async () => {
         global.fetch = createDeripayFetchMock();
         const response = createResponse();
@@ -122,7 +122,7 @@ describe('D-Cash admin statistics (partner commission dashboard)', () => {
         await handler(createRequest({ query: { action: 'statistics' } }), response);
 
         expect(response.statusCode).toBe(401);
-        expect(parseBody(response).error.code).toBe('DCASH_ADMIN_REQUIRED');
+        expect(parseBody(response).error.code).toBe('MPAY_ADMIN_REQUIRED');
         expect(lastDeripayCall).toBeNull();
     });
 
@@ -134,7 +134,7 @@ describe('D-Cash admin statistics (partner commission dashboard)', () => {
         await handler(createRequest({ headers: ADMIN_HEADERS, query: { action: 'statistics' } }), response);
 
         expect(response.statusCode).toBe(401);
-        expect(parseBody(response).error.code).toBe('DCASH_ADMIN_REQUIRED');
+        expect(parseBody(response).error.code).toBe('MPAY_ADMIN_REQUIRED');
         expect(lastDeripayCall).toBeNull();
     });
 
@@ -183,7 +183,7 @@ describe('D-Cash admin statistics (partner commission dashboard)', () => {
         );
 
         expect(response.statusCode).toBe(400);
-        expect(parseBody(response).error.code).toBe('DCASH_INVALID_STATISTICS_FILTER');
+        expect(parseBody(response).error.code).toBe('MPAY_INVALID_STATISTICS_FILTER');
         expect(lastDeripayCall).toBeNull();
     });
 
@@ -232,7 +232,7 @@ describe('D-Cash admin statistics (partner commission dashboard)', () => {
     });
 });
 
-describe('D-Cash confidentiality of the unconfigured state', () => {
+describe('Mobile Payments confidentiality of the unconfigured state', () => {
     it('never exposes deployment configuration wording to any caller', async () => {
         jest.resetModules();
         delete process.env.DERIPAY_API_URL;
@@ -257,7 +257,7 @@ describe('D-Cash confidentiality of the unconfigured state', () => {
 
         expect(response.statusCode).toBe(503);
         const body = parseBody(response);
-        expect(body.error.code).toBe('DCASH_NOT_CONFIGURED');
+        expect(body.error.code).toBe('MPAY_NOT_CONFIGURED');
         expect(body.error.message).toBe('Mobile Services is temporarily unavailable. Please try again later.');
         expect(body.error.message).not.toContain('DERIPAY');
         expect(body.error.message).not.toContain('deployment');

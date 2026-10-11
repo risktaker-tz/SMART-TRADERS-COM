@@ -132,7 +132,7 @@ beforeEach(() => {
     };
 });
 
-describe('D-Cash Deripay proxy security', () => {
+describe('Mobile Payments Deripay proxy security', () => {
     it('rejects an unrelated browser origin outright', async () => {
         const response = createResponse();
 
@@ -145,7 +145,7 @@ describe('D-Cash Deripay proxy security', () => {
         );
 
         expect(response.statusCode).toBe(403);
-        expect(parseBody(response).error.code).toBe('DCASH_UNSUPPORTED_ORIGIN');
+        expect(parseBody(response).error.code).toBe('MPAY_UNSUPPORTED_ORIGIN');
     });
 
     it('requires a Mobile Services action', async () => {
@@ -154,7 +154,7 @@ describe('D-Cash Deripay proxy security', () => {
         await handler(createRequest({ headers: { authorization: 'Bearer ' + 'x'.repeat(40) } }), response);
 
         expect(response.statusCode).toBe(400);
-        expect(parseBody(response).error.code).toBe('DCASH_INVALID_ACTION');
+        expect(parseBody(response).error.code).toBe('MPAY_INVALID_ACTION');
     });
 
     it('rejects an unauthenticated customer-scoped request', async () => {
@@ -165,7 +165,7 @@ describe('D-Cash Deripay proxy security', () => {
         await handler(createRequest({ query: { action: 'status' } }), response);
 
         expect(response.statusCode).toBe(401);
-        expect(parseBody(response).error.code).toBe('DCASH_UNAUTHENTICATED');
+        expect(parseBody(response).error.code).toBe('MPAY_UNAUTHENTICATED');
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
@@ -186,11 +186,11 @@ describe('D-Cash Deripay proxy security', () => {
         );
 
         expect(response.statusCode).toBe(401);
-        expect(parseBody(response).error.code).toBe('DCASH_DERIV_AUTH_FAILED');
+        expect(parseBody(response).error.code).toBe('MPAY_DERIV_AUTH_FAILED');
     });
 });
 
-describe('D-Cash status and connection', () => {
+describe('Mobile Payments status and connection', () => {
     it('reports an unconnected account without exposing any connection id', async () => {
         mockConnectionRow = null;
         global.fetch = createDerivFetchMock();
@@ -232,7 +232,7 @@ describe('D-Cash status and connection', () => {
     });
 });
 
-describe('D-Cash deposits', () => {
+describe('Mobile Payments deposits', () => {
     it('requires an idempotency key before any money moves', async () => {
         global.fetch = createDerivFetchMock();
         const response = createResponse();
@@ -354,11 +354,11 @@ describe('D-Cash deposits', () => {
         );
 
         expect(response.statusCode).toBe(404);
-        expect(parseBody(response).error.code).toBe('DCASH_NOT_CONNECTED');
+        expect(parseBody(response).error.code).toBe('MPAY_NOT_CONNECTED');
     });
 });
 
-describe('D-Cash withdrawals', () => {
+describe('Mobile Payments withdrawals', () => {
     it('forwards the six-digit verification code as a JSON string', async () => {
         global.fetch = createDerivFetchMock();
         const response = createResponse();
@@ -426,7 +426,7 @@ describe('D-Cash withdrawals', () => {
     });
 });
 
-describe('D-Cash market reads', () => {
+describe('Mobile Payments market reads', () => {
     it('proxies corridors with the API key and no bearer', async () => {
         global.fetch = createDerivFetchMock();
         const response = createResponse();
@@ -580,13 +580,13 @@ describe('D-Cash market reads', () => {
         await handler(createRequest({ query: { action: 'corridors' } }), corridorsResponse);
 
         expect(corridorsResponse.statusCode).toBe(401);
-        expect(parseBody(corridorsResponse).error.code).toBe('DCASH_UNAUTHENTICATED');
+        expect(parseBody(corridorsResponse).error.code).toBe('MPAY_UNAUTHENTICATED');
 
         const ratesResponse = createResponse();
         await handler(createRequest({ query: { action: 'rates' } }), ratesResponse);
 
         expect(ratesResponse.statusCode).toBe(401);
-        expect(parseBody(ratesResponse).error.code).toBe('DCASH_UNAUTHENTICATED');
+        expect(parseBody(ratesResponse).error.code).toBe('MPAY_UNAUTHENTICATED');
         // The provider was never contacted without a verified customer.
         expect(deripayCallCount(fetchMock)).toBe(0);
     });
@@ -758,7 +758,7 @@ describe('Mobile Services master switch (admin maintenance control)', () => {
 
         expect(response.statusCode).toBe(503);
         const body = parseBody(response);
-        expect(body.error.code).toBe('DCASH_SERVICE_UNAVAILABLE');
+        expect(body.error.code).toBe('MPAY_SERVICE_UNAVAILABLE');
         expect(body.error.message).toBe('Mobile Services are temporarily unavailable. Please try again later.');
         // Confidentiality: no maintenance/deployment detail reaches a caller.
         expect(body.error.message).not.toContain('DERIPAY');
@@ -778,7 +778,7 @@ describe('Mobile Services master switch (admin maintenance control)', () => {
         await handler(createRequest({ query: { action: 'status' } }), response);
 
         expect(response.statusCode).toBe(503);
-        expect(parseBody(response).error.code).toBe('DCASH_SERVICE_UNAVAILABLE');
+        expect(parseBody(response).error.code).toBe('MPAY_SERVICE_UNAVAILABLE');
         expect(fetchMock).not.toHaveBeenCalled();
     });
 

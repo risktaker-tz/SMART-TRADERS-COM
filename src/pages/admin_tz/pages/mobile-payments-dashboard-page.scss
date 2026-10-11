@@ -1,7 +1,7 @@
-// Mobile Services (D-Cash) — admin partner dashboard styles.
+// Mobile Services — admin partner dashboard styles.
 // Reuses the admin panel's tokens (var(--text-general), admin card look).
 
-.dcash-dashboard {
+.mobile-payments-dashboard {
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -66,7 +66,7 @@
     }
 
     &__spin {
-        animation: dcash-spin 0.9s linear infinite;
+        animation: mobile-payments-spin 0.9s linear infinite;
     }
 
     &__banner {
@@ -319,7 +319,7 @@
     }
 }
 
-@keyframes dcash-spin {
+@keyframes mobile-payments-spin {
     from {
         transform: rotate(0deg);
     }

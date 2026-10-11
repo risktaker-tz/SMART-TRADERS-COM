@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 /**
- * D-Cash (Mobile Services) — Deripay third-party Deriv transactions proxy.
+ * Mobile Payments (Mobile Services) — Deripay third-party Deriv transactions proxy.
  *
  * Contract: the "Deripay Third-Party Deriv Transactions API" handoff spec.
  * Security rules enforced here (they are part of that contract):
@@ -112,7 +112,7 @@ const requireDeripayConfig = () => {
     if (!DERIPAY_API_URL) {
         // Machine-readable code only — the text stays generic so no
         // deployment/configuration detail ever reaches a site user.
-        fail(503, 'DCASH_NOT_CONFIGURED', 'Mobile Services is temporarily unavailable. Please try again later.');
+        fail(503, 'MPAY_NOT_CONFIGURED', 'Mobile Services is temporarily unavailable. Please try again later.');
     }
 };
 
@@ -161,8 +161,8 @@ const deripayFetch = async (
         });
     } catch (error) {
         if (error && error.name === 'AbortError')
-            fail(504, 'DCASH_TIMEOUT', 'Mobile Services timed out. Retry the same request.');
-        fail(502, 'DCASH_UNREACHABLE', 'Mobile Services is unreachable right now. Retry the same request.');
+            fail(504, 'MPAY_TIMEOUT', 'Mobile Services timed out. Retry the same request.');
+        fail(502, 'MPAY_UNREACHABLE', 'Mobile Services is unreachable right now. Retry the same request.');
     }
 
     const raw = await response.text().catch(() => '');
@@ -186,7 +186,7 @@ const deripay = async (path, options = {}) => {
         const upstreamError = payload && payload.error ? payload.error : {};
         fail(
             response.status >= 500 ? 502 : response.status || 502,
-            String(upstreamError.code || (response.ok ? 'DCASH_ERROR' : `DCASH_HTTP_${response.status}`)),
+            String(upstreamError.code || (response.ok ? 'MPAY_ERROR' : `MPAY_HTTP_${response.status}`)),
             String(upstreamError.message || 'Mobile Services request failed.'),
             response.status === 429
                 ? { retryAfterSeconds: Number(response.headers.get('retry-after')) || undefined }
@@ -274,18 +274,18 @@ const deripayCatalogue = async path => {
 
 const authenticate = async request => {
     const token = getBearerToken(request);
-    if (!token) fail(401, 'DCASH_UNAUTHENTICATED', 'Log in with your Deriv account to use Mobile Services.');
+    if (!token) fail(401, 'MPAY_UNAUTHENTICATED', 'Log in with your Deriv account to use Mobile Services.');
     let accounts;
     try {
         accounts = await listDerivAccountsForToken(token);
         if (!accounts.length) {
-            fail(403, 'DCASH_DERIV_AUTH_FAILED', 'No Deriv Options account was returned for this login. Log in again.');
+            fail(403, 'MPAY_DERIV_AUTH_FAILED', 'No Deriv Options account was returned for this login. Log in again.');
         }
     } catch (error) {
         if (error instanceof ActionError) throw error;
         fail(
             error.statusCode === 401 || error.statusCode === 403 ? 401 : 502,
-            'DCASH_DERIV_AUTH_FAILED',
+            'MPAY_DERIV_AUTH_FAILED',
             'Your Deriv login could not be verified. Log in again.'
         );
     }
@@ -296,16 +296,16 @@ const externalCustomerIdFor = loginid => `st_${loginid}`;
 
 const findConnectionRow = async loginid => {
     const { data, error } = await supabase
-        .from('dcash_connections')
+        .from('mobile_payments_connections')
         .select('*')
         .eq('deriv_primary_login_id', loginid)
         .maybeSingle();
-    if (error) fail(502, 'DCASH_STORAGE_ERROR', 'The Mobile Services connection store is unavailable.');
+    if (error) fail(502, 'MPAY_STORAGE_ERROR', 'The Mobile Services connection store is unavailable.');
     return data || null;
 };
 
 const saveConnectionRow = async row => {
-    const { error } = await supabase.from('dcash_connections').upsert(
+    const { error } = await supabase.from('mobile_payments_connections').upsert(
         {
             external_customer_id: externalCustomerIdFor(row.derivPrimaryLoginId),
             deripay_connection_id: row.deripayConnectionId,
@@ -318,17 +318,17 @@ const saveConnectionRow = async row => {
         },
         { onConflict: 'deriv_primary_login_id' }
     );
-    if (error) fail(502, 'DCASH_STORAGE_ERROR', 'The Mobile Services connection could not be saved.');
+    if (error) fail(502, 'MPAY_STORAGE_ERROR', 'The Mobile Services connection could not be saved.');
 };
 
 const deleteConnectionRow = async loginid => {
-    const { error } = await supabase.from('dcash_connections').delete().eq('deriv_primary_login_id', loginid);
-    if (error) fail(502, 'DCASH_STORAGE_ERROR', 'The Mobile Services connection could not be removed.');
+    const { error } = await supabase.from('mobile_payments_connections').delete().eq('deriv_primary_login_id', loginid);
+    if (error) fail(502, 'MPAY_STORAGE_ERROR', 'The Mobile Services connection could not be removed.');
 };
 
 const updateConnectionStatus = async (loginid, authorizationStatus) => {
     await supabase
-        .from('dcash_connections')
+        .from('mobile_payments_connections')
         .update({ authorization_status: authorizationStatus, updated_at: new Date().toISOString() })
         .eq('deriv_primary_login_id', loginid);
 };
@@ -364,7 +364,7 @@ const sanitizedTransaction = record => {
 
 const requireConnection = async loginid => {
     const row = await findConnectionRow(loginid);
-    if (!row) fail(404, 'DCASH_NOT_CONNECTED', 'Connect your Deriv account to Mobile Services first.');
+    if (!row) fail(404, 'MPAY_NOT_CONNECTED', 'Connect your Deriv account to Mobile Services first.');
     return row;
 };
 
@@ -402,7 +402,7 @@ const respondError = (response, error) => {
     }
     sendJson(response, 500, {
         success: false,
-        error: { code: 'DCASH_INTERNAL_ERROR', message: 'Mobile Services request failed.' },
+        error: { code: 'MPAY_INTERNAL_ERROR', message: 'Mobile Services request failed.' },
     });
 };
 
@@ -427,7 +427,7 @@ const validateUsdAmount = value => {
 
 const validatePhone = value => {
     const raw = String(value || '').trim();
-    if (!PHONE_PATTERN.test(raw)) fail(400, 'DCASH_INVALID_PHONE', 'Enter a valid mobile money number.');
+    if (!PHONE_PATTERN.test(raw)) fail(400, 'MPAY_INVALID_PHONE', 'Enter a valid mobile money number.');
     return raw;
 };
 
@@ -436,7 +436,7 @@ const consumeActionRate = (request, response, action) => {
     const rate = consumeRateLimit(request, `deripay:${action}`, maximum, windowMs);
     if (!rate.allowed) {
         response.setHeader('Retry-After', String(rate.retryAfterSeconds));
-        fail(429, 'DCASH_RATE_LIMITED', 'Too many Mobile Services requests. Wait a moment and try again.');
+        fail(429, 'MPAY_RATE_LIMITED', 'Too many Mobile Services requests. Wait a moment and try again.');
     }
 };
 
@@ -467,10 +467,10 @@ const STATISTICS_PARAM_RULES = {
 
 const requireAdminSession = async request => {
     const sessionToken = getBearerToken(request);
-    if (!sessionToken) fail(401, 'DCASH_ADMIN_REQUIRED', 'An admin session is required.');
+    if (!sessionToken) fail(401, 'MPAY_ADMIN_REQUIRED', 'An admin session is required.');
     const { data, error } = await supabase.rpc('is_admin_session_valid', { p_session_token: sessionToken });
-    if (error) fail(502, 'DCASH_STORAGE_ERROR', 'The admin session store is unavailable.');
-    if (data !== true) fail(401, 'DCASH_ADMIN_REQUIRED', 'Your admin session has expired. Log in again.');
+    if (error) fail(502, 'MPAY_STORAGE_ERROR', 'The admin session store is unavailable.');
+    if (data !== true) fail(401, 'MPAY_ADMIN_REQUIRED', 'Your admin session has expired. Log in again.');
 };
 
 // Admin-controlled master switch (app_settings.mobile_services_enabled).
@@ -479,7 +479,7 @@ const requireAdminSession = async request => {
 // unavailable to site users, exactly like the pre-Mobile-Services state of
 // the deposit & withdraw page, while the admin statistics dashboard stays
 // readable. A transient flag-store hiccup never locks customers out of an
-// enabled service (fail-open), and the wording mirrors DCASH_NOT_CONFIGURED
+// enabled service (fail-open), and the wording mirrors MPAY_NOT_CONFIGURED
 // so no maintenance detail leaks to any caller.
 const MOBILE_SERVICES_ENABLED_KEY = 'mobile_services_enabled';
 const MOBILE_SERVICES_UNAVAILABLE_MESSAGE = 'Mobile Services are temporarily unavailable. Please try again later.';
@@ -491,7 +491,7 @@ const requireMobileServicesEnabled = async () => {
             .eq('key', MOBILE_SERVICES_ENABLED_KEY)
             .maybeSingle();
         if (!error && data && typeof data.value === 'string' && data.value.trim() === 'false') {
-            fail(503, 'DCASH_SERVICE_UNAVAILABLE', MOBILE_SERVICES_UNAVAILABLE_MESSAGE);
+            fail(503, 'MPAY_SERVICE_UNAVAILABLE', MOBILE_SERVICES_UNAVAILABLE_MESSAGE);
         }
     } catch (error) {
         if (error instanceof ActionError) throw error;
@@ -504,7 +504,7 @@ const buildStatisticsQuery = request => {
         const value = getQueryValue(request, key).trim();
         if (!value) continue;
         const accepted = validate(value);
-        if (!accepted) fail(400, 'DCASH_INVALID_STATISTICS_FILTER', `Invalid statistics filter: ${key}.`);
+        if (!accepted) fail(400, 'MPAY_INVALID_STATISTICS_FILTER', `Invalid statistics filter: ${key}.`);
         params.set(key, accepted);
     }
     const query = params.toString();
@@ -520,7 +520,7 @@ module.exports = async (request, response) => {
     if (request.headers.origin && !isOriginAllowed(request.headers.origin, request.headers.host)) {
         sendJson(response, 403, {
             success: false,
-            error: { code: 'DCASH_UNSUPPORTED_ORIGIN', message: 'Unsupported request origin.' },
+            error: { code: 'MPAY_UNSUPPORTED_ORIGIN', message: 'Unsupported request origin.' },
         });
         return;
     }
@@ -528,7 +528,7 @@ module.exports = async (request, response) => {
     const action = getQueryValue(request, 'action').trim();
 
     try {
-        if (!action) fail(400, 'DCASH_INVALID_ACTION', 'A Mobile Services action is required.');
+        if (!action) fail(400, 'MPAY_INVALID_ACTION', 'A Mobile Services action is required.');
         consumeActionRate(request, response, action);
 
         // Maintenance master switch: admin-only report actions are exempt so
@@ -594,7 +594,7 @@ module.exports = async (request, response) => {
                 });
 
                 const connectionId = String(data?.connection_id || '');
-                if (!connectionId) fail(502, 'DCASH_CONNECT_FAILED', 'Mobile Services did not return a connection.');
+                if (!connectionId) fail(502, 'MPAY_CONNECT_FAILED', 'Mobile Services did not return a connection.');
 
                 const primaryLoginId = normalizeDerivLoginid(data?.deriv_account?.primary_login_id) || loginid;
                 const authorizationStatus =
@@ -646,7 +646,7 @@ module.exports = async (request, response) => {
                 );
                 const stored = String(data?.deriv_account?.default_phone_number || '').replace(/[^0-9]/g, '');
                 await supabase
-                    .from('dcash_connections')
+                    .from('mobile_payments_connections')
                     .update({
                         default_phone_number: stored && stored.length >= 9 ? stored : null,
                         updated_at: new Date().toISOString(),
@@ -686,7 +686,7 @@ module.exports = async (request, response) => {
                 requireDeripayConfig();
                 const country = getQueryValue(request, 'country').trim().toUpperCase();
                 if (country && !COUNTRY_PATTERN.test(country)) {
-                    fail(400, 'DCASH_INVALID_COUNTRY', 'Unsupported market.');
+                    fail(400, 'MPAY_INVALID_COUNTRY', 'Unsupported market.');
                 }
                 const data = await deripayCatalogue(
                     `/api/rates${country ? `?country=${encodeURIComponent(country)}` : ''}`
@@ -976,13 +976,13 @@ module.exports = async (request, response) => {
                     if (!upstream.ok || !upstream.body) {
                         fail(
                             502,
-                            'DCASH_MONITOR_UNAVAILABLE',
+                            'MPAY_MONITOR_UNAVAILABLE',
                             'The live transaction stream is unavailable. Use status checks instead.'
                         );
                     }
                 } catch (error) {
                     if (error instanceof ActionError) throw error;
-                    fail(502, 'DCASH_UNREACHABLE', 'Mobile Services is unreachable right now.');
+                    fail(502, 'MPAY_UNREACHABLE', 'Mobile Services is unreachable right now.');
                 }
 
                 response.statusCode = 200;
@@ -1039,7 +1039,7 @@ module.exports = async (request, response) => {
                     const detail = upstreamError && upstreamError.error ? upstreamError.error : {};
                     fail(
                         upstream.status === 429 ? 429 : upstream.status >= 500 ? 502 : upstream.status,
-                        String(detail.code || `DCASH_HTTP_${upstream.status}`),
+                        String(detail.code || `MPAY_HTTP_${upstream.status}`),
                         String(detail.message || 'The Mobile Services report engine rejected the request.'),
                         upstream.status === 429
                             ? { retryAfterSeconds: Number(upstream.headers.get('retry-after')) || undefined }
@@ -1070,7 +1070,7 @@ module.exports = async (request, response) => {
             }
 
             default:
-                fail(400, 'DCASH_INVALID_ACTION', 'Unknown Mobile Services action.');
+                fail(400, 'MPAY_INVALID_ACTION', 'Unknown Mobile Services action.');
         }
     } catch (error) {
         respondError(response, error);

@@ -19,7 +19,7 @@ export const ADMIN_TAB_IDS = [
     'id-admin-settings',
     'id-admin-competitions',
     'id-admin-strategies',
-    'id-admin-dcash',
+    'id-admin-mobile-payments',
 ];
 
 export const ADMIN_TAB_NAMES = [
@@ -29,5 +29,5 @@ export const ADMIN_TAB_NAMES = [
     'settings',
     'competitions',
     'strategies',
-    'dcash',
+    'mobile-payments',
 ] as const;

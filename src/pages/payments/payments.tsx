@@ -43,7 +43,7 @@ import {
     validatePaymentAmount,
 } from '@/utils/payment-agents';
 import { localize } from '@deriv-com/translations';
-import DcashPanel from './dcash-panel';
+import MobilePaymentsPanel from './mobile-payments-panel';
 import './payments.scss';
 
 type TOperationStatus = {
@@ -973,7 +973,7 @@ const Payments = () => {
                             <Smartphone aria-hidden='true' size={20} />
                             <span>
                                 <strong>{localize('Mobile Services')}</strong>
-                                <small>{localize('D-Cash mobile money')}</small>
+                                <small>{localize('Mobile Payments')}</small>
                             </span>
                         </button>
                     </div>
@@ -1298,7 +1298,7 @@ const Payments = () => {
                     </>
                 )}
 
-                {paymentService === 'mobile_services' && <DcashPanel account={account} />}
+                {paymentService === 'mobile_services' && <MobilePaymentsPanel account={account} />}
             </div>
         </section>
     );

@@ -2,9 +2,9 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Download, RefreshCw } from 'lucide-react';
 import { getAdminSessionToken } from '@/utils/supabase/adminSession';
 import { useTranslations } from '@deriv-com/translations';
-import './dcash-dashboard-page.scss';
+import './mobile-payments-dashboard-page.scss';
 
-// Mobile Services (D-Cash) — partner performance dashboard.
+// Mobile Services — partner performance dashboard.
 //
 // Data source: the Deripay partner statistics API (GET /api/deriv/statistics),
 // reached ONLY through the same-origin /api/deripay proxy with the admin
@@ -14,14 +14,14 @@ import './dcash-dashboard-page.scss';
 // comparisons and the estimated partner earnings (48% share) come straight
 // from the report engine — nothing here is derived or invented client-side.
 
-type TDCashVolume = {
+type TMobilePaymentsVolume = {
     currency?: string;
     successful?: string;
     pending?: string;
     failed?: string;
 };
 
-type TDCashEarnings = {
+type TMobilePaymentsEarnings = {
     currency?: string;
     basis?: string;
     gross_earnings?: string;
@@ -33,7 +33,7 @@ type TDCashEarnings = {
     excluded_transactions?: number;
 };
 
-type TDCashSummary = {
+type TMobilePaymentsSummary = {
     total?: number;
     successful?: number;
     pending?: number;
@@ -46,10 +46,10 @@ type TDCashSummary = {
     reconciliation_required?: number;
     pending_over_24h?: number;
     average_completion_seconds?: number;
-    volumes?: TDCashVolume[];
-    deposit_usd_volume?: TDCashVolume;
-    withdrawal_usd_volume?: TDCashVolume;
-    deriv_usd_volume?: TDCashVolume;
+    volumes?: TMobilePaymentsVolume[];
+    deposit_usd_volume?: TMobilePaymentsVolume;
+    withdrawal_usd_volume?: TMobilePaymentsVolume;
+    deriv_usd_volume?: TMobilePaymentsVolume;
     active_users?: number;
     new_users?: number;
     registered_users?: number;
@@ -58,16 +58,16 @@ type TDCashSummary = {
     unidentified_transactions?: number;
 };
 
-type TDCashBucket = TDCashSummary & {
+type TMobilePaymentsBucket = TMobilePaymentsSummary & {
     date?: string;
     from?: string;
     to?: string;
-    earnings?: TDCashEarnings;
+    earnings?: TMobilePaymentsEarnings;
 };
 
-type TDCashBreakdownRow = { key?: string } & TDCashSummary;
+type TMobilePaymentsBreakdownRow = { key?: string } & TMobilePaymentsSummary;
 
-type TDCashRecent = {
+type TMobilePaymentsRecent = {
     id?: string;
     reference?: string;
     type?: string;
@@ -83,7 +83,7 @@ type TDCashRecent = {
     failure_message?: string;
 };
 
-type TDCashStatistics = {
+type TMobilePaymentsStatistics = {
     as_of?: string;
     from?: string;
     to?: string;
@@ -96,25 +96,25 @@ type TDCashStatistics = {
     failed?: number;
     deposits?: number;
     withdrawals?: number;
-    volumes?: TDCashVolume[];
-    summary?: TDCashSummary;
-    buckets?: TDCashBucket[];
-    recent?: TDCashRecent[];
+    volumes?: TMobilePaymentsVolume[];
+    summary?: TMobilePaymentsSummary;
+    buckets?: TMobilePaymentsBucket[];
+    recent?: TMobilePaymentsRecent[];
     comparison?: {
         from?: string;
         to?: string;
-        summary?: TDCashSummary;
-        earnings?: TDCashEarnings;
+        summary?: TMobilePaymentsSummary;
+        earnings?: TMobilePaymentsEarnings;
         changes?: { metric?: string; current?: number; previous?: number; difference?: number; percentage?: number }[];
     };
     breakdowns?: {
-        types?: TDCashBreakdownRow[];
-        currencies?: TDCashBreakdownRow[];
-        payment_methods?: TDCashBreakdownRow[];
+        types?: TMobilePaymentsBreakdownRow[];
+        currencies?: TMobilePaymentsBreakdownRow[];
+        payment_methods?: TMobilePaymentsBreakdownRow[];
     };
 };
 
-type TDCashReportError = Error & { code?: string; status?: number };
+type TMobilePaymentsReportError = Error & { code?: string; status?: number };
 
 const NAIROBI_TZ = 'Africa/Nairobi';
 const PERIOD_OPTIONS = [
@@ -173,15 +173,15 @@ const formatDateTimeLabel = (value?: string) => {
     });
 };
 
-const volumeToUsd = (volume?: TDCashVolume) => numberOf(volume?.successful) + numberOf(volume?.pending);
+const volumeToUsd = (volume?: TMobilePaymentsVolume) => numberOf(volume?.successful) + numberOf(volume?.pending);
 
-const DcashDashboardPage: React.FC = () => {
+const MobilePaymentsDashboardPage: React.FC = () => {
     const { localize } = useTranslations();
     const [periodDays, setPeriodDays] = useState(30);
     const [granularity, setGranularity] = useState<'day' | 'week' | 'month'>('day');
-    const [report, setReport] = useState<TDCashStatistics | null>(null);
+    const [report, setReport] = useState<TMobilePaymentsStatistics | null>(null);
     const [isLoading, setIsLoading] = useState(true);
-    const [error, setError] = useState<TDCashReportError | null>(null);
+    const [error, setError] = useState<TMobilePaymentsReportError | null>(null);
     const [isExporting, setIsExporting] = useState(false);
 
     const query = useMemo(() => {
@@ -199,7 +199,7 @@ const DcashDashboardPage: React.FC = () => {
     const loadReport = useCallback(async () => {
         const token = getAdminSessionToken();
         if (!token) {
-            const missing = new Error('Admin session is missing. Log in again.') as TDCashReportError;
+            const missing = new Error('Admin session is missing. Log in again.') as TMobilePaymentsReportError;
             missing.status = 401;
             setError(missing);
             setIsLoading(false);
@@ -214,21 +214,21 @@ const DcashDashboardPage: React.FC = () => {
             });
             const payload = (await response.json().catch(() => null)) as {
                 success?: boolean;
-                data?: TDCashStatistics;
+                data?: TMobilePaymentsStatistics;
                 error?: { code?: string; message?: string };
             } | null;
             if (!response.ok || payload?.success === false) {
                 const apiError = payload?.error || {};
                 const wrapped = new Error(
                     apiError.message || 'The Mobile Services report is unavailable.'
-                ) as TDCashReportError;
+                ) as TMobilePaymentsReportError;
                 wrapped.code = apiError.code;
                 wrapped.status = response.status;
                 throw wrapped;
             }
             setReport(payload?.data || null);
         } catch (caught) {
-            setError(caught as TDCashReportError);
+            setError(caught as TMobilePaymentsReportError);
             setReport(null);
         } finally {
             setIsLoading(false);
@@ -267,7 +267,7 @@ const DcashDashboardPage: React.FC = () => {
     const banner = (() => {
         if (!error) return null;
         if (error.status === 401) return localize('Admin session expired. Log in again to view this dashboard.');
-        if (error.status === 503 || error.code === 'DCASH_NOT_CONFIGURED') return confidentialUnavailable;
+        if (error.status === 503 || error.code === 'MPAY_NOT_CONFIGURED') return confidentialUnavailable;
         return error.message || confidentialUnavailable;
     })();
 
@@ -295,19 +295,21 @@ const DcashDashboardPage: React.FC = () => {
     ];
 
     return (
-        <div className='admin dcash-dashboard'>
-            <div className='dcash-dashboard__header'>
+        <div className='admin mobile-payments-dashboard'>
+            <div className='mobile-payments-dashboard__header'>
                 <div>
-                    <h2 className='dcash-dashboard__title'>{localize('Mobile Services — Partner Dashboard')}</h2>
-                    <p className='dcash-dashboard__subtitle'>
+                    <h2 className='mobile-payments-dashboard__title'>
+                        {localize('Mobile Services — Partner Dashboard')}
+                    </h2>
+                    <p className='mobile-payments-dashboard__subtitle'>
                         {localize(
-                            'D-Cash transaction volumes, customer activity and estimated partner earnings, straight from the Deripay partner report engine.'
+                            'Mobile Payments transaction volumes, customer activity and estimated partner earnings, straight from the Deripay partner report engine.'
                         )}
                     </p>
                 </div>
-                <div className='dcash-dashboard__controls'>
+                <div className='mobile-payments-dashboard__controls'>
                     <select
-                        className='dcash-dashboard__select'
+                        className='mobile-payments-dashboard__select'
                         value={periodDays}
                         onChange={event => setPeriodDays(Number(event.target.value))}
                         aria-label={localize('Period')}
@@ -319,7 +321,7 @@ const DcashDashboardPage: React.FC = () => {
                         ))}
                     </select>
                     <select
-                        className='dcash-dashboard__select'
+                        className='mobile-payments-dashboard__select'
                         value={granularity}
                         onChange={event => setGranularity(event.target.value as 'day' | 'week' | 'month')}
                         aria-label={localize('Granularity')}
@@ -328,13 +330,18 @@ const DcashDashboardPage: React.FC = () => {
                         <option value='week'>{localize('Weekly')}</option>
                         <option value='month'>{localize('Monthly')}</option>
                     </select>
-                    <button type='button' className='dcash-dashboard__button' onClick={loadReport} disabled={isLoading}>
-                        <RefreshCw size={14} className={isLoading ? 'dcash-dashboard__spin' : undefined} />
+                    <button
+                        type='button'
+                        className='mobile-payments-dashboard__button'
+                        onClick={loadReport}
+                        disabled={isLoading}
+                    >
+                        <RefreshCw size={14} className={isLoading ? 'mobile-payments-dashboard__spin' : undefined} />
                         {localize('Refresh')}
                     </button>
                     <button
                         type='button'
-                        className='dcash-dashboard__button'
+                        className='mobile-payments-dashboard__button'
                         onClick={downloadCsv}
                         disabled={isExporting || !!error}
                     >
@@ -344,43 +351,47 @@ const DcashDashboardPage: React.FC = () => {
                 </div>
             </div>
 
-            {banner && <div className='dcash-dashboard__banner'>{banner}</div>}
+            {banner && <div className='mobile-payments-dashboard__banner'>{banner}</div>}
 
             {!error && report && (
                 <>
                     {earnings && (
-                        <div className='dcash-dashboard__earnings'>
-                            <div className='dcash-dashboard__earning dcash-dashboard__earning--partner'>
-                                <span className='dcash-dashboard__earning-label'>
+                        <div className='mobile-payments-dashboard__earnings'>
+                            <div className='mobile-payments-dashboard__earning mobile-payments-dashboard__earning--partner'>
+                                <span className='mobile-payments-dashboard__earning-label'>
                                     {localize('Estimated partner earnings')}
                                 </span>
-                                <span className='dcash-dashboard__earning-value'>
+                                <span className='mobile-payments-dashboard__earning-value'>
                                     {formatMoney(earnings.partner_earnings, earnings.currency)}
                                 </span>
-                                <span className='dcash-dashboard__earning-note'>
+                                <span className='mobile-payments-dashboard__earning-note'>
                                     {localize('{{share}}% partner share · {{basis}}', {
                                         share: (numberOf(earnings.partner_share_bps) / 100).toFixed(0),
                                         basis: earnings.basis || '—',
                                     })}
                                 </span>
                             </div>
-                            <div className='dcash-dashboard__earning'>
-                                <span className='dcash-dashboard__earning-label'>{localize('Gross earnings')}</span>
-                                <span className='dcash-dashboard__earning-value'>
+                            <div className='mobile-payments-dashboard__earning'>
+                                <span className='mobile-payments-dashboard__earning-label'>
+                                    {localize('Gross earnings')}
+                                </span>
+                                <span className='mobile-payments-dashboard__earning-value'>
                                     {formatMoney(earnings.gross_earnings, earnings.currency)}
                                 </span>
-                                <span className='dcash-dashboard__earning-note'>
+                                <span className='mobile-payments-dashboard__earning-note'>
                                     {localize('{{count}} qualifying transactions', {
                                         count: formatCount(earnings.included_transactions),
                                     })}
                                 </span>
                             </div>
-                            <div className='dcash-dashboard__earning'>
-                                <span className='dcash-dashboard__earning-label'>{localize('DeriPay share')}</span>
-                                <span className='dcash-dashboard__earning-value'>
+                            <div className='mobile-payments-dashboard__earning'>
+                                <span className='mobile-payments-dashboard__earning-label'>
+                                    {localize('DeriPay share')}
+                                </span>
+                                <span className='mobile-payments-dashboard__earning-value'>
                                     {formatMoney(earnings.deripay_earnings, earnings.currency)}
                                 </span>
-                                <span className='dcash-dashboard__earning-note'>
+                                <span className='mobile-payments-dashboard__earning-note'>
                                     {localize('{{share}}% platform share', {
                                         share: (numberOf(earnings.deripay_share_bps) / 100).toFixed(0),
                                     })}
@@ -389,26 +400,28 @@ const DcashDashboardPage: React.FC = () => {
                         </div>
                     )}
 
-                    <div className='dcash-dashboard__kpis'>
+                    <div className='mobile-payments-dashboard__kpis'>
                         {kpis.map(kpi => (
-                            <div key={kpi.label} className='dcash-dashboard__kpi'>
-                                <span className='dcash-dashboard__kpi-value'>{kpi.value}</span>
-                                <span className='dcash-dashboard__kpi-label'>{kpi.label}</span>
+                            <div key={kpi.label} className='mobile-payments-dashboard__kpi'>
+                                <span className='mobile-payments-dashboard__kpi-value'>{kpi.value}</span>
+                                <span className='mobile-payments-dashboard__kpi-label'>{kpi.label}</span>
                             </div>
                         ))}
                     </div>
 
                     {volumes.length > 0 && (
-                        <div className='dcash-dashboard__section'>
-                            <h3 className='dcash-dashboard__section-title'>{localize('Volumes by currency')}</h3>
-                            <div className='dcash-dashboard__volume-row dcash-dashboard__volume-row--head'>
+                        <div className='mobile-payments-dashboard__section'>
+                            <h3 className='mobile-payments-dashboard__section-title'>
+                                {localize('Volumes by currency')}
+                            </h3>
+                            <div className='mobile-payments-dashboard__volume-row mobile-payments-dashboard__volume-row--head'>
                                 <span>{localize('Currency')}</span>
                                 <span>{localize('Successful')}</span>
                                 <span>{localize('Pending')}</span>
                                 <span>{localize('Failed')}</span>
                             </div>
                             {volumes.map(volume => (
-                                <div key={volume.currency} className='dcash-dashboard__volume-row'>
+                                <div key={volume.currency} className='mobile-payments-dashboard__volume-row'>
                                     <span>{volume.currency}</span>
                                     <span>{numberOf(volume.successful).toLocaleString('en')}</span>
                                     <span>{numberOf(volume.pending).toLocaleString('en')}</span>
@@ -419,26 +432,32 @@ const DcashDashboardPage: React.FC = () => {
                     )}
 
                     {buckets.length > 0 && (
-                        <div className='dcash-dashboard__section'>
-                            <h3 className='dcash-dashboard__section-title'>{localize('Trend')}</h3>
-                            <div className='dcash-dashboard__trend'>
+                        <div className='mobile-payments-dashboard__section'>
+                            <h3 className='mobile-payments-dashboard__section-title'>{localize('Trend')}</h3>
+                            <div className='mobile-payments-dashboard__trend'>
                                 {buckets.map(bucket => {
                                     const successful = numberOf(bucket.successful);
                                     const width = `${Math.max(2, Math.round((successful / maxBucketSuccess) * 100))}%`;
                                     const usd = volumeToUsd(bucket.deriv_usd_volume);
                                     return (
-                                        <div key={bucket.date || bucket.from} className='dcash-dashboard__trend-row'>
-                                            <span className='dcash-dashboard__trend-date'>
+                                        <div
+                                            key={bucket.date || bucket.from}
+                                            className='mobile-payments-dashboard__trend-row'
+                                        >
+                                            <span className='mobile-payments-dashboard__trend-date'>
                                                 {formatDateLabel(bucket.date || bucket.from)}
                                             </span>
-                                            <span className='dcash-dashboard__trend-bar-track'>
-                                                <span className='dcash-dashboard__trend-bar' style={{ width }} />
+                                            <span className='mobile-payments-dashboard__trend-bar-track'>
+                                                <span
+                                                    className='mobile-payments-dashboard__trend-bar'
+                                                    style={{ width }}
+                                                />
                                             </span>
-                                            <span className='dcash-dashboard__trend-total'>
+                                            <span className='mobile-payments-dashboard__trend-total'>
                                                 {formatCount(successful)}
                                             </span>
                                             {usd > 0 && (
-                                                <span className='dcash-dashboard__trend-usd'>
+                                                <span className='mobile-payments-dashboard__trend-usd'>
                                                     {formatMoney(usd, 'USD')}
                                                 </span>
                                             )}
@@ -450,11 +469,13 @@ const DcashDashboardPage: React.FC = () => {
                     )}
 
                     {(currencyBreakdown.length > 0 || typeBreakdown.length > 0) && (
-                        <div className='dcash-dashboard__section dcash-dashboard__section--split'>
+                        <div className='mobile-payments-dashboard__section mobile-payments-dashboard__section--split'>
                             {currencyBreakdown.length > 0 && (
-                                <div className='dcash-dashboard__table-wrap'>
-                                    <h3 className='dcash-dashboard__section-title'>{localize('By currency')}</h3>
-                                    <table className='dcash-dashboard__table'>
+                                <div className='mobile-payments-dashboard__table-wrap'>
+                                    <h3 className='mobile-payments-dashboard__section-title'>
+                                        {localize('By currency')}
+                                    </h3>
+                                    <table className='mobile-payments-dashboard__table'>
                                         <thead>
                                             <tr>
                                                 <th>{localize('Key')}</th>
@@ -477,9 +498,9 @@ const DcashDashboardPage: React.FC = () => {
                                 </div>
                             )}
                             {typeBreakdown.length > 0 && (
-                                <div className='dcash-dashboard__table-wrap'>
-                                    <h3 className='dcash-dashboard__section-title'>{localize('By type')}</h3>
-                                    <table className='dcash-dashboard__table'>
+                                <div className='mobile-payments-dashboard__table-wrap'>
+                                    <h3 className='mobile-payments-dashboard__section-title'>{localize('By type')}</h3>
+                                    <table className='mobile-payments-dashboard__table'>
                                         <thead>
                                             <tr>
                                                 <th>{localize('Key')}</th>
@@ -505,19 +526,21 @@ const DcashDashboardPage: React.FC = () => {
                     )}
 
                     {changes.length > 0 && (
-                        <div className='dcash-dashboard__section'>
-                            <h3 className='dcash-dashboard__section-title'>
+                        <div className='mobile-payments-dashboard__section'>
+                            <h3 className='mobile-payments-dashboard__section-title'>
                                 {localize('Compared with the previous period')}
                             </h3>
-                            <div className='dcash-dashboard__changes'>
+                            <div className='mobile-payments-dashboard__changes'>
                                 {changes.map(change => (
-                                    <div key={change.metric} className='dcash-dashboard__change'>
-                                        <span className='dcash-dashboard__change-metric'>{change.metric}</span>
-                                        <span className='dcash-dashboard__change-values'>
+                                    <div key={change.metric} className='mobile-payments-dashboard__change'>
+                                        <span className='mobile-payments-dashboard__change-metric'>
+                                            {change.metric}
+                                        </span>
+                                        <span className='mobile-payments-dashboard__change-values'>
                                             {formatCount(change.current)} ← {formatCount(change.previous)}
                                         </span>
                                         <span
-                                            className={`dcash-dashboard__change-delta ${
+                                            className={`mobile-payments-dashboard__change-delta ${
                                                 numberOf(change.difference) >= 0 ? 'is-up' : 'is-down'
                                             }`}
                                         >
@@ -531,10 +554,12 @@ const DcashDashboardPage: React.FC = () => {
                     )}
 
                     {recent.length > 0 && (
-                        <div className='dcash-dashboard__section'>
-                            <h3 className='dcash-dashboard__section-title'>{localize('Recent transactions')}</h3>
-                            <div className='dcash-dashboard__table-wrap'>
-                                <table className='dcash-dashboard__table'>
+                        <div className='mobile-payments-dashboard__section'>
+                            <h3 className='mobile-payments-dashboard__section-title'>
+                                {localize('Recent transactions')}
+                            </h3>
+                            <div className='mobile-payments-dashboard__table-wrap'>
+                                <table className='mobile-payments-dashboard__table'>
                                     <thead>
                                         <tr>
                                             <th>{localize('Type')}</th>
@@ -551,7 +576,7 @@ const DcashDashboardPage: React.FC = () => {
                                                 <td>{transaction.type}</td>
                                                 <td>
                                                     <span
-                                                        className={`dcash-dashboard__status dcash-dashboard__status--${transaction.normalized_status || transaction.status}`}
+                                                        className={`mobile-payments-dashboard__status mobile-payments-dashboard__status--${transaction.normalized_status || transaction.status}`}
                                                     >
                                                         {transaction.normalized_status || transaction.status}
                                                     </span>
@@ -576,4 +601,4 @@ const DcashDashboardPage: React.FC = () => {
     );
 };
 
-export default DcashDashboardPage;
+export default MobilePaymentsDashboardPage;

@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-    DcashApiError,
-    getDcashTransactionStatus,
-    isDcashTransactionTerminal,
-    parseDcashSseBuffer,
-    TDCashTransaction,
-} from '@/utils/dcash';
+    MobilePaymentsApiError,
+    getMobilePaymentsTransactionStatus,
+    isMobilePaymentsTransactionTerminal,
+    parseMobilePaymentsSseBuffer,
+    TMobilePaymentsTransaction,
+} from '@/utils/mobile-payments';
 
-export type TDCashMonitorTransport = 'idle' | 'streaming' | 'reconnecting' | 'polling';
+export type TMobilePaymentsMonitorTransport = 'idle' | 'streaming' | 'reconnecting' | 'polling';
 
-type TDCashMonitorOptions = {
+type TMobilePaymentsMonitorOptions = {
     enabled?: boolean;
-    onStatus?: (transaction: TDCashTransaction) => void;
+    onStatus?: (transaction: TMobilePaymentsTransaction) => void;
     token?: string;
     transactionId?: string;
 };
@@ -26,7 +26,7 @@ const POLL_SLOW_MS = 20000; // spec: then slow to 15-30s and rely on Deripay rec
 const isAbortError = (error: unknown) => Boolean(error) && (error as { name?: string })?.name === 'AbortError';
 
 /**
- * Live transaction monitor for D-Cash.
+ * Live transaction monitor for Mobile Payments.
  *
  * Per the spec's Transaction Monitor guidance, the SSE stream is preferred
  * (relayed — authenticated and customer-scoped — through our backend), the
@@ -34,13 +34,13 @@ const isAbortError = (error: unknown) => Boolean(error) && (error as { name?: st
  * ~25s close or a `timeout` event, and polling is used only when relaying
  * SSE is not practical. SSE and polling never run at the same time.
  */
-export const useDcashTransactionMonitor = ({
+export const useMobilePaymentsTransactionMonitor = ({
     enabled = true,
     onStatus,
     token,
     transactionId,
-}: TDCashMonitorOptions) => {
-    const [transport, setTransport] = useState<TDCashMonitorTransport>('idle');
+}: TMobilePaymentsMonitorOptions) => {
+    const [transport, setTransport] = useState<TMobilePaymentsMonitorTransport>('idle');
     const onStatusRef = useRef(onStatus);
     onStatusRef.current = onStatus;
 
@@ -66,9 +66,9 @@ export const useDcashTransactionMonitor = ({
             const payload = await response.json().catch(() => null);
             if (!response.ok || payload?.success === false) {
                 const apiError = payload?.error || {};
-                throw new DcashApiError(apiError.message || 'Status check failed.', response.status, apiError.code);
+                throw new MobilePaymentsApiError(apiError.message || 'Status check failed.', response.status, apiError.code);
             }
-            const transaction = payload?.data as TDCashTransaction | undefined;
+            const transaction = payload?.data as TMobilePaymentsTransaction | undefined;
             if (transaction) onStatusRef.current?.(transaction);
             return transaction || null;
         } catch (error) {
@@ -93,11 +93,11 @@ export const useDcashTransactionMonitor = ({
             }, delay);
         };
 
-        const emitStatus = (transaction: TDCashTransaction) => {
+        const emitStatus = (transaction: TMobilePaymentsTransaction) => {
             onStatusRef.current?.(transaction);
         };
 
-        const isTerminal = (transaction: TDCashTransaction) => isDcashTransactionTerminal(transaction);
+        const isTerminal = (transaction: TMobilePaymentsTransaction) => isMobilePaymentsTransactionTerminal(transaction);
 
         const startPolling = () => {
             if (cancelledRef.current) return;
@@ -115,7 +115,7 @@ export const useDcashTransactionMonitor = ({
                 } catch (error) {
                     if (cancelledRef.current) return;
                     if (
-                        error instanceof DcashApiError &&
+                        error instanceof MobilePaymentsApiError &&
                         error.status >= 400 &&
                         error.status < 500 &&
                         error.status !== 429
@@ -155,7 +155,7 @@ export const useDcashTransactionMonitor = ({
                         });
                         return;
                     }
-                    throw new DcashApiError(
+                    throw new MobilePaymentsApiError(
                         apiError.message || 'The live transaction stream is unavailable.',
                         response.status,
                         apiError.code
@@ -180,7 +180,7 @@ export const useDcashTransactionMonitor = ({
                     if (event === 'heartbeat') return; // keep-alive only (spec)
                     if (event === 'status' || event === 'complete') {
                         try {
-                            const transaction = JSON.parse(data) as TDCashTransaction;
+                            const transaction = JSON.parse(data) as TMobilePaymentsTransaction;
                             emitStatus(transaction);
                             if (event === 'complete' || isTerminal(transaction)) {
                                 cancelledRef.current = true;
@@ -220,7 +220,7 @@ export const useDcashTransactionMonitor = ({
                     const { done, value } = await reader.read();
                     if (done || cancelledRef.current) break;
                     buffer += decoder.decode(value, { stream: true });
-                    const { events, rest } = parseDcashSseBuffer(buffer);
+                    const { events, rest } = parseMobilePaymentsSseBuffer(buffer);
                     buffer = rest;
                     for (const item of events) handleEvent(item.event, item.data);
                     if (cancelledRef.current) break;
@@ -270,8 +270,8 @@ export const useDcashTransactionMonitor = ({
         try {
             return await fetchStatusOnce();
         } catch (error) {
-            if (error instanceof DcashApiError) throw error;
-            throw new DcashApiError('Status check failed.', 0, 'DCASH_NETWORK_ERROR');
+            if (error instanceof MobilePaymentsApiError) throw error;
+            throw new MobilePaymentsApiError('Status check failed.', 0, 'MPAY_NETWORK_ERROR');
         }
     }, [fetchStatusOnce]);
 
@@ -282,7 +282,7 @@ export const useDcashTransactionMonitor = ({
 };
 
 /** Convenience helper for reconciling one persisted pending transaction. */
-export const fetchDcashTransactionOnce = async (token: string, transactionId: string) => {
+export const fetchMobilePaymentsTransactionOnce = async (token: string, transactionId: string) => {
     const searchParams = new URLSearchParams({ action: 'transaction', transaction_id: transactionId });
     const response = await fetch(`/api/deripay?${searchParams.toString()}`, {
         headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
@@ -290,9 +290,9 @@ export const fetchDcashTransactionOnce = async (token: string, transactionId: st
     const payload = await response.json().catch(() => null);
     if (!response.ok || payload?.success === false) {
         const apiError = payload?.error || {};
-        throw new DcashApiError(apiError.message || 'Status check failed.', response.status, apiError.code);
+        throw new MobilePaymentsApiError(apiError.message || 'Status check failed.', response.status, apiError.code);
     }
-    return (payload?.data as TDCashTransaction | undefined) || null;
+    return (payload?.data as TMobilePaymentsTransaction | undefined) || null;
 };
 
-export const getDcashStatusKey = (transaction?: TDCashTransaction | null) => getDcashTransactionStatus(transaction);
+export const getMobilePaymentsStatusKey = (transaction?: TMobilePaymentsTransaction | null) => getMobilePaymentsTransactionStatus(transaction);

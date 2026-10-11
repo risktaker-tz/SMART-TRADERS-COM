@@ -1,17 +1,17 @@
-import { DcashApiError } from '@/utils/dcash';
+import { MobilePaymentsApiError } from '@/utils/mobile-payments';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import DcashPanel from '../dcash-panel';
+import MobilePaymentsPanel from '../mobile-payments-panel';
 
 // The transport is the only seam the panel needs mocked: every scenario
 // scripts the per-action responses, exactly like the backend proxy would
 // answer. Everything else (validation, statuses, labels) is the real module.
 const mockDcashRequest = jest.fn();
 
-jest.mock('@/utils/dcash', () => ({
+jest.mock('@/utils/mobile-payments', () => ({
     __esModule: true,
-    ...jest.requireActual('@/utils/dcash'),
-    dcashRequest: (action: string, options?: unknown) => mockDcashRequest(action, options),
+    ...jest.requireActual('@/utils/mobile-payments'),
+    mobilePaymentsRequest: (action: string, options?: unknown) => mockDcashRequest(action, options),
 }));
 
 jest.mock('@/utils/deriv-oauth', () => ({
@@ -20,10 +20,10 @@ jest.mock('@/utils/deriv-oauth', () => ({
     setStoredOauthReturnPath: jest.fn(),
 }));
 
-jest.mock('../use-dcash-transaction-monitor', () => ({
+jest.mock('../use-mobile-payments-transaction-monitor', () => ({
     __esModule: true,
-    useDcashTransactionMonitor: () => ({ transport: null, checkNow: jest.fn() }),
-    fetchDcashTransactionOnce: jest.fn(),
+    useMobilePaymentsTransactionMonitor: () => ({ transport: null, checkNow: jest.fn() }),
+    fetchMobilePaymentsTransactionOnce: jest.fn(),
 }));
 
 const account = {
@@ -59,17 +59,17 @@ beforeEach(() => {
     mockDcashRequest.mockReset();
 });
 
-describe('<DcashPanel /> connected header privacy', () => {
+describe('<MobilePaymentsPanel /> connected header privacy', () => {
     it('shows only the Connected badge — never the account number', async () => {
         connectedResponses({ corridors: () => Promise.resolve([KENYA_CORRIDOR]) });
-        render(<DcashPanel account={account} />);
+        render(<MobilePaymentsPanel account={account} />);
 
         await waitFor(() => expect(screen.getByText('Connected')).toBeInTheDocument());
 
         // The badge carries nothing but the word — no login id, no masked hint.
         const chip = screen.getByText('Connected').closest('span');
         expect(chip?.textContent).toBe('Connected');
-        expect(screen.getByTestId('dcash-panel').textContent).not.toContain('ROT12345');
+        expect(screen.getByTestId('mobile-payments-panel').textContent).not.toContain('ROT12345');
 
         // Everything else around the badge stays intact.
         expect(screen.getByRole('button', { name: /Disconnect/i })).toBeInTheDocument();
@@ -78,7 +78,7 @@ describe('<DcashPanel /> connected header privacy', () => {
     });
 });
 
-describe('<DcashPanel /> supported markets resilience', () => {
+describe('<MobilePaymentsPanel /> supported markets resilience', () => {
     it('rides out a transient corridors failure with the automatic retry and opens the workspace', async () => {
         let corridorsCalls = 0;
         connectedResponses({
@@ -86,10 +86,10 @@ describe('<DcashPanel /> supported markets resilience', () => {
                 corridorsCalls += 1;
                 if (corridorsCalls === 1) {
                     return Promise.reject(
-                        new DcashApiError(
+                        new MobilePaymentsApiError(
                             'Mobile Services is unreachable right now. Retry the same request.',
                             502,
-                            'DCASH_UNREACHABLE'
+                            'MPAY_UNREACHABLE'
                         )
                     );
                 }
@@ -97,7 +97,7 @@ describe('<DcashPanel /> supported markets resilience', () => {
             },
         });
 
-        render(<DcashPanel account={account} />);
+        render(<MobilePaymentsPanel account={account} />);
 
         // The retry happens on its own — no user action — and the market the
         // provider serves becomes fully accessible in the dropdown.
@@ -116,11 +116,13 @@ describe('<DcashPanel /> supported markets resilience', () => {
         connectedResponses({
             corridors: () => {
                 corridorsCalls += 1;
-                return Promise.reject(new DcashApiError('Mobile Services request failed.', 400, 'DCASH_INVALID'));
+                return Promise.reject(
+                    new MobilePaymentsApiError('Mobile Services request failed.', 400, 'MPAY_INVALID')
+                );
             },
         });
 
-        render(<DcashPanel account={account} />);
+        render(<MobilePaymentsPanel account={account} />);
 
         await waitFor(() =>
             expect(
@@ -167,7 +169,7 @@ describe('<DcashPanel /> supported markets resilience', () => {
             return Promise.resolve({});
         });
 
-        render(<DcashPanel account={account} />);
+        render(<MobilePaymentsPanel account={account} />);
 
         // Both supportable markets live in the dropdown menu.
         const picker = await screen.findByRole('combobox', { name: 'Deposit market' });

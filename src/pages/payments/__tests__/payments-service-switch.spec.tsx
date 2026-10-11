@@ -63,11 +63,11 @@ jest.mock('@/utils/payment-agents', () => ({
     validatePaymentAmount: () => '',
 }));
 
-// The D-Cash panel is covered by its own specs; here it is stubbed so the
+// The Mobile Payments panel is covered by its own specs; here it is stubbed so the
 // service switch wiring is what is actually under test.
-jest.mock('../dcash-panel', () => ({
+jest.mock('../mobile-payments-panel', () => ({
     __esModule: true,
-    default: () => <div data-testid='dcash-panel'>Mobile Services D-Cash</div>,
+    default: () => <div data-testid='mobile-payments-panel'>Mobile Payments</div>,
 }));
 
 describe('<Payments /> service switch', () => {
@@ -87,23 +87,23 @@ describe('<Payments /> service switch', () => {
 
         // The existing Payment Agent flow renders unchanged by default...
         await waitFor(() => expect(screen.getByRole('heading', { name: 'Payment Agents' })).toBeInTheDocument());
-        // ...and the D-Cash panel is not mounted.
-        expect(screen.queryByTestId('dcash-panel')).not.toBeInTheDocument();
+        // ...and the Mobile Payments panel is not mounted.
+        expect(screen.queryByTestId('mobile-payments-panel')).not.toBeInTheDocument();
     });
 
-    it('reveals the D-Cash flow only while Mobile Services is selected', async () => {
+    it('reveals the Mobile Payments flow only while Mobile Services is selected', async () => {
         render(<Payments />);
         await waitFor(() => expect(screen.getByRole('heading', { name: 'Payment Agents' })).toBeInTheDocument());
 
         await userEvent.click(screen.getByTestId('service-option-mobile-services'));
 
-        expect(screen.getByTestId('dcash-panel')).toBeInTheDocument();
+        expect(screen.getByTestId('mobile-payments-panel')).toBeInTheDocument();
         expect(screen.getByTestId('service-option-mobile-services')).toHaveAttribute('aria-checked', 'true');
         expect(screen.queryByRole('heading', { name: 'Payment Agents' })).not.toBeInTheDocument();
 
         await userEvent.click(screen.getByTestId('service-option-payment-agent'));
 
-        expect(screen.queryByTestId('dcash-panel')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('mobile-payments-panel')).not.toBeInTheDocument();
         expect(screen.getByRole('heading', { name: 'Payment Agents' })).toBeInTheDocument();
         expect(screen.getByTestId('service-option-payment-agent')).toHaveAttribute('aria-checked', 'true');
     });
@@ -127,7 +127,7 @@ describe('<Payments /> service switch', () => {
         expect(screen.queryByTestId('payments-service-switch')).not.toBeInTheDocument();
         expect(screen.queryByTestId('service-option-payment-agent')).not.toBeInTheDocument();
         expect(screen.queryByTestId('service-option-mobile-services')).not.toBeInTheDocument();
-        expect(screen.queryByTestId('dcash-panel')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('mobile-payments-panel')).not.toBeInTheDocument();
         expect(screen.queryByText('Mobile Services')).not.toBeInTheDocument();
 
         // The shared hero and the deposit/withdraw tabs remain usable.
@@ -141,7 +141,7 @@ describe('<Payments /> service switch', () => {
         await waitFor(() => expect(screen.getByRole('heading', { name: 'Payment Agents' })).toBeInTheDocument());
 
         await userEvent.click(screen.getByTestId('service-option-mobile-services'));
-        expect(screen.getByTestId('dcash-panel')).toBeInTheDocument();
+        expect(screen.getByTestId('mobile-payments-panel')).toBeInTheDocument();
 
         // Admin flips the master switch off for maintenance while the user is
         // on the Mobile Services view: the panel unmounts and the option is
@@ -149,7 +149,7 @@ describe('<Payments /> service switch', () => {
         mockFeatureFlags = { mobile_services_enabled: false };
         rerender(<Payments />);
 
-        expect(screen.queryByTestId('dcash-panel')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('mobile-payments-panel')).not.toBeInTheDocument();
         expect(screen.queryByTestId('payments-service-switch')).not.toBeInTheDocument();
         expect(screen.getByRole('heading', { name: 'Payment Agents' })).toBeInTheDocument();
     });

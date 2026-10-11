@@ -1,20 +1,20 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, ExternalLink, Info, RefreshCw } from 'lucide-react';
 import {
-    getDcashStatusLabel,
-    getDcashTransactionAmountLabel,
-    getDcashTransactionStatus,
-    getDcashTransactionType,
-    isDcashHoneyCoinActionRequired,
-    isDcashTransactionCompleted,
-    isDcashTransactionFailed,
-    TDCashTransaction,
-    validateDcashOtp,
-} from '@/utils/dcash';
+    getMobilePaymentsStatusLabel,
+    getMobilePaymentsTransactionAmountLabel,
+    getMobilePaymentsTransactionStatus,
+    getMobilePaymentsTransactionType,
+    isMobilePaymentsHoneyCoinActionRequired,
+    isMobilePaymentsTransactionCompleted,
+    isMobilePaymentsTransactionFailed,
+    TMobilePaymentsTransaction,
+    validateMobilePaymentsOtp,
+} from '@/utils/mobile-payments';
 import { localize } from '@deriv-com/translations';
-import type { TDCashMonitorTransport } from './use-dcash-transaction-monitor';
+import type { TMobilePaymentsMonitorTransport } from './use-mobile-payments-transaction-monitor';
 
-type TDCashTransactionViewProps = {
+type TMobilePaymentsTransactionViewProps = {
     error?: string;
     isChecking: boolean;
     isResending: boolean;
@@ -23,8 +23,8 @@ type TDCashTransactionViewProps = {
     onNewTransaction: () => void;
     onResend: () => void;
     onSubmitOtp: (otp: string) => void;
-    transport: TDCashMonitorTransport;
-    transaction: TDCashTransaction;
+    transport: TMobilePaymentsMonitorTransport;
+    transaction: TMobilePaymentsTransaction;
 };
 
 const DEPOSIT_STAGES = ['initiated', 'payment', 'deriv', 'completed'] as const;
@@ -75,7 +75,7 @@ const getSafeCheckoutUrl = (value: string) => {
     }
 };
 
-export const DcashTransactionView = ({
+export const MobilePaymentsTransactionView = ({
     error,
     isChecking,
     isResending,
@@ -86,19 +86,19 @@ export const DcashTransactionView = ({
     onSubmitOtp,
     transport,
     transaction,
-}: TDCashTransactionViewProps) => {
+}: TMobilePaymentsTransactionViewProps) => {
     const [otp, setOtp] = useState('');
     const [otpError, setOtpError] = useState('');
 
-    const type = getDcashTransactionType(transaction);
-    const status = getDcashTransactionStatus(transaction);
+    const type = getMobilePaymentsTransactionType(transaction);
+    const status = getMobilePaymentsTransactionStatus(transaction);
     const stages = type === 'DEPOSIT' ? DEPOSIT_STAGES : WITHDRAWAL_STAGES;
     const activeStage = type === 'DEPOSIT' ? getDepositStage(status) : getWithdrawalStage(status);
     const stageLabels = getStageLabels(type);
-    const isFailed = isDcashTransactionFailed(transaction);
-    const isCompleted = isDcashTransactionCompleted(transaction);
+    const isFailed = isMobilePaymentsTransactionFailed(transaction);
+    const isCompleted = isMobilePaymentsTransactionCompleted(transaction);
     const isTerminal = isFailed || isCompleted;
-    const amountLabel = getDcashTransactionAmountLabel(transaction);
+    const amountLabel = getMobilePaymentsTransactionAmountLabel(transaction);
     const transportLabel =
         transport === 'streaming'
             ? localize('Live')
@@ -106,27 +106,27 @@ export const DcashTransactionView = ({
               ? localize('Tracking')
               : localize('Idle');
 
-    const honeyCoinStep = isDcashHoneyCoinActionRequired(transaction) ? transaction.honeycoin?.stepRequired : '';
+    const honeyCoinStep = isMobilePaymentsHoneyCoinActionRequired(transaction) ? transaction.honeycoin?.stepRequired : '';
     const honeyCoinRedirectUrl =
         honeyCoinStep === 'redirect' ? getSafeCheckoutUrl(transaction.honeycoin?.redirectUrl || '') : '';
     const honeyCoinMetadata = getHoneyCoinMetadataEntries(transaction.honeycoin?.stepMetadata);
     const canResend = type === 'WITHDRAWAL' && status === 'WITHDRAWAL_EMAIL_SENT';
 
     const submitOtp = () => {
-        const validationError = validateDcashOtp(otp);
+        const validationError = validateMobilePaymentsOtp(otp);
         setOtpError(validationError);
         if (validationError) return;
         onSubmitOtp(otp.trim());
     };
 
     return (
-        <div className='payments-dcash__monitor' data-testid='dcash-transaction-view'>
-            <div className='payments-dcash__monitor-header'>
+        <div className='payments-mobile__monitor' data-testid='mobile-payments-transaction-view'>
+            <div className='payments-mobile__monitor-header'>
                 <div>
                     <h3>{type === 'DEPOSIT' ? localize('Deposit tracking') : localize('Withdrawal tracking')}</h3>
-                    <p>{getDcashStatusLabel(transaction)}</p>
+                    <p>{getMobilePaymentsStatusLabel(transaction)}</p>
                 </div>
-                <span className={`payments-dcash__live${transport === 'streaming' ? ' payments-dcash__live--on' : ''}`}>
+                <span className={`payments-mobile__live${transport === 'streaming' ? ' payments-mobile__live--on' : ''}`}>
                     {transportLabel}
                 </span>
             </div>
@@ -145,7 +145,7 @@ export const DcashTransactionView = ({
             </div>
 
             <div
-                className={`payments-dcash__summary${isFailed ? ' payments-dcash__summary--failed' : ''}${isCompleted ? ' payments-dcash__summary--done' : ''}`}
+                className={`payments-mobile__summary${isFailed ? ' payments-mobile__summary--failed' : ''}${isCompleted ? ' payments-mobile__summary--done' : ''}`}
             >
                 <div>
                     <span>{type === 'DEPOSIT' ? localize('Deposit') : localize('Withdrawal')}</span>
@@ -181,7 +181,7 @@ export const DcashTransactionView = ({
             )}
 
             {honeyCoinStep === 'otp' && (
-                <div className='payments-dcash__action-box'>
+                <div className='payments-mobile__action-box'>
                     <h4>{localize('Your network sent you a code')}</h4>
                     <p>
                         {localize(
@@ -215,7 +215,7 @@ export const DcashTransactionView = ({
             )}
 
             {honeyCoinStep === 'redirect' && (
-                <div className='payments-dcash__action-box'>
+                <div className='payments-mobile__action-box'>
                     <h4>{localize('Finish the payment with your network')}</h4>
                     <p>
                         {localize(
@@ -224,7 +224,7 @@ export const DcashTransactionView = ({
                     </p>
                     {honeyCoinRedirectUrl && (
                         <a
-                            className='payments-secondary-button payments-dcash__link-button'
+                            className='payments-secondary-button payments-mobile__link-button'
                             href={honeyCoinRedirectUrl}
                             rel='noopener noreferrer'
                             target='_blank'
@@ -237,7 +237,7 @@ export const DcashTransactionView = ({
             )}
 
             {honeyCoinStep === 'ussd' && (
-                <div className='payments-dcash__action-box'>
+                <div className='payments-mobile__action-box'>
                     <h4>{localize('Finish the payment on your phone')}</h4>
                     {honeyCoinMetadata.map(([label, value]) => (
                         <p key={label}>
@@ -266,7 +266,7 @@ export const DcashTransactionView = ({
                 </div>
             )}
 
-            <div className='payments-dcash__monitor-actions'>
+            <div className='payments-mobile__monitor-actions'>
                 {!isTerminal && canResend && (
                     <button
                         className='payments-secondary-button'
@@ -294,7 +294,7 @@ export const DcashTransactionView = ({
             </div>
 
             {!isTerminal && (
-                <small className='payments-dcash__footnote'>
+                <small className='payments-mobile__footnote'>
                     {localize(
                         'Do not start the same payment again while this one is still running. This screen keeps the reference so you can come back to it.'
                     )}
@@ -304,4 +304,4 @@ export const DcashTransactionView = ({
     );
 };
 
-export default DcashTransactionView;
+export default MobilePaymentsTransactionView;

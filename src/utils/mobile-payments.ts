@@ -1,5 +1,5 @@
 /**
- * D-Cash (Mobile Services) client layer — talks ONLY to our own backend proxy
+ * Mobile Payments (Mobile Services) client layer — talks ONLY to our own backend proxy
  * (`/api/deripay`), never to Deripay or Deripay directly. Per the Deripay
  * third-party spec, the API key and the `connection_id` live on the backend;
  * nothing in this module (or anywhere in the browser bundle) contains secret
@@ -8,19 +8,19 @@
  */
 import { TPaymentAccount } from '@/utils/payment-agents';
 
-export const DCASH_API_PATH = '/api/deripay';
+export const MOBILE_PAYMENTS_API_PATH = '/api/deripay';
 
-/** The scopes the Deripay OAuth grant must carry for D-Cash (spec requirement). */
-export const DCASH_OAUTH_SCOPES = 'trade account_manage payment';
+/** The scopes the Deripay OAuth grant must carry for Mobile Payments (spec requirement). */
+export const MPAY_OAUTH_SCOPES = 'trade account_manage payment';
 
-export class DcashApiError extends Error {
+export class MobilePaymentsApiError extends Error {
     code?: string;
     retryAfterSeconds?: number;
     status: number;
 
     constructor(message: string, status: number, code?: string, retryAfterSeconds?: number) {
         super(message);
-        this.name = 'DcashApiError';
+        this.name = 'MobilePaymentsApiError';
         this.status = status;
         this.code = code;
         this.retryAfterSeconds = retryAfterSeconds;
@@ -29,12 +29,12 @@ export class DcashApiError extends Error {
 
 // ------------------------------------------------------------------- types
 
-export type TDCashOperator = {
+export type TMobilePaymentsOperator = {
     code: string;
     name: string;
 };
 
-export type TDCashCorridor = {
+export type TMobilePaymentsCorridor = {
     country: string;
     name: string;
     currency: string;
@@ -42,13 +42,13 @@ export type TDCashCorridor = {
     maxDeposit?: number;
     dialingCode: string;
     nationalNumberLength: number;
-    operators?: TDCashOperator[];
+    operators?: TMobilePaymentsOperator[];
     collectMethods?: string[];
     requiresOperator?: boolean;
     confirmsRecipientName?: boolean;
 };
 
-export type TDCashRates = {
+export type TMobilePaymentsRates = {
     pair?: string;
     baseCurrency?: string;
     quoteCurrency?: string;
@@ -66,7 +66,7 @@ export type TDCashRates = {
     maxWithdrawUsd?: number;
 };
 
-export type TDCashBalance = {
+export type TMobilePaymentsBalance = {
     account_id?: string;
     currency?: string;
     balance?: number;
@@ -74,7 +74,7 @@ export type TDCashBalance = {
     total_wallet_usd?: number;
 };
 
-export type TDCashTransactionAmounts = {
+export type TMobilePaymentsTransactionAmounts = {
     country?: string;
     currency?: string;
     inputLocal?: number;
@@ -87,7 +87,7 @@ export type TDCashTransactionAmounts = {
     outputKes?: number;
 };
 
-export type TDCashHoneyCoinStep = {
+export type TMobilePaymentsHoneyCoinStep = {
     stepRequired?: string;
     redirectUrl?: string;
     stepMetadata?: Record<string, unknown>;
@@ -96,7 +96,7 @@ export type TDCashHoneyCoinStep = {
     status?: string;
 };
 
-export type TDCashTransaction = {
+export type TMobilePaymentsTransaction = {
     id: string;
     type?: string;
     country?: string;
@@ -104,14 +104,14 @@ export type TDCashTransaction = {
     status?: string;
     statusMessage?: string;
     derivLoginId?: string;
-    amounts?: TDCashTransactionAmounts;
+    amounts?: TMobilePaymentsTransactionAmounts;
     accountLoginId?: string;
-    honeycoin?: TDCashHoneyCoinStep;
+    honeycoin?: TMobilePaymentsHoneyCoinStep;
     createdAt?: string;
     updatedAt?: string;
 };
 
-export type TDCashConnectionStatus = {
+export type TMobilePaymentsConnectionStatus = {
     connected: boolean;
     configured?: boolean;
     authorization_status?: string;
@@ -121,8 +121,8 @@ export type TDCashConnectionStatus = {
     reauthorized_at?: string | null;
 };
 
-export type TDCashCheckout = {
-    transaction?: TDCashTransaction | null;
+export type TMobilePaymentsCheckout = {
+    transaction?: TMobilePaymentsTransaction | null;
     checkoutUrl: string;
     checkoutId: string;
     invoiceNumber: string;
@@ -133,7 +133,7 @@ export type TDCashCheckout = {
 
 // -------------------------------------------------------------- transport
 
-type TDCashRequestOptions = {
+type TMobilePaymentsRequestOptions = {
     method?: 'GET' | 'POST' | 'PATCH';
     token?: string;
     body?: unknown;
@@ -143,22 +143,22 @@ type TDCashRequestOptions = {
 // Same regenerator-safety rule as the backend proxy: the fetch try/catch is
 // isolated in this helper so every later `throw` happens in a function whose
 // babel transform has no armed try region left behind.
-const dcashFetchRaw = async (url: string, init: RequestInit) => {
+const mobilePaymentsFetchRaw = async (url: string, init: RequestInit) => {
     let response: Response;
     try {
         response = await fetch(url, init);
     } catch {
-        throw new DcashApiError(
+        throw new MobilePaymentsApiError(
             'Mobile Services is unreachable. Check your connection and retry the same request.',
             0,
-            'DCASH_NETWORK_ERROR'
+            'MPAY_NETWORK_ERROR'
         );
     }
     const payload = await response.json().catch(() => null);
     return { payload, response };
 };
 
-export const dcashRequest = async <T>(action: string, options: TDCashRequestOptions = {}): Promise<T> => {
+export const mobilePaymentsRequest = async <T>(action: string, options: TMobilePaymentsRequestOptions = {}): Promise<T> => {
     const searchParams = new URLSearchParams({ action });
     Object.entries(options.query || {}).forEach(([key, value]) => {
         if (value) searchParams.set(key, value);
@@ -168,7 +168,7 @@ export const dcashRequest = async <T>(action: string, options: TDCashRequestOpti
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
     if (options.token) headers.Authorization = `Bearer ${options.token}`;
 
-    const { payload, response } = await dcashFetchRaw(`${DCASH_API_PATH}?${searchParams.toString()}`, {
+    const { payload, response } = await mobilePaymentsFetchRaw(`${MOBILE_PAYMENTS_API_PATH}?${searchParams.toString()}`, {
         method: options.method || 'GET',
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -176,7 +176,7 @@ export const dcashRequest = async <T>(action: string, options: TDCashRequestOpti
 
     if (!response.ok || (payload && payload.success === false)) {
         const apiError = payload?.error || {};
-        throw new DcashApiError(
+        throw new MobilePaymentsApiError(
             apiError.message || 'Mobile Services request failed.',
             response.status,
             apiError.code,
@@ -197,13 +197,13 @@ const RECONNECT_CODE_FRAGMENTS = ['DERIV_RECONNECT_REQUIRED', 'DERIV_AUTH_FAILED
  * and treat the legacy DERIV_SESSION_EXPIRED the same way.
  * DERIV_REFRESH_UNAVAILABLE is deliberately NOT a reconnect code.
  */
-export const isDcashReconnectCode = (code?: string) => {
+export const isMobilePaymentsReconnectCode = (code?: string) => {
     if (!code) return false;
     return code === 'DERIV_SESSION_EXPIRED' || RECONNECT_CODE_FRAGMENTS.some(fragment => code.includes(fragment));
 };
 
-export const isDcashReconnectError = (error: unknown) =>
-    error instanceof DcashApiError && isDcashReconnectCode(error.code);
+export const isMobilePaymentsReconnectError = (error: unknown) =>
+    error instanceof MobilePaymentsApiError && isMobilePaymentsReconnectCode(error.code);
 
 // ----------------------------------------------------- transaction states
 
@@ -212,27 +212,27 @@ const TERMINAL_STATUSES: Record<'DEPOSIT' | 'WITHDRAWAL', Set<string>> = {
     WITHDRAWAL: new Set(['WITHDRAWAL_COMPLETED', 'WITHDRAWAL_FAILED']),
 };
 
-export const getDcashTransactionType = (transaction?: TDCashTransaction | null): 'DEPOSIT' | 'WITHDRAWAL' =>
+export const getMobilePaymentsTransactionType = (transaction?: TMobilePaymentsTransaction | null): 'DEPOSIT' | 'WITHDRAWAL' =>
     `${transaction?.type || ''}`.includes('WITHDRAWAL') ? 'WITHDRAWAL' : 'DEPOSIT';
 
-export const getDcashTransactionStatus = (transaction?: TDCashTransaction | null) =>
+export const getMobilePaymentsTransactionStatus = (transaction?: TMobilePaymentsTransaction | null) =>
     `${transaction?.status || ''}`.trim().toUpperCase();
 
 /** WITHDRAWAL_B2C_FAILED is NOT terminal — Deripay can retry the local payout. */
-export const isDcashTransactionTerminal = (transaction?: TDCashTransaction | null) => {
+export const isMobilePaymentsTransactionTerminal = (transaction?: TMobilePaymentsTransaction | null) => {
     if (!transaction?.status) return false;
-    return TERMINAL_STATUSES[getDcashTransactionType(transaction)].has(getDcashTransactionStatus(transaction));
+    return TERMINAL_STATUSES[getMobilePaymentsTransactionType(transaction)].has(getMobilePaymentsTransactionStatus(transaction));
 };
 
-export const isDcashTransactionFailed = (transaction?: TDCashTransaction | null) =>
-    getDcashTransactionStatus(transaction) === 'DEPOSIT_FAILED' ||
-    getDcashTransactionStatus(transaction) === 'WITHDRAWAL_FAILED';
+export const isMobilePaymentsTransactionFailed = (transaction?: TMobilePaymentsTransaction | null) =>
+    getMobilePaymentsTransactionStatus(transaction) === 'DEPOSIT_FAILED' ||
+    getMobilePaymentsTransactionStatus(transaction) === 'WITHDRAWAL_FAILED';
 
-export const isDcashTransactionCompleted = (transaction?: TDCashTransaction | null) =>
-    getDcashTransactionStatus(transaction) === 'DEPOSIT_COMPLETED' ||
-    getDcashTransactionStatus(transaction) === 'WITHDRAWAL_COMPLETED';
+export const isMobilePaymentsTransactionCompleted = (transaction?: TMobilePaymentsTransaction | null) =>
+    getMobilePaymentsTransactionStatus(transaction) === 'DEPOSIT_COMPLETED' ||
+    getMobilePaymentsTransactionStatus(transaction) === 'WITHDRAWAL_COMPLETED';
 
-const DCASH_STATUS_LABELS: Record<string, string> = {
+const MPAY_STATUS_LABELS: Record<string, string> = {
     DEPOSIT_INITIATED: 'Deposit initiated',
     DEPOSIT_STK_PENDING: 'Confirm the M-Pesa push on your phone',
     DEPOSIT_PAYCLAVE_PENDING: 'Waiting for the crypto checkout to confirm',
@@ -253,17 +253,17 @@ const DCASH_STATUS_LABELS: Record<string, string> = {
     WITHDRAWAL_FAILED: 'Withdrawal failed',
 };
 
-export const getDcashStatusLabel = (transaction?: TDCashTransaction | null) => {
-    const status = getDcashTransactionStatus(transaction);
+export const getMobilePaymentsStatusLabel = (transaction?: TMobilePaymentsTransaction | null) => {
+    const status = getMobilePaymentsTransactionStatus(transaction);
     return (
-        DCASH_STATUS_LABELS[status] ||
+        MPAY_STATUS_LABELS[status] ||
         transaction?.statusMessage?.trim() ||
         (status ? status.replace(/_/g, ' ').toLowerCase() : 'Pending')
     );
 };
 
-export const isDcashHoneyCoinActionRequired = (transaction?: TDCashTransaction | null) =>
-    getDcashTransactionStatus(transaction) === 'DEPOSIT_HONEYCOIN_ACTION_REQUIRED';
+export const isMobilePaymentsHoneyCoinActionRequired = (transaction?: TMobilePaymentsTransaction | null) =>
+    getMobilePaymentsTransactionStatus(transaction) === 'DEPOSIT_HONEYCOIN_ACTION_REQUIRED';
 
 // --------------------------------------------------------------- validation
 
@@ -272,7 +272,7 @@ export const isWholeAmount = (value: string) => /^\d+$/.test(value.trim()) && Nu
 
 export const isUsdAmount = (value: string) => /^\d+(\.\d{1,2})?$/.test(value.trim()) && Number(value.trim()) > 0;
 
-export const validateDcashDepositAmount = (value: string, rates?: TDCashRates | null) => {
+export const validateMobilePaymentsDepositAmount = (value: string, rates?: TMobilePaymentsRates | null) => {
     if (!isWholeAmount(value)) {
         return 'Enter a whole amount with no decimals — the local rails settle in whole units.';
     }
@@ -291,14 +291,14 @@ export const validateDcashDepositAmount = (value: string, rates?: TDCashRates | 
  * that market are temporarily unavailable — submission is disabled instead of
  * inventing a fallback limit.
  */
-export const isDcashDepositUnavailable = (rates?: TDCashRates | null) => {
+export const isMobilePaymentsDepositUnavailable = (rates?: TMobilePaymentsRates | null) => {
     if (!rates) return false;
     const min = Number(rates.minDeposit ?? 0);
     const max = Number(rates.maxDeposit ?? 0);
     return max <= 0 || max < min;
 };
 
-export const validateDcashWithdrawAmount = (value: string, rates?: TDCashRates | null, mainBalance?: number | null) => {
+export const validateMobilePaymentsWithdrawAmount = (value: string, rates?: TMobilePaymentsRates | null, mainBalance?: number | null) => {
     if (!isUsdAmount(value)) {
         return 'Enter a USD amount of up to two decimal places.';
     }
@@ -318,8 +318,8 @@ export const validateDcashWithdrawAmount = (value: string, rates?: TDCashRates |
  * caller typed the international form, and a single local trunk '0' is
  * stripped for ANY market (Kenya, Tanzania, Uganda, ... dial local numbers
  * with a leading 0). The corridor's nationalNumberLength still has the final
- * say through validateDcashPhoneNumber. */
-export const normalizeDcashPhoneNumber = (phone: string, corridor?: TDCashCorridor | null) => {
+ * say through validateMobilePaymentsPhoneNumber. */
+export const normalizeMobilePaymentsPhoneNumber = (phone: string, corridor?: TMobilePaymentsCorridor | null) => {
     let digits = phone.replace(/\D/g, '');
     const dialingCode = `${corridor?.dialingCode || ''}`.replace(/\D/g, '');
 
@@ -332,9 +332,9 @@ export const normalizeDcashPhoneNumber = (phone: string, corridor?: TDCashCorrid
     return { dialingCode, national: digits };
 };
 
-export const validateDcashPhoneNumber = (phone: string, corridor?: TDCashCorridor | null) => {
+export const validateMobilePaymentsPhoneNumber = (phone: string, corridor?: TMobilePaymentsCorridor | null) => {
     if (!corridor) return 'Choose your market first.';
-    const { national } = normalizeDcashPhoneNumber(phone, corridor);
+    const { national } = normalizeMobilePaymentsPhoneNumber(phone, corridor);
     const expected = Number(corridor.nationalNumberLength);
     if (!expected || national.length !== expected) {
         return `Enter the ${corridor.nationalNumberLength}-digit ${corridor.name} number (without the country code).`;
@@ -342,16 +342,16 @@ export const validateDcashPhoneNumber = (phone: string, corridor?: TDCashCorrido
     return '';
 };
 
-export const formatDcashPhoneNumber = (phone: string, corridor?: TDCashCorridor | null) => {
+export const formatMobilePaymentsPhoneNumber = (phone: string, corridor?: TMobilePaymentsCorridor | null) => {
     if (!corridor) return phone;
-    const { dialingCode, national } = normalizeDcashPhoneNumber(phone, corridor);
+    const { dialingCode, national } = normalizeMobilePaymentsPhoneNumber(phone, corridor);
     return national ? `+${dialingCode} ${national}` : phone;
 };
 
-export const validateDcashOtp = (value: string) =>
+export const validateMobilePaymentsOtp = (value: string) =>
     /^[A-Za-z0-9]{3,12}$/.test(value.trim()) ? '' : 'Enter the code your network sent (3-12 letters or digits).';
 
-export const validateDcashWithdrawCode = (value: string) =>
+export const validateMobilePaymentsWithdrawCode = (value: string) =>
     /^\d{6}$/.test(value.trim()) ? '' : 'Enter the 6-digit verification code from Deriv.';
 
 // -------------------------------------------------------------- idempotency
@@ -359,7 +359,7 @@ export const validateDcashWithdrawCode = (value: string) =>
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
 
 /** Unique per logical attempt, persisted alongside the transaction before sending. */
-export const createDcashIdempotencyKey = (prefix: 'dep' | 'crypto' | 'wd', loginid: string) => {
+export const createMobilePaymentsIdempotencyKey = (prefix: 'dep' | 'crypto' | 'wd', loginid: string) => {
     const random =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
             ? crypto.randomUUID()
@@ -372,7 +372,7 @@ export const createDcashIdempotencyKey = (prefix: 'dep' | 'crypto' | 'wd', login
 // Only transaction IDs and non-secret display fields are persisted — never
 // connection_id and never token material (spec frontend responsibilities).
 
-export type TDCashPendingTransaction = {
+export type TMobilePaymentsPendingTransaction = {
     createdAt: number;
     idempotencyKey?: string;
     status?: string;
@@ -381,13 +381,23 @@ export type TDCashPendingTransaction = {
     updatedAt: number;
 };
 
-const getPendingStorageKey = (loginid: string) => `dcash_pending_transactions:${loginid}`;
+const getPendingStorageKey = (loginid: string) => `mobile_payments_pending_transactions:${loginid}`;
 
-export const loadDcashPendingTransactions = (loginid: string): TDCashPendingTransaction[] => {
+// The pending-transaction tracker predates the Mobile Payments naming: the
+// first release stored under a differently-prefixed key. The loader migrates
+// whatever it finds once — same payload shape, transaction ids only — into the
+// current key and retires the legacy key in the same visit, so no in-flight
+// transaction is lost across the rename.
+const LEGACY_PENDING_STORAGE_PREFIX = 'dcash_pending_transactions:';
+
+export const loadMobilePaymentsPendingTransactions = (loginid: string): TMobilePaymentsPendingTransaction[] => {
     try {
-        const stored = JSON.parse(localStorage.getItem(getPendingStorageKey(loginid)) || '[]');
-        if (!Array.isArray(stored)) return [];
-        return stored
+        const stored = localStorage.getItem(getPendingStorageKey(loginid));
+        const legacyKey = `${LEGACY_PENDING_STORAGE_PREFIX}${loginid}`;
+        const legacy = stored === null ? localStorage.getItem(legacyKey) : null;
+        const parsed = JSON.parse((stored ?? legacy) || '[]');
+        if (!Array.isArray(parsed)) return [];
+        const list: TMobilePaymentsPendingTransaction[] = parsed
             .filter(item => item && typeof item.transactionId === 'string' && item.transactionId)
             .map(item => ({
                 createdAt: Number(item.createdAt) || 0,
@@ -397,12 +407,18 @@ export const loadDcashPendingTransactions = (loginid: string): TDCashPendingTran
                 type: item.type === 'WITHDRAWAL' ? 'WITHDRAWAL' : 'DEPOSIT',
                 updatedAt: Number(item.updatedAt) || 0,
             }));
+        if (stored === null && legacy !== null) {
+            // One-time move to the current key: the legacy key retires here.
+            localStorage.setItem(getPendingStorageKey(loginid), JSON.stringify(list));
+            localStorage.removeItem(legacyKey);
+        }
+        return list;
     } catch {
         return [];
     }
 };
 
-export const saveDcashPendingTransactions = (loginid: string, pending: TDCashPendingTransaction[]) => {
+export const saveMobilePaymentsPendingTransactions = (loginid: string, pending: TMobilePaymentsPendingTransaction[]) => {
     try {
         if (pending.length) {
             localStorage.setItem(getPendingStorageKey(loginid), JSON.stringify(pending));
@@ -414,7 +430,7 @@ export const saveDcashPendingTransactions = (loginid: string, pending: TDCashPen
     }
 };
 
-export const upsertDcashPendingTransaction = (pending: TDCashPendingTransaction[], entry: TDCashPendingTransaction) => {
+export const upsertMobilePaymentsPendingTransaction = (pending: TMobilePaymentsPendingTransaction[], entry: TMobilePaymentsPendingTransaction) => {
     const next = pending.filter(item => item.transactionId !== entry.transactionId);
     next.unshift(entry);
     return next.slice(0, 20);
@@ -422,7 +438,7 @@ export const upsertDcashPendingTransaction = (pending: TDCashPendingTransaction[
 
 // ------------------------------------------------------------- SSE parsing
 
-export type TDCashStreamEvent = {
+export type TMobilePaymentsStreamEvent = {
     data: string;
     event: string;
 };
@@ -431,7 +447,7 @@ export type TDCashStreamEvent = {
  * Parses one SSE text buffer into complete events and returns the remainder —
  * shared by the monitor hook so reconnect handling never splits a record.
  */
-export const parseDcashSseBuffer = (buffer: string): { events: TDCashStreamEvent[]; rest: string } => {
+export const parseMobilePaymentsSseBuffer = (buffer: string): { events: TMobilePaymentsStreamEvent[]; rest: string } => {
     const normalized = buffer.replace(/\r\n/g, '\n');
     const parts = normalized.split('\n\n');
     const rest = parts.pop() || '';
@@ -451,10 +467,10 @@ export const parseDcashSseBuffer = (buffer: string): { events: TDCashStreamEvent
 
 // ------------------------------------------------------------------ helpers
 
-export const getDcashTransactionAmountLabel = (transaction?: TDCashTransaction | null) => {
+export const getMobilePaymentsTransactionAmountLabel = (transaction?: TMobilePaymentsTransaction | null) => {
     const amounts = transaction?.amounts;
     if (!amounts) return '';
-    const type = getDcashTransactionType(transaction);
+    const type = getMobilePaymentsTransactionType(transaction);
     if (type === 'WITHDRAWAL') {
         const usd = amounts.inputUsd ?? amounts.derivUsd;
         const local = amounts.outputLocal;
@@ -469,13 +485,13 @@ export const getDcashTransactionAmountLabel = (transaction?: TDCashTransaction |
     return local !== undefined ? `${local} ${currency}`.trim() : '';
 };
 
-export const getDcashEstimatedUsd = (localAmount: string, rates?: TDCashRates | null) => {
+export const getMobilePaymentsEstimatedUsd = (localAmount: string, rates?: TMobilePaymentsRates | null) => {
     const rate = Number(rates?.depositRate ?? 0);
     if (!rate || !isWholeAmount(localAmount)) return '';
     return (Number(localAmount.trim()) / rate).toFixed(2);
 };
 
-export const getDcashEstimatedLocal = (usdAmount: string, rates?: TDCashRates | null) => {
+export const getMobilePaymentsEstimatedLocal = (usdAmount: string, rates?: TMobilePaymentsRates | null) => {
     const rate = Number(rates?.withdrawRate ?? 0);
     if (!rate || !isUsdAmount(usdAmount)) return '';
     return `${Math.floor(Number(usdAmount.trim()) * rate)} ${rates?.currency || ''}`.trim();

@@ -203,7 +203,7 @@ const PLATFORM_SETTING_GROUPS: TPlatformSettingGroup[] = [
                 key: 'mobile_services_enabled',
                 label: 'Mobile services enabled',
                 description:
-                    'Master switch for the Mobile Services (D-Cash) option in Deposit and Withdraw. Turning it off removes the option completely from site users — use it during maintenance.',
+                    'Master switch for the Mobile Services option in Deposit and Withdraw. Turning it off removes the option completely from site users — use it during maintenance.',
                 inputType: 'checkbox',
             },
             {

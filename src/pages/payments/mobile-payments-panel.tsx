@@ -12,51 +12,54 @@ import {
     Smartphone,
     Wallet,
 } from 'lucide-react';
-import {
-    createDcashIdempotencyKey,
-    DcashApiError,
-    dcashRequest,
-    getDcashEstimatedLocal,
-    getDcashEstimatedUsd,
-    getDcashStatusLabel,
-    getDcashTransactionAmountLabel,
-    isDcashDepositUnavailable,
-    isDcashReconnectError,
-    isDcashTransactionTerminal,
-    loadDcashPendingTransactions,
-    normalizeDcashPhoneNumber,
-    saveDcashPendingTransactions,
-    TDCashBalance,
-    TDCashCheckout,
-    TDCashConnectionStatus,
-    TDCashCorridor,
-    TDCashPendingTransaction,
-    TDCashRates,
-    TDCashTransaction,
-    upsertDcashPendingTransaction,
-    validateDcashDepositAmount,
-    validateDcashPhoneNumber,
-    validateDcashWithdrawAmount,
-} from '@/utils/dcash';
 import { generateDerivOAuthUrl, setStoredOauthReturnPath } from '@/utils/deriv-oauth';
+import {
+    createMobilePaymentsIdempotencyKey,
+    getMobilePaymentsEstimatedLocal,
+    getMobilePaymentsEstimatedUsd,
+    getMobilePaymentsStatusLabel,
+    getMobilePaymentsTransactionAmountLabel,
+    isMobilePaymentsDepositUnavailable,
+    isMobilePaymentsReconnectError,
+    isMobilePaymentsTransactionTerminal,
+    loadMobilePaymentsPendingTransactions,
+    MobilePaymentsApiError,
+    mobilePaymentsRequest,
+    normalizeMobilePaymentsPhoneNumber,
+    saveMobilePaymentsPendingTransactions,
+    TMobilePaymentsBalance,
+    TMobilePaymentsCheckout,
+    TMobilePaymentsConnectionStatus,
+    TMobilePaymentsCorridor,
+    TMobilePaymentsPendingTransaction,
+    TMobilePaymentsRates,
+    TMobilePaymentsTransaction,
+    upsertMobilePaymentsPendingTransaction,
+    validateMobilePaymentsDepositAmount,
+    validateMobilePaymentsPhoneNumber,
+    validateMobilePaymentsWithdrawAmount,
+} from '@/utils/mobile-payments';
 import { TPaymentAccount } from '@/utils/payment-agents';
 import { localize } from '@deriv-com/translations';
-import { DcashTransactionView } from './dcash-transaction-view';
-import { fetchDcashTransactionOnce, useDcashTransactionMonitor } from './use-dcash-transaction-monitor';
+import { MobilePaymentsTransactionView } from './mobile-payments-transaction-view';
+import {
+    fetchMobilePaymentsTransactionOnce,
+    useMobilePaymentsTransactionMonitor,
+} from './use-mobile-payments-transaction-monitor';
 
-type TDCashMode = 'deposit' | 'withdraw';
-type TDCashDepositChannel = 'mobile' | 'crypto';
-type TDCashPanelStatus = { tone: 'error' | 'info' | 'success'; text: string };
+type TMobilePaymentsMode = 'deposit' | 'withdraw';
+type TMobilePaymentsDepositChannel = 'mobile' | 'crypto';
+type TMobilePaymentsPanelStatus = { tone: 'error' | 'info' | 'success'; text: string };
 
-type TDCashPanelProps = {
+type TMobilePaymentsPanelProps = {
     account: TPaymentAccount | null;
 };
 
 const OAUTH_RETURN_PATH = '/home#payments';
 const MAX_PENDING_TRACKING = 20;
 
-const getDcashErrorMessage = (error: unknown) => {
-    if (error instanceof DcashApiError) {
+const getMobilePaymentsErrorMessage = (error: unknown) => {
+    if (error instanceof MobilePaymentsApiError) {
         if (error.status === 401 || error.status === 403) {
             return localize('Your Deriv login could not be verified. Log in again.');
         }
@@ -66,33 +69,33 @@ const getDcashErrorMessage = (error: unknown) => {
 };
 
 const keepIdempotencyKeyForRetry = (error: unknown) =>
-    !(error instanceof DcashApiError) || error.status === 0 || error.status === 429 || error.status >= 500;
+    !(error instanceof MobilePaymentsApiError) || error.status === 0 || error.status === 429 || error.status >= 500;
 
-const DcashPanel = ({ account }: TDCashPanelProps) => {
+const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
     const token = account?.token || '';
     const loginid = account?.loginid || '';
 
     const [statusState, setStatusState] = useState<'loading' | 'ready'>('loading');
-    const [connection, setConnection] = useState<TDCashConnectionStatus | null>(null);
-    const [panelStatus, setPanelStatus] = useState<TDCashPanelStatus | null>(null);
+    const [connection, setConnection] = useState<TMobilePaymentsConnectionStatus | null>(null);
+    const [panelStatus, setPanelStatus] = useState<TMobilePaymentsPanelStatus | null>(null);
     const [needsReconnect, setNeedsReconnect] = useState(false);
     const [isConnecting, setIsConnecting] = useState(false);
     const [isDisconnecting, setIsDisconnecting] = useState(false);
 
-    const [corridors, setCorridors] = useState<TDCashCorridor[]>([]);
+    const [corridors, setCorridors] = useState<TMobilePaymentsCorridor[]>([]);
     const [isCorridorsLoading, setIsCorridorsLoading] = useState(false);
-    const [ratesByCountry, setRatesByCountry] = useState<Record<string, TDCashRates>>({});
+    const [ratesByCountry, setRatesByCountry] = useState<Record<string, TMobilePaymentsRates>>({});
 
-    const [dcashMode, setDcashMode] = useState<TDCashMode>('deposit');
-    const [depositChannel, setDepositChannel] = useState<TDCashDepositChannel>('mobile');
+    const [mobilePaymentsMode, setDcashMode] = useState<TMobilePaymentsMode>('deposit');
+    const [depositChannel, setDepositChannel] = useState<TMobilePaymentsDepositChannel>('mobile');
     const [depositCountry, setDepositCountry] = useState('');
     const [depositOperator, setDepositOperator] = useState('');
     const [depositPhone, setDepositPhone] = useState('');
     const [depositAmount, setDepositAmount] = useState('');
     const [depositFormError, setDepositFormError] = useState('');
     const [isDepositing, setIsDepositing] = useState(false);
-    const [activeDepositTx, setActiveDepositTx] = useState<TDCashTransaction | null>(null);
-    const [checkout, setCheckout] = useState<TDCashCheckout | null>(null);
+    const [activeDepositTx, setActiveDepositTx] = useState<TMobilePaymentsTransaction | null>(null);
+    const [checkout, setCheckout] = useState<TMobilePaymentsCheckout | null>(null);
 
     const [withdrawCountry, setWithdrawCountry] = useState('');
     const [withdrawOperator, setWithdrawOperator] = useState('');
@@ -100,16 +103,16 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     const [withdrawAmount, setWithdrawAmount] = useState('');
     const [withdrawFormError, setWithdrawFormError] = useState('');
     const [withdrawCode, setWithdrawCode] = useState('');
-    const [withdrawTx, setWithdrawTx] = useState<TDCashTransaction | null>(null);
+    const [withdrawTx, setWithdrawTx] = useState<TMobilePaymentsTransaction | null>(null);
     const [isRequestingCode, setIsRequestingCode] = useState(false);
     const [isCompletingWithdrawal, setIsCompletingWithdrawal] = useState(false);
     const [isResending, setIsResending] = useState(false);
-    const [balance, setBalance] = useState<TDCashBalance | null>(null);
+    const [balance, setBalance] = useState<TMobilePaymentsBalance | null>(null);
     const [isRefreshingBalance, setIsRefreshingBalance] = useState(false);
 
-    const [history, setHistory] = useState<TDCashTransaction[]>([]);
+    const [history, setHistory] = useState<TMobilePaymentsTransaction[]>([]);
     const [isHistoryLoading, setIsHistoryLoading] = useState(false);
-    const [pendingList, setPendingList] = useState<TDCashPendingTransaction[]>([]);
+    const [pendingList, setPendingList] = useState<TMobilePaymentsPendingTransaction[]>([]);
 
     const [isCheckingStatus, setIsCheckingStatus] = useState(false);
     const [isSubmittingOtp, setIsSubmittingOtp] = useState(false);
@@ -121,7 +124,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     const autoConnectAttemptedRef = useRef(false);
     const depositPhonePrefilledRef = useRef(false);
     const withdrawPhonePrefilledRef = useRef(false);
-    const pendingListRef = useRef<TDCashPendingTransaction[]>([]);
+    const pendingListRef = useRef<TMobilePaymentsPendingTransaction[]>([]);
     pendingListRef.current = pendingList;
 
     const connected = Boolean(connection?.connected);
@@ -143,15 +146,15 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         // While the market's rates are still loading the form stays enabled;
         // the unavailability rule only applies to a real rates payload.
         const hasRates = Boolean(depositRates && (depositRates.currency || depositRates.minDeposit !== undefined));
-        return hasRates && isDcashDepositUnavailable(depositRates);
+        return hasRates && isMobilePaymentsDepositUnavailable(depositRates);
     }, [depositRates]);
     const activeTransaction = activeDepositTx || withdrawTx;
     const withdrawCodeStage =
         Boolean(withdrawTx) &&
         ['WITHDRAWAL_INITIATED', 'WITHDRAWAL_EMAIL_SENT'].includes(`${withdrawTx?.status || ''}`.trim().toUpperCase());
 
-    const { transport, checkNow } = useDcashTransactionMonitor({
-        enabled: Boolean(connected && activeTransaction && !isDcashTransactionTerminal(activeTransaction)),
+    const { transport, checkNow } = useMobilePaymentsTransactionMonitor({
+        enabled: Boolean(connected && activeTransaction && !isMobilePaymentsTransactionTerminal(activeTransaction)),
         onStatus: handleMonitorStatus,
         token,
         transactionId: activeTransaction?.id,
@@ -161,14 +164,14 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
 
     /** Single mutation point: updates state AND the persisted pending store
      * (transaction IDs only — never connection ids or token material). */
-    const updatePendingList = (next: TDCashPendingTransaction[]) => {
+    const updatePendingList = (next: TMobilePaymentsPendingTransaction[]) => {
         setPendingList(next);
-        if (loginid) saveDcashPendingTransactions(loginid, next);
+        if (loginid) saveMobilePaymentsPendingTransactions(loginid, next);
     };
 
-    const addPendingTransaction = (transaction: TDCashTransaction, idempotencyKey?: string) => {
+    const addPendingTransaction = (transaction: TMobilePaymentsTransaction, idempotencyKey?: string) => {
         if (!loginid || !transaction?.id) return;
-        const entry: TDCashPendingTransaction = {
+        const entry: TMobilePaymentsPendingTransaction = {
             createdAt: transaction.createdAt ? Date.parse(transaction.createdAt) || Date.now() : Date.now(),
             idempotencyKey,
             status: transaction.status,
@@ -176,7 +179,9 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             type: `${transaction.type || ''}`.includes('WITHDRAWAL') ? 'WITHDRAWAL' : 'DEPOSIT',
             updatedAt: Date.now(),
         };
-        updatePendingList(upsertDcashPendingTransaction(pendingListRef.current, entry).slice(0, MAX_PENDING_TRACKING));
+        updatePendingList(
+            upsertMobilePaymentsPendingTransaction(pendingListRef.current, entry).slice(0, MAX_PENDING_TRACKING)
+        );
     };
 
     const prunePendingTransaction = (transactionId: string) => {
@@ -189,7 +194,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         if (!token || !connected) return;
         setIsHistoryLoading(true);
         try {
-            const list = await dcashRequest<TDCashTransaction[]>('transactions', { token });
+            const list = await mobilePaymentsRequest<TMobilePaymentsTransaction[]>('transactions', { token });
             setHistory(Array.isArray(list) ? list : []);
         } catch {
             setHistory([]);
@@ -206,7 +211,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         }
         setStatusState('loading');
         try {
-            const status = await dcashRequest<TDCashConnectionStatus>('status', { token });
+            const status = await mobilePaymentsRequest<TMobilePaymentsConnectionStatus>('status', { token });
             setConnection(status);
             setNeedsReconnect(false);
             setDefaultPhoneNumber(status.default_phone_number || '');
@@ -214,10 +219,10 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                 loadHistory();
             }
         } catch (error) {
-            if (isDcashReconnectError(error)) {
+            if (isMobilePaymentsReconnectError(error)) {
                 setNeedsReconnect(true);
             } else {
-                setPanelStatus({ tone: 'error', text: getDcashErrorMessage(error) });
+                setPanelStatus({ tone: 'error', text: getMobilePaymentsErrorMessage(error) });
             }
         } finally {
             setStatusState('ready');
@@ -228,24 +233,26 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         if (!token) return;
         setIsCorridorsLoading(true);
         try {
-            const data = await dcashRequest<TDCashCorridor[] | { corridors?: TDCashCorridor[] }>('corridors', {
+            const data = await mobilePaymentsRequest<
+                TMobilePaymentsCorridor[] | { corridors?: TMobilePaymentsCorridor[] }
+            >('corridors', {
                 token,
             });
             const list = Array.isArray(data) ? data : data?.corridors || [];
             setCorridors(list);
         } catch (error) {
-            if (isDcashReconnectError(error)) return;
+            if (isMobilePaymentsReconnectError(error)) return;
             // The market list must never blank the workspace on a transient
             // provider hiccup: network failures, rate limits and server errors
             // get two quiet automatic retries before the user is told.
-            const status = error instanceof DcashApiError ? error.status : 0;
+            const status = error instanceof MobilePaymentsApiError ? error.status : 0;
             const transient = status === 0 || status === 429 || status >= 500;
             if (transient && attempt < 2) {
                 await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 800 : 2000));
                 await loadCorridors(attempt + 1);
                 return;
             }
-            setPanelStatus({ tone: 'error', text: getDcashErrorMessage(error) });
+            setPanelStatus({ tone: 'error', text: getMobilePaymentsErrorMessage(error) });
         } finally {
             setIsCorridorsLoading(false);
         }
@@ -253,9 +260,9 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
 
     const loadRates = async (country: string) => {
         if (!token || !country || ratesByCountry[country]) return;
-        setRatesByCountry(current => ({ ...current, [country]: current[country] ?? ({} as TDCashRates) }));
+        setRatesByCountry(current => ({ ...current, [country]: current[country] ?? ({} as TMobilePaymentsRates) }));
         try {
-            const data = await dcashRequest<TDCashRates>('rates', { token, query: { country } });
+            const data = await mobilePaymentsRequest<TMobilePaymentsRates>('rates', { token, query: { country } });
             setRatesByCountry(current => ({ ...current, [country]: data }));
         } catch {
             setRatesByCountry(current => {
@@ -270,10 +277,10 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         if (!token || !connected) return;
         setIsRefreshingBalance(true);
         try {
-            const data = await dcashRequest<TDCashBalance>('balance', { token });
+            const data = await mobilePaymentsRequest<TMobilePaymentsBalance>('balance', { token });
             setBalance(data);
         } catch (error) {
-            if (isDcashReconnectError(error)) setNeedsReconnect(true);
+            if (isMobilePaymentsReconnectError(error)) setNeedsReconnect(true);
         } finally {
             setIsRefreshingBalance(false);
         }
@@ -282,7 +289,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     // --------------------------------------------------------------- OAuth
 
     const redirectDerivOAuth = async () => {
-        // The D-Cash grant must carry trade + account_manage + payment (spec).
+        // The Mobile Payments grant must carry trade + account_manage + payment (spec).
         setStoredOauthReturnPath(OAUTH_RETURN_PATH);
         const oauthUrl = await generateDerivOAuthUrl('trade account_manage payment');
         window.location.assign(oauthUrl);
@@ -293,7 +300,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         setIsConnecting(true);
         setPanelStatus(null);
         try {
-            const data = await dcashRequest<TDCashConnectionStatus>('connect', {
+            const data = await mobilePaymentsRequest<TMobilePaymentsConnectionStatus>('connect', {
                 method: 'POST',
                 token,
                 body: {
@@ -304,10 +311,10 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             setNeedsReconnect(false);
             loadHistory();
         } catch (error) {
-            if (isDcashReconnectError(error)) {
+            if (isMobilePaymentsReconnectError(error)) {
                 setNeedsReconnect(true);
             } else {
-                setPanelStatus({ tone: 'error', text: getDcashErrorMessage(error) });
+                setPanelStatus({ tone: 'error', text: getMobilePaymentsErrorMessage(error) });
             }
         } finally {
             setIsConnecting(false);
@@ -318,7 +325,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         if (!token) return;
         setIsDisconnecting(true);
         try {
-            await dcashRequest('disconnect', { method: 'POST', token });
+            await mobilePaymentsRequest('disconnect', { method: 'POST', token });
             setConnection(null);
             setActiveDepositTx(null);
             setWithdrawTx(null);
@@ -327,7 +334,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             setBalance(null);
             setPendingList([]);
         } catch (error) {
-            setPanelStatus({ tone: 'error', text: getDcashErrorMessage(error) });
+            setPanelStatus({ tone: 'error', text: getMobilePaymentsErrorMessage(error) });
         } finally {
             setIsDisconnecting(false);
         }
@@ -337,20 +344,21 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
 
     const submitMobileDeposit = async () => {
         if (!token || !connected) return;
-        const phoneError = validateDcashPhoneNumber(depositPhone, depositCorridor);
-        const amountError = validateDcashDepositAmount(depositAmount, depositRates);
+        const phoneError = validateMobilePaymentsPhoneNumber(depositPhone, depositCorridor);
+        const amountError = validateMobilePaymentsDepositAmount(depositAmount, depositRates);
         setDepositFormError(phoneError || amountError);
         if (phoneError || amountError) return;
 
         const country = depositCorridor?.country || '';
         const isKenya = !country || country === 'KE';
-        const idempotencyKey = depositIdempotencyRef.current || createDcashIdempotencyKey('dep', loginid || 'account');
+        const idempotencyKey =
+            depositIdempotencyRef.current || createMobilePaymentsIdempotencyKey('dep', loginid || 'account');
         depositIdempotencyRef.current = idempotencyKey;
 
         setIsDepositing(true);
         setPanelStatus(null);
         try {
-            const transaction = await dcashRequest<TDCashTransaction>('deposit', {
+            const transaction = await mobilePaymentsRequest<TMobilePaymentsTransaction>('deposit', {
                 method: 'POST',
                 token,
                 body: {
@@ -370,8 +378,8 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             loadHistory();
         } catch (error) {
             if (!keepIdempotencyKeyForRetry(error)) depositIdempotencyRef.current = '';
-            if (isDcashReconnectError(error)) setNeedsReconnect(true);
-            setPanelStatus({ tone: 'error', text: getDcashErrorMessage(error) });
+            if (isMobilePaymentsReconnectError(error)) setNeedsReconnect(true);
+            setPanelStatus({ tone: 'error', text: getMobilePaymentsErrorMessage(error) });
         } finally {
             setIsDepositing(false);
         }
@@ -379,18 +387,18 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
 
     const submitCryptoDeposit = async () => {
         if (!token || !connected) return;
-        const amountError = validateDcashDepositAmount(depositAmount, depositRates);
+        const amountError = validateMobilePaymentsDepositAmount(depositAmount, depositRates);
         setDepositFormError(amountError);
         if (amountError) return;
 
         const idempotencyKey =
-            depositIdempotencyRef.current || createDcashIdempotencyKey('crypto', loginid || 'account');
+            depositIdempotencyRef.current || createMobilePaymentsIdempotencyKey('crypto', loginid || 'account');
         depositIdempotencyRef.current = idempotencyKey;
 
         setIsDepositing(true);
         setPanelStatus(null);
         try {
-            const data = await dcashRequest<TDCashCheckout>('crypto-deposit', {
+            const data = await mobilePaymentsRequest<TMobilePaymentsCheckout>('crypto-deposit', {
                 method: 'POST',
                 token,
                 body: {
@@ -409,8 +417,8 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             loadHistory();
         } catch (error) {
             if (!keepIdempotencyKeyForRetry(error)) depositIdempotencyRef.current = '';
-            if (isDcashReconnectError(error)) setNeedsReconnect(true);
-            setPanelStatus({ tone: 'error', text: getDcashErrorMessage(error) });
+            if (isMobilePaymentsReconnectError(error)) setNeedsReconnect(true);
+            setPanelStatus({ tone: 'error', text: getMobilePaymentsErrorMessage(error) });
         } finally {
             setIsDepositing(false);
         }
@@ -421,15 +429,15 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         setIsSubmittingOtp(true);
         setViewError('');
         try {
-            const transaction = await dcashRequest<TDCashTransaction>('otp', {
+            const transaction = await mobilePaymentsRequest<TMobilePaymentsTransaction>('otp', {
                 method: 'POST',
                 token,
                 body: { transaction_id: activeDepositTx.id, otp },
             });
             if (transaction) handleMonitorStatus(transaction);
         } catch (error) {
-            if (isDcashReconnectError(error)) setNeedsReconnect(true);
-            setViewError(getDcashErrorMessage(error));
+            if (isMobilePaymentsReconnectError(error)) setNeedsReconnect(true);
+            setViewError(getMobilePaymentsErrorMessage(error));
         } finally {
             setIsSubmittingOtp(false);
         }
@@ -444,8 +452,8 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
 
     const requestWithdrawalCode = async () => {
         if (!token || !connected || !withdrawCorridor) return;
-        const phoneError = validateDcashPhoneNumber(withdrawPhone, withdrawCorridor);
-        const amountError = validateDcashWithdrawAmount(
+        const phoneError = validateMobilePaymentsPhoneNumber(withdrawPhone, withdrawCorridor);
+        const amountError = validateMobilePaymentsWithdrawAmount(
             withdrawAmount,
             withdrawRates,
             typeof balance?.balance === 'number' ? balance.balance : null
@@ -455,13 +463,14 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
 
         const country = withdrawCorridor.country;
         const isKenya = country === 'KE';
-        const idempotencyKey = withdrawIdempotencyRef.current || createDcashIdempotencyKey('wd', loginid || 'account');
+        const idempotencyKey =
+            withdrawIdempotencyRef.current || createMobilePaymentsIdempotencyKey('wd', loginid || 'account');
         withdrawIdempotencyRef.current = idempotencyKey;
 
         setIsRequestingCode(true);
         setPanelStatus(null);
         try {
-            const transaction = await dcashRequest<TDCashTransaction>('withdraw-verify', {
+            const transaction = await mobilePaymentsRequest<TMobilePaymentsTransaction>('withdraw-verify', {
                 method: 'POST',
                 token,
                 body: {
@@ -480,8 +489,8 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             setWithdrawCode('');
         } catch (error) {
             if (!keepIdempotencyKeyForRetry(error)) withdrawIdempotencyRef.current = '';
-            if (isDcashReconnectError(error)) setNeedsReconnect(true);
-            setPanelStatus({ tone: 'error', text: getDcashErrorMessage(error) });
+            if (isMobilePaymentsReconnectError(error)) setNeedsReconnect(true);
+            setPanelStatus({ tone: 'error', text: getMobilePaymentsErrorMessage(error) });
         } finally {
             setIsRequestingCode(false);
         }
@@ -492,15 +501,15 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         setIsResending(true);
         setViewError('');
         try {
-            const transaction = await dcashRequest<TDCashTransaction>('withdraw-resend', {
+            const transaction = await mobilePaymentsRequest<TMobilePaymentsTransaction>('withdraw-resend', {
                 method: 'POST',
                 token,
                 body: { transaction_id: withdrawTx.id },
             });
             if (transaction) handleMonitorStatus(transaction);
         } catch (error) {
-            if (isDcashReconnectError(error)) setNeedsReconnect(true);
-            setViewError(getDcashErrorMessage(error));
+            if (isMobilePaymentsReconnectError(error)) setNeedsReconnect(true);
+            setViewError(getMobilePaymentsErrorMessage(error));
         } finally {
             setIsResending(false);
         }
@@ -514,7 +523,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         setIsCompletingWithdrawal(true);
         setPanelStatus(null);
         try {
-            const transaction = await dcashRequest<TDCashTransaction>('withdraw', {
+            const transaction = await mobilePaymentsRequest<TMobilePaymentsTransaction>('withdraw', {
                 method: 'POST',
                 token,
                 body: { transaction_id: withdrawTx.id, verification_code: withdrawCode.trim() },
@@ -523,8 +532,8 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             setWithdrawCode('');
             loadHistory();
         } catch (error) {
-            if (isDcashReconnectError(error)) setNeedsReconnect(true);
-            setPanelStatus({ tone: 'error', text: getDcashErrorMessage(error) });
+            if (isMobilePaymentsReconnectError(error)) setNeedsReconnect(true);
+            setPanelStatus({ tone: 'error', text: getMobilePaymentsErrorMessage(error) });
         } finally {
             setIsCompletingWithdrawal(false);
         }
@@ -532,17 +541,17 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
 
     // --------------------------------------------------------------- monitor
 
-    function handleMonitorStatus(transaction: TDCashTransaction) {
+    function handleMonitorStatus(transaction: TMobilePaymentsTransaction) {
         if (!transaction?.id) return;
         setActiveDepositTx(current => (current?.id === transaction.id ? transaction : current));
         setWithdrawTx(current => (current?.id === transaction.id ? transaction : current));
         const existing = pendingListRef.current.find(item => item.transactionId === transaction.id);
         if (!existing) return;
-        if (isDcashTransactionTerminal(transaction)) {
+        if (isMobilePaymentsTransactionTerminal(transaction)) {
             prunePendingTransaction(transaction.id);
         } else {
             updatePendingList(
-                upsertDcashPendingTransaction(pendingListRef.current, {
+                upsertMobilePaymentsPendingTransaction(pendingListRef.current, {
                     ...existing,
                     status: transaction.status,
                     updatedAt: Date.now(),
@@ -558,18 +567,18 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         try {
             await checkNow();
         } catch (error) {
-            if (isDcashReconnectError(error)) setNeedsReconnect(true);
-            setViewError(getDcashErrorMessage(error));
+            if (isMobilePaymentsReconnectError(error)) setNeedsReconnect(true);
+            setViewError(getMobilePaymentsErrorMessage(error));
         } finally {
             setIsCheckingStatus(false);
         }
     };
 
-    const trackPendingTransaction = async (entry: TDCashPendingTransaction) => {
+    const trackPendingTransaction = async (entry: TMobilePaymentsPendingTransaction) => {
         if (!token) return;
         setViewError('');
         try {
-            const transaction = await fetchDcashTransactionOnce(token, entry.transactionId);
+            const transaction = await fetchMobilePaymentsTransactionOnce(token, entry.transactionId);
             if (!transaction) {
                 prunePendingTransaction(entry.transactionId);
                 return;
@@ -583,8 +592,8 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             }
             handleMonitorStatus(transaction);
         } catch (error) {
-            if (isDcashReconnectError(error)) setNeedsReconnect(true);
-            setViewError(getDcashErrorMessage(error));
+            if (isMobilePaymentsReconnectError(error)) setNeedsReconnect(true);
+            setViewError(getMobilePaymentsErrorMessage(error));
         }
     };
 
@@ -612,7 +621,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         depositPhonePrefilledRef.current = false;
         withdrawPhonePrefilledRef.current = false;
         setDefaultPhoneNumber('');
-        setPendingList(loginid ? loadDcashPendingTransactions(loginid) : []);
+        setPendingList(loginid ? loadMobilePaymentsPendingTransactions(loginid) : []);
         setStatusState('ready');
         if (token) {
             loadConnection();
@@ -672,9 +681,9 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     }, [withdrawCorridor]);
 
     useEffect(() => {
-        if (dcashMode === 'withdraw' && connected) loadBalance();
+        if (mobilePaymentsMode === 'withdraw' && connected) loadBalance();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [dcashMode, connected]);
+    }, [mobilePaymentsMode, connected]);
 
     // The stored default phone arrives in international form and may belong to
     // any supported market — convert it against the SELECTED corridor (its
@@ -683,7 +692,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     useEffect(() => {
         if (!defaultPhoneNumber || !depositCorridor) return;
         if (depositPhonePrefilledRef.current) return;
-        const { national } = normalizeDcashPhoneNumber(defaultPhoneNumber, depositCorridor);
+        const { national } = normalizeMobilePaymentsPhoneNumber(defaultPhoneNumber, depositCorridor);
         if (national) {
             depositPhonePrefilledRef.current = true;
             setDepositPhone(current => current || national);
@@ -694,7 +703,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     useEffect(() => {
         if (!defaultPhoneNumber || !withdrawCorridor) return;
         if (withdrawPhonePrefilledRef.current) return;
-        const { national } = normalizeDcashPhoneNumber(defaultPhoneNumber, withdrawCorridor);
+        const { national } = normalizeMobilePaymentsPhoneNumber(defaultPhoneNumber, withdrawCorridor);
         if (national) {
             withdrawPhonePrefilledRef.current = true;
             setWithdrawPhone(current => current || national);
@@ -729,12 +738,12 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         pendingReconciledRef.current = true;
         const reconcile = async () => {
             const entries = pendingListRef.current.slice(0, 5);
-            let newestTransaction: TDCashTransaction | null = null;
+            let newestTransaction: TMobilePaymentsTransaction | null = null;
             let newestType: 'DEPOSIT' | 'WITHDRAWAL' = 'DEPOSIT';
             for (const entry of entries) {
                 try {
-                    const transaction = await fetchDcashTransactionOnce(token, entry.transactionId);
-                    if (!transaction || isDcashTransactionTerminal(transaction)) {
+                    const transaction = await fetchMobilePaymentsTransactionOnce(token, entry.transactionId);
+                    if (!transaction || isMobilePaymentsTransactionTerminal(transaction)) {
                         prunePendingTransaction(entry.transactionId);
                         continue;
                     }
@@ -770,7 +779,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             return (
                 <div className='payments-note'>
                     <Info aria-hidden='true' size={18} />
-                    <span>{localize('Log in with your Deriv account to use Mobile Services (D-Cash).')}</span>
+                    <span>{localize('Log in with your Deriv account to use Mobile Services.')}</span>
                 </div>
             );
         }
@@ -790,9 +799,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             return (
                 <div className='payments-note'>
                     <Info aria-hidden='true' size={18} />
-                    <span>
-                        {localize('Mobile Services (D-Cash) is temporarily unavailable. Please check back later.')}
-                    </span>
+                    <span>{localize('Mobile Services is temporarily unavailable. Please check back later.')}</span>
                 </div>
             );
         }
@@ -811,13 +818,13 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
 
         if (!connected) {
             return (
-                <div className='payments-dcash__connect'>
+                <div className='payments-mobile__connect'>
                     <ShieldCheck aria-hidden='true' size={22} />
                     <div>
                         <h3>{localize('Link your Deriv account')}</h3>
                         <p>
                             {localize(
-                                'One secure Deriv authorization lets D-Cash move mobile money deposits into your Deriv wallet and pay withdrawals out to your phone. Your Deriv password is never shared.'
+                                'One secure Deriv authorization lets Mobile Payments move mobile money deposits into your Deriv wallet and pay withdrawals out to your phone. Your Deriv password is never shared.'
                             )}
                         </p>
                     </div>
@@ -844,30 +851,32 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     // workspace below carries ONLY the selected market's details — rates,
     // limits, operators and forms all follow the pick with no contradictions.
     const renderMarketPicker = () => {
-        const selectedCountry = dcashMode === 'deposit' ? depositCountry : withdrawCountry;
+        const selectedCountry = mobilePaymentsMode === 'deposit' ? depositCountry : withdrawCountry;
         const selectMarket = (country: string) => {
             setDepositFormError('');
             setWithdrawFormError('');
-            if (dcashMode === 'deposit') setDepositCountry(country);
+            if (mobilePaymentsMode === 'deposit') setDepositCountry(country);
             else setWithdrawCountry(country);
         };
 
         return (
-            <section aria-label={localize('Supported markets')} className='payments-dcash__section'>
-                <div className='payments-dcash__section-head'>
+            <section aria-label={localize('Supported markets')} className='payments-mobile__section'>
+                <div className='payments-mobile__section-head'>
                     <h3>
                         <Globe aria-hidden='true' size={17} />
-                        {dcashMode === 'deposit' ? localize('Deposit market') : localize('Payout market')}
+                        {mobilePaymentsMode === 'deposit' ? localize('Deposit market') : localize('Payout market')}
                     </h3>
                     <span>
                         {corridors.length}{' '}
                         {corridors.length === 1 ? localize('market available') : localize('markets available')}
                     </span>
                 </div>
-                <div className='payments-dcash__markets'>
+                <div className='payments-mobile__markets'>
                     <select
-                        aria-label={dcashMode === 'deposit' ? localize('Deposit market') : localize('Payout market')}
-                        className='payments-dcash__market-select'
+                        aria-label={
+                            mobilePaymentsMode === 'deposit' ? localize('Deposit market') : localize('Payout market')
+                        }
+                        className='payments-mobile__market-select'
                         value={selectedCountry}
                         onChange={event => selectMarket(event.target.value)}
                     >
@@ -891,24 +900,24 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     // market's real limits, so the page's right side carries the numbers the
     // form is validated against instead of leaving the space empty.
     const renderRatesCard = () => {
-        const rates = dcashMode === 'deposit' ? depositRates : withdrawRates;
-        const corridor = dcashMode === 'deposit' ? depositCorridor : withdrawCorridor;
-        const isDeposit = dcashMode === 'deposit';
+        const rates = mobilePaymentsMode === 'deposit' ? depositRates : withdrawRates;
+        const corridor = mobilePaymentsMode === 'deposit' ? depositCorridor : withdrawCorridor;
+        const isDeposit = mobilePaymentsMode === 'deposit';
         const rate = Number(isDeposit ? rates?.depositRate : rates?.withdrawRate) || 0;
         const min = Number(isDeposit ? rates?.minDeposit : rates?.minWithdrawUsd) || 0;
         const max = Number(isDeposit ? rates?.maxDeposit : rates?.maxWithdrawUsd) || 0;
         const currency = rates?.currency || corridor?.currency || '';
 
         return (
-            <section aria-label={localize('Rates and limits')} className='payments-dcash__section'>
-                <div className='payments-dcash__section-head'>
+            <section aria-label={localize('Rates and limits')} className='payments-mobile__section'>
+                <div className='payments-mobile__section-head'>
                     <h3>
                         <Coins aria-hidden='true' size={17} />
                         {localize('Rates and limits')}
                     </h3>
                 </div>
                 {corridor ? (
-                    <dl className='payments-dcash__facts'>
+                    <dl className='payments-mobile__facts'>
                         <div>
                             <dt>{localize('Market')}</dt>
                             <dd>
@@ -947,7 +956,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                         )}
                     </dl>
                 ) : (
-                    <p className='payments-dcash__rail-note'>
+                    <p className='payments-mobile__rail-note'>
                         {localize('Choose a market to see its live rate and limits.')}
                     </p>
                 )}
@@ -957,28 +966,28 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
 
     const renderBalanceCard = () => {
         const mainBalance = typeof balance?.balance === 'number' ? balance.balance : null;
-        if (dcashMode !== 'withdraw' || mainBalance === null) return null;
+        if (mobilePaymentsMode !== 'withdraw' || mainBalance === null) return null;
         return (
-            <section aria-label={localize('Main wallet balance')} className='payments-dcash__section'>
-                <div className='payments-dcash__section-head'>
+            <section aria-label={localize('Main wallet balance')} className='payments-mobile__section'>
+                <div className='payments-mobile__section-head'>
                     <h3>
                         <Wallet aria-hidden='true' size={17} />
                         {localize('Main wallet balance')}
                     </h3>
                     <button
                         aria-label={localize('Refresh balance')}
-                        className='payments-dcash__refresh'
+                        className='payments-mobile__refresh'
                         type='button'
                         onClick={loadBalance}
                     >
                         <RefreshCw aria-hidden='true' size={14} />
                     </button>
                 </div>
-                <p className='payments-dcash__balance-value'>
+                <p className='payments-mobile__balance-value'>
                     {mainBalance} USD
                     {isRefreshingBalance ? <span> {localize('Refreshing...')}</span> : null}
                 </p>
-                <p className='payments-dcash__rail-note'>
+                <p className='payments-mobile__rail-note'>
                     {localize('Withdrawals are requested in USD and paid out in the market’s local currency.')}
                 </p>
             </section>
@@ -986,14 +995,14 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     };
 
     const renderHowItWorksCard = () => (
-        <section aria-label={localize('How Mobile Services works')} className='payments-dcash__section'>
-            <div className='payments-dcash__section-head'>
+        <section aria-label={localize('How Mobile Services works')} className='payments-mobile__section'>
+            <div className='payments-mobile__section-head'>
                 <h3>
                     <Info aria-hidden='true' size={17} />
                     {localize('How it works')}
                 </h3>
             </div>
-            <ol className='payments-dcash__steps-list'>
+            <ol className='payments-mobile__steps-list'>
                 <li>
                     <Link2 aria-hidden='true' size={15} />
                     <span>{localize('Connect your Deriv account once — the authorization is managed by Deriv.')}</span>
@@ -1001,7 +1010,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                 <li>
                     <Smartphone aria-hidden='true' size={15} />
                     <span>
-                        {dcashMode === 'deposit'
+                        {mobilePaymentsMode === 'deposit'
                             ? localize(
                                   'Pick your market, confirm the mobile money push, and the funds land in your Deriv wallet.'
                               )
@@ -1023,7 +1032,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             return (
                 <>
                     {checkout?.checkoutUrl && renderCheckout()}
-                    <DcashTransactionView
+                    <MobilePaymentsTransactionView
                         error={viewError}
                         isChecking={isCheckingStatus}
                         isResending={false}
@@ -1049,16 +1058,16 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         const requiresOperator = Boolean(depositCorridor?.requiresOperator) && operators.length > 1;
 
         return (
-            <div className='payments-dcash__form'>
+            <div className='payments-mobile__form'>
                 {showCrypto && (
                     <div
-                        className='payments-dcash__channels'
+                        className='payments-mobile__channels'
                         role='radiogroup'
                         aria-label={localize('Deposit channel')}
                     >
                         <button
                             aria-checked={depositChannel === 'mobile'}
-                            className={depositChannel === 'mobile' ? 'payments-dcash__channel--active' : ''}
+                            className={depositChannel === 'mobile' ? 'payments-mobile__channel--active' : ''}
                             role='radio'
                             type='button'
                             onClick={() => setDepositChannel('mobile')}
@@ -1068,7 +1077,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                         </button>
                         <button
                             aria-checked={depositChannel === 'crypto'}
-                            className={depositChannel === 'crypto' ? 'payments-dcash__channel--active' : ''}
+                            className={depositChannel === 'crypto' ? 'payments-mobile__channel--active' : ''}
                             role='radio'
                             type='button'
                             onClick={() => setDepositChannel('crypto')}
@@ -1083,12 +1092,12 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                     <>
                         {requiresOperator && (
                             <div>
-                                <label className='payments-dcash__label' htmlFor='dcash-deposit-operator'>
+                                <label className='payments-mobile__label' htmlFor='mobile-payments-deposit-operator'>
                                     {localize('Mobile network')}
                                 </label>
                                 <select
                                     className='payments-input'
-                                    id='dcash-deposit-operator'
+                                    id='mobile-payments-deposit-operator'
                                     value={depositOperator}
                                     onChange={event => setDepositOperator(event.target.value)}
                                 >
@@ -1101,12 +1110,12 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                             </div>
                         )}
                         <div>
-                            <label className='payments-dcash__label' htmlFor='dcash-deposit-phone'>
+                            <label className='payments-mobile__label' htmlFor='mobile-payments-deposit-phone'>
                                 {localize('Mobile money number')}
                             </label>
                             <input
                                 className='payments-input'
-                                id='dcash-deposit-phone'
+                                id='mobile-payments-deposit-phone'
                                 inputMode='tel'
                                 placeholder={`${depositCorridor?.name || ''} number`.trim()}
                                 value={depositPhone}
@@ -1120,14 +1129,14 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                 ) : null}
 
                 <div>
-                    <label className='payments-dcash__label' htmlFor='dcash-deposit-amount'>
+                    <label className='payments-mobile__label' htmlFor='mobile-payments-deposit-amount'>
                         {depositChannel === 'mobile'
                             ? `${localize('Amount')} (${depositRates?.currency || depositCorridor?.currency || ''})`
                             : localize('Amount (KES)')}
                     </label>
                     <input
                         className='payments-input'
-                        id='dcash-deposit-amount'
+                        id='mobile-payments-deposit-amount'
                         inputMode='numeric'
                         placeholder={localize('Whole amount, no decimals')}
                         value={depositAmount}
@@ -1136,9 +1145,9 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                             setDepositFormError('');
                         }}
                     />
-                    {getDcashEstimatedUsd(depositAmount, depositRates) && (
-                        <p className='payments-dcash__estimate'>
-                            ≈ {getDcashEstimatedUsd(depositAmount, depositRates)} USD{' '}
+                    {getMobilePaymentsEstimatedUsd(depositAmount, depositRates) && (
+                        <p className='payments-mobile__estimate'>
+                            ≈ {getMobilePaymentsEstimatedUsd(depositAmount, depositRates)} USD{' '}
                             {localize('credited to your Deriv wallet')}
                         </p>
                     )}
@@ -1178,7 +1187,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                           ? localize('Deposit to my Deriv wallet')
                           : localize('Open crypto checkout')}
                 </button>
-                <small className='payments-dcash__footnote'>
+                <small className='payments-mobile__footnote'>
                     {depositChannel === 'mobile'
                         ? localize(
                               'You will confirm the payment on your phone. The deposit appears in your Deriv wallet once the payment and the wallet transfer are both confirmed.'
@@ -1194,7 +1203,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     const renderCheckout = () => {
         if (!checkout?.checkoutUrl) return null;
         return (
-            <div className='payments-dcash__checkout'>
+            <div className='payments-mobile__checkout'>
                 <h4>{localize('Crypto checkout ready')}</h4>
                 <div>
                     <span>{localize('Amount due')}</span>
@@ -1217,7 +1226,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                 <button className='payments-primary-button' type='button' onClick={openCheckout}>
                     {localize('Open secure checkout')}
                 </button>
-                <small className='payments-dcash__footnote'>
+                <small className='payments-mobile__footnote'>
                     {localize(
                         'Pay the exact amount shown before the checkout expires. This screen keeps tracking the deposit until it completes.'
                     )}
@@ -1231,15 +1240,15 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
         const requiresOperator = Boolean(withdrawCorridor?.requiresOperator) && operators.length > 1;
 
         return (
-            <div className='payments-dcash__form'>
+            <div className='payments-mobile__form'>
                 {requiresOperator && (
                     <div>
-                        <label className='payments-dcash__label' htmlFor='dcash-withdraw-operator'>
+                        <label className='payments-mobile__label' htmlFor='mobile-payments-withdraw-operator'>
                             {localize('Mobile network')}
                         </label>
                         <select
                             className='payments-input'
-                            id='dcash-withdraw-operator'
+                            id='mobile-payments-withdraw-operator'
                             value={withdrawOperator}
                             onChange={event => setWithdrawOperator(event.target.value)}
                         >
@@ -1253,12 +1262,12 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                 )}
 
                 <div>
-                    <label className='payments-dcash__label' htmlFor='dcash-withdraw-phone'>
+                    <label className='payments-mobile__label' htmlFor='mobile-payments-withdraw-phone'>
                         {localize('Payout number')}
                     </label>
                     <input
                         className='payments-input'
-                        id='dcash-withdraw-phone'
+                        id='mobile-payments-withdraw-phone'
                         inputMode='tel'
                         placeholder={`${withdrawCorridor?.name || ''} number`.trim()}
                         value={withdrawPhone}
@@ -1270,12 +1279,12 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                 </div>
 
                 <div>
-                    <label className='payments-dcash__label' htmlFor='dcash-withdraw-amount'>
+                    <label className='payments-mobile__label' htmlFor='mobile-payments-withdraw-amount'>
                         {localize('Amount (USD)')}
                     </label>
                     <input
                         className='payments-input'
-                        id='dcash-withdraw-amount'
+                        id='mobile-payments-withdraw-amount'
                         inputMode='decimal'
                         placeholder={localize('e.g. 10 or 10.50')}
                         value={withdrawAmount}
@@ -1284,9 +1293,10 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                             setWithdrawFormError('');
                         }}
                     />
-                    {getDcashEstimatedLocal(withdrawAmount, withdrawRates) && (
-                        <p className='payments-dcash__estimate'>
-                            ≈ {getDcashEstimatedLocal(withdrawAmount, withdrawRates)} {localize('to your phone')}
+                    {getMobilePaymentsEstimatedLocal(withdrawAmount, withdrawRates) && (
+                        <p className='payments-mobile__estimate'>
+                            ≈ {getMobilePaymentsEstimatedLocal(withdrawAmount, withdrawRates)}{' '}
+                            {localize('to your phone')}
                         </p>
                     )}
                 </div>
@@ -1305,7 +1315,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                 >
                     {isRequestingCode ? localize('Requesting...') : localize('Request verification code')}
                 </button>
-                <small className='payments-dcash__footnote'>
+                <small className='payments-mobile__footnote'>
                     {localize(
                         'Deriv sends a 6-digit code to your registered Deriv contact. Confirm the payout number carefully — most markets cannot check the recipient name before the money is sent.'
                     )}
@@ -1317,11 +1327,13 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     const renderWithdrawCodeStep = () => {
         if (!withdrawTx || !withdrawCodeStage) return null;
         return (
-            <div className='payments-dcash__code-step'>
-                <div className='payments-dcash__summary'>
+            <div className='payments-mobile__code-step'>
+                <div className='payments-mobile__summary'>
                     <div>
                         <span>{localize('Withdrawal')}</span>
-                        <strong>{getDcashTransactionAmountLabel(withdrawTx) || `${withdrawAmount || ''} USD`}</strong>
+                        <strong>
+                            {getMobilePaymentsTransactionAmountLabel(withdrawTx) || `${withdrawAmount || ''} USD`}
+                        </strong>
                     </div>
                     <div>
                         <span>{localize('Payout number')}</span>
@@ -1329,7 +1341,8 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                     </div>
                 </div>
                 <p>
-                    {getDcashStatusLabel(withdrawTx)} — {localize('enter the 6-digit code Deriv sent to finish it.')}
+                    {getMobilePaymentsStatusLabel(withdrawTx)} —{' '}
+                    {localize('enter the 6-digit code Deriv sent to finish it.')}
                 </p>
                 <input
                     aria-label={localize('Withdrawal verification code')}
@@ -1374,7 +1387,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                 >
                     {localize('Back to withdrawal form')}
                 </button>
-                <small className='payments-dcash__footnote'>
+                <small className='payments-mobile__footnote'>
                     {localize(
                         'The code applies only to this withdrawal and stays valid for it — find it again under Recent transactions. Only start a new withdrawal once this one fails.'
                     )}
@@ -1386,15 +1399,15 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     const renderHistory = () => (
         <section
             aria-label={localize('Recent transactions')}
-            className='payments-dcash__section payments-dcash__history'
+            className='payments-mobile__section payments-mobile__history'
         >
-            <div className='payments-dcash__section-head'>
+            <div className='payments-mobile__section-head'>
                 <h3>
                     <History aria-hidden='true' size={18} />
                     {localize('Recent transactions')}
                 </h3>
                 <button
-                    className='payments-dcash__refresh'
+                    className='payments-mobile__refresh'
                     aria-label={localize('Refresh transactions')}
                     disabled={isHistoryLoading || !connected}
                     type='button'
@@ -1406,9 +1419,9 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
             {isHistoryLoading ? (
                 <div className='payments-empty'>{localize('Loading transactions...')}</div>
             ) : history.length ? (
-                <ul className='payments-dcash__history-list'>
+                <ul className='payments-mobile__history-list'>
                     {history.map(transaction => {
-                        const isPending = !isDcashTransactionTerminal(transaction);
+                        const isPending = !isMobilePaymentsTransactionTerminal(transaction);
                         const pendingEntry = pendingList.find(item => item.transactionId === transaction.id);
                         return (
                             <li key={transaction.id}>
@@ -1418,7 +1431,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                                             ? localize('Withdrawal')
                                             : localize('Deposit')}
                                     </strong>
-                                    <span>{getDcashStatusLabel(transaction)}</span>
+                                    <span>{getMobilePaymentsStatusLabel(transaction)}</span>
                                 </div>
                                 <div>
                                     <span>{new Date(transaction.createdAt || '').toLocaleString()}</span>
@@ -1449,16 +1462,16 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                     })}
                 </ul>
             ) : (
-                <div className='payments-empty'>{localize('No D-Cash transactions yet.')}</div>
+                <div className='payments-empty'>{localize('No transactions yet.')}</div>
             )}
         </section>
     );
 
     return (
-        <div className='payments-dcash' data-testid='dcash-panel'>
-            <div className='payments-dcash__header'>
-                <div className='payments-dcash__title'>
-                    <h2>{localize('Mobile Services — D-Cash')}</h2>
+        <div className='payments-mobile' data-testid='mobile-payments-panel'>
+            <div className='payments-mobile__header'>
+                <div className='payments-mobile__title'>
+                    <h2>{localize('Mobile Payments')}</h2>
                     <p>
                         {localize(
                             'Mobile money deposits straight into your Deriv wallet and withdrawals paid out to your phone.'
@@ -1466,8 +1479,8 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                     </p>
                 </div>
                 {connected && (
-                    <div className='payments-dcash__header-actions'>
-                        <span className='payments-dcash__chip'>
+                    <div className='payments-mobile__header-actions'>
+                        <span className='payments-mobile__chip'>
                             <ShieldCheck aria-hidden='true' size={14} />
                             {localize('Connected')}
                         </span>
@@ -1500,7 +1513,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                     // market to submit against — never fall back to a default
                     // country silently. The retry control keeps a transient
                     // failure actionable instead of a dead end.
-                    <div className='payments-note payments-dcash__markets-note'>
+                    <div className='payments-note payments-mobile__markets-note'>
                         <Info aria-hidden='true' size={18} />
                         <span>
                             {isCorridorsLoading
@@ -1511,7 +1524,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                         </span>
                         {!isCorridorsLoading && (
                             <button
-                                className='payments-secondary-button payments-dcash__markets-retry'
+                                className='payments-secondary-button payments-mobile__markets-retry'
                                 type='button'
                                 onClick={() => loadCorridors()}
                             >
@@ -1520,8 +1533,8 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                         )}
                     </div>
                 ) : (
-                    <div className='payments-dcash__workspace'>
-                        <div className='payments-dcash__main'>
+                    <div className='payments-mobile__workspace'>
+                        <div className='payments-mobile__main'>
                             {renderMarketPicker()}
 
                             <div
@@ -1530,10 +1543,10 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                                 aria-label={localize('Mobile Services action')}
                             >
                                 <button
-                                    aria-controls='dcash-panel-deposit'
-                                    aria-selected={dcashMode === 'deposit'}
-                                    className={dcashMode === 'deposit' ? 'payments-mode-tabs__active' : ''}
-                                    id='dcash-tab-deposit'
+                                    aria-controls='mobile-payments-panel-deposit'
+                                    aria-selected={mobilePaymentsMode === 'deposit'}
+                                    className={mobilePaymentsMode === 'deposit' ? 'payments-mode-tabs__active' : ''}
+                                    id='mobile-payments-tab-deposit'
                                     role='tab'
                                     type='button'
                                     onClick={() => setDcashMode('deposit')}
@@ -1542,10 +1555,10 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                                     {localize('Deposit')}
                                 </button>
                                 <button
-                                    aria-controls='dcash-panel-withdraw'
-                                    aria-selected={dcashMode === 'withdraw'}
-                                    className={dcashMode === 'withdraw' ? 'payments-mode-tabs__active' : ''}
-                                    id='dcash-tab-withdraw'
+                                    aria-controls='mobile-payments-panel-withdraw'
+                                    aria-selected={mobilePaymentsMode === 'withdraw'}
+                                    className={mobilePaymentsMode === 'withdraw' ? 'payments-mode-tabs__active' : ''}
+                                    id='mobile-payments-tab-withdraw'
                                     role='tab'
                                     type='button'
                                     onClick={() => setDcashMode('withdraw')}
@@ -1555,24 +1568,24 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                                 </button>
                             </div>
 
-                            {dcashMode === 'deposit' ? (
+                            {mobilePaymentsMode === 'deposit' ? (
                                 <div
-                                    aria-labelledby='dcash-tab-deposit'
-                                    id='dcash-panel-deposit'
+                                    aria-labelledby='mobile-payments-tab-deposit'
+                                    id='mobile-payments-panel-deposit'
                                     role='tabpanel'
-                                    className='payments-dcash__panel'
+                                    className='payments-mobile__panel'
                                 >
                                     {renderDepositForm()}
                                 </div>
                             ) : (
                                 <div
-                                    aria-labelledby='dcash-tab-withdraw'
-                                    id='dcash-panel-withdraw'
+                                    aria-labelledby='mobile-payments-tab-withdraw'
+                                    id='mobile-payments-panel-withdraw'
                                     role='tabpanel'
-                                    className='payments-dcash__panel'
+                                    className='payments-mobile__panel'
                                 >
                                     {withdrawTx && !withdrawCodeStage ? (
-                                        <DcashTransactionView
+                                        <MobilePaymentsTransactionView
                                             error={viewError}
                                             isChecking={isCheckingStatus}
                                             isResending={isResending}
@@ -1598,7 +1611,7 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
                             )}
                         </div>
 
-                        <aside className='payments-dcash__rail' aria-label={localize('Mobile Services details')}>
+                        <aside className='payments-mobile__rail' aria-label={localize('Mobile Services details')}>
                             {renderRatesCard()}
                             {renderBalanceCard()}
                             {renderHowItWorksCard()}
@@ -1610,4 +1623,4 @@ const DcashPanel = ({ account }: TDCashPanelProps) => {
     );
 };
 
-export default DcashPanel;
+export default MobilePaymentsPanel;

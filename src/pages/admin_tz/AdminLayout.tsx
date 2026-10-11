@@ -1,9 +1,9 @@
-import React, { useEffect,useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Lightbulb, Trophy, Wallet } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import ThemeSelector, { getActiveThemePresetId } from '@/components/layout/footer/ThemeSelector';
 import Button from '@/components/shared_ui/button';
-import { ADMIN_TAB_NAMES,ADMIN_TABS } from '@/constants/admin-contents';
+import { ADMIN_TAB_NAMES, ADMIN_TABS } from '@/constants/admin-contents';
 import useThemeSwitcher from '@/hooks/useThemeSwitcher';
 import AdminLogin from '@/pages/admin/components/admin-login';
 import CompetitionManagement from '@/pages/admin/components/competition-management';
@@ -17,7 +17,7 @@ import {
 } from '@deriv/quill-icons';
 import { useTranslations } from '@deriv-com/translations';
 import BotsManagementPage from './pages/BotsManagementPage';
-import DcashDashboardPage from './pages/DcashDashboardPage';
+import MobilePaymentsDashboardPage from './pages/MobilePaymentsDashboardPage';
 import SettingsPage from './pages/SettingsPage';
 import StatisticsPage from './pages/StatisticsPage';
 import TradingLabConfigPage from './pages/TradingLabConfigPage';
@@ -79,8 +79,8 @@ const AdminLayout: React.FC = () => {
             setActiveTab(ADMIN_TABS.COMPETITIONS);
         } else if (current_hash === 'strategies') {
             setActiveTab(ADMIN_TABS.STRATEGIES);
-        } else if (current_hash === 'dcash') {
-            setActiveTab(ADMIN_TABS.DCASH);
+        } else if (current_hash === 'mobile-payments') {
+            setActiveTab(ADMIN_TABS.MOBILE_PAYMENTS);
         } else {
             // Default to bots management if no hash
             setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
@@ -172,8 +172,8 @@ const AdminLayout: React.FC = () => {
                         <span>{localize('Strategies')}</span>
                     </div>
                     <div
-                        className={`admin-layout__tab ${activeTab === ADMIN_TABS.DCASH ? 'admin-layout__tab--active' : ''}`}
-                        onClick={() => handleTabChange(ADMIN_TABS.DCASH)}
+                        className={`admin-layout__tab ${activeTab === ADMIN_TABS.MOBILE_PAYMENTS ? 'admin-layout__tab--active' : ''}`}
+                        onClick={() => handleTabChange(ADMIN_TABS.MOBILE_PAYMENTS)}
                     >
                         <Wallet size={20} color='var(--text-general)' />
                         <span>{localize('Mobile Services')}</span>
@@ -187,7 +187,7 @@ const AdminLayout: React.FC = () => {
                 {activeTab === ADMIN_TABS.SETTINGS && <SettingsPage />}
                 {activeTab === ADMIN_TABS.COMPETITIONS && <CompetitionManagement />}
                 {activeTab === ADMIN_TABS.STRATEGIES && <RecommendedStrategiesManagement />}
-                {activeTab === ADMIN_TABS.DCASH && <DcashDashboardPage />}
+                {activeTab === ADMIN_TABS.MOBILE_PAYMENTS && <MobilePaymentsDashboardPage />}
             </div>
         </div>
     );

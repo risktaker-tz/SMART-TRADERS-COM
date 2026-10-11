@@ -622,7 +622,7 @@
 }
 
 // ---------------------------------------------------------------------------
-// Service switch — Payment Agent | Mobile Services (D-Cash)
+// Service switch — Payment Agent | Mobile Services
 // ---------------------------------------------------------------------------
 
 .payments-service-switch {
@@ -679,10 +679,10 @@
 }
 
 // ---------------------------------------------------------------------------
-// Mobile Services (D-Cash) flow
+// Mobile Services flow
 // ---------------------------------------------------------------------------
 
-.payments-dcash {
+.payments-mobile {
     background: var(--general-section-1);
     border: 1px solid var(--border-normal);
     border-radius: 0.8rem;
@@ -837,7 +837,7 @@
 
         // The retry control rides along with the honest note — pinned to the
         // end of the row and never stretched or squashed by the wrapped text.
-        .payments-dcash__markets-retry {
+        .payments-mobile__markets-retry {
             align-self: center;
             flex-shrink: 0;
             margin-left: auto;
@@ -1147,7 +1147,7 @@
         }
     }
 
-    // Transaction progress uses four stages in the D-Cash flow (the shared
+    // Transaction progress uses four stages in the Mobile Payments flow (the shared
     // default is three) — the grid must match or the last chip wraps.
     .payments-withdraw-steps {
         grid-template-columns: repeat(4, minmax(0, 1fr));
