@@ -206,12 +206,14 @@ const normalizePaymentAgent = (agent: TPaymentAgent, currency?: string): TPaymen
     const currencySettings = Array.isArray(agent.currencies)
         ? (agent.currencies.find(
               item => typeof item === 'object' && item.currency?.toUpperCase() === currency?.toUpperCase()
-          ) as unknown as {
-              deposit_commission?: number | null;
-              withdrawal_commission?: number | null;
-              withdrawal_maximum?: string | number | null;
-              withdrawal_minimum?: string | number | null;
-          } | undefined)
+          ) as unknown as
+              | {
+                    deposit_commission?: number | null;
+                    withdrawal_commission?: number | null;
+                    withdrawal_maximum?: string | number | null;
+                    withdrawal_minimum?: string | number | null;
+                }
+              | undefined)
         : undefined;
 
     return {
@@ -290,8 +292,13 @@ export const requestWithdrawalVerificationCode = async (
     account: TPaymentAccount,
     agentId: string | number,
     amount: string
-) =>
-    paymentAgentRequest<{ expires_at?: number; message?: string; next_request_at?: number }>(
+) => {
+    const apiAmount = formatWithdrawalAmount(amount);
+    if (!apiAmount) {
+        throw new PaymentAgentApiError('Enter a valid withdrawal amount.', 400, 'InvalidAmount');
+    }
+
+    return paymentAgentRequest<{ expires_at?: number; message?: string; next_request_at?: number }>(
         '/payment-agents/v1/withdraw/verification_code',
         {
             method: 'POST',
@@ -299,15 +306,40 @@ export const requestWithdrawalVerificationCode = async (
             body: {
                 data: {
                     agent_id: Number(agentId),
-                    amount,
+                    amount: apiAmount,
                     currency: account.currency,
                 },
             },
         }
     );
+};
 
 export const createPaymentAgentWithdrawalRequestId = (account: TPaymentAccount) =>
     `pa_withdraw_${account.loginid}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+// The withdraw API only accepts a decimal string matching
+// ^(?:0|[1-9]\d{0,13})(?:\.\d{1,18})?$ — canonicalize any reasonable human
+// input (' 25 ', '1,000', '.5', '25.') into that exact shape so the
+// verification-code request and the withdrawal submission always carry the
+// IDENTICAL amount string Deriv binds the verification code to. An empty
+// result means the input cannot be expressed in the official shape.
+export const formatWithdrawalAmount = (amount: string): string => {
+    const raw = `${amount ?? ''}`.trim().replace(/,/g, '');
+    if (!raw) return '';
+
+    const numeric = Number(raw);
+    if (!Number.isFinite(numeric) || numeric < 0) return '';
+
+    const canonical = numeric.toString();
+    return /^(?:0|[1-9]\d{0,13})(?:\.\d{1,18})?$/.test(canonical) ? canonical : '';
+};
+
+// GET /payment-agents/v1/withdraw/{request_id} answers 404 RequestIDNotFound
+// when Deriv holds no such withdrawal. That is definitive: the submitted
+// request never registered, so the caller must release its pending receipt
+// instead of tracking it forever.
+export const isUnknownWithdrawalRequest = (error: unknown) =>
+    error instanceof PaymentAgentApiError && (error.status === 404 || error.code === 'RequestIDNotFound');
 
 export const normalizePaymentAgentWithdrawalStatus = (status?: string) => status?.trim().toLowerCase() || 'pending';
 
@@ -322,6 +354,11 @@ export const submitPaymentAgentWithdrawal = async (
     notes: string,
     requestId = createPaymentAgentWithdrawalRequestId(account)
 ) => {
+    const apiAmount = formatWithdrawalAmount(amount);
+    if (!apiAmount) {
+        throw new PaymentAgentApiError('Enter a valid withdrawal amount.', 400, 'InvalidAmount');
+    }
+
     const response = await paymentAgentRequest<{
         request_id?: string;
         status?: string;
@@ -332,7 +369,7 @@ export const submitPaymentAgentWithdrawal = async (
         body: {
             data: {
                 agent_id: Number(agentId),
-                amount,
+                amount: apiAmount,
                 currency: account.currency,
                 verification_code: verificationCode,
                 request_id: requestId,

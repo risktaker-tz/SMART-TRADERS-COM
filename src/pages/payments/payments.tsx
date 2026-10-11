@@ -29,9 +29,11 @@ import {
     fetchPaymentAgents,
     fetchPaymentAgentStatistics,
     fetchWithdrawalStatus,
+    formatWithdrawalAmount,
     getActivePaymentAccount,
     getAgentAmountBounds,
     isPaymentAgentWithdrawalFinal,
+    isUnknownWithdrawalRequest,
     normalizePaymentAgentWithdrawalStatus,
     PaymentAgentApiError,
     requestWithdrawalVerificationCode,
@@ -448,13 +450,24 @@ const Payments = () => {
 
         setIsRequestingCode(true);
         setStatus(null);
+
+        // Send the exact amount string the withdrawal will carry — Deriv binds
+        // the verification code to the intended withdrawal's parameters.
+        const apiAmount = formatWithdrawalAmount(withdrawAmount);
+        if (!apiAmount) {
+            const invalidAmount = localize('Enter a valid amount.');
+            setWithdrawAmountError(invalidAmount);
+            setStatus({ tone: 'error', text: invalidAmount });
+            return;
+        }
+
         try {
-            const response = await requestWithdrawalVerificationCode(account, activeAgent.id, withdrawAmount);
+            const response = await requestWithdrawalVerificationCode(account, activeAgent.id, apiAmount);
             const expiresAt = response.expires_at || null;
             setWithdrawChallenge({
                 agentId: `${activeAgent.id}`,
                 agentName: getAgentName(activeAgent),
-                amount: Number(withdrawAmount).toString(),
+                amount: apiAmount,
                 currency: account.currency,
                 expiresAt,
                 requestId: createPaymentAgentWithdrawalRequestId(account),
@@ -490,7 +503,7 @@ const Payments = () => {
         if (
             withdrawChallenge.agentId !== `${activeAgent.id}` ||
             withdrawChallenge.currency !== account.currency ||
-            withdrawChallenge.amount !== Number(withdrawAmount).toString()
+            withdrawChallenge.amount !== formatWithdrawalAmount(withdrawAmount)
         ) {
             setHasRequestedWithdrawCode(false);
             setWithdrawChallenge(null);
@@ -554,6 +567,31 @@ const Payments = () => {
                         : localize('Withdrawal accepted by Deriv and is being tracked. Do not submit it again.'),
             });
         } catch (error) {
+            // The request id is our own idempotency key: if Deriv answers
+            // RequestIDUsed, the identical withdrawal already registered —
+            // resume tracking it instead of asking the user to resubmit.
+            if (error instanceof PaymentAgentApiError && error.code === 'RequestIDUsed') {
+                try {
+                    const existing = await fetchWithdrawalStatus(account, withdrawChallenge.requestId);
+                    setWithdrawReceipt({
+                        ...pendingReceipt,
+                        status: normalizePaymentAgentWithdrawalStatus(existing.status),
+                        transactionId: existing.transaction_id,
+                        updatedAt: Date.now(),
+                    });
+                    setWithdrawCode('');
+                    setWithdrawChallenge(null);
+                    setHasRequestedWithdrawCode(false);
+                    setStatus({
+                        tone: 'info',
+                        text: localize('Withdrawal accepted by Deriv and is being tracked. Do not submit it again.'),
+                    });
+                    return;
+                } catch {
+                    // The stored request is gone — fall through to the generic handling.
+                }
+            }
+
             const isDefinitiveRejection = error instanceof PaymentAgentApiError && error.status < 500;
             if (isDefinitiveRejection) {
                 setWithdrawReceipt(null);
@@ -596,7 +634,19 @@ const Payments = () => {
                 }`,
             });
         } catch (error) {
-            setStatus({ tone: 'error', text: getErrorMessage(error) });
+            if (isUnknownWithdrawalRequest(error)) {
+                // Deriv holds no such withdrawal: the submission never
+                // registered, so release the receipt and let the user retry —
+                // the pending state must never permanently disable withdrawals.
+                setWithdrawReceipt(null);
+                if (withdrawalReceiptStorageKey) localStorage.removeItem(withdrawalReceiptStorageKey);
+                setStatus({
+                    tone: 'info',
+                    text: localize('We could not find this withdrawal at Deriv. You can safely submit it again.'),
+                });
+            } else {
+                setStatus({ tone: 'error', text: getErrorMessage(error) });
+            }
         } finally {
             setIsCheckingWithdrawal(false);
         }
@@ -641,7 +691,19 @@ const Payments = () => {
                     return;
                 }
             } catch (error) {
-                if (!isCancelled) setStatus({ tone: 'error', text: getErrorMessage(error) });
+                if (isCancelled) return;
+                if (isUnknownWithdrawalRequest(error)) {
+                    // Definitive: nothing to track — release the form instead
+                    // of polling forever with the withdraw button disabled.
+                    setWithdrawReceipt(null);
+                    if (withdrawalReceiptStorageKey) localStorage.removeItem(withdrawalReceiptStorageKey);
+                    setStatus({
+                        tone: 'info',
+                        text: localize('We could not find this withdrawal at Deriv. You can safely submit it again.'),
+                    });
+                } else if (!isCancelled) {
+                    setStatus({ tone: 'error', text: getErrorMessage(error) });
+                }
                 return;
             }
 
@@ -653,7 +715,7 @@ const Payments = () => {
             isCancelled = true;
             if (timer) clearTimeout(timer);
         };
-    }, [account, withdrawReceipt?.requestId, withdrawalStatus]);
+    }, [account, withdrawalReceiptStorageKey, withdrawReceipt?.requestId, withdrawalStatus]);
 
     const downloadWithdrawalScreenshot = () => {
         const canvas = document.createElement('canvas');

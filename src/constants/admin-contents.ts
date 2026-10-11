@@ -9,7 +9,7 @@ export const ADMIN_TABS: TAdminTabIndex = Object.freeze({
     SETTINGS: 3,
     COMPETITIONS: 4,
     STRATEGIES: 5,
-    DCASH: 6,
+    MOBILE_PAYMENTS: 6,
 });
 
 export const ADMIN_TAB_IDS = [

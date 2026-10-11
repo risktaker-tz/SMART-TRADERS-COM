@@ -4,8 +4,10 @@ import {
     fetchPaymentAgentDetails,
     fetchPaymentAgents,
     fetchWithdrawalStatus,
+    formatWithdrawalAmount,
     getActivePaymentAccount,
     isPaymentAgentWithdrawalFinal,
+    isUnknownWithdrawalRequest,
     normalizePaymentAgentWithdrawalStatus,
     PaymentAgentApiError,
     paymentAgentRequest,
@@ -196,11 +198,65 @@ describe('payment agent integration', () => {
         expect(request[0]).toContain('/payment-agents/v1/withdraw');
         expect(body.data).toMatchObject({
             agent_id: 7,
-            amount: '50.00',
+            amount: '50',
             currency: 'USD',
             verification_code: '123456',
         });
         expect(result.request_id).toMatch(/^pa_withdraw_CR12345_/);
+    });
+
+    it('formats every reasonable human amount into the official decimal-string pattern', () => {
+        expect(formatWithdrawalAmount(' 25 ')).toBe('25');
+        expect(formatWithdrawalAmount('1,000')).toBe('1000');
+        expect(formatWithdrawalAmount('.5')).toBe('0.5');
+        expect(formatWithdrawalAmount('25.')).toBe('25');
+        expect(formatWithdrawalAmount('50.00')).toBe('50');
+        expect(formatWithdrawalAmount('0')).toBe('0');
+        expect(formatWithdrawalAmount('abc')).toBe('');
+        expect(formatWithdrawalAmount('-5')).toBe('');
+        expect(formatWithdrawalAmount('')).toBe('');
+    });
+
+    it('binds the verification code request to the canonical amount string', async () => {
+        (global.fetch as jest.Mock).mockReturnValue(
+            jsonResponse({ data: { message: 'Check your email.', next_request_at: 1, expires_at: 2 } })
+        );
+
+        await requestWithdrawalVerificationCode(account, 7, ' 1,250.50 ');
+        const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+
+        expect(body.data).toMatchObject({ agent_id: 7, amount: '1250.5', currency: 'USD' });
+    });
+
+    it('refuses to send a withdrawal whose amount cannot be expressed in the official pattern', async () => {
+        (global.fetch as jest.Mock).mockReturnValue(jsonResponse({ data: { status: 'pending' } }));
+
+        await expect(submitPaymentAgentWithdrawal(account, 7, 'not-a-number', '123456', 'notes')).rejects.toEqual(
+            expect.objectContaining<Partial<PaymentAgentApiError>>({
+                code: 'InvalidAmount',
+                status: 400,
+            })
+        );
+        expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('marks an unknown request id as definitive so a lost response can release the form', async () => {
+        (global.fetch as jest.Mock).mockReturnValue(
+            jsonResponse(
+                { errors: [{ code: 'RequestIDNotFound', detail: { message: 'No such withdrawal' } }] },
+                false,
+                404
+            )
+        );
+
+        const error = await fetchWithdrawalStatus(account, 'pa_withdraw_CR12345_missing').catch(caught => caught);
+
+        expect(error).toBeInstanceOf(PaymentAgentApiError);
+        expect(isUnknownWithdrawalRequest(error)).toBe(true);
+        expect(isUnknownWithdrawalRequest(new PaymentAgentApiError('Invalid amount', 400, 'InvalidAmount'))).toBe(
+            false
+        );
+        expect(isUnknownWithdrawalRequest(new Error('network drop'))).toBe(false);
     });
 
     it('reuses one request ID so a withdrawal attempt cannot be duplicated by a retry', async () => {

@@ -2,7 +2,12 @@ const OAUTH_STATE_KEY = 'deriv_oauth_state';
 const OAUTH_CODE_VERIFIER_KEY = 'deriv_oauth_code_verifier';
 const OAUTH_RETURN_PATH_KEY = 'deriv_oauth_return_path';
 const DERIV_OAUTH_APP_ID = '33Iv4avyjrjcCHpv0zWZi';
-const DEFAULT_OAUTH_SCOPES = 'trade payment';
+// The Deposit & Withdraw surface is a first-class product of this app: the
+// payment-agent REST endpoints require the `payment` scope and the client's
+// payment-agent nickname (`GET /account/v1/nickname`) requires
+// `account_manage`. Every OAuth grant issued anywhere in the app therefore
+// carries both — a trade-only token can never withdraw.
+const DEFAULT_OAUTH_SCOPES = 'trade payment account_manage';
 
 const safeStorageGet = (storage: Storage | undefined, key: string) => {
     try {
@@ -138,13 +143,15 @@ export const normalizeDerivOAuthScopes = (scope?: string | null) => {
         .map(item => (item === 'payments' ? 'payment' : item));
 
     if (!scopes.includes('payment')) scopes.push('payment');
+    if (!scopes.includes('account_manage')) scopes.push('account_manage');
 
     return Array.from(new Set(scopes)).join(' ') || DEFAULT_OAUTH_SCOPES;
 };
 
-export const getOAuthScopes = () => normalizeDerivOAuthScopes(safeStorageGet(window.localStorage, 'config.oauth_scopes'));
+export const getOAuthScopes = () =>
+    normalizeDerivOAuthScopes(safeStorageGet(window.localStorage, 'config.oauth_scopes'));
 
-export const generateDerivOAuthUrl = async (requestedScopes = 'trade') => {
+export const generateDerivOAuthUrl = async (requestedScopes = DEFAULT_OAUTH_SCOPES) => {
     if (!window.crypto?.subtle) {
         throw new Error('Secure Deriv OAuth is not available in this browser context.');
     }
