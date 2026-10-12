@@ -305,6 +305,7 @@ describe('Auto Market Monitor engine — signal side filter', () => {
             threshold: 9.9,
             marketGroups: {},
             markets: {},
+            announceBuffer: 0.1,
             ...MONITOR_NOTIFICATION_DEFAULTS,
         };
         expect(describeAutoMarketMonitorSettings({ ...base, sideFilter: 'both' })).toContain('Both sides are scanned');
@@ -415,6 +416,7 @@ describe('Auto Market Monitor engine — description', () => {
             threshold: 9.9,
             marketGroups: {},
             markets: {},
+            announceBuffer: 0.1,
             ...MONITOR_NOTIFICATION_DEFAULTS,
         });
         expect(text).toContain('strictly below 9.90%');

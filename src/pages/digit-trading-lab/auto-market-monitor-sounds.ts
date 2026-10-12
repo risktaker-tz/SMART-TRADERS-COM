@@ -16,10 +16,11 @@
 //     default 9.9%) — it decides what the ranking list shows and is
 //     never touched here.
 //   • FOUND alerts wait for the ANNOUNCEMENT LINE — the boundary shifted
-//     0.1% deeper (at or below 9.8% with the 9.9% default). A market
-//     inside the boundary but not yet that deep stays listed silently;
-//     the alert fires the moment it deepens past the line (first
-//     observation included).
+//     the announcement buffer deeper (at or below 9.8% with the 9.9%
+//     default threshold and the 0.1% default buffer — both editable in
+//     the card). A market inside the boundary but not yet that deep
+//     stays listed silently; the alert fires the moment it deepens past
+//     the line (first observation included).
 //   • DISQUALIFIED is announced ONLY for a signal whose found alert
 //     fired, and ONLY when it leaves the ACTUAL boundary (any mandatory
 //     digit at or above the threshold). A market that was merely listed
@@ -91,13 +92,37 @@ export const MONITOR_NOTIFY_COOLDOWN_MS = 15000;
  * qualification boundary — with the 9.9% default the announcement line is
  * 9.8%, so borderline candidates cannot chatter the alerts on and off.
  * The ranking list itself still shows every market inside the actual
- * boundary; this buffer shapes the NOTIFICATIONS only. */
+ * boundary; this buffer shapes the NOTIFICATIONS only.
+ * DEFAULT value — the card exposes it as the editable Announcement
+ * buffer setting (see normalizeMonitorAnnounceBuffer). */
 export const MONITOR_ANNOUNCE_BUFFER_PERCENT = 0.1;
 
-/** The announcement line for a threshold, in percent (9.9 → 9.8) — used
- * for display; the derivation compares in integer hundredths. */
-export const monitorAnnouncementThresholdFor = (threshold: number): number =>
-    (Math.round(threshold * 100) - Math.round(MONITOR_ANNOUNCE_BUFFER_PERCENT * 100)) / 100;
+/** The announcement buffer's editable band. 0 announces at the actual
+ * boundary itself; the cap keeps the line meaningful (a buffer at or
+ * beyond realistic thresholds would silence found alerts entirely). */
+export const MONITOR_ANNOUNCE_BUFFER_MIN_PERCENT = 0;
+export const MONITOR_ANNOUNCE_BUFFER_MAX_PERCENT = 2;
+
+/** Coerce a stored or edited announcement buffer onto its band with
+ * two-decimal granularity (the derivation compares in integer
+ * hundredths); anything non-finite falls back to the default. */
+export const normalizeMonitorAnnounceBuffer = (value: unknown): number => {
+    const numeric = Number(value);
+    const source = Number.isFinite(numeric) ? numeric : MONITOR_ANNOUNCE_BUFFER_PERCENT;
+    const clamped = Math.min(
+        MONITOR_ANNOUNCE_BUFFER_MAX_PERCENT,
+        Math.max(MONITOR_ANNOUNCE_BUFFER_MIN_PERCENT, source)
+    );
+    return Math.round(clamped * 100) / 100;
+};
+
+/** The announcement line for a threshold and buffer, in percent (9.9
+ * with the 0.1 default buffer → 9.8) — used for display; the derivation
+ * compares in integer hundredths. */
+export const monitorAnnouncementThresholdFor = (
+    threshold: number,
+    bufferPercent: number = MONITOR_ANNOUNCE_BUFFER_PERCENT
+): number => (Math.round(threshold * 100) - Math.round(bufferPercent * 100)) / 100;
 
 /** Voice sentences name at most this many markets (strongest first, the
  * monitor's own ranking order); the rest are summarised as "and N more". */
@@ -135,9 +160,10 @@ export const MONITOR_NOTIFICATION_DEFAULTS: TMonitorNotificationSettings = {
 export const monitorSignalKey = (symbol: string, side: TMonitorSignalSide): string => `${symbol}::${side}`;
 
 /** Per-signal notification episode state: 'watching' tracks a signal the
- * list shows but has not announced (inside the boundary, not yet 0.1%
- * deep — or already announced and lost again); 'announced' tracks one
- * whose found alert fired and whose disqualification alert is armed. */
+ * list shows but has not announced (inside the boundary, not yet
+ * announcement-buffer deep — or already announced and lost again);
+ * 'announced' tracks one whose found alert fired and whose
+ * disqualification alert is armed. */
 export type TMonitorSignalAnnounceState = 'watching' | 'announced';
 
 export type TMonitorAnnounceStateMap = Map<string, TMonitorSignalAnnounceState>;
@@ -159,21 +185,23 @@ const sideWorstHundredths = (row: TMonitorSignalObservation, side: TMonitorSigna
  * ranked rows and derive the found / disqualified events.
  *
  * Found fires when a listed signal reaches the announcement line (the
- * threshold shifted 0.1% deeper) and has not been announced in its
- * current episode — first observation included. Disqualified fires only
- * for an announced signal that leaves the ACTUAL boundary; a signal that
- * was merely listed and fades out again exits silently. The returned
- * `next` state must replace the caller's `previous` map — it is the
- * observation baseline for the next publish, events or no events.
+ * threshold shifted the announcement buffer deeper — the default 0.1%)
+ * and has not been announced in its current episode — first observation
+ * included. Disqualified fires only for an announced signal that leaves
+ * the ACTUAL boundary; a signal that was merely listed and fades out
+ * again exits silently. The returned `next` state must replace the
+ * caller's `previous` map — it is the observation baseline for the next
+ * publish, events or no events.
  */
 export const deriveAutoMarketMonitorEvents = (
     previous: TMonitorAnnounceStateMap,
     rows: TMonitorSignalObservation[],
-    threshold: number
+    threshold: number,
+    bufferPercent: number = MONITOR_ANNOUNCE_BUFFER_PERCENT
 ): { events: TMonitorNotificationEvent[]; next: TMonitorAnnounceStateMap } => {
     const events: TMonitorNotificationEvent[] = [];
     const next: TMonitorAnnounceStateMap = new Map();
-    const announceLine = Math.round(threshold * 100) - Math.round(MONITOR_ANNOUNCE_BUFFER_PERCENT * 100);
+    const announceLine = Math.round(threshold * 100) - Math.round(bufferPercent * 100);
     rows.forEach(row => {
         (['over', 'under'] as TMonitorSignalSide[]).forEach(side => {
             const key = monitorSignalKey(row.symbol, side);

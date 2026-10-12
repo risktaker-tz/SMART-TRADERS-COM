@@ -220,6 +220,7 @@ describe('Auto Market Monitor notification settings persistence', () => {
         expect(config.autoMarketMonitorDisqualifiedSound).toBe('severe-error');
         expect(config.autoMarketMonitorVoiceFound).toBe(true);
         expect(config.autoMarketMonitorVoiceDisqualified).toBe(true);
+        expect(config.autoMarketMonitorAnnounceBuffer).toBe(0.1);
     });
 
     it('round-trips explicit user choices and turns a channel off only on an explicit false', () => {
@@ -231,6 +232,7 @@ describe('Auto Market Monitor notification settings persistence', () => {
                     autoMarketMonitorFoundSound: 'job-done',
                     autoMarketMonitorDisqualifiedSound: 'error',
                     autoMarketMonitorVoiceFound: false,
+                    autoMarketMonitorAnnounceBuffer: 0.5,
                 },
             })
         );
@@ -239,8 +241,40 @@ describe('Auto Market Monitor notification settings persistence', () => {
         expect(config.autoMarketMonitorFoundSound).toBe('job-done');
         expect(config.autoMarketMonitorDisqualifiedSound).toBe('error');
         expect(config.autoMarketMonitorVoiceFound).toBe(false);
+        expect(config.autoMarketMonitorAnnounceBuffer).toBe(0.5);
         // The disqualified voice was never explicitly switched off.
         expect(config.autoMarketMonitorVoiceDisqualified).toBe(true);
+        localStorage.removeItem('digit_trading_lab_config');
+    });
+
+    it('clamps a stored announcement buffer onto its band and falls back to 0.1 on junk', () => {
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                over_under: {
+                    autoMarketMonitorAnnounceBuffer: -3,
+                },
+            })
+        );
+        expect(loadAllConfigs().over_under.autoMarketMonitorAnnounceBuffer).toBe(0);
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                over_under: {
+                    autoMarketMonitorAnnounceBuffer: 9,
+                },
+            })
+        );
+        expect(loadAllConfigs().over_under.autoMarketMonitorAnnounceBuffer).toBe(2);
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                over_under: {
+                    autoMarketMonitorAnnounceBuffer: 'not-a-number',
+                },
+            })
+        );
+        expect(loadAllConfigs().over_under.autoMarketMonitorAnnounceBuffer).toBe(0.1);
         localStorage.removeItem('digit_trading_lab_config');
     });
 

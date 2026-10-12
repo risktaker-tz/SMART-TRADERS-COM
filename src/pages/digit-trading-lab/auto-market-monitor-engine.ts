@@ -81,6 +81,11 @@ export type AutoMarketMonitorSettings = {
     threshold: number;
     marketGroups: Record<string, boolean>;
     markets: Record<string, boolean>;
+    /** How far INSIDE the qualification boundary (in %) a market must sit
+     * before its FOUND alert fires — the editable announcement buffer
+     * (default 0.1% → the 9.8% line with the 9.9% threshold). Shapes the
+     * notifications only; the ranking list ignores it. */
+    announceBuffer: number;
     /** Sound + voice alerts for qualification changes — the settings the
      * Notifications section of the card edits (site sounds default ON with
      * Announcement / Severe error, voice defaults ON for both events). */

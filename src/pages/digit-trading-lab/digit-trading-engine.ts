@@ -47,8 +47,10 @@ import {
     normalizeAutoMarketMonitorThreshold,
 } from './auto-market-monitor-engine';
 import {
+    MONITOR_ANNOUNCE_BUFFER_PERCENT,
     MONITOR_DISQUALIFIED_SOUND_DEFAULT,
     MONITOR_FOUND_SOUND_DEFAULT,
+    normalizeMonitorAnnounceBuffer,
     normalizeMonitorSoundId,
     type TMonitorSoundId,
 } from './auto-market-monitor-sounds';
@@ -322,6 +324,12 @@ export interface ContractTypeConfig {
     autoMarketMonitorThreshold: number;
     autoMarketMonitorMarketGroups: Record<string, boolean>;
     autoMarketMonitorMarkets: Record<string, boolean>;
+    /** Auto Market Monitor announcement buffer — how far INSIDE the
+     * qualification boundary (in %) a market must sit before its found
+     * alert fires (default 0.1% → the 9.8% line with the 9.9%
+     * threshold). Shapes notifications only; the ranking list ignores
+     * it. */
+    autoMarketMonitorAnnounceBuffer: number;
     /** Auto Market Monitor notifications — the site-sound channel (default
      * ON: Announcement on qualification, Severe error on disqualification,
      * per-event sounds selectable in the card) and the voice channel
@@ -735,6 +743,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     autoMarketMonitorThreshold: AUTO_MARKET_MONITOR_THRESHOLD_DEFAULT,
     autoMarketMonitorMarketGroups: normalizeAutoMarketGroups(),
     autoMarketMonitorMarkets: {},
+    autoMarketMonitorAnnounceBuffer: MONITOR_ANNOUNCE_BUFFER_PERCENT,
     // Auto Market Monitor notifications — sound alerts ON (Announcement on
     // found, Severe error on disqualification) and voice alerts ON (the
     // spoken market names are the default notification), exactly as the
@@ -3544,6 +3553,7 @@ const mergeStoredConfig = (
         autoMarketMonitorThreshold: normalizeAutoMarketMonitorThreshold(stored?.autoMarketMonitorThreshold),
         autoMarketMonitorMarketGroups: normalizeAutoMarketGroups(stored?.autoMarketMonitorMarketGroups),
         autoMarketMonitorMarkets: normalizeAutoMarketMonitorSelection(stored?.autoMarketMonitorMarkets),
+        autoMarketMonitorAnnounceBuffer: normalizeMonitorAnnounceBuffer(stored?.autoMarketMonitorAnnounceBuffer),
         // Auto Market Monitor notifications — both channels default ON
         // (only an explicit stored false turns one off) and invalid stored
         // sound ids fall back to the documented defaults instead of ever

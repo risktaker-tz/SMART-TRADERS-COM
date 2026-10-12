@@ -48,10 +48,13 @@ import {
     createMonitorNotificationSequencer,
     deriveAutoMarketMonitorEvents,
     filterAutoMarketMonitorEventsByCooldown,
+    MONITOR_ANNOUNCE_BUFFER_MAX_PERCENT,
+    MONITOR_ANNOUNCE_BUFFER_MIN_PERCENT,
     MONITOR_DISQUALIFIED_SOUND_DEFAULT,
     MONITOR_FOUND_SOUND_DEFAULT,
     MONITOR_SOUND_OPTIONS,
     monitorAnnouncementThresholdFor,
+    normalizeMonitorAnnounceBuffer,
     normalizeMonitorSoundId,
     type TMonitorAnnounceStateMap,
     type TMonitorCooldownMap,
@@ -434,10 +437,12 @@ export const AutoMarketMonitorCard = ({
     // ── Notifications (sound + voice) ───────────────────────────────────
     // Every publish derives found / disqualified events from the ranked
     // rows (per signal side) against the monitor's announcement line —
-    // found alerts wait for the market to sit 0.1% inside the actual
-    // qualification boundary and disqualification alerts fire only for
-    // announced signals that truly leave it — damps threshold flapping
-    // with a short per-signal cooldown and hands ONE batch to the FIFO
+    // found alerts wait for the market to sit the configured announcement
+    // buffer inside the actual qualification boundary (default 0.1%,
+    // editable in the Notifications section) and disqualification alerts
+    // fire only for announced signals that truly leave it — damps
+    // threshold flapping with a short per-signal cooldown and hands ONE
+    // batch to the FIFO
     // sequencer — the site sounds chain first, the voice sentence
     // follows, batches queue and never overlap. The Advanced Candle
     // Master's voice alerts are the accuracy inspiration; the delivery
@@ -462,6 +467,14 @@ export const AutoMarketMonitorCard = ({
         voiceFound: settings.voiceFound,
         voiceDisqualified: settings.voiceDisqualified,
     };
+    // The live announcement line for the current threshold + buffer —
+    // the depth a market must reach inside the qualification boundary
+    // before its found alert fires. Shown wherever the wait is described
+    // (Notifications hint, buffer field hint, help panel).
+    const announcementLinePercent = monitorAnnouncementThresholdFor(
+        settings.threshold,
+        normalizeMonitorAnnounceBuffer(settings.announceBuffer)
+    ).toFixed(2);
 
     const stopMonitorNotifications = useCallback(() => {
         if (sequencerRef.current) {
@@ -485,7 +498,8 @@ export const AutoMarketMonitorCard = ({
         const { events, next } = deriveAutoMarketMonitorEvents(
             prevAnnounceStateRef.current,
             rows,
-            settingsRef.current.threshold
+            settingsRef.current.threshold,
+            normalizeMonitorAnnounceBuffer(settingsRef.current.announceBuffer)
         );
         prevAnnounceStateRef.current = next;
         if (!events.length) return;
@@ -652,14 +666,14 @@ export const AutoMarketMonitorCard = ({
                             <Text size='xxs' color='general'>
                                 <strong>Notifications</strong> — alerts stay calm while the list stays live: the ranking
                                 shows every market inside the actual qualification boundary immediately, but a found
-                                alert waits until the market sits 0.1% deeper (at or below{' '}
-                                {monitorAnnouncementThresholdFor(settings.threshold).toFixed(2)}% with your{' '}
-                                {settings.threshold.toFixed(2)}% threshold) so borderline candidates cannot chatter. An
-                                announced market is reported as disqualified only when it truly leaves the boundary. The
-                                Announcement sound (default) plus a spoken market name report found signals, the Severe
-                                error sound (default) plus a spoken disqualification report lost ones. Sound and voice
-                                are switched independently in the Notifications section, and every alert is queued so
-                                none of them ever overlaps another.
+                                alert waits until the market sits {settings.announceBuffer.toFixed(2)}% deeper (at or
+                                below {announcementLinePercent}% with your {settings.threshold.toFixed(2)}% threshold)
+                                so borderline candidates cannot chatter. An announced market is reported as
+                                disqualified only when it truly leaves the boundary. The Announcement sound (default)
+                                plus a spoken market name report found signals, the Severe error sound (default) plus
+                                a spoken disqualification report lost ones. Sound and voice are switched
+                                independently in the Notifications section, and every alert is queued so none of
+                                them ever overlaps another.
                             </Text>
                         </div>
                     )}
@@ -739,10 +753,30 @@ export const AutoMarketMonitorCard = ({
                                 </Text>
                                 <QuestionHint
                                     label='Notifications'
-                                    text='Alerts stay quiet until it matters: found alerts fire when a market sits at least 0.1% inside the qualification boundary (9.80% with the default 9.90% threshold) — the ranking list itself still shows every market inside the actual boundary — and a disqualification alert fires only when an announced market truly leaves that boundary. Sound alerts play the site sounds with a per-event picker (Silent silences one event); voice alerts speak the market name with its signal side. Both channels are ON by default and alerts queue so they never talk over each other.'
+                                    text='Alerts stay quiet until it matters: found alerts fire when a market sits the announcement buffer (default 0.1%, editable below) inside the qualification boundary — the ranking list itself still shows every market inside the actual boundary — and a disqualification alert fires only when an announced market truly leaves that boundary. Sound alerts play the site sounds with a per-event picker (Silent silences one event); voice alerts speak the market name with its signal side. Both channels are ON by default and alerts queue so they never talk over each other.'
                                 />
                             </span>
                         </div>
+                    </div>
+                    {/* Announcement buffer — the editable wait behind every
+                        found alert (default 0.1%): the depth a market must
+                        reach inside the actual boundary before it announces.
+                        Notifications only — the ranking list never waits
+                        for it. */}
+                    <div className='dtl__mm-row'>
+                        <NumberField
+                            label='Announcement buffer (%)'
+                            hint={`Found alerts wait until a market sits this far inside the qualification boundary — the announcement line is ${announcementLinePercent}% with your ${settings.threshold.toFixed(
+                                2
+                            )}% threshold. Editable 0–2, step 0.05, default 0.1; 0 announces at the boundary itself. The ranking list ignores this buffer.`}
+                            value={settings.announceBuffer}
+                            onChange={value =>
+                                onSettingsChange({ announceBuffer: normalizeMonitorAnnounceBuffer(value) })
+                            }
+                            min={MONITOR_ANNOUNCE_BUFFER_MIN_PERCENT}
+                            max={MONITOR_ANNOUNCE_BUFFER_MAX_PERCENT}
+                            step={0.05}
+                        />
                     </div>
                     <div className='dtl__step-hedging-toolbar'>
                         <div className='dtl__mm-reset-heading'>
@@ -770,7 +804,7 @@ export const AutoMarketMonitorCard = ({
                             <div className='dtl__mm-row'>
                                 <DropdownField
                                     label='Qualified market found'
-                                    hint='The sound played when a market is announced — its percentages sit at least 0.1% inside the qualification boundary as Strong Over, Strong Under or Both. Default Announcement — Silent turns the sound for this event off.'
+                                    hint='The sound played when a market is announced — its percentages sit at least the announcement buffer (default 0.1%, editable above) inside the qualification boundary as Strong Over, Strong Under or Both. Default Announcement — Silent turns the sound for this event off.'
                                     value={settings.foundSound}
                                     options={MONITOR_SOUND_OPTIONS}
                                     onChange={value =>

@@ -7,6 +7,9 @@ import {
     createMonitorNotificationSequencer,
     deriveAutoMarketMonitorEvents,
     filterAutoMarketMonitorEventsByCooldown,
+    MONITOR_ANNOUNCE_BUFFER_MAX_PERCENT,
+    MONITOR_ANNOUNCE_BUFFER_MIN_PERCENT,
+    MONITOR_ANNOUNCE_BUFFER_PERCENT,
     MONITOR_DISQUALIFIED_SOUND_DEFAULT,
     MONITOR_FOUND_SOUND_DEFAULT,
     MONITOR_NOTIFICATION_DEFAULTS,
@@ -14,6 +17,7 @@ import {
     MONITOR_SOUND_OPTIONS,
     MONITOR_VOICE_MAX_NAMES,
     monitorAnnouncementThresholdFor,
+    normalizeMonitorAnnounceBuffer,
     normalizeMonitorSoundId,
     TMonitorNotificationEvent,
     TMonitorSignalObservation,
@@ -316,6 +320,86 @@ describe('Auto Market Monitor notifications — transition detection', () => {
             12
         );
         expect(left.events).toEqual([disqualified('R_100', 'over', 'Market R_100')]);
+    });
+});
+
+describe('Auto Market Monitor notifications — adjustable announcement buffer', () => {
+    it('defaults to 0.1% and normalizes edited/stored values onto its band', () => {
+        expect(MONITOR_ANNOUNCE_BUFFER_PERCENT).toBe(0.1);
+        expect(MONITOR_ANNOUNCE_BUFFER_MIN_PERCENT).toBe(0);
+        expect(MONITOR_ANNOUNCE_BUFFER_MAX_PERCENT).toBe(2);
+        expect(normalizeMonitorAnnounceBuffer(undefined)).toBe(0.1);
+        expect(normalizeMonitorAnnounceBuffer('not-a-number')).toBe(0.1);
+        expect(normalizeMonitorAnnounceBuffer(-1)).toBe(0);
+        expect(normalizeMonitorAnnounceBuffer(5)).toBe(2);
+        expect(normalizeMonitorAnnounceBuffer(0)).toBe(0);
+        expect(normalizeMonitorAnnounceBuffer(0.15)).toBe(0.15);
+        expect(normalizeMonitorAnnounceBuffer(0.125)).toBe(0.13); // two-decimal granularity
+    });
+
+    it('moves the announcement line with the buffer — the default derivation is untouched', () => {
+        expect(monitorAnnouncementThresholdFor(9.9)).toBe(9.8); // default buffer preserved
+        expect(monitorAnnouncementThresholdFor(9.9, 0.2)).toBe(9.7);
+        expect(monitorAnnouncementThresholdFor(9.9, 0)).toBe(9.9);
+
+        // Buffer 0.3 → line 9.6: 9.65 sits inside the boundary but above
+        // the deeper line — listed, silent.
+        const shallow = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over', overPercentages: [9.3, 9.4, 9.5, 9.65] })],
+            9.9,
+            0.3
+        );
+        expect(shallow.events).toEqual([]);
+
+        // Exactly on the line announces — "exactly or below" holds for any buffer.
+        const exact = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over', overPercentages: [9.3, 9.4, 9.5, 9.6] })],
+            9.9,
+            0.3
+        );
+        expect(exact.events).toEqual([found('R_100', 'over', 'Market R_100')]);
+
+        // Buffer 0 — the announcement line IS the actual boundary: a
+        // shallow-but-listed 9.85 announces on first observation.
+        const atBoundary = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over', overPercentages: [9.5, 9.6, 9.7, 9.85] })],
+            9.9,
+            0
+        );
+        expect(atBoundary.events).toEqual([found('R_100', 'over', 'Market R_100')]);
+    });
+
+    it('keeps disqualification on the ACTUAL boundary whatever the buffer', () => {
+        // Announced with a deep 0.3 buffer (line 9.6).
+        const announced = deriveAutoMarketMonitorEvents(
+            new Map(),
+            [row('R_100', { qualifies: true, side: 'over' })],
+            9.9,
+            0.3
+        ).next;
+
+        // Shallow drift above the line but inside the boundary — the
+        // episode holds, no disqualification chatter.
+        const drift = deriveAutoMarketMonitorEvents(
+            announced,
+            [row('R_100', { qualifies: true, side: 'over', overPercentages: [9.5, 9.6, 9.7, 9.85] })],
+            9.9,
+            0.3
+        );
+        expect(drift.events).toEqual([]);
+        expect(drift.next.get('R_100::over')).toBe('announced');
+
+        // Truly outside the boundary — the disqualification fires.
+        const lost = deriveAutoMarketMonitorEvents(
+            drift.next,
+            [row('R_100', { qualifies: false, side: null })],
+            9.9,
+            0.3
+        );
+        expect(lost.events).toEqual([disqualified('R_100', 'over', 'Market R_100')]);
     });
 });
 

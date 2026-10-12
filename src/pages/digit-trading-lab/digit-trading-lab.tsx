@@ -11263,6 +11263,7 @@ const DigitTradingLabInner = () => {
                                 threshold: configs.over_under.autoMarketMonitorThreshold,
                                 marketGroups: configs.over_under.autoMarketMonitorMarketGroups,
                                 markets: configs.over_under.autoMarketMonitorMarkets,
+                                announceBuffer: configs.over_under.autoMarketMonitorAnnounceBuffer,
                                 soundAlerts: configs.over_under.autoMarketMonitorSoundAlerts,
                                 foundSound: configs.over_under.autoMarketMonitorFoundSound,
                                 disqualifiedSound: configs.over_under.autoMarketMonitorDisqualifiedSound,
@@ -11280,6 +11281,9 @@ const DigitTradingLabInner = () => {
                                         ? { autoMarketMonitorMarketGroups: patch.marketGroups }
                                         : {}),
                                     ...(patch.markets !== undefined ? { autoMarketMonitorMarkets: patch.markets } : {}),
+                                    ...(patch.announceBuffer !== undefined
+                                        ? { autoMarketMonitorAnnounceBuffer: patch.announceBuffer }
+                                        : {}),
                                     ...(patch.soundAlerts !== undefined
                                         ? { autoMarketMonitorSoundAlerts: patch.soundAlerts }
                                         : {}),
