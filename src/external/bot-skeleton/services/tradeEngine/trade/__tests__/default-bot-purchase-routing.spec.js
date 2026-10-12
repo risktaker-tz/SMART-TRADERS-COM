@@ -17,7 +17,7 @@ jest.mock('../../utils/broadcast', () => ({
 import Purchase, { CONTINUITY_PURCHASE_ERROR_CODES, isContinuityPurchaseError } from '../Purchase';
 import OpenContract from '../OpenContract';
 import Ticks from '../Ticks';
-import { BEFORE_PURCHASE, DURING_PURCHASE } from '../state/constants';
+import { BEFORE_PURCHASE, DURING_PURCHASE, STOP } from '../state/constants';
 import { api_base } from '../../../api/api-base';
 
 const createPurchaseEngine = () => {
@@ -207,6 +207,130 @@ describe('Default Bot purchase routing', () => {
 
         expect(engine.buyWithFastContractStream).toHaveBeenCalledTimes(1);
         expect(engine.store.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('keeps a fast-tick response in the live chain when an open-contract update moved the scope', async () => {
+        const engine = createPurchaseEngine();
+        engine.options = { ...engine.options, fastTickExecutionEnabled: true };
+        let scope = BEFORE_PURCHASE;
+        engine.store.getState.mockImplementation(() => ({ scope }));
+        let releaseBuy;
+        engine.buyWithFastContractStream = jest.fn(
+            () =>
+                new Promise(resolve => {
+                    releaseBuy = resolve;
+                })
+        );
+        engine.prepareFastTickNextPurchase = jest.fn();
+
+        const purchase = engine.purchase('CALL');
+        // An open-contract update for the previous contract flips the scope to
+        // DURING_PURCHASE while the buy is in flight.
+        scope = DURING_PURCHASE;
+        releaseBuy({
+            buy: {
+                buy_price: 1,
+                contract_id: 'live-contract',
+                longcode: 'live contract',
+                transaction_id: 'live-transaction',
+            },
+        });
+
+        await purchase;
+
+        expect(engine.detachedRuntimeContractIds?.has('live-contract')).not.toBe(true);
+        expect(engine.contractId).toBe('live-contract');
+        expect(engine.bulkContractIds).toContain('live-contract');
+        expect(engine.prepareFastTickNextPurchase).toHaveBeenCalledTimes(1);
+        expect(engine.subscribeOpenContractSilently).toHaveBeenCalledWith('live-contract');
+    });
+
+    it('keeps a fast-tick response live when a settlement sell transiently parked the scope on STOP', async () => {
+        const engine = createPurchaseEngine();
+        engine.options = { ...engine.options, fastTickExecutionEnabled: true };
+        let scope = BEFORE_PURCHASE;
+        engine.store.getState.mockImplementation(() => ({ scope }));
+        let releaseBuy;
+        engine.buyWithFastContractStream = jest.fn(
+            () =>
+                new Promise(resolve => {
+                    releaseBuy = resolve;
+                })
+        );
+        engine.prepareFastTickNextPurchase = jest.fn();
+
+        const purchase = engine.purchase('CALL');
+        // The previous contract settled while After Purchase blocks were
+        // running: sell() transiently moved the scope to STOP.
+        scope = STOP;
+        releaseBuy({
+            buy: {
+                buy_price: 1,
+                contract_id: 'transient-stop-contract',
+                longcode: 'transient stop contract',
+                transaction_id: 'transient-stop-transaction',
+            },
+        });
+
+        await purchase;
+
+        expect(engine.detachedRuntimeContractIds?.has('transient-stop-contract')).not.toBe(true);
+        expect(engine.contractId).toBe('transient-stop-contract');
+        expect(engine.prepareFastTickNextPurchase).toHaveBeenCalledTimes(1);
+    });
+
+    it('still detaches a fast-tick response after its runtime session was replaced', async () => {
+        const engine = createPurchaseEngine();
+        engine.options = { ...engine.options, fastTickExecutionEnabled: true };
+        let releaseBuy;
+        engine.buyWithFastContractStream = jest.fn(
+            () =>
+                new Promise(resolve => {
+                    releaseBuy = resolve;
+                })
+        );
+
+        const purchase = engine.purchase('CALL');
+        engine.runtimeSessionId += 1;
+        releaseBuy({
+            buy: {
+                buy_price: 1,
+                contract_id: 'stale-fast-contract',
+                longcode: 'stale fast contract',
+                transaction_id: 'stale-fast-transaction',
+            },
+        });
+
+        await expect(purchase).resolves.toMatchObject({ buy: { contract_id: 'stale-fast-contract' } });
+        expect(engine.detachedRuntimeContractIds.has('stale-fast-contract')).toBe(true);
+        expect(engine.subscribeOpenContractSilently).toHaveBeenCalledWith('stale-fast-contract');
+    });
+
+    it('keeps the strict scope contract for a normal-mode response that lands off BEFORE_PURCHASE', async () => {
+        const engine = createPurchaseEngine();
+        let scope = BEFORE_PURCHASE;
+        engine.store.getState.mockImplementation(() => ({ scope }));
+        let releaseBuy;
+        engine.buyWithFastContractStream = jest.fn(
+            () =>
+                new Promise(resolve => {
+                    releaseBuy = resolve;
+                })
+        );
+
+        const purchase = engine.purchase('CALL');
+        scope = DURING_PURCHASE;
+        releaseBuy({
+            buy: {
+                buy_price: 1,
+                contract_id: 'normal-mode-contract',
+                longcode: 'normal mode contract',
+                transaction_id: 'normal-mode-transaction',
+            },
+        });
+
+        await expect(purchase).resolves.toMatchObject({ buy: { contract_id: 'normal-mode-contract' } });
+        expect(engine.detachedRuntimeContractIds.has('normal-mode-contract')).toBe(true);
     });
 
     it('dispatches every repeated custom hedge leg once with its own barrier', async () => {

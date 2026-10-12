@@ -779,6 +779,17 @@ export default Engine =>
         }
 
         isPurchaseRuntimeCurrent(runtimeSessionId) {
+            // Fast-tick overlaps contracts: an open-contract update can legally
+            // move the scope to DURING_PURCHASE while a buy response is in
+            // flight, and a settlement sell can transiently park it on STOP
+            // between cycles. Session currency — not the transient scope value
+            // — decides whether a fast-tick response belongs to the live run.
+            // Detaching a live response orphans the contract outside totals,
+            // recovery state, and the strategy chain, which stalls the cycle
+            // after a few trades. Normal mode keeps the strict scope contract.
+            if (this.options?.fastTickExecutionEnabled) {
+                return this.isPurchaseRunCurrent(runtimeSessionId);
+            }
             return this.isPurchaseRunCurrent(runtimeSessionId) && this.store?.getState?.().scope === BEFORE_PURCHASE;
         }
 
