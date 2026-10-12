@@ -1882,9 +1882,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             'HEDGE',
             hedging && this.getFieldValue('HEDGE_AUTO_MARKET_MONITOR_ENABLED') === 'TRUE'
         );
-        if (strategyBuilder && !this.isLoadingXmlMutations_) ensureDefaultStrategyTree(this, 'DEFAULT_STRATEGY_PATHS');
-        if (advancedSynchronized && !this.isLoadingXmlMutations_)
-            ensureDefaultStrategyTree(this, 'ADVANCED_SYNCHRONIZED_PATHS', true);
+        if (strategyBuilder) ensureDefaultStrategyTree(this, 'DEFAULT_STRATEGY_PATHS');
+        if (advancedSynchronized) ensureDefaultStrategyTree(this, 'ADVANCED_SYNCHRONIZED_PATHS', true);
         this.updateSynchronizedEntryFields(
             synchronizedFoundation ? this.getFieldValue('SYNCHRONIZED_ENTRY_TIMEFRAME') || 'DEFAULT' : 'DEFAULT'
         );
@@ -2518,23 +2517,10 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         } else if (has_first_barrier) {
             this.createBarrierInputs({ values: [1] });
         } else if (has_prediction) {
-            // The saved strategy tree children are attached right AFTER this
-            // mutation runs. Injecting the default tree now would occupy the
-            // statement input, force Blockly to displace the injected block
-            // when the real tree connects, and re-attach that stray default
-            // path into the loaded chain — corrupting every loaded bot with an
-            // extra default path. Defer tree-ensuring until after the XML
-            // children have attached (the mode-field validator re-runs
-            // updatePredictionMode once loading completes).
-            this.isLoadingXmlMutations_ = true;
-            try {
-                this.createPredictionInput([1]);
-                this.setFieldValue(prediction_mode, 'PREDICTION_MODE');
-                this.setFieldValue(hedge_mode, 'HEDGE_MODE');
-                this.updatePredictionMode(prediction_mode, hedge_mode);
-            } finally {
-                this.isLoadingXmlMutations_ = false;
-            }
+            this.createPredictionInput([1]);
+            this.setFieldValue(prediction_mode, 'PREDICTION_MODE');
+            this.setFieldValue(hedge_mode, 'HEDGE_MODE');
+            this.updatePredictionMode(prediction_mode, hedge_mode);
         }
     },
     mutationToDom() {
