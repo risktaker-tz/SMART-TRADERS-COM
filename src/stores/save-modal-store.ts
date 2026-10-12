@@ -104,15 +104,8 @@ export default class SaveModalStore implements ISaveModalStore {
             };
 
             if (current_workspace_index >= 0) {
-                // Merge instead of replace: the dashboard lists bots that completed a run
-                // (has_run), and dedup/protection rely on strategy_signature and
-                // smart_traders_protected_runtime. Replacing the record used to strip those
-                // fields, so the saved bot instantly vanished from the dashboard after a
-                // save-to-device and lost its protection/dedup metadata.
-                workspace[current_workspace_index] = {
-                    ...workspace[current_workspace_index],
-                    ...workspace_structure,
-                };
+                const current_workspace = workspace_structure;
+                workspace[current_workspace_index] = current_workspace;
             } else {
                 workspace.push(workspace_structure);
             }
@@ -144,22 +137,10 @@ export default class SaveModalStore implements ISaveModalStore {
 
     onConfirmSave = async ({ is_local, save_as_collection, bot_name }: IOnConfirmProps) => {
         const { load_modal, dashboard, google_drive } = this.root_store;
-        const { selected_strategy, selected_strategy_id } = load_modal;
+        const { loadStrategyToBuilder, selected_strategy } = load_modal;
         const { active_tab } = dashboard;
-        // Resolve the target bot strictly by the id the user selected. The previous flow
-        // fell back to dashboard_strategies[0] through the selected_strategy getter, which
-        // could silently save (and overwrite) a DIFFERENT bot when the selection was stale.
-        const target_strategy_id = selected_strategy_id || selected_strategy?.id;
-        let main_strategy: TStrategy | null = null;
-
-        if (active_tab === DBOT_TABS.DASHBOARD && target_strategy_id) {
-            const recent_files = await getSavedWorkspaces();
-            main_strategy = recent_files.find((strategy: TStrategy) => strategy.id === target_strategy_id) ?? null;
-        }
-
         const is_protected_dashboard_strategy =
-            active_tab === DBOT_TABS.DASHBOARD &&
-            Boolean(selected_strategy?.smart_traders_protected_runtime || main_strategy?.smart_traders_protected_runtime);
+            active_tab === DBOT_TABS.DASHBOARD && Boolean(selected_strategy?.smart_traders_protected_runtime);
 
         if (isProtectedBotWorkspace() || is_protected_dashboard_strategy) {
             this.setButtonStatus(button_status.NORMAL);
@@ -173,20 +154,12 @@ export default class SaveModalStore implements ISaveModalStore {
         this.setButtonStatus(button_status.LOADING);
         const { saveFile } = google_drive;
         let xml;
+        let main_strategy = null;
         if (active_tab === DBOT_TABS.BOT_BUILDER) {
             xml = window.Blockly?.Xml?.workspaceToDom(window.Blockly?.derivWorkspace);
         } else {
-            if (!main_strategy) {
-                this.setButtonStatus(button_status.NORMAL);
-                botNotification(
-                    localize("We couldn't find the selected bot to save. Please reopen the dashboard and try again."),
-                    undefined,
-                    {
-                        className: 'error-toast',
-                    }
-                );
-                return;
-            }
+            const recent_files = await getSavedWorkspaces();
+            main_strategy = recent_files.filter((strategy: TStrategy) => strategy.id === selected_strategy.id)?.[0];
             main_strategy.name = bot_name;
             main_strategy.save_type = is_local ? save_types.LOCAL : save_types.GOOGLE_DRIVE;
             xml = window.Blockly.utils.xml.textToDom(main_strategy.xml);
@@ -215,11 +188,9 @@ export default class SaveModalStore implements ISaveModalStore {
         this.updateBotName(bot_name);
 
         if (active_tab === DBOT_TABS.DASHBOARD) {
-            // Saving from the dashboard only persists the bot (and exports the file).
-            // It must never reload the builder: the previous forced loadStrategyToBuilder
-            // call replaced the builder content as a side effect of a dashboard save.
-            const workspace_id = main_strategy?.id ?? (Blockly as unknown as typeof window.Blockly)?.utils?.genUid();
+            const workspace_id = selected_strategy.id ?? (Blockly as unknown as typeof window.Blockly)?.utils?.genUid();
             await this.addStrategyToWorkspace(workspace_id, is_local, save_as_collection, bot_name, xml);
+            if (main_strategy) await loadStrategyToBuilder(main_strategy);
         } else {
             await saveWorkspaceToRecent(xml, is_local ? save_types.LOCAL : save_types.GOOGLE_DRIVE);
         }

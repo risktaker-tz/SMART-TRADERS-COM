@@ -2,7 +2,6 @@ import './index.scss';
 
 export {
     load,
-    reconcileLoadedStrategyTree,
     runGroupedEvents,
     runIrreversibleEvents,
     save,

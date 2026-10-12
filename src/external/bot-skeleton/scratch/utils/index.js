@@ -316,7 +316,6 @@ export const loadBlocks = (xml, drop_event, event_group, workspace) => {
     } else {
         workspace.cleanUp();
     }
-    reconcileLoadedStrategyTree(xml, workspace);
 };
 
 export const loadWorkspace = async (xml, event_group, workspace) => {
@@ -325,117 +324,6 @@ export const loadWorkspace = async (xml, event_group, workspace) => {
     await workspace.asyncClear();
     window.Blockly.Xml.clearWorkspaceAndLoadFromXml(xml, workspace);
     workspace.cleanUp();
-    reconcileLoadedStrategyTree(xml, workspace);
-};
-
-const RECONCILE_TARGET_BLOCK = 'trade_definition_tradeoptions';
-const RECONCILE_PATH_BLOCK = 'default_bot_strategy_path';
-const RECONCILE_PATH_INPUTS = ['DEFAULT_STRATEGY_PATHS', 'ADVANCED_SYNCHRONIZED_PATHS'];
-
-const countSourceStrategyPaths = (tradeoptions_element, input_name) => {
-    const statement = Array.from(tradeoptions_element.children || []).find(
-        child => child.tagName && child.tagName.toLowerCase() === 'statement' && child.getAttribute('name') === input_name
-    );
-    if (!statement) return 0;
-
-    return Array.from(statement.querySelectorAll(`block[type="${RECONCILE_PATH_BLOCK}"]`)).length;
-};
-
-const collectWorkspacePathChain = (tradeoptions_block, input_name) => {
-    const chain = [];
-    let current = tradeoptions_block.getInput(input_name)?.connection?.targetBlock();
-
-    while (current) {
-        chain.push(current);
-        current = current.getNextBlock();
-    }
-
-    return chain;
-};
-
-/**
- * Removes strategy paths that the loader injected beyond what the saved XML contains.
- *
- * While a saved workspace is being parsed, trade_definition_tradeoptions.domToMutation
- * rebuilds the prediction input and runs updatePredictionMode synchronously, which calls
- * ensureDefaultStrategyTree on a statement input that is still empty (the saved tree
- * children have not attached yet). When the saved tree then connects, Blockly displaces
- * the injected default path and re-attaches it AFTER the loaded chain — so every load of
- * a Strategy Builder / Advanced Synchronized bot ended up with an extra default path that
- * the user never configured.
- *
- * Reconciliation is count-based and never invents state: it only trims the TRAILING chain
- * blocks beyond the source count, and only when the source actually contained at least one
- * path (genuinely treeless saves keep their restored default tree). Blocks that pre-existed
- * in the workspace (collection drops) are never touched — sources are paired to workspace
- * blocks by their serialized block id, with an order fallback only when the workspace holds
- * exactly the blocks this source describes.
- *
- * @param {Element|string} block_string - the source strategy XML (dom or text) that was loaded
- * @param {Blockly.Workspace} workspace - the workspace the source was loaded into
- * @returns {boolean} true when any injected extra path was removed
- */
-export const reconcileLoadedStrategyTree = (block_string, workspace) => {
-    if (!block_string || !workspace || !window.Blockly) return false;
-
-    let source_xml = block_string;
-    if (typeof source_xml === 'string') {
-        try {
-            source_xml = new DOMParser().parseFromString(source_xml, 'text/xml').documentElement;
-        } catch (_e) {
-            return false;
-        }
-    }
-    if (!source_xml || !source_xml.querySelectorAll) return false;
-
-    const source_options = Array.from(source_xml.querySelectorAll(`block[type="${RECONCILE_TARGET_BLOCK}"]`));
-    if (!source_options.length) return false;
-
-    const workspace_options = workspace.getAllBlocks(false).filter(block => block.type === RECONCILE_TARGET_BLOCK);
-    const pairs = [];
-
-    source_options.forEach(source_element => {
-        const source_id = source_element.getAttribute('id');
-        const matched = source_id ? workspace.getBlockById(source_id) : null;
-
-        if (matched && matched.type === RECONCILE_TARGET_BLOCK) {
-            pairs.push([source_element, matched]);
-        }
-    });
-
-    if (!pairs.length && workspace_options.length === source_options.length) {
-        source_options.forEach((source_element, index) => {
-            pairs.push([source_element, workspace_options[index]]);
-        });
-    }
-
-    if (!pairs.length) return false;
-
-    let removed_any = false;
-
-    pairs.forEach(([source_element, tradeoptions_block]) => {
-        if (!tradeoptions_block || !source_element) return;
-
-        RECONCILE_PATH_INPUTS.forEach(input_name => {
-            const source_count = countSourceStrategyPaths(source_element, input_name);
-            if (source_count <= 0) return;
-
-            const chain = collectWorkspacePathChain(tradeoptions_block, input_name);
-            if (chain.length <= source_count) return;
-
-            const extras = chain.slice(source_count).reverse();
-            const events_enabled = window.Blockly.Events.isEnabled();
-            window.Blockly.Events.disable();
-            try {
-                extras.forEach(block => block.dispose(false));
-            } finally {
-                if (events_enabled) window.Blockly.Events.enable();
-            }
-            removed_any = true;
-        });
-    });
-
-    return removed_any;
 };
 
 const loadBlocksFromHeader = (xml_string, block) => {
