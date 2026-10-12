@@ -1,5 +1,11 @@
 import TradeEngine from '../index';
 import { PREDICTION_HEDGE_EXECUTION_STATES } from '../../utils/prediction-hedge-recovery-state';
+import {
+    shouldDefaultExecutionOwnAutoMarketMonitor,
+    shouldPreservePredictionHedgeExecutionController,
+} from '../../utils/prediction-hedge-recovery-state';
+import { PROPOSALS_READY } from '../state/constants';
+import { api_base } from '../../../api/api-base';
 
 jest.mock('../../utils/broadcast', () => ({
     contract: jest.fn(),
@@ -433,5 +439,306 @@ describe('hedging leg recovery progression', () => {
             legConfigs,
         });
         expect(engine.configuredHedgeLegRecovery.legStakes.rise).toBeUndefined();
+    });
+});
+
+describe('auto-market monitor toggle obedience', () => {
+    const originalApi = api_base.api;
+
+    afterEach(() => {
+        api_base.api = originalApi;
+    });
+
+    it('lets the default-bot monitor own standard and mirror hedging when the toggle is enabled', () => {
+        api_base.api = {};
+        const engine = createEngine();
+        engine.configurePredictionHedgeAutoMarketMonitor = jest.fn();
+
+        engine.configureDefaultBotExecution({
+            enabled: true,
+            predictionMode: 'hedging',
+            autoMarketMonitor: true,
+            contracts: ['CALL', 'PUT'],
+            entryTrigger: {
+                mode: 'strategy_condition',
+                checkEachTrade: false,
+                recoverFirstBeforeRecheckingEntry: true,
+            },
+            strategy: {},
+        });
+
+        expect(engine.configurePredictionHedgeAutoMarketMonitor).toHaveBeenCalledWith(
+            expect.objectContaining({ predictionMode: 'hedging', autoMarketMonitor: true }),
+            'default-bot'
+        );
+    });
+
+    it('keeps the dedicated custom-hedge monitor ownership untouched', () => {
+        api_base.api = {};
+        const engine = createEngine();
+        engine.configurePredictionHedgeAutoMarketMonitor = jest.fn();
+        engine.predictionHedgeConfig = { enabled: true, mode: 'custom' };
+
+        engine.configureDefaultBotExecution({
+            enabled: true,
+            predictionMode: 'hedging',
+            autoMarketMonitor: true,
+            contracts: ['DIGITOVER', 'DIGITUNDER'],
+            entryTrigger: { mode: 'strategy_condition', checkEachTrade: true },
+            strategy: {},
+        });
+
+        expect(engine.configurePredictionHedgeAutoMarketMonitor).not.toHaveBeenCalled();
+    });
+
+    it('configures no monitor when the user left the toggle disabled', () => {
+        api_base.api = {};
+        const engine = createEngine();
+        engine.configurePredictionHedgeAutoMarketMonitor = jest.fn();
+
+        engine.configureDefaultBotExecution({
+            enabled: true,
+            predictionMode: 'strategy_builder',
+            autoMarketMonitor: false,
+            entryTrigger: { mode: 'default_strategy', checkEachTrade: true },
+            strategy: {},
+        });
+
+        expect(engine.configurePredictionHedgeAutoMarketMonitor).not.toHaveBeenCalled();
+    });
+
+    it('keeps monitor ownership for the other supported modes', () => {
+        expect(
+            shouldDefaultExecutionOwnAutoMarketMonitor({
+                autoMarketMonitor: true,
+                predictionMode: 'synchronized',
+            })
+        ).toBe(true);
+        expect(
+            shouldDefaultExecutionOwnAutoMarketMonitor({
+                autoMarketMonitor: true,
+                predictionMode: 'strategy_builder',
+            })
+        ).toBe(true);
+        expect(
+            shouldDefaultExecutionOwnAutoMarketMonitor({
+                autoMarketMonitor: true,
+                predictionMode: 'advanced_synchronized',
+            })
+        ).toBe(true);
+        expect(
+            shouldDefaultExecutionOwnAutoMarketMonitor({
+                autoMarketMonitor: true,
+                predictionMode: 'hedging',
+                customHedgeMonitorEnabled: false,
+            })
+        ).toBe(true);
+        expect(
+            shouldDefaultExecutionOwnAutoMarketMonitor({
+                autoMarketMonitor: true,
+                predictionMode: 'hedging',
+                customHedgeMonitorEnabled: true,
+            })
+        ).toBe(false);
+        expect(
+            shouldDefaultExecutionOwnAutoMarketMonitor({
+                autoMarketMonitor: false,
+                predictionMode: 'strategy_builder',
+            })
+        ).toBe(false);
+        expect(shouldPreservePredictionHedgeExecutionController({})).toBe(false);
+    });
+});
+
+describe('recovery-first toggle matrix', () => {
+    const buildController = ({ checkEachTrade, recoverFirst }, predictionMode = 'hedging') => {
+        const engine = createEngine();
+        engine.getCachedLastDigitList = jest.fn(() => ['4', '7']);
+        engine.predictionHedgeConfig = { enabled: true, entryTriggerSatisfied: false };
+        engine.configureDefaultBotExecution({
+            enabled: true,
+            predictionMode,
+            contracts: ['CALL', 'PUT'],
+            entryTrigger: {
+                mode: 'last_digit_equals',
+                digit: 7,
+                checkEachTrade,
+                recoverFirstBeforeRecheckingEntry: recoverFirst,
+            },
+            strategy: {},
+        });
+        expect(engine.predictionHedgeRecoveryController.enabled).toBe(true);
+        return engine;
+    };
+
+    const acceptQualifiedEntry = (engine, symbol = 'R_10') => {
+        expect(
+            engine.isUniversalEntryTrigger({ mode: 'last_digit_equals', digit: 7, checkEachTrade: false }, { symbol })
+        ).toBe(true);
+        const state = engine.getPredictionHedgeRecoveryState(symbol);
+        expect(state.phase).toBe(PREDICTION_HEDGE_EXECUTION_STATES.LOCKED);
+        return state;
+    };
+
+    it('runs recovery before requalification, then resumes back to back only after conditions qualify again', () => {
+        const engine = buildController({ checkEachTrade: false, recoverFirst: true });
+
+        // 1. Qualification locks the sequence.
+        acceptQualifiedEntry(engine);
+        expect(engine.canEvaluatePredictionHedgeSignal('R_10')).toBe(false);
+
+        // 2. The first trade loses; recovery becomes pending.
+        const attempt = engine.beginPredictionHedgeExecutionAttempt('R_10');
+        expect(attempt.accepted).toBe(true);
+        engine.markPredictionHedgeExecutionAwaitingSettlement(attempt);
+        const lossTransition = engine.recordPredictionHedgeRecoveryResult(-1, { symbol: 'R_10' });
+        expect(lossTransition.state.phase).toBe(PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY);
+
+        // 3. Recovery trades bypass the entry conditions entirely.
+        expect(engine.shouldBypassPredictionHedgeEntry('R_10')).toBe(true);
+        expect(engine.canEvaluatePredictionHedgeSignal('R_10')).toBe(false);
+
+        // 4. The per-trade latch stays armed while recovery owns the cycle.
+        expect(engine.predictionHedgeConfig.entryTriggerSatisfied).toBe(true);
+
+        // 5. A winning recovery trade completes the cycle.
+        const recoveryAttempt = engine.beginPredictionHedgeExecutionAttempt('R_10');
+        engine.markPredictionHedgeExecutionAwaitingSettlement(recoveryAttempt);
+        const recoveredTransition = engine.recordPredictionHedgeRecoveryResult(2, { symbol: 'R_10' });
+        expect(recoveredTransition.recovered).toBe(true);
+        expect(recoveredTransition.state.phase).toBe(PREDICTION_HEDGE_EXECUTION_STATES.SCANNING);
+
+        // 5b. Completing the recovery resets the qualification state so the
+        // post-recovery evaluation is a real one.
+        expect(engine.predictionHedgeConfig.entryTriggerSatisfied).toBe(false);
+
+        // 6. Entry conditions are re-evaluated: unsatisfied conditions wait.
+        expect(
+            engine.isUniversalEntryTrigger(
+                { mode: 'last_digit_equals', digit: 3, checkEachTrade: false },
+                { symbol: 'R_10' }
+            )
+        ).toBe(false);
+        expect(engine.getPredictionHedgeRecoveryState('R_10').phase).toBe(
+            PREDICTION_HEDGE_EXECUTION_STATES.SCANNING
+        );
+
+        // 7. Once conditions qualify, the back-to-back sequence restarts locked.
+        acceptQualifiedEntry(engine);
+        expect(engine.canEvaluatePredictionHedgeSignal('R_10')).toBe(false);
+    });
+
+    it('resolves the post-recovery evaluation immediately when no entry conditions are configured', () => {
+        const engine = buildController({ checkEachTrade: false, recoverFirst: true });
+
+        engine.isUniversalEntryTrigger({ mode: 'none', checkEachTrade: false }, { symbol: 'R_10' });
+        expect(engine.getPredictionHedgeRecoveryState('R_10').phase).toBe(PREDICTION_HEDGE_EXECUTION_STATES.LOCKED);
+
+        const attempt = engine.beginPredictionHedgeExecutionAttempt('R_10');
+        engine.markPredictionHedgeExecutionAwaitingSettlement(attempt);
+        const lossTransition = engine.recordPredictionHedgeRecoveryResult(-1, { symbol: 'R_10' });
+        expect(lossTransition.state.phase).toBe(PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY);
+
+        const recoveryAttempt = engine.beginPredictionHedgeExecutionAttempt('R_10');
+        engine.markPredictionHedgeExecutionAwaitingSettlement(recoveryAttempt);
+        const recoveredTransition = engine.recordPredictionHedgeRecoveryResult(2, { symbol: 'R_10' });
+        expect(recoveredTransition.recovered).toBe(true);
+
+        // No conditions exist, so the post-recovery evaluation must resolve at
+        // once instead of blocking the bot after recovery.
+        expect(engine.isUniversalEntryTrigger({ mode: 'none', checkEachTrade: false }, { symbol: 'R_10' })).toBe(true);
+        expect(engine.getPredictionHedgeRecoveryState('R_10').phase).toBe(PREDICTION_HEDGE_EXECUTION_STATES.LOCKED);
+    });
+
+    it('requires a fresh qualification after recovery when per-trade checking stays enabled', () => {
+        const engine = buildController({ checkEachTrade: true, recoverFirst: true });
+
+        acceptQualifiedEntry(engine, 'R_10');
+
+        const attempt = engine.beginPredictionHedgeExecutionAttempt('R_10');
+        engine.markPredictionHedgeExecutionAwaitingSettlement(attempt);
+        const lossTransition = engine.recordPredictionHedgeRecoveryResult(-1, { symbol: 'R_10' });
+        expect(lossTransition.state.phase).toBe(PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY);
+
+        const recoveryAttempt = engine.beginPredictionHedgeExecutionAttempt('R_10');
+        engine.markPredictionHedgeExecutionAwaitingSettlement(recoveryAttempt);
+        const recoveredTransition = engine.recordPredictionHedgeRecoveryResult(2, { symbol: 'R_10' });
+        expect(recoveredTransition.recovered).toBe(true);
+        expect(recoveredTransition.state.phase).toBe(PREDICTION_HEDGE_EXECUTION_STATES.SCANNING);
+
+        // Per-trade checking: the next ordinary trade waits for a fresh match.
+        expect(
+            engine.isUniversalEntryTrigger(
+                { mode: 'last_digit_equals', digit: 3, checkEachTrade: true },
+                { symbol: 'R_10' }
+            )
+        ).toBe(false);
+        expect(
+            engine.isUniversalEntryTrigger(
+                { mode: 'last_digit_equals', digit: 7, checkEachTrade: true },
+                { symbol: 'R_10' }
+            )
+        ).toBe(true);
+        expect(engine.getPredictionHedgeRecoveryState('R_10').phase).toBe(PREDICTION_HEDGE_EXECUTION_STATES.LOCKED);
+    });
+
+    it('keeps ordinary wins back to back without re-checking while per-trade checking is disabled', () => {
+        const engine = buildController({ checkEachTrade: false, recoverFirst: true });
+
+        acceptQualifiedEntry(engine);
+
+        const attempt = engine.beginPredictionHedgeExecutionAttempt('R_10');
+        engine.markPredictionHedgeExecutionAwaitingSettlement(attempt);
+        const winTransition = engine.recordPredictionHedgeRecoveryResult(1, { symbol: 'R_10' });
+        expect(winTransition.recovered).toBe(false);
+        expect(winTransition.state.phase).toBe(PREDICTION_HEDGE_EXECUTION_STATES.LOCKED);
+
+        // The locked sequence continues without demanding a new qualification,
+        // and no condition re-evaluation is required for the next trade.
+        expect(engine.canEvaluatePredictionHedgeSignal('R_10')).toBe(false);
+        expect(engine.shouldBypassPredictionHedgeEntry('R_10')).toBe(true);
+    });
+});
+
+describe('zero-delay back-to-back re-arm in normal speed', () => {
+    it('dispatches proposals-ready synchronously so the next trade starts without artificial delay', () => {
+        const engine = createEngine();
+        engine.makeProposals = jest.fn();
+        engine.checkProposalReady = jest.fn();
+        window.Blockly = { derivWorkspace: { getAllBlocks: () => [] } };
+
+        engine.makeDirectPurchaseDecision();
+
+        // No payout block in the workspace: the re-arm must not wait for any
+        // proposal round trip before the next back-to-back purchase.
+        expect(engine.is_proposal_subscription_required).toBe(false);
+        const dispatchedTypes = engine.store.dispatch.mock.calls.map(([action]) => action.type);
+        expect(dispatchedTypes).toContain(PROPOSALS_READY);
+        expect(engine.makeProposals).not.toHaveBeenCalled();
+    });
+
+    it('does not insert any sleep into a qualification that is already satisfied', () => {
+        const engine = createEngine();
+        engine.predictionHedgeRecoveryController = {
+            enabled: true,
+            checkEachTrade: false,
+            recoverFirst: false,
+            activeSymbol: '',
+            postRecoveryRequalificationMarket: '',
+            executionSequence: 0,
+            marketStates: new Map(),
+            strategyExecutions: new Map(),
+        };
+        engine.predictionHedgeConfig = { enabled: true, entryTriggerSatisfied: true };
+        engine.acceptPredictionHedgeEntrySignal = jest.fn();
+
+        // A latched trigger with per-trade checking disabled returns instantly:
+        // the purchase block only sleeps when this returns false.
+        expect(
+            engine.isUniversalEntryTrigger(
+                { mode: 'last_digit_equals', digit: 7, checkEachTrade: false },
+                { symbol: 'R_10' }
+            )
+        ).toBe(true);
     });
 });

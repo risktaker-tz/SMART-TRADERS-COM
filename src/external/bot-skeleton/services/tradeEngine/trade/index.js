@@ -48,6 +48,7 @@ import {
     releasePredictionHedgeExecution,
     shouldBypassPredictionHedgeSignal,
     shouldEvaluatePredictionHedgeSignal,
+    shouldDefaultExecutionOwnAutoMarketMonitor,
     shouldPreservePredictionHedgeExecutionController,
     shouldStopPredictionHedgeAutoMarketMonitor,
     stopPredictionHedgeExecution,
@@ -238,10 +239,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
         this.tradeOptions = { ...validated_trade_options, symbol: this.options.symbol };
         this.store.dispatch(start());
-        const defaultExecutionOwnsAutoMarket = Boolean(
-            this.defaultBotExecutionConfig?.autoMarketMonitor &&
-                this.defaultBotExecutionConfig?.predictionMode !== 'hedging'
-        );
+        const defaultExecutionOwnsAutoMarket = shouldDefaultExecutionOwnAutoMarketMonitor({
+            autoMarketMonitor: this.defaultBotExecutionConfig?.autoMarketMonitor,
+            predictionMode: this.defaultBotExecutionConfig?.predictionMode,
+            customHedgeMonitorEnabled: this.predictionHedgeConfig?.mode === 'custom',
+        });
         if (this.predictionHedgeConfig?.enabled || defaultExecutionOwnsAutoMarket) {
             // The generated trade options configure hedging before Bot.start. Re-run the
             // monitor gate now that trade options, currency, API state, and BEFORE_PURCHASE
@@ -1405,7 +1407,14 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         if (this.predictionHedgeAutoMarketMonitor?.owner === 'default-bot' && !config.autoMarketMonitor) {
             this.stopPredictionHedgeAutoMarketMonitor();
         }
-        if (config.autoMarketMonitor && config.predictionMode !== 'hedging' && api_base.api) {
+        if (
+            shouldDefaultExecutionOwnAutoMarketMonitor({
+                autoMarketMonitor: config.autoMarketMonitor,
+                predictionMode: config.predictionMode,
+                customHedgeMonitorEnabled: this.predictionHedgeConfig?.mode === 'custom',
+            }) &&
+            api_base.api
+        ) {
             this.configurePredictionHedgeAutoMarketMonitor(config, 'default-bot');
         }
         debugDefaultBotRuntime('configured', {

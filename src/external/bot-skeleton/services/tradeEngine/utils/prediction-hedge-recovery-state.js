@@ -105,6 +105,16 @@ export const shouldPreservePredictionHedgeExecutionController = ({
 export const shouldStopPredictionHedgeAutoMarketMonitor = ({ currentOwner = '', requestedOwner = '' } = {}) =>
     !currentOwner || currentOwner === requestedOwner;
 
+// Auto-Market Monitor must obey the user's toggle in every supported mode.
+// Custom hedging keeps its dedicated prediction-hedge monitor; standard and
+// mirror hedging run the shared default-bot monitor instead of leaving the
+// toggle inert.
+export const shouldDefaultExecutionOwnAutoMarketMonitor = ({
+    autoMarketMonitor = false,
+    predictionMode = '',
+    customHedgeMonitorEnabled = false,
+} = {}) => Boolean(autoMarketMonitor) && !(predictionMode === 'hedging' && customHedgeMonitorEnabled === true);
+
 export const applyPredictionHedgeExecutionResult = (previousState, profit) => {
     const state = { ...previousState };
     const numericProfit = Number(profit) || 0;
