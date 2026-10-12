@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 import {
     getSavedWorkspaces,
     load,
+    reconcileLoadedStrategyTree,
     save_types,
     saveWorkspaceToRecent,
 } from '@/external/bot-skeleton';
@@ -392,6 +393,7 @@ export default class LoadModalStore {
                 window.Blockly.utils.xml.textToDom(window.Blockly.derivWorkspace.strategy_to_load),
                 window.Blockly.derivWorkspace
             );
+            reconcileLoadedStrategyTree(window.Blockly.derivWorkspace.strategy_to_load, window.Blockly.derivWorkspace);
             this.is_open_button_loading = false;
             return;
         }
@@ -537,6 +539,7 @@ export default class LoadModalStore {
         if (!derivWorkspace) return;
 
         window.Blockly.Xml.clearWorkspaceAndLoadFromXml(convertedDom, derivWorkspace);
+        reconcileLoadedStrategyTree(convertedDom, derivWorkspace);
         revealLoadedWorkspace(derivWorkspace);
         derivWorkspace.clearUndo();
         derivWorkspace.current_strategy_id = resolved_strategy_id;
@@ -614,6 +617,13 @@ export default class LoadModalStore {
             (load_options.workspace as any).RTL = isDbotRTL();
         }
 
-        await load({ ...load_options, show_snackbar: false });
+        const result = await load({ ...load_options, show_snackbar: false });
+        // load() re-enables the Open button in its finally block even when the preview
+        // FAILED. Leaving it enabled let users open a strategy that was never parsed,
+        // which loaded the stale window.Blockly.xmlValues left over from a previous
+        // selection — i.e. a DIFFERENT strategy than the file they picked.
+        if (result?.error) {
+            this.setOpenButtonDisabled(true);
+        }
     };
 }
