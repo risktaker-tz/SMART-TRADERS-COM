@@ -23,7 +23,11 @@ export default Engine =>
             this.sessionRuns = 0;
             this.sessionProfit = 0;
 
-            globalObserver.register('statistics.clear', this.clearStatistics.bind(this));
+            // Engines are recreated on every run/stop cycle; without dropping
+            // the previous registration each dead engine stayed pinned on the
+            // observer singleton forever. unregisterAllBefore keeps exactly
+            // one live listener — the current engine.
+            globalObserver.register('statistics.clear', this.clearStatistics.bind(this), undefined, undefined, true);
         }
 
         clearStatistics() {

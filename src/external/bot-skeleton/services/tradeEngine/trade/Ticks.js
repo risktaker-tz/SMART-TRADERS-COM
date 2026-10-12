@@ -2464,6 +2464,10 @@ export default Engine =>
         }
 
         async fetchStatsForAccumulators(targetCount = 20) {
+            // Capture the runtime session before awaiting: a stop (or a quick
+            // restart) must not let this stale cleanup tear down the NEXT
+            // run's proposal subscriptions.
+            const runtimeSessionId = this.getRuntimeSessionId?.() ?? this.runtimeSessionId ?? 0;
             try {
                 // request stats for accumulators
                 const debouncedAccumulatorsRequest = debounce(() => this.requestAccumulatorStats(), 300);
@@ -2475,8 +2479,11 @@ export default Engine =>
                 globalObserver.emit('Error in subscription promise:', error);
                 throw error;
             } finally {
-                // forget all proposal subscriptions so we can fetch new stats data on new call
-                await api_base?.api?.send({ forget_all: 'proposal' });
+                // forget all proposal subscriptions so we can fetch new stats data on new call —
+                // but only while the session that requested them is still current.
+                if ((this.getRuntimeSessionId?.() ?? this.runtimeSessionId ?? 0) === runtimeSessionId) {
+                    await api_base?.api?.send({ forget_all: 'proposal' });
+                }
                 this.is_proposal_requested_for_accumulators = false;
                 this.subscription_id_for_accumulators = null;
                 this.accumulator_stats_req_id = null;
@@ -2507,17 +2514,24 @@ export default Engine =>
                 try {
                     const ticks = [];
                     const symbol = this.symbol;
+                    let monitorKey = null;
+                    let resolved = false;
 
                     const resolveAndExit = () => {
-                        this.$scope.ticksService.stopMonitor({
-                            symbol,
-                            key: '',
-                        });
+                        resolved = true;
+                        // The monitor key is a UUID returned by monitor(); a
+                        // stale key ('') never matched, so this listener (and
+                        // the symbol's tick stream) leaked for the whole
+                        // session on every call.
+                        if (monitorKey) {
+                            this.$scope.ticksService.stopMonitor({ symbol, key: monitorKey });
+                        }
                         resolve(ticks);
                         ticks.length = 0;
                     };
 
                     const watchTicks = tick_list => {
+                        if (resolved) return;
                         ticks.push(tick_list);
                         const current_tick = ticks.length;
                         if (current_tick === tick_value) {
@@ -2527,8 +2541,23 @@ export default Engine =>
 
                     const delayExecution = tick_list => watchTicks(tick_list);
 
+                    this.$scope.ticksService
+                        .monitor({ symbol, callback: delayExecution })
+                        .then(key => {
+                            monitorKey = key;
+                            if (resolved) {
+                                // tick_value <= 0 resolved before the listener
+                                // registered; remove it now.
+                                this.$scope.ticksService.stopMonitor({ symbol, key: monitorKey });
+                            }
+                        })
+                        .catch(error => {
+                            if (!resolved) {
+                                reject(new Error(`Failed to start tick monitoring: ${error.message}`));
+                            }
+                        });
+
                     if (Number(tick_value) <= 0) resolveAndExit();
-                    this.$scope.ticksService.monitor({ symbol, callback: delayExecution });
                 } catch (error) {
                     reject(new Error(`Failed to start tick monitoring: ${error.message}`));
                 }

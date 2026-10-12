@@ -329,6 +329,9 @@ export const recoverFromError = (promiseFn, recoverFn, errors_to_ignore, delay_i
                             const msg_type = findValueByKeyRecursively(error, 'msg_type');
 
                             global_timeouts[timeout] = {
+                                // Keep the live handle on the record so stop()
+                                // can actually clear this timer.
+                                timeout_id: timeout,
                                 is_cancellable: cancellable_timeouts.includes(msg_type),
                                 msg_type,
                             };

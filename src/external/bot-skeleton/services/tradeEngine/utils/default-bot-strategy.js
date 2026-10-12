@@ -19,30 +19,45 @@ const clampInteger = (value, min, max, fallback) => {
 
 const normalizeDirection = value => (value === 'fall' ? 'fall' : 'rise');
 
+const LANDING_RULE_TYPES = [
+    'any',
+    'rise',
+    'fall',
+    'even',
+    'odd',
+    'equal',
+    'differs',
+    'above',
+    'below',
+    'within_group',
+    'ranked',
+];
+
+/* The evaluator re-normalizes the already-normalized strategy config on every
+ * tick, so normalization must be idempotent. The flat legacy fields only carry
+ * the any/rise/fall subset (normalizeCondition coerces everything else to
+ * 'any' and drops the flat value/group/rank/lookback fields), so the canonical
+ * `${prefix}LandingRule` object must win whenever it exists. Reading the flat
+ * fields first degraded within_group/equal/even/odd/ranked landing rules to
+ * type 'any' from the second evaluation onward — the bot then traded on the
+ * first setup exit tick regardless of the configured landing digits. */
 const normalizeLanding = (raw = {}, prefix = 'breakout') => {
+    const canonical = raw[`${prefix}LandingRule`];
     const legacyType = raw[`${prefix}Landing`];
-    const type = [
-        'any',
-        'rise',
-        'fall',
-        'even',
-        'odd',
-        'equal',
-        'differs',
-        'above',
-        'below',
-        'within_group',
-        'ranked',
-    ].includes(legacyType)
-        ? legacyType
-        : 'any';
-    const rank = String(raw[`${prefix}LandingRank`] || 'most_1');
+    const canonicalType = LANDING_RULE_TYPES.includes(canonical?.type) ? canonical.type : null;
+    const legacyAllowedType = LANDING_RULE_TYPES.includes(legacyType) ? legacyType : null;
+    const type = canonicalType || legacyAllowedType || 'any';
+    const valueSource = canonical ? canonical.value : raw[`${prefix}LandingValue`];
+    const groupSource = canonical ? canonical.group : raw[`${prefix}LandingGroup`];
+    const rankSource = canonical ? canonical.rank : raw[`${prefix}LandingRank`];
+    const lookbackSource = canonical ? canonical.lookback : raw[`${prefix}LandingLookback`];
+    const rank = String(rankSource || 'most_1');
     return {
         type,
-        value: clampInteger(raw[`${prefix}LandingValue`], 0, 9, 0),
-        group: String(raw[`${prefix}LandingGroup`] || '0,1,2,3,4'),
+        value: clampInteger(valueSource, 0, 9, 0),
+        group: String(groupSource || '0,1,2,3,4'),
         rank: /^((most|least)_(10|[1-9]))$/.test(rank) ? rank : 'most_1',
-        lookback: clampInteger(raw[`${prefix}LandingLookback`], MIN_PERCENTAGE_HISTORY, MAX_TICK_HISTORY, 1000),
+        lookback: clampInteger(lookbackSource, MIN_PERCENTAGE_HISTORY, MAX_TICK_HISTORY, 1000),
     };
 };
 

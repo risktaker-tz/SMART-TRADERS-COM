@@ -332,6 +332,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         // Stop must block every new purchase immediately, while an already
         // accepted contract remains subscribed until its final settlement.
         this.stopOpenContractStreamWhenIdle?.();
+        // A pending hedge-pair settlement recovery retry is a background
+        // worker; it must never survive a stop.
+        clearTimeout(this.hedge_pair_settlement_recovery_timeout);
+        this.hedge_pair_settlement_recovery_timeout = null;
         this.stopPredictionHedgeExecutionController();
         this.beginRuntimeSession('bot-stopped');
         this.stopPredictionHedgeAutoMarketMonitor();
@@ -1470,10 +1474,23 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         if (!strategy.enabled || this.isRuntimeMonitorStopped()) return false;
         const symbol = runtime.symbol || this.tradeOptions?.symbol || this.options?.symbol || this.symbol;
         if (!symbol) return false;
-        const decimalPlaces = Number(runtime.decimalPlaces ?? this.getPipSize?.() ?? 2);
+        const pipSize = this.getPipSize?.();
+        const decimalPlaces = Number(runtime.decimalPlaces ?? pipSize ?? 2);
         const state =
             runtime.state ||
             this.getDefaultBotStrategyMarketState(symbol, runtime.displayName || symbol, decimalPlaces);
+        // A state created before the symbol's pip size loaded persists the
+        // default (2) and every digit condition for this symbol would then
+        // evaluate on the wrong precision for the whole session. Re-sync only
+        // from a genuinely loaded pip size — never from the fallback itself,
+        // which must not overwrite a monitor-provided precision.
+        if (
+            !runtime.state &&
+            Number.isInteger(Number(pipSize)) &&
+            Number(state.decimalPlaces) !== Number(pipSize)
+        ) {
+            state.decimalPlaces = Number(pipSize);
+        }
 
         if (!runtime.state) {
             const cachedTicks = this.$scope?.ticksService?.ticks?.get?.(symbol) || [];
@@ -2009,11 +2026,19 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 const decimalPlaces = Number.isInteger(pipSize) && pipSize >= 0 ? pipSize : 2;
                 const prices = historyResponse?.history?.prices || [];
                 const times = historyResponse?.history?.times || [];
-                const state = createDefaultBotStrategyMarketState({
-                    symbol: market.symbol,
-                    displayName: market.displayName || market.symbol,
-                    decimalPlaces,
-                });
+                // Reuse the live executor state for this symbol instead of
+                // replacing it: a replacement dropped latched/awaiting
+                // settlement path runtimes and the executor then lost its
+                // armed signal mid-sequence. The reseed below still refreshes
+                // the market data on the same object.
+                const state =
+                    (strategy.enabled && this.defaultBotStrategyStates?.get?.(market.symbol)) ||
+                    createDefaultBotStrategyMarketState({
+                        symbol: market.symbol,
+                        displayName: market.displayName || market.symbol,
+                        decimalPlaces,
+                    });
+                state.decimalPlaces = decimalPlaces;
                 if (strategy.enabled) {
                     this.defaultBotStrategyStates = this.defaultBotStrategyStates || new Map();
                     this.defaultBotStrategyStates.set(market.symbol, state);

@@ -375,6 +375,14 @@ const appendSibling = block => {
     sibling.updateVisibleFields?.();
     sibling.renderEfficiently?.();
     if (path && routeTargets) restoreActionRouteTargets(path, routeTargets);
+    // A newly added trade action chains to the PREVIOUS action in series by
+    // default (#1 → #2 → #3 …) instead of always referencing action #1. The
+    // field stays fully user-editable; only the default changes. The sibling's
+    // 1-based position equals the 1-based number of the action before it.
+    if (block.type === 'default_bot_strategy_action' && path) {
+        const siblingIndex = getPathActions(path).indexOf(sibling);
+        if (siblingIndex > 0) sibling.setFieldValue(String(siblingIndex), 'ACTIVATE_AFTER_ACTION');
+    }
     refreshStrategyLabels(path || sibling);
 };
 
@@ -901,11 +909,17 @@ window.Blockly.Blocks.default_bot_strategy_action = {
         this.getField('ON_LOSS_TARGET_LABEL')?.setVisible(chained && lossRoute === 'goto');
         this.getField('ON_LOSS_TARGET')?.setVisible(chained && lossRoute === 'goto');
         if (chained) {
+            // Only earlier actions are referenceable (the engine clamps any
+            // forward/self reference to the previous action), so the field is
+            // capped at the previous action's number. The default stays the
+            // previous action in series for newly added actions. Win/loss goto
+            // targets may still point at any action, so they keep the full
+            // 1..count range.
             const maximum = Math.max(1, count);
-            const previous = Math.min(maximum, Math.max(1, index));
+            const previous = Math.max(1, index);
             const activationTarget = clampActionNumber(
                 this.getFieldValue('ACTIVATE_AFTER_ACTION'),
-                maximum,
+                previous,
                 previous
             );
             if (Number(this.getFieldValue('ACTIVATE_AFTER_ACTION')) !== activationTarget) {

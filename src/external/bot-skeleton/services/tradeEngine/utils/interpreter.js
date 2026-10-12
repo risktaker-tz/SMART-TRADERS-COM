@@ -796,7 +796,14 @@ const Interpreter = () => {
                     api_base.is_stopping = true;
                     // When user is rate limited, allow them to stop the bot immediately
                     // granted there is no active contract.
-                    global_timeouts.forEach(timeout => clearTimeout(global_timeouts[timeout]));
+                    // global_timeouts is keyed by the raw timeout handle and each
+                    // record carries timeout_id; clear every live handle and drop
+                    // the consumed entries so a later stop sees a clean state.
+                    Object.keys(global_timeouts).forEach(timeout => {
+                        clearTimeout(global_timeouts[timeout]?.timeout_id ?? Number(timeout));
+                        delete global_timeouts[timeout];
+                    });
+                    globalObserver.setState({ global_timeouts });
                     terminateSession().then(() => {
                         api_base.is_stopping = false;
                         resolve();
@@ -806,11 +813,17 @@ const Interpreter = () => {
                     !$scope.is_error_triggered &&
                     isMultiplierContract(bot?.tradeEngine?.data?.contract?.contract_type ?? '')
                 ) {
-                    globalObserver.register('contract.status', async contractStatus => {
-                        if (contractStatus.id === 'contract.sold') {
-                            terminateSession().then(() => resolve());
-                        }
-                    });
+                    // One-shot session killer: the listener must unregister
+                    // itself once the contract sells, otherwise a stale
+                    // registration survives into the NEXT run and its
+                    // terminateSession would tear down the new session's
+                    // streams the first time any contract is sold.
+                    const stopWhenContractSold = contractStatus => {
+                        if (contractStatus?.id !== 'contract.sold') return;
+                        globalObserver.unregister('contract.status', stopWhenContractSold);
+                        terminateSession().then(() => resolve());
+                    };
+                    globalObserver.register('contract.status', stopWhenContractSold);
                 } else {
                     api_base.is_stopping = true;
                     terminateSession().then(() => {

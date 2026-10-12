@@ -61,6 +61,14 @@ export default Engine =>
             if (subscriptionId && api_base.api?.forget) {
                 void Promise.resolve(api_base.api.forget(subscriptionId)).catch(() => null);
             }
+            // Silently-subscribed contract streams (late purchase responses,
+            // detached leg tracking) must not keep streaming in the
+            // background after the session releases its streams.
+            const silentStreamIds = Array.from(this.silentOpenContractStreamIds || []);
+            this.silentOpenContractStreamIds = new Set();
+            silentStreamIds.forEach(id => {
+                void Promise.resolve(api_base.api?.forget?.(id)).catch(() => null);
+            });
         }
 
         hasUnsettledRuntimeContracts() {
@@ -327,7 +335,10 @@ export default Engine =>
                 recovery_age_ms < 2 * 60 * 1000 &&
                 Number(this.activeHedgePair.recoveryAttempts || 0) < 30;
 
-            if (should_continue_recovery) {
+            // A stopped session must never re-arm the recovery loop; the
+            // runtime monitor gate is what keeps this worker from surviving a
+            // stop that lands mid-recovery.
+            if (should_continue_recovery && !this.isRuntimeMonitorStopped?.()) {
                 this.scheduleHedgePairSettlementRecovery?.(4000);
             }
         }

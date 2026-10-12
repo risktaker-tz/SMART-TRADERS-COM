@@ -829,6 +829,14 @@ export default Engine =>
                 })
             )
                 .then(response => {
+                    // Track the server-side stream id so stop() can forget it;
+                    // untracked streams kept flowing in the background after
+                    // the bot stopped.
+                    const subscriptionId = response?.subscription?.id;
+                    if (subscriptionId) {
+                        this.silentOpenContractStreamIds = this.silentOpenContractStreamIds || new Set();
+                        this.silentOpenContractStreamIds.add(String(subscriptionId));
+                    }
                     const contract = response?.proposal_open_contract;
                     if (contract?.contract_id) {
                         this.handleOpenContract?.(contract);

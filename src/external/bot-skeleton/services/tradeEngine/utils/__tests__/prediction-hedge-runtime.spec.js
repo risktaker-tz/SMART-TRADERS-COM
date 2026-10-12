@@ -175,6 +175,28 @@ describe('prediction hedge landing confirmation', () => {
         expect(matchesPredictionHedgeLandingRule({ type: 'under', value: 5 }, digits)).toBe(false);
         expect(matchesPredictionHedgeLandingRule({ type: 'matches', value: 7 }, digits)).toBe(true);
         expect(matchesPredictionHedgeLandingRule({ type: 'differs', value: 7 }, digits)).toBe(false);
+        expect(matchesPredictionHedgeLandingRule({ type: 'exact', value: 7 }, digits)).toBe(true);
+        expect(matchesPredictionHedgeLandingRule({ type: 'exact', value: 3 }, digits)).toBe(false);
+        expect(matchesPredictionHedgeLandingRule({ type: 'exact', value: 5 }, digits)).toBe(false);
+    });
+
+    it('keeps the "Specific digit" landing type through normalization instead of degrading it to any', () => {
+        const normalized = normalizePredictionHedgeCondition({
+            confirmation: 'breakout',
+            breakoutLandingEnabled: true,
+            breakoutLanding: { type: 'exact', value: 7 },
+        });
+        expect(normalized.breakoutLandingEnabled).toBe(true);
+        expect(normalized.breakoutLanding).toMatchObject({ type: 'exact', value: 7 });
+        // Re-normalization (the evaluator normalizes on every tick) must be a
+        // fixed point.
+        expect(normalizePredictionHedgeCondition(normalized).breakoutLanding).toMatchObject({
+            type: 'exact',
+            value: 7,
+        });
+        // A configured "lands on 7" rule must block a tick that landed on 3.
+        expect(matchesPredictionHedgeLandingRule(normalized.breakoutLanding, ['1', '3'])).toBe(false);
+        expect(matchesPredictionHedgeLandingRule(normalized.breakoutLanding, ['1', '7'])).toBe(true);
     });
 
     it('supports ranked and grouped landing rules from the same market buffer', () => {

@@ -56,7 +56,10 @@ export const parsePredictionHedgeDigitGroup = value =>
 const normalizeDigitGroupText = value => parsePredictionHedgeDigitGroup(value).join(',');
 
 const normalizeLandingRule = rule => ({
-    type: ['any', 'even', 'odd', 'over', 'under', 'matches', 'differs', 'ranked'].includes(rule?.type)
+    // 'exact' (Specific digit) is a legitimate UI landing type — dropping it
+    // silently degraded "breakout lands on digit X" to type 'any', which let
+    // trades fire on digits that never matched the configured rule.
+    type: ['any', 'even', 'odd', 'over', 'under', 'matches', 'differs', 'exact', 'ranked'].includes(rule?.type)
         ? rule.type
         : 'any',
     value: clampInteger(rule?.value, 0, 9, 0),
