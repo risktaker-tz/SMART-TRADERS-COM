@@ -357,6 +357,32 @@ export const ingestDefaultBotStrategyTick = (state, tick, maximum = MAX_TICK_HIS
     return true;
 };
 
+/* Replays every cached tick the market state has not seen yet. Ticks that
+ * arrive while a contract is open (settlement gap) must still reach the
+ * strategy buffers, otherwise movement/lookback conditions evaluate across a
+ * discontinuity and a satisfied condition can stay undetected. Alignment is by
+ * tick epoch so a shared cache that was trimmed from the front, or one that
+ * advanced past the state, never re-ingests old ticks. */
+export const ingestDefaultBotStrategyCachedTicks = (state, cachedTicks = [], maximum = MAX_TICK_HISTORY) => {
+    if (!Array.isArray(cachedTicks) || !cachedTicks.length) return 0;
+    const lastEpoch = Number(state.epochs[state.epochs.length - 1] || 0);
+    const firstFreshIndex = cachedTicks.findIndex(tick => Number(tick?.epoch || 0) > lastEpoch);
+    const freshTicks =
+        firstFreshIndex >= 0
+            ? cachedTicks.slice(firstFreshIndex)
+            : cachedTicks.slice(-1).filter(tick => {
+                  // The cache never advanced past the ingested state; only a
+                  // different latest quote on the same epoch is a real update.
+                  const key = `${Number(tick?.epoch) || 0}:${tick?.quote ?? ''}`;
+                  return Number(tick?.epoch || 0) === lastEpoch && key !== state.lastTickKey;
+              });
+    let ingested = 0;
+    freshTicks.forEach(tick => {
+        if (ingestDefaultBotStrategyTick(state, tick, maximum)) ingested += 1;
+    });
+    return ingested;
+};
+
 const getDirections = quotes => {
     const directions = [];
     for (let index = 1; index < quotes.length; index++) {
@@ -716,21 +742,44 @@ export const advanceDefaultBotStrategyAction = (
     };
 };
 
+export const defaultBotStrategyHasActionablePaths = rawConfig =>
+    normalizeDefaultBotStrategyConfig(rawConfig).paths.some(path => path.actions.length > 0);
+
 export const evaluateDefaultBotStrategy = (rawConfig, state) => {
     const config = normalizeDefaultBotStrategyConfig(rawConfig);
     if (!config.enabled) return { matched: false, reason: 'disabled' };
     for (const path of config.paths) {
-        if (!path.conditions.length || !path.actions.length) continue;
+        if (!path.actions.length) continue;
         const pathRuntime = getPathRuntime(state, path);
         if (pathRuntime.awaitingSettlement) continue;
         if (pathRuntime.pendingActionReady && !pathRuntime.requiresConditionCheck) {
             return getActionSignal(config, state, path, pathRuntime) || { matched: false, reason: 'waiting' };
         }
         if (state.revision < pathRuntime.minimumSignalRevision) continue;
+        // A path without entry conditions follows the established no-condition
+        // behavior: it qualifies immediately instead of waiting forever for a
+        // condition or confirmation that was never configured.
+        if (!path.conditions.length) {
+            pathRuntime.activeConditionIndex = 0;
+            pathRuntime.conditionRuntime = createConditionRuntime();
+            pathRuntime.pendingActionReady = true;
+            return getActionSignal(config, state, path, pathRuntime) || { matched: false, reason: 'waiting' };
+        }
         const firstSetupMatched = evaluateSetupCondition(path.conditions[0], state);
         if (pathRuntime.latched) {
-            if (!firstSetupMatched) pathRuntime.latched = false;
-            else continue;
+            if (!firstSetupMatched) {
+                pathRuntime.latched = false;
+            } else if (!pathRuntime.awaitingSettlement) {
+                // The qualified signal is still armed and the setup still holds.
+                // Keep it available so a deferred dispatch (blocked purchase,
+                // synchronized/sniper window) can consume it without waiting for
+                // the setup to break and re-form. Dispatch itself remains
+                // one-shot per signal via awaitingSettlement and the execution
+                // state machine, so the same event cannot purchase twice.
+                return getActionSignal(config, state, path, pathRuntime) || { matched: false, reason: 'waiting' };
+            } else {
+                continue;
+            }
         }
         let remainingConditions = path.conditions.length;
         while (remainingConditions > 0) {

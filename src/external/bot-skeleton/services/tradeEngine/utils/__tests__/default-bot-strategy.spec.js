@@ -41,7 +41,7 @@ describe('default bot strategy runtime', () => {
         expect(config.paths).toEqual([]);
     });
 
-    it('evaluates exact movement conditions and latches one purchase per signal', () => {
+    it('holds one qualified signal per latch and suppresses it once dispatched', () => {
         const strategy = createStrategy({ source: 'moves', lookback: 2, countMode: 'exact', movement: 'rise' });
         const state = createState('R_10', [1, 2, 3]);
 
@@ -49,6 +49,12 @@ describe('default bot strategy runtime', () => {
             matched: true,
             pathId: 'path-1',
         });
+        // The qualified signal stays available while its dispatch is pending, so a
+        // deferred purchase (synchronized window, blocked request) can consume it.
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(true);
+        // Dispatching the signal suppresses re-matching until settlement advances
+        // the action chain, so one qualifying event cannot purchase twice.
+        expect(markDefaultBotStrategyActionDispatched(state, 'path-1', 0)).toBe(true);
         expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
     });
 

@@ -7,6 +7,7 @@ import { api_base } from '../../api/api-base';
 import { getDirection, getLastDigit } from '../utils/helpers';
 import { notify } from '../utils/broadcast';
 import { consumeDefaultBotSignal, createDefaultBotSignal } from '../utils/default-bot-signal-lifecycle';
+import { defaultBotStrategyHasActionablePaths } from '../utils/default-bot-strategy';
 import {
     combinePredictionHedgeConditionResults,
     matchesPredictionHedgeDigitCondition,
@@ -538,16 +539,31 @@ export default Engine =>
                 return true;
             }
             if (mode === 'default_strategy') {
+                const strategyConfig = config?.strategyConfig || this.defaultBotStrategyConfig;
+                if (!defaultBotStrategyHasActionablePaths(strategyConfig)) {
+                    // An enabled strategy without any executable trade action has
+                    // no conditions or confirmations to wait for. Follow the
+                    // established no-condition behavior and keep the cycle
+                    // eligible instead of waiting forever.
+                    if (runtime.remember !== false) {
+                        this.acceptPredictionHedgeEntrySignal?.(runtimeSymbol);
+                    }
+                    return true;
+                }
                 const matched =
-                    this.evaluateDefaultBotStrategyEntry?.(config?.strategyConfig || this.defaultBotStrategyConfig) ===
-                    true;
+                    this.evaluateDefaultBotStrategyEntry?.(strategyConfig) === true;
                 if (matched && runtime.remember !== false) {
                     this.acceptPredictionHedgeEntrySignal?.(runtimeSymbol);
                 }
                 return matched;
             }
             if (mode === 'none') {
-                this.acceptPredictionHedgeEntrySignal?.(runtimeSymbol);
+                // Internal monitor evaluation only reports qualification; locking
+                // happens when the loop consumes the armed candidate, so the first
+                // ticking market cannot lock itself in ahead of the selection rules.
+                if (runtime.remember !== false) {
+                    this.acceptPredictionHedgeEntrySignal?.(runtimeSymbol);
+                }
                 return true;
             }
             if (
@@ -577,7 +593,8 @@ export default Engine =>
                 return rememberTrigger(
                     this.areLatestRfTicks(
                         config?.riseFallDirection === 'fall' ? 'fall' : 'rise',
-                        Math.max(1, Math.min(20, Math.floor(Number(config?.riseFallCount) || 2)))
+                        Math.max(1, Math.min(20, Math.floor(Number(config?.riseFallCount) || 2))),
+                        runtime.quotes
                     )
                 );
             }
@@ -1830,10 +1847,11 @@ export default Engine =>
             return toRfTicks(this.getCachedTickQuotes()).slice(-limit).join(' ');
         }
 
-        areLatestRfTicks(direction = 'rise', count = 2) {
+        areLatestRfTicks(direction = 'rise', count = 2, quotes = null) {
             const expected = String(direction).toLowerCase() === 'fall' ? 'F' : 'R';
             const limit = Math.max(1, Math.min(20, Math.floor(Number(count) || 2)));
-            const recent = toRfTicks(this.getCachedTickQuotes()).slice(-limit);
+            const sourceQuotes = Array.isArray(quotes) ? quotes.map(Number).filter(Number.isFinite) : null;
+            const recent = toRfTicks(sourceQuotes || this.getCachedTickQuotes()).slice(-limit);
 
             return recent.length >= limit && recent.every(item => item === expected);
         }

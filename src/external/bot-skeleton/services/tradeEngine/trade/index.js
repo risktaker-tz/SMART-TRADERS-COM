@@ -24,11 +24,13 @@ import { normalizePredictionHedgeConfig, syncPredictionHedgeContractTypes } from
 import {
     advanceDefaultBotStrategyAction,
     createDefaultBotStrategyMarketState,
+    defaultBotStrategyHasActionablePaths,
     discardDefaultBotStrategySignal,
     evaluateDefaultBotStrategy,
     getDefaultBotStrategyCandleRequirements,
     getDefaultBotStrategyContracts,
     getDefaultBotStrategyTickHistory,
+    ingestDefaultBotStrategyCachedTicks,
     ingestDefaultBotStrategyTick,
     markDefaultBotStrategyActionDispatched,
     normalizeDefaultBotStrategyConfig,
@@ -295,6 +297,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.configuredHedgeBatchRetryCount = 0;
         if (this.predictionHedgeRecoveryController) {
             this.predictionHedgeRecoveryController.activeSymbol = '';
+            this.predictionHedgeRecoveryController.postRecoveryRequalificationMarket = '';
             this.predictionHedgeRecoveryController.marketStates.clear();
             this.predictionHedgeRecoveryController.strategyExecutions?.clear?.();
         }
@@ -334,6 +337,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.stopPredictionHedgeAutoMarketMonitor();
         if (this.predictionHedgeRecoveryController) {
             this.predictionHedgeRecoveryController.activeSymbol = '';
+            this.predictionHedgeRecoveryController.postRecoveryRequalificationMarket = '';
             this.predictionHedgeRecoveryController.marketStates.clear();
             this.predictionHedgeRecoveryController.strategyExecutions?.clear?.();
         }
@@ -1043,6 +1047,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             owner,
             signature,
             activeSymbol: '',
+            postRecoveryRequalificationMarket: '',
             executionSequence: 0,
             marketStates: new Map(),
             strategyExecutions: new Map(),
@@ -1070,6 +1075,16 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     canEvaluatePredictionHedgeSignal(symbol = '') {
         const controller = this.predictionHedgeRecoveryController;
         if (!controller?.enabled) return true;
+        const key = this.getPredictionHedgeRecoveryMarketKey(symbol);
+        if (
+            controller.postRecoveryRequalificationMarket &&
+            this.predictionHedgeAutoMarketMonitor?.active &&
+            controller.postRecoveryRequalificationMarket !== key
+        ) {
+            // A completed recovery must requalify on its own market before the
+            // monitor may consider any other market.
+            return false;
+        }
         if (controller.activeSymbol && controller.activeSymbol !== this.getPredictionHedgeRecoveryMarketKey(symbol)) {
             const activeState = this.getPredictionHedgeRecoveryState(controller.activeSymbol);
             if (shouldBypassPredictionHedgeSignal(activeState)) return false;
@@ -1132,6 +1147,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             controller.marketStates.set(key, stopPredictionHedgeExecution(state));
         });
         controller.activeSymbol = '';
+        controller.postRecoveryRequalificationMarket = '';
         controller.strategyExecutions?.clear?.();
         this.logDefaultBotRuntime('execution-stopped', { reason: 'stop-request' });
     }
@@ -1154,6 +1170,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const nextState = acceptPredictionHedgeSignal(previousState);
         controller.marketStates.set(key, nextState);
         controller.activeSymbol = key;
+        if (controller.postRecoveryRequalificationMarket === key) {
+            // The post-recovery sequence requalified on its own market; the
+            // monitor may look for another market only after this sequence ends.
+            controller.postRecoveryRequalificationMarket = '';
+        }
         const strategyExecution = this.defaultBotStrategyPendingExecution;
         if (Array.isArray(strategyExecution?.actions) && strategyExecution.actions.length) {
             controller.strategyExecutions.set(key, {
@@ -1218,6 +1239,16 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         }
         if (transition.state.phase === PREDICTION_HEDGE_EXECUTION_STATES.SCANNING) {
             controller.strategyExecutions.delete(key);
+        }
+        // With per-trade checking disabled and the monitor active, a completed
+        // recovery requalifies on the recovery market before the monitor may
+        // consider any other market; see canEvaluatePredictionHedgeSignal.
+        if (
+            transition.recovered &&
+            !controller.checkEachTrade &&
+            this.predictionHedgeAutoMarketMonitor?.marketStatesBySymbol?.has?.(key)
+        ) {
+            controller.postRecoveryRequalificationMarket = key;
         }
 
         if (transition.recovered && !controller.checkEachTrade && this.predictionHedgeConfig) {
@@ -1296,7 +1327,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
         this.configureConfiguredHedgeLegRecovery({
             enabled,
-            baseStake: this.getManagedStake(),
+            // The per-leg recovery progression must survive the per-cycle
+            // reconfiguration, so the base stake is the stable configured base
+            // rather than the money-management-mutated current stake.
+            baseStake: this.ensureManagedStakeState?.().baseStake || this.getManagedStake(),
             factor: 2,
             recoverWinningLeg: false,
             legConfigs,
@@ -1451,11 +1485,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                     getDefaultBotStrategyTickHistory(strategy)
                 );
             } else if (cachedTicks.length) {
-                ingestDefaultBotStrategyTick(
-                    state,
-                    cachedTicks[cachedTicks.length - 1],
-                    getDefaultBotStrategyTickHistory(strategy)
-                );
+                // Replays every tick missed while a contract was open so movement
+                // and lookback conditions stay continuous across settlements.
+                ingestDefaultBotStrategyCachedTicks(state, cachedTicks, getDefaultBotStrategyTickHistory(strategy));
             }
         }
         if (!this.ensureDefaultBotStrategyCandles(state, strategy)) return false;
@@ -1494,7 +1526,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             return false;
         }
         const result = evaluateDefaultBotStrategy(this.defaultBotStrategyConfig, state);
-        if (!result.matched || result.pathId !== pending.pathId) return false;
+        if (!result.matched) return false;
+        // The evaluator returns the earliest ready signal for this market. When a
+        // different path became ready first, adopting it keeps the back-to-back
+        // chain alive instead of stranding both paths on a path-id mismatch.
         if (this.predictionHedgeAutoMarketCandidate && !this.predictionHedgeAutoMarketMonitor?.purchasePending) {
             this.completePredictionHedgeAutoMarketPurchase?.('strategy-chain-priority');
         }
@@ -1760,12 +1795,13 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
             const strategyResult = strategy.enabled ? evaluateDefaultBotStrategy(strategy, state) : null;
             const matched = strategy.enabled
-                ? strategyResult.matched
+                ? strategyResult.matched || !defaultBotStrategyHasActionablePaths(strategy)
                 : this.isUniversalEntryTrigger(
                       { ...entryTrigger, autoMarketMonitor: false },
                       {
                           digits: state.digits,
                           internalEvaluation: true,
+                          quotes: state.quotes,
                           remember: false,
                           stateContainer: state.runtime,
                           symbol: state.symbol,
