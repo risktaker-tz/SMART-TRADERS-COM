@@ -743,6 +743,123 @@ describe('Mobile Payments market reads', () => {
             operators: [{ code: 'mtn' }],
         });
     });
+
+    it('derives every dialing code when the provider catalogue omits the field entirely', async () => {
+        // The provider's updated catalogue shape: full market entries with no
+        // dialing information at all. The served corridors must still carry
+        // the ITU dialing code for each validated country so the picker shows
+        // "+254 / +255 / +256" instead of a bare plus.
+        const fetchMock = createCatalogueFetchMock([
+            deripayResponse(200, {
+                success: true,
+                data: {
+                    corridors: [
+                        { country: 'KE', name: 'Kenya', currency: 'KES' },
+                        { country: 'TZ', name: 'Tanzania', currency: 'TZS' },
+                        { country: 'UG', name: 'Uganda', currency: 'UGX' },
+                    ],
+                },
+            }),
+        ]);
+        global.fetch = fetchMock;
+        const response = createResponse();
+
+        await handler(
+            createRequest({ headers: { authorization: `Bearer ${'x'.repeat(40)}` }, query: { action: 'corridors' } }),
+            response
+        );
+
+        expect(response.statusCode).toBe(200);
+        const data = parseBody(response).data;
+        expect(data).toHaveLength(3);
+        expect(data.find(item => item.country === 'KE').dialingCode).toBe('254');
+        expect(data.find(item => item.country === 'TZ').dialingCode).toBe('255');
+        expect(data.find(item => item.country === 'UG').dialingCode).toBe('256');
+        // Every other provider field still passes through untouched.
+        expect(data.find(item => item.country === 'KE').currency).toBe('KES');
+        expect(data.find(item => item.country === 'UG').name).toBe('Uganda');
+    });
+
+    it('honours a renamed dialing field and never mistakes an ISO code for a phone prefix', async () => {
+        const fetchMock = createCatalogueFetchMock([
+            deripayResponse(200, {
+                success: true,
+                data: {
+                    corridors: [
+                        // The provider renames the field and includes a plus.
+                        { country: 'TZ', name: 'Tanzania', currency: 'TZS', dial_code: '+255' },
+                        // A prefix-named field carrying a two-letter ISO code
+                        // is the country, not a phone prefix — the dialing
+                        // code still resolves from the corridor's country.
+                        { country: 'KE', name: 'Kenya', currency: 'KES', country_code: 'KE' },
+                    ],
+                },
+            }),
+        ]);
+        global.fetch = fetchMock;
+        const response = createResponse();
+
+        await handler(
+            createRequest({ headers: { authorization: `Bearer ${'x'.repeat(40)}` }, query: { action: 'corridors' } }),
+            response
+        );
+
+        expect(response.statusCode).toBe(200);
+        const data = parseBody(response).data;
+        expect(data.find(item => item.country === 'TZ').dialingCode).toBe('255');
+        expect(data.find(item => item.country === 'KE').dialingCode).toBe('254');
+    });
+
+    it('normalizes a plus-prefixed provider dialing value so the picker never renders a double plus', async () => {
+        const fetchMock = createCatalogueFetchMock([
+            deripayResponse(200, {
+                success: true,
+                data: {
+                    corridors: [{ country: 'UG', name: 'Uganda', currency: 'UGX', dialingCode: '+256' }],
+                },
+            }),
+        ]);
+        global.fetch = fetchMock;
+        const response = createResponse();
+
+        await handler(
+            createRequest({ headers: { authorization: `Bearer ${'x'.repeat(40)}` }, query: { action: 'corridors' } }),
+            response
+        );
+
+        expect(response.statusCode).toBe(200);
+        const data = parseBody(response).data;
+        // The catalogue lists no Kenya, so the legacy corridor fills that gap
+        // at the front; the provider's Uganda entry carries the prefix value.
+        const uganda = data.find(item => item.country === 'UG');
+        expect(uganda.dialingCode).toBe('256');
+    });
+
+    it('resolves the dialing code for any market the provider may enable next — no code change needed', async () => {
+        const fetchMock = createCatalogueFetchMock([
+            deripayResponse(200, {
+                success: true,
+                data: {
+                    corridors: [
+                        { country: 'RW', name: 'Rwanda', currency: 'RWF' },
+                        { country: 'NG', name: 'Nigeria', currency: 'NGN' },
+                    ],
+                },
+            }),
+        ]);
+        global.fetch = fetchMock;
+        const response = createResponse();
+
+        await handler(
+            createRequest({ headers: { authorization: `Bearer ${'x'.repeat(40)}` }, query: { action: 'corridors' } }),
+            response
+        );
+
+        expect(response.statusCode).toBe(200);
+        const data = parseBody(response).data;
+        expect(data.find(item => item.country === 'RW').dialingCode).toBe('250');
+        expect(data.find(item => item.country === 'NG').dialingCode).toBe('234');
+    });
 });
 
 describe('Mobile Services master switch (admin maintenance control)', () => {
