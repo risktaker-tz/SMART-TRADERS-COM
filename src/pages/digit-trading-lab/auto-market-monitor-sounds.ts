@@ -48,6 +48,18 @@
 // 'job-done', 'error', 'severe-error') — no new assets, no duplicates.
 export type TMonitorSoundId = 'silent' | 'announcement' | 'earned-money' | 'job-done' | 'error' | 'severe-error';
 
+// The realistic voice channel: pre-recorded Kokoro clips (see
+// auto-market-monitor-realistic-voice.ts) that replace the robotic Web
+// Speech synthesis whenever the sentence maps fully onto recorded clips.
+import {
+    createMonitorVoiceClipPlayer,
+    isKnownMonitorVoiceClip,
+    MONITOR_MARKET_CLIP_BY_SYMBOL,
+    MONITOR_VOICE_PAUSE_CLAUSE,
+    numberToMonitorVoiceClips,
+    type TMonitorVoiceClipPlayer,
+} from './auto-market-monitor-realistic-voice';
+
 export type TMonitorSignalSide = 'over' | 'under';
 
 export type TMonitorNotificationEvent = {
@@ -259,6 +271,10 @@ export type TMonitorNotificationBatch = {
     sounds: TMonitorSoundId[];
     /** One spoken sentence for the whole batch (or null). */
     voice: string | null;
+    /** Pre-recorded clips speaking exactly that sentence (or null when
+     * the sentence cannot be fully mapped — the player then falls back to
+     * Web Speech synthesis for the whole sentence, never half of it). */
+    voiceClips?: string[] | null;
 };
 
 const joinMonitorNames = (names: string[]): string => {
@@ -336,13 +352,80 @@ export const buildAutoMarketMonitorVoiceMessage = (
     return parts.length ? parts.join('. ') : null;
 };
 
+// ─── Realistic voice clip builders (exact grammar twins of the text
+// ─── builders above; any unmapped symbol/number degrades the WHOLE
+// ─── sentence to synthesis so audio never differs from the text) ────────
+
+const monitorVoiceSideClipPart = (
+    events: TMonitorNotificationEvent[],
+    side: TMonitorSignalSide,
+    type: 'found' | 'disqualified'
+): string[] | null => {
+    const symbols = events.filter(event => event.side === side).map(event => event.symbol);
+    if (!symbols.length) return null;
+    const phraseClip = `phrase-${side}-${symbols.length === 1 ? 'signal' : 'signals'}-${type}`;
+    if (!isKnownMonitorVoiceClip(phraseClip)) return null;
+    const clips: string[] = [phraseClip];
+    const listed = symbols.slice(0, MONITOR_VOICE_MAX_NAMES);
+    for (let index = 0; index < listed.length; index += 1) {
+        if (index > 0 && index === listed.length - 1) clips.push('join-and');
+        const nameClip = MONITOR_MARKET_CLIP_BY_SYMBOL[listed[index]];
+        if (!nameClip) return null;
+        clips.push(nameClip);
+    }
+    const remaining = symbols.length - listed.length;
+    if (remaining > 0) {
+        const numberClips = numberToMonitorVoiceClips(remaining);
+        if (!numberClips) return null;
+        clips.push('join-and', ...numberClips, 'join-more');
+    }
+    return clips;
+};
+
+/** The pre-recorded clip sequence speaking EXACTLY what
+ * buildAutoMarketMonitorVoiceMessage would speak — or null when the
+ * sentence (or any slot inside it) has no recorded clip. */
+export const buildAutoMarketMonitorVoiceClips = (
+    events: TMonitorNotificationEvent[],
+    settings: TMonitorNotificationSettings
+): string[] | null => {
+    if (!events.length) return null;
+    const parts: string[][] = [];
+    if (settings.voiceFound) {
+        const found = monitorVoiceSideClipPart(events.filter(event => event.type === 'found'), 'over', 'found');
+        const foundUnder = monitorVoiceSideClipPart(events.filter(event => event.type === 'found'), 'under', 'found');
+        if (found) parts.push(found);
+        if (foundUnder) parts.push(foundUnder);
+    }
+    if (settings.voiceDisqualified) {
+        const disqualified = monitorVoiceSideClipPart(
+            events.filter(event => event.type === 'disqualified'),
+            'over',
+            'disqualified'
+        );
+        const disqualifiedUnder = monitorVoiceSideClipPart(
+            events.filter(event => event.type === 'disqualified'),
+            'under',
+            'disqualified'
+        );
+        if (disqualified) parts.push(disqualified);
+        if (disqualifiedUnder) parts.push(disqualifiedUnder);
+    }
+    if (!parts.length) return null;
+    return parts.flatMap((part, index) => (index ? [MONITOR_VOICE_PAUSE_CLAUSE, ...part] : part));
+};
+
 export const buildAutoMarketMonitorNotificationBatch = (
     events: TMonitorNotificationEvent[],
     settings: TMonitorNotificationSettings
-): TMonitorNotificationBatch => ({
-    sounds: buildAutoMarketMonitorSoundBatch(events, settings),
-    voice: buildAutoMarketMonitorVoiceMessage(events, settings),
-});
+): TMonitorNotificationBatch => {
+    const voice = buildAutoMarketMonitorVoiceMessage(events, settings);
+    return {
+        sounds: buildAutoMarketMonitorSoundBatch(events, settings),
+        voice,
+        voiceClips: voice ? buildAutoMarketMonitorVoiceClips(events, settings) : null,
+    };
+};
 
 // ─── FIFO sequencer (pure — playback primitives injected) ───────────────
 
@@ -350,8 +433,9 @@ export type TMonitorPlaybackPair = {
     /** Fire one sound; MUST call finished() when it ends (or immediately
      * when it could not play — the queue must never stall). */
     playSound: (soundId: TMonitorSoundId, finished: () => void) => void;
-    /** Speak one sentence; MUST call finished() when it ends. */
-    speak: (text: string, finished: () => void) => void;
+    /** Speak one sentence; MUST call finished() when it ends. The optional
+     * pre-recorded clip sequence replaces synthesis when it fully maps. */
+    speak: (text: string, finished: () => void, voiceClips?: string[]) => void;
 };
 
 const MONITOR_NOTIFICATION_QUEUE_MAX = 3;
@@ -387,7 +471,7 @@ export const createMonitorNotificationSequencer = (playback: TMonitorPlaybackPai
                 done = true;
                 afterVoice();
             };
-            playback.speak(batch.voice, finish);
+            playback.speak(batch.voice, finish, batch.voiceClips || []);
         };
 
         const playSoundAt = (index: number) => {
@@ -441,6 +525,34 @@ export type TMonitorDomPlayback = TMonitorPlaybackPair & { stop: () => void };
 export const createMonitorDomPlayback = (): TMonitorDomPlayback => {
     let activeAudio: HTMLAudioElement | null = null;
     let speaking = false;
+    let activeClipChain: ReturnType<TMonitorVoiceClipPlayer['play']> | null = null;
+    const clipPlayer = createMonitorVoiceClipPlayer();
+    try {
+        clipPlayer.preload();
+    } catch {
+        /* preload is best-effort — playback falls back per clip */
+    }
+
+    const speakWithSynthesis = (text: string, finish: () => void) => {
+        try {
+            if (typeof window === 'undefined' || !window.speechSynthesis) {
+                finish();
+                return;
+            }
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.rate = 0.95;
+            utterance.pitch = 1;
+            utterance.volume = 1;
+            utterance.onend = finish;
+            utterance.onerror = finish;
+            speaking = true;
+            window.speechSynthesis.speak(utterance);
+            // Safety net — a wedged synth must never block the queue.
+            setTimeout(finish, 20000);
+        } catch {
+            finish();
+        }
+    };
 
     return {
         playSound(soundId, finished) {
@@ -479,7 +591,7 @@ export const createMonitorDomPlayback = (): TMonitorDomPlayback => {
                 finish();
             }
         },
-        speak(text, finished) {
+        speak(text, finished, voiceClips) {
             let done = false;
             const finish = () => {
                 if (done) return;
@@ -487,27 +599,34 @@ export const createMonitorDomPlayback = (): TMonitorDomPlayback => {
                 speaking = false;
                 finished();
             };
+            // Realistic channel first — pre-recorded clips speaking exactly
+            // this sentence; ANY failure falls back to Web Speech synthesis
+            // so the queue keeps flowing and the alert is never lost.
             try {
-                if (typeof window === 'undefined' || !window.speechSynthesis) {
-                    finish();
+                if (voiceClips && voiceClips.length && clipPlayer.isAvailable()) {
+                    activeClipChain = clipPlayer.play(voiceClips, {
+                        onDone: () => {
+                            activeClipChain = null;
+                            finish();
+                        },
+                        onClipError: () => {
+                            activeClipChain = null;
+                            speakWithSynthesis(text, finish);
+                        },
+                    });
                     return;
                 }
-                const utterance = new SpeechSynthesisUtterance(text);
-                utterance.rate = 0.95;
-                utterance.pitch = 1;
-                utterance.volume = 1;
-                utterance.onend = finish;
-                utterance.onerror = finish;
-                speaking = true;
-                window.speechSynthesis.speak(utterance);
-                // Safety net — a wedged synth must never block the queue.
-                setTimeout(finish, 20000);
             } catch {
-                finish();
+                activeClipChain = null;
             }
+            speakWithSynthesis(text, finish);
         },
         stop() {
             try {
+                if (activeClipChain) {
+                    activeClipChain.abort();
+                    activeClipChain = null;
+                }
                 if (activeAudio) {
                     activeAudio.pause();
                     activeAudio.currentTime = 0;
