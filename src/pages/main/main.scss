@@ -215,11 +215,17 @@
             }
 
             &--main__tabs {
-                --primary-navigation-background: #061a2a;
-                --primary-navigation-active: #0c4278;
-                --primary-navigation-icon: #2cb9f3;
+                // Default navigation-bar palette = the Whole App default
+                // (light). Identical to deriveNavbarThemeVariables('default-light');
+                // theme-presets.ts paints the live bar with the active app
+                // preset (or a dedicated navbar preset) on mount.
+                --primary-navigation-background: #ffffff;
+                --primary-navigation-active: #f2f3f4;
+                --primary-navigation-icon: #ff444f;
                 --primary-navigation-height: 4rem;
-                --primary-navigation-text: #f7f9fc;
+                --primary-navigation-text: #151717;
+                --primary-navigation-hover: rgb(255 68 79 / 9%);
+                --primary-navigation-divider: rgb(255 68 79 / 16%);
 
                 width: 100%;
                 min-width: 0;

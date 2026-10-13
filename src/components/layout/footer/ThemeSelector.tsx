@@ -17,17 +17,29 @@ type TThemeSelectorProps = {
     onSelect: (preset_id: string) => void;
 };
 
-const CATEGORY_ORDER = ['Default', 'Neon Glass Light', 'Neon Glass Dark', 'Premium Light', 'Premium Dark'];
+const CATEGORY_ORDER = [
+    'Default',
+    'Neon Glass Light',
+    'Neon Glass Dark',
+    'Water Light',
+    'Water Dark',
+    'Premium Light',
+    'Premium Dark',
+];
+
+type TSelectorScope = TThemeScope | 'all';
 
 type TThemeScopeOption = {
-    id: TThemeScope;
+    id: TSelectorScope;
     label: string;
     note: string;
 };
 
 // The Color Modes & Themes menu offers one dedicated theme selection per
 // surface: the whole app (the existing behavior), the navigation bar and the
-// Home tab — each surface keeps its own independent preset.
+// Home tab — each surface keeps its own independent preset. The extra
+// "All at Once" target applies a single preset to all three surfaces together
+// while every surface stays individually customizable afterwards.
 const THEME_SCOPES: TThemeScopeOption[] = [
     {
         id: 'app',
@@ -44,22 +56,38 @@ const THEME_SCOPES: TThemeScopeOption[] = [
         label: 'Home Tab',
         note: 'Choose a dedicated theme for the Home tab. The rest of the app keeps the Whole App theme.',
     },
+    {
+        id: 'all',
+        label: 'All at Once',
+        note: 'Apply one theme to the Whole App, the Navigation Bar and the Home Tab together. Each surface can still be customized separately at any time.',
+    },
 ];
 
 const ThemeSelector = ({ activePresetId, onClose, onSelect }: TThemeSelectorProps) => {
     const categories = getThemePresetCategories();
-    const [scope, setScope] = useState<TThemeScope>('app');
+    const [scope, setScope] = useState<TSelectorScope>('app');
     const [scopedPresetIds, setScopedPresetIds] = useState<Record<TScopedThemeTarget, string | null>>({
         navbar: getScopedThemePresetId('navbar'),
         home: getScopedThemePresetId('home'),
     });
 
     const isScopedSelection = scope !== 'app';
-    const scopedPresetId = isScopedSelection ? scopedPresetIds[scope] : null;
-    const activePresetIdForScope = isScopedSelection ? scopedPresetId : activePresetId;
+    const scopedPresetId = isScopedSelection && scope !== 'all' ? scopedPresetIds[scope] : null;
+    // "All at Once" tracks the Whole App preset; the other scopes track their
+    // own stored preset.
+    const activePresetIdForScope = scope === 'all' ? activePresetId : isScopedSelection ? scopedPresetId : activePresetId;
     const scopeOption = THEME_SCOPES.find(option => option.id === scope) || THEME_SCOPES[0];
 
     const handleSelectPreset = (preset_id: string) => {
+        if (scope === 'all') {
+            // One choice, three surfaces: persist the dedicated navbar/Home
+            // themes first so the app-wide update below cannot repaint them.
+            applyScopedThemePreset('navbar', preset_id);
+            applyScopedThemePreset('home', preset_id);
+            setScopedPresetIds(previous => ({ ...previous, navbar: preset_id, home: preset_id }));
+            onSelect(preset_id);
+            return;
+        }
         if (!isScopedSelection) {
             onSelect(preset_id);
             return;
@@ -69,9 +97,15 @@ const ThemeSelector = ({ activePresetId, onClose, onSelect }: TThemeSelectorProp
     };
 
     const handleResetScope = () => {
-        if (!isScopedSelection) return;
+        if (!isScopedSelection || scope === 'all') return;
         clearScopedThemePreset(scope);
         setScopedPresetIds(previous => ({ ...previous, [scope]: null }));
+    };
+
+    const handleResetAllScopes = () => {
+        clearScopedThemePreset('navbar');
+        clearScopedThemePreset('home');
+        setScopedPresetIds({ navbar: null, home: null });
     };
 
     return (
@@ -103,7 +137,20 @@ const ThemeSelector = ({ activePresetId, onClose, onSelect }: TThemeSelectorProp
                     ))}
                 </div>
 
-                {isScopedSelection && (
+                {scope === 'all' && (
+                    <div className='theme-selector__scope-status'>
+                        <span className='theme-selector__scope-pill'>
+                            One theme across Whole App, Navigation Bar and Home Tab
+                        </span>
+                        {(scopedPresetIds.navbar || scopedPresetIds.home) && (
+                            <button type='button' className='theme-selector__reset' onClick={handleResetAllScopes}>
+                                Reset Navigation Bar &amp; Home Tab
+                            </button>
+                        )}
+                    </div>
+                )}
+
+                {isScopedSelection && scope !== 'all' && (
                     <div className='theme-selector__scope-status'>
                         <span className='theme-selector__scope-pill'>
                             {scopedPresetId

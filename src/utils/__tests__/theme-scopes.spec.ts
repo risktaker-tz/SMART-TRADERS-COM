@@ -1,12 +1,15 @@
 import {
     applyScopedThemePreset,
+    applyThemePreset,
     clearScopedThemePreset,
     deriveNavbarThemeVariables,
     deriveSmartHomeThemeVariables,
     getScopedThemePresetId,
     getThemePresetById,
+    getThemePresetCategories,
     hexToRgba,
     mixHex,
+    THEME_PRESETS,
     THEME_SCOPE_STORAGE_KEYS,
     THEME_SCOPE_TARGET_SELECTORS,
 } from '../theme-presets';
@@ -137,13 +140,45 @@ describe('applyScopedThemePreset', () => {
         expect(document.querySelector('.smart-home')).toBeNull();
     });
 
-    it('is a no-op when nothing is stored and no preset is passed', () => {
+    it('is a no-op for the Home tab when nothing is stored and no preset is passed', () => {
+        const home = document.createElement('section');
+        home.className = 'smart-home';
+        document.body.appendChild(home);
+
+        expect(applyScopedThemePreset('home')).toBeNull();
+        expect(home.getAttribute('style')).toBeNull();
+    });
+
+    it('defaults the navigation bar to the Whole App theme (light by default) when nothing is stored', () => {
         const navbar = document.createElement('div');
         navbar.className = 'dc-tabs--main__tabs';
         document.body.appendChild(navbar);
 
         expect(applyScopedThemePreset('navbar')).toBeNull();
-        expect(navbar.getAttribute('style')).toBeNull();
+
+        const expected = deriveNavbarThemeVariables(getThemePresetById('default-light'));
+        expect(navbar.style.getPropertyValue('--primary-navigation-background')).toBe(
+            expected['--primary-navigation-background']
+        );
+        expect(navbar.style.getPropertyValue('--primary-navigation-icon')).toBe(expected['--primary-navigation-icon']);
+        expect(navbar.classList.contains('theme--light')).toBe(true);
+        // The follow look is never persisted as a navbar choice.
+        expect(getScopedThemePresetId('navbar')).toBeNull();
+    });
+
+    it('defaults the navigation bar to dark when only the legacy dark-mode flag is stored', () => {
+        const navbar = document.createElement('div');
+        navbar.className = 'dc-tabs--main__tabs';
+        document.body.appendChild(navbar);
+        window.localStorage.setItem('theme', 'dark');
+
+        applyScopedThemePreset('navbar');
+
+        const expected = deriveNavbarThemeVariables(getThemePresetById('default-dark'));
+        expect(navbar.style.getPropertyValue('--primary-navigation-background')).toBe(
+            expected['--primary-navigation-background']
+        );
+        expect(navbar.classList.contains('theme--dark')).toBe(true);
     });
 
     it('keeps scopes independent: a navbar theme never writes the home or app keys', () => {
@@ -160,7 +195,7 @@ describe('clearScopedThemePreset', () => {
         document.body.innerHTML = '';
     });
 
-    it('removes the stored preset and strips the inline variables from the target', () => {
+    it('removes the stored preset and restores the navigation bar follow look', () => {
         const navbar = document.createElement('div');
         navbar.className = 'dc-tabs--main__tabs';
         document.body.appendChild(navbar);
@@ -171,9 +206,25 @@ describe('clearScopedThemePreset', () => {
         clearScopedThemePreset('navbar');
 
         expect(getScopedThemePresetId('navbar')).toBeNull();
-        expect(navbar.style.getPropertyValue('--primary-navigation-background')).toBe('');
+        // "Reset to app theme" re-applies the Whole App look (light default).
+        const expected = deriveNavbarThemeVariables(getThemePresetById('default-light'));
+        expect(navbar.style.getPropertyValue('--primary-navigation-background')).toBe(
+            expected['--primary-navigation-background']
+        );
         expect(navbar.classList.contains('theme--dark')).toBe(false);
         expect(navbar.hasAttribute('data-theme-preset')).toBe(false);
+    });
+
+    it('strips the Home tab inline variables back to its original look', () => {
+        const home = document.createElement('section');
+        home.className = 'smart-home';
+        document.body.appendChild(home);
+
+        applyScopedThemePreset('home', 'midnight-mint');
+        clearScopedThemePreset('home');
+
+        expect(home.style.getPropertyValue('--smart-home-bg-2')).toBe('');
+        expect(home.hasAttribute('data-theme-preset')).toBe(false);
     });
 
     it('leaves the other scope untouched', () => {
@@ -182,5 +233,86 @@ describe('clearScopedThemePreset', () => {
         clearScopedThemePreset('navbar');
 
         expect(getScopedThemePresetId('home')).toBe('midnight-mint');
+    });
+});
+
+describe('app-wide preset keeps the navigation bar in sync', () => {
+    beforeEach(() => {
+        window.localStorage.clear();
+        document.body.innerHTML = '';
+    });
+
+    it('repaints the navbar with the new app preset while no navbar preset is stored', () => {
+        const navbar = document.createElement('div');
+        navbar.className = 'dc-tabs--main__tabs';
+        document.body.appendChild(navbar);
+
+        applyThemePreset('fintech-blue');
+
+        const expected = deriveNavbarThemeVariables(getThemePresetById('fintech-blue'));
+        expect(navbar.style.getPropertyValue('--primary-navigation-background')).toBe(
+            expected['--primary-navigation-background']
+        );
+    });
+
+    it('repaints the navbar for default presets too (dark-mode toggle)', () => {
+        const navbar = document.createElement('div');
+        navbar.className = 'dc-tabs--main__tabs';
+        document.body.appendChild(navbar);
+
+        applyThemePreset('default-dark');
+
+        const expected = deriveNavbarThemeVariables(getThemePresetById('default-dark'));
+        expect(navbar.style.getPropertyValue('--primary-navigation-background')).toBe(
+            expected['--primary-navigation-background']
+        );
+    });
+
+    it('never overrides an explicitly chosen navigation-bar theme', () => {
+        const navbar = document.createElement('div');
+        navbar.className = 'dc-tabs--main__tabs';
+        document.body.appendChild(navbar);
+        applyScopedThemePreset('navbar', 'royal-violet');
+
+        applyThemePreset('fintech-blue');
+
+        const expected = deriveNavbarThemeVariables(getThemePresetById('royal-violet'));
+        expect(navbar.style.getPropertyValue('--primary-navigation-background')).toBe(
+            expected['--primary-navigation-background']
+        );
+        expect(getScopedThemePresetId('navbar')).toBe('royal-violet');
+    });
+});
+
+describe('theme preset catalogue', () => {
+    it('keeps every preset id unique and every preset well-formed', () => {
+        const ids = THEME_PRESETS.map(preset => preset.id);
+        expect(new Set(ids).size).toBe(ids.length);
+
+        THEME_PRESETS.forEach(preset => {
+            expect(['light', 'dark']).toContain(preset.mode);
+            expect(preset.name).toBeTruthy();
+            expect(preset.category).toBeTruthy();
+            expect(preset.bg).toBeTruthy();
+            expect(preset.panel).toBeTruthy();
+            expect(preset.accent).toBeTruthy();
+            expect(preset.accent2).toBeTruthy();
+            expect(preset.text).toBeTruthy();
+            expect(preset.glow).toBeTruthy();
+        });
+    });
+
+    it('keeps every original category intact and adds the water catalogue', () => {
+        const categories = getThemePresetCategories();
+
+        ['Default', 'Neon Glass Light', 'Neon Glass Dark', 'Premium Light', 'Premium Dark'].forEach(category => {
+            expect(categories[category]?.length).toBeGreaterThan(0);
+        });
+        expect(categories['Water Light']?.length).toBeGreaterThan(0);
+        expect(categories['Water Dark']?.length).toBeGreaterThan(0);
+
+        // Defaults stay untouched for existing users.
+        expect(getThemePresetById('default-light').id).toBe('default-light');
+        expect(getThemePresetById('default-dark').id).toBe('default-dark');
     });
 });

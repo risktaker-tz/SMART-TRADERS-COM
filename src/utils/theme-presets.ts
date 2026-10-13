@@ -54,6 +54,10 @@ export const THEME_PRESETS: TThemePreset[] = [
     { id: 'champagne-neon', name: 'Champagne Neon', category: 'Neon Glass Light', mode: 'light', bg: '#fffdf8', panel: '#fff5df', accent: '#c99a00', accent2: '#ff3355', glow: 'rgba(255,204,0,.2)', text: '#1f2937' },
     { id: 'opal-green', name: 'Opal Green', category: 'Neon Glass Light', mode: 'light', bg: '#fbfffc', panel: '#edfdf5', accent: '#00c878', accent2: '#7b61ff', glow: 'rgba(0,200,120,.18)', text: '#10201d' },
     { id: 'cloud-magenta', name: 'Cloud Magenta', category: 'Neon Glass Light', mode: 'light', bg: '#ffffff', panel: '#f8f4ff', accent: '#d946ef', accent2: '#00eaff', glow: 'rgba(217,70,239,.16)', text: '#160d1f' },
+    { id: 'quantum-lilac', name: 'Quantum Lilac', category: 'Neon Glass Light', mode: 'light', bg: '#ffffff', panel: '#f6f2ff', accent: '#a855f7', accent2: '#22d3ee', glow: 'rgba(168,85,247,.18)', text: '#191024' },
+    { id: 'volt-tangerine', name: 'Volt Tangerine', category: 'Neon Glass Light', mode: 'light', bg: '#fffdf9', panel: '#fff1e4', accent: '#ff7a00', accent2: '#b249f8', glow: 'rgba(255,122,0,.18)', text: '#241305' },
+    { id: 'hyper-jade', name: 'Hyper Jade', category: 'Neon Glass Light', mode: 'light', bg: '#fcfffe', panel: '#e9fbf4', accent: '#10e08c', accent2: '#ff5ca8', glow: 'rgba(16,224,140,.18)', text: '#0a2318' },
+    { id: 'citrus-pulse', name: 'Citrus Pulse', category: 'Neon Glass Light', mode: 'light', bg: '#fbfff0', panel: '#f2fcd9', accent: '#a3e600', accent2: '#00d0ff', glow: 'rgba(163,230,0,.18)', text: '#1c230a' },
     { id: 'carbon-ruby', name: 'Carbon Ruby', category: 'Neon Glass Dark', mode: 'dark', bg: '#07080c', panel: '#11131a', accent: '#ff2d55', accent2: '#00d4ff', glow: 'rgba(255,45,85,.22)', text: '#f8fafc' },
     { id: 'midnight-mint', name: 'Midnight Mint', category: 'Neon Glass Dark', mode: 'dark', bg: '#050b0a', panel: '#0e1715', accent: '#00ffb3', accent2: '#1f8bff', glow: 'rgba(0,255,179,.2)', text: '#ecfdf5' },
     { id: 'deep-cyan', name: 'Deep Cyan', category: 'Neon Glass Dark', mode: 'dark', bg: '#050914', panel: '#0b1324', accent: '#00d9ff', accent2: '#ffb000', glow: 'rgba(0,217,255,.22)', text: '#e0faff' },
@@ -64,6 +68,22 @@ export const THEME_PRESETS: TThemePreset[] = [
     { id: 'gold-circuit', name: 'Gold Circuit', category: 'Neon Glass Dark', mode: 'dark', bg: '#0b0904', panel: '#181306', accent: '#ffd000', accent2: '#ff3b55', glow: 'rgba(255,208,0,.2)', text: '#fff8e1' },
     { id: 'emerald-night', name: 'Emerald Night', category: 'Neon Glass Dark', mode: 'dark', bg: '#040a07', panel: '#0c1811', accent: '#00d47e', accent2: '#8b5cff', glow: 'rgba(0,212,126,.2)', text: '#ecfdf5' },
     { id: 'plasma-magenta', name: 'Plasma Magenta', category: 'Neon Glass Dark', mode: 'dark', bg: '#09050d', panel: '#160d1f', accent: '#e044ff', accent2: '#00eaff', glow: 'rgba(224,68,255,.2)', text: '#f8f4ff' },
+    { id: 'ultraviolet-pulse', name: 'Ultraviolet Pulse', category: 'Neon Glass Dark', mode: 'dark', bg: '#060312', panel: '#120a24', accent: '#b026ff', accent2: '#00e5ff', glow: 'rgba(176,38,255,.22)', text: '#f3ebff' },
+    { id: 'titanium-cyan', name: 'Titanium Cyan', category: 'Neon Glass Dark', mode: 'dark', bg: '#04090c', panel: '#0b151a', accent: '#22d3ee', accent2: '#a3e635', glow: 'rgba(34,211,238,.22)', text: '#e8fbff' },
+    { id: 'infra-orange', name: 'Infrared Orange', category: 'Neon Glass Dark', mode: 'dark', bg: '#0b0503', panel: '#1c0d06', accent: '#ff5e00', accent2: '#ffd166', glow: 'rgba(255,94,0,.22)', text: '#fff3e8' },
+    { id: 'chrome-violet', name: 'Chrome Violet', category: 'Neon Glass Dark', mode: 'dark', bg: '#08040d', panel: '#150b1e', accent: '#c084fc', accent2: '#2dd4bf', glow: 'rgba(192,132,252,.2)', text: '#f5efff' },
+    { id: 'lagoon-breeze', name: 'Lagoon Breeze', category: 'Water Light', mode: 'light', bg: '#f7fdfd', panel: '#e9f7f8', accent: '#00b4d8', accent2: '#0077b6', glow: 'rgba(0,180,216,.18)', text: '#0b2e33' },
+    { id: 'coral-reef', name: 'Coral Reef', category: 'Water Light', mode: 'light', bg: '#fffdfb', panel: '#fff0ea', accent: '#ff6f61', accent2: '#00b4d8', glow: 'rgba(255,111,97,.18)', text: '#2b1a16' },
+    { id: 'glacier-mist', name: 'Glacier Mist', category: 'Water Light', mode: 'light', bg: '#fbfeff', panel: '#ecf6fa', accent: '#48cae4', accent2: '#2a9d8f', glow: 'rgba(72,202,228,.18)', text: '#0f2a33' },
+    { id: 'aqua-pearl', name: 'Aqua Pearl', category: 'Water Light', mode: 'light', bg: '#fdfffe', panel: '#e8faf4', accent: '#06d6a0', accent2: '#118ab2', glow: 'rgba(6,214,160,.18)', text: '#0c2b24' },
+    { id: 'tide-pool', name: 'Tide Pool', category: 'Water Light', mode: 'light', bg: '#f9fcfd', panel: '#e4f1f5', accent: '#0096c7', accent2: '#f4a261', glow: 'rgba(0,150,199,.16)', text: '#102a32' },
+    { id: 'rainfall-mint', name: 'Rainfall Mint', category: 'Water Light', mode: 'light', bg: '#fbfdfc', panel: '#eaf4ef', accent: '#2a9d8f', accent2: '#264653', glow: 'rgba(42,157,143,.16)', text: '#132620' },
+    { id: 'abyss-blue', name: 'Abyss Blue', category: 'Water Dark', mode: 'dark', bg: '#020a12', panel: '#061826', accent: '#00e5ff', accent2: '#48cae4', glow: 'rgba(0,229,255,.22)', text: '#e5faff' },
+    { id: 'midnight-lagoon', name: 'Midnight Lagoon', category: 'Water Dark', mode: 'dark', bg: '#02100e', panel: '#06201c', accent: '#00ffd0', accent2: '#90e0ef', glow: 'rgba(0,255,208,.2)', text: '#eafff9' },
+    { id: 'deep-sea-glow', name: 'Deep Sea Glow', category: 'Water Dark', mode: 'dark', bg: '#010b10', panel: '#05202a', accent: '#00f5d4', accent2: '#00bbf9', glow: 'rgba(0,245,212,.22)', text: '#e6fffb' },
+    { id: 'twilight-tide', name: 'Twilight Tide', category: 'Water Dark', mode: 'dark', bg: '#050d18', panel: '#0a1b2e', accent: '#4cc9f0', accent2: '#7ee8fa', glow: 'rgba(76,201,240,.2)', text: '#eaf6ff' },
+    { id: 'navy-current', name: 'Navy Current', category: 'Water Dark', mode: 'dark', bg: '#040e16', panel: '#0a1c2a', accent: '#2ec4b6', accent2: '#cbf3f0', glow: 'rgba(46,196,182,.2)', text: '#e8fbf8' },
+    { id: 'moonlit-ocean', name: 'Moonlit Ocean', category: 'Water Dark', mode: 'dark', bg: '#030a12', panel: '#0a1826', accent: '#38bdf8', accent2: '#a5f3fc', glow: 'rgba(56,189,248,.2)', text: '#eff9ff' },
     { id: 'clean-deriv-red', name: 'Clean Deriv Red', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#f7f8fa', accent: '#ff444f', accent2: '#111827', glow: 'rgba(255,68,79,.14)', text: '#111827' },
     { id: 'fintech-blue', name: 'Fintech Blue', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#eef6ff', accent: '#2563eb', accent2: '#0f172a', glow: 'rgba(37,99,235,.14)', text: '#0f172a' },
     { id: 'success-green', name: 'Success Green', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#effaf4', accent: '#00a86b', accent2: '#102018', glow: 'rgba(0,168,107,.14)', text: '#102018' },
@@ -74,6 +94,10 @@ export const THEME_PRESETS: TThemePreset[] = [
     { id: 'trust-indigo', name: 'Trust Indigo', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#f3f4ff', accent: '#4f46e5', accent2: '#111827', glow: 'rgba(79,70,229,.14)', text: '#111827' },
     { id: 'market-teal', name: 'Market Teal', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#eefcf8', accent: '#0f766e', accent2: '#10201d', glow: 'rgba(15,118,110,.14)', text: '#10201d' },
     { id: 'minimal-red-black', name: 'Minimal Red Black', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#f5f5f5', accent: '#e31b2f', accent2: '#111111', glow: 'rgba(227,27,47,.14)', text: '#111111' },
+    { id: 'ivory-royale', name: 'Ivory Royale', category: 'Premium Light', mode: 'light', bg: '#fffef9', panel: '#f6f1e4', accent: '#a67c2e', accent2: '#1f2a44', glow: 'rgba(166,124,46,.16)', text: '#241d10' },
+    { id: 'marble-sky', name: 'Marble Sky', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#eef3f9', accent: '#2f6fdf', accent2: '#0f2a52', glow: 'rgba(47,111,223,.14)', text: '#101c2c' },
+    { id: 'champagne-cream', name: 'Champagne Cream', category: 'Premium Light', mode: 'light', bg: '#fffcf5', panel: '#f7eedd', accent: '#c9a227', accent2: '#3f4a5a', glow: 'rgba(201,162,39,.16)', text: '#2c2415' },
+    { id: 'nautical-light', name: 'Nautical Light', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#edf2f7', accent: '#1d5b8c', accent2: '#e07a5f', glow: 'rgba(29,91,140,.14)', text: '#12212e' },
     { id: 'deriv-dark-red', name: 'Deriv Dark Red', category: 'Premium Dark', mode: 'dark', bg: '#08090b', panel: '#121417', accent: '#ff444f', accent2: '#f8fafc', glow: 'rgba(255,68,79,.18)', text: '#f8fafc' },
     { id: 'graphite-blue', name: 'Graphite Blue', category: 'Premium Dark', mode: 'dark', bg: '#070b12', panel: '#101827', accent: '#3b82f6', accent2: '#e5e7eb', glow: 'rgba(59,130,246,.18)', text: '#e5e7eb' },
     { id: 'wealth-green', name: 'Wealth Green', category: 'Premium Dark', mode: 'dark', bg: '#050b08', panel: '#101812', accent: '#10b981', accent2: '#ecfdf5', glow: 'rgba(16,185,129,.18)', text: '#ecfdf5' },
@@ -84,6 +108,10 @@ export const THEME_PRESETS: TThemePreset[] = [
     { id: 'indigo-pro', name: 'Indigo Pro', category: 'Premium Dark', mode: 'dark', bg: '#080713', panel: '#121026', accent: '#6366f1', accent2: '#eef2ff', glow: 'rgba(99,102,241,.18)', text: '#eef2ff' },
     { id: 'emerald-pro', name: 'Emerald Pro', category: 'Premium Dark', mode: 'dark', bg: '#050907', panel: '#0e1712', accent: '#059669', accent2: '#ecfdf5', glow: 'rgba(5,150,105,.18)', text: '#ecfdf5' },
     { id: 'black-red-elite', name: 'Black Red Elite', category: 'Premium Dark', mode: 'dark', bg: '#050505', panel: '#111111', accent: '#dc2626', accent2: '#f5f5f5', glow: 'rgba(220,38,38,.18)', text: '#f5f5f5' },
+    { id: 'obsidian-gold', name: 'Obsidian Gold', category: 'Premium Dark', mode: 'dark', bg: '#0a0906', panel: '#161309', accent: '#d4af37', accent2: '#f2e8c9', glow: 'rgba(212,175,55,.18)', text: '#f7f1e1' },
+    { id: 'noir-emerald', name: 'Noir Emerald', category: 'Premium Dark', mode: 'dark', bg: '#050a08', panel: '#0e1a14', accent: '#34d399', accent2: '#d1fae5', glow: 'rgba(52,211,153,.18)', text: '#ecfdf5' },
+    { id: 'royal-sapphire', name: 'Royal Sapphire', category: 'Premium Dark', mode: 'dark', bg: '#060a14', panel: '#0d1628', accent: '#4f7cff', accent2: '#dbe4ff', glow: 'rgba(79,124,255,.2)', text: '#eef2ff' },
+    { id: 'velvet-noir', name: 'Velvet Noir', category: 'Premium Dark', mode: 'dark', bg: '#0a0608', panel: '#1a1014', accent: '#b76e79', accent2: '#f4dcd8', glow: 'rgba(183,110,121,.2)', text: '#f9edef' },
 ];
 
 const CUSTOM_THEME_VARIABLES = [
@@ -241,6 +269,34 @@ const removeScopedThemeVariables = (target: HTMLElement, scope: TScopedThemeTarg
     target.classList.remove('theme--light', 'theme--dark');
 };
 
+// Resolves the active app-wide preset id with the same precedence the theme
+// selector uses: the stored preset, else the stored light/dark mode, else the
+// app default (light).
+export const getActiveAppThemePresetId = () => {
+    if (typeof window === 'undefined') return DEFAULT_THEME_PRESETS[0].id;
+    return (
+        localStorage.getItem(THEME_PRESET_STORAGE_KEY) ||
+        (localStorage.getItem('theme') === 'dark' ? 'default-dark' : 'default-light')
+    );
+};
+
+// The navigation bar's default theme IS the Whole App theme — which is light
+// by default — so with no dedicated navbar preset chosen, the bar is painted
+// with the app preset's colors instead of a hardcoded fallback. Nothing is
+// persisted here; picking a dedicated navbar preset always wins.
+const applyNavbarFollowTheme = () => {
+    const target = getScopedThemeTarget('navbar');
+    if (!target) return;
+
+    const appPreset = getThemePresetById(getActiveAppThemePresetId());
+    removeScopedThemeVariables(target, 'navbar');
+    target.classList.toggle('theme--light', appPreset.mode === 'light');
+    target.classList.toggle('theme--dark', appPreset.mode === 'dark');
+    Object.entries(deriveNavbarThemeVariables(appPreset)).forEach(([variable, value]) =>
+        target.style.setProperty(variable, value)
+    );
+};
+
 // Applies the scope's stored (or explicitly passed) preset to its live target
 // element. When the target is not mounted (e.g. the Home tab while the user is
 // on another tab), the choice is still persisted and takes effect the moment
@@ -250,7 +306,12 @@ export const applyScopedThemePreset = (scope: TScopedThemeTarget, presetId?: str
 
     const scopeKey = THEME_SCOPE_STORAGE_KEYS[scope];
     const requestedId = presetId ?? localStorage.getItem(scopeKey);
-    if (!requestedId) return null;
+    if (!requestedId) {
+        // Without a stored preset the navigation bar follows the Whole App
+        // theme (light by default); the Home tab keeps its original look.
+        if (scope === 'navbar') applyNavbarFollowTheme();
+        return null;
+    }
 
     const preset = getThemePresetById(requestedId);
     localStorage.setItem(scopeKey, preset.id);
@@ -276,6 +337,9 @@ export const clearScopedThemePreset = (scope: TScopedThemeTarget) => {
     if (typeof document === 'undefined') return;
     const target = getScopedThemeTarget(scope);
     if (target) removeScopedThemeVariables(target, scope);
+    // "Reset to app theme" restores the follow look immediately for the
+    // navigation bar; the Home tab returns to its original hardcoded look.
+    if (scope === 'navbar') applyNavbarFollowTheme();
 };
 
 export const getThemePresetCategories = () =>
@@ -302,6 +366,13 @@ export const applyThemePreset = (presetId?: string | null) => {
     target.dataset.themePreset = preset.id;
     localStorage.setItem('theme', preset.mode);
     localStorage.setItem(THEME_PRESET_STORAGE_KEY, preset.id);
+
+    // Keep the navigation bar locked to the Whole App theme while the user
+    // has not chosen a dedicated navigation-bar theme (runs for default and
+    // custom presets alike).
+    if (!localStorage.getItem(THEME_SCOPE_STORAGE_KEYS.navbar)) {
+        applyNavbarFollowTheme();
+    }
 
     if (preset.id.startsWith('default-')) {
         return preset;
