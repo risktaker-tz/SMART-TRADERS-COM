@@ -208,11 +208,94 @@ const normalizeOpenContractResponse = response => {
     };
 };
 
-const normalizeResponse = response => {
+// ══════════════════════════════════════════════════════════════════════
+// trading_times shape restoration (chart load fix)
+//
+// The V1 public endpoint omits `events` (and can omit `times` /
+// `trading_days`) on symbols that have no special market events, while
+// the V3 contract always carries them. The chart library's trading-times
+// parser maps over `events` unconditionally, so a single omitted array
+// throws "Cannot read properties of undefined (reading 'map')" and
+// rejects the chart's boot promise — every SmartCharts instance then
+// freezes on "Retrieving Trading Times..." and never retrieves any
+// chart data for the rest of the session.
+//
+// This adapter restores the exact V3 response shape (empty arrays where
+// V3 sends empty arrays) BEFORE the response reaches the library. It is
+// a synchronous pass over the ~90 symbol entries that runs only on
+// responses which actually contain `trading_times` — tick, quote,
+// proposal and contract responses are returned untouched, so trading
+// latency and behavior are unaffected.
+// ══════════════════════════════════════════════════════════════════════
+const DEFAULT_TRADING_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+const normalizeTradingTimes = response => {
+    const trading_times = response?.trading_times;
+
+    if (!trading_times || !Array.isArray(trading_times.markets)) return response;
+
+    for (const market of trading_times.markets) {
+        if (!market) continue;
+        if (!Array.isArray(market.submarkets)) {
+            market.submarkets = [];
+            continue;
+        }
+        for (const submarket of market.submarkets) {
+            if (!submarket) continue;
+            if (!Array.isArray(submarket.symbols)) {
+                submarket.symbols = [];
+                continue;
+            }
+            for (const symbol of submarket.symbols) {
+                if (!symbol || typeof symbol !== 'object') continue;
+
+                // The parser maps over events unconditionally — V3 sends [].
+                if (!Array.isArray(symbol.events)) {
+                    symbol.events = [];
+                } else {
+                    // Each event must carry string `dates` / `descrip`
+                    // (the parser calls .includes() / .toLowerCase() on them).
+                    symbol.events = symbol.events.filter(
+                        event => event && typeof event === 'object' && typeof event.dates === 'string'
+                    );
+                    for (const event of symbol.events) {
+                        if (typeof event.descrip !== 'string') event.descrip = '';
+                    }
+                }
+
+                // Defensive: the parser destructures open/close arrays and
+                // iterates trading_days — never let them be absent.
+                if (!symbol.times || typeof symbol.times !== 'object') {
+                    symbol.times = { open: ['00:00:00'], close: ['23:59:59'] };
+                } else {
+                    if (!Array.isArray(symbol.times.open)) symbol.times.open = ['00:00:00'];
+                    if (!Array.isArray(symbol.times.close)) symbol.times.close = ['23:59:59'];
+                }
+                if (!Array.isArray(symbol.trading_days)) {
+                    symbol.trading_days = [...DEFAULT_TRADING_DAYS];
+                }
+            }
+        }
+    }
+
+    return response;
+};
+
+const normalizeCoreResponse = response => {
     if (!response || typeof response !== 'object') return response;
     return normalizeOpenContractResponse(
         normalizeBuyResponse(normalizeProposalResponse(normalizeHistoryResponse(normalizeActiveSymbols(response))))
     );
+};
+
+// normalizeResponse keeps its established name as THE single entry point so
+// every consumer (send promises AND onMessage broadcasts) sees the restored
+// trading-times shape. Responses without `trading_times` cost one property
+// check and pass through unchanged.
+const normalizeResponse = response => {
+    if (!response || typeof response !== 'object') return response;
+    if (!response.trading_times) return normalizeCoreResponse(response);
+    return normalizeTradingTimes(normalizeCoreResponse(response));
 };
 
 const normalizeOptionsRequest = request => {

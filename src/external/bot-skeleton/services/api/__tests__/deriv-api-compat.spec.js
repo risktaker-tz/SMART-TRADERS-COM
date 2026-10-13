@@ -104,3 +104,78 @@ describe('Deriv parameter purchase routing', () => {
         expect(response.buy.transaction_id).toBe('transaction-1');
     });
 });
+
+describe('trading_times shape restoration (chart load fix)', () => {
+    // The V1 endpoint omits `events` on symbols with no special events.
+    // The chart library maps over `events` unconditionally, so the exact
+    // production response shape must come out of send() parser-ready.
+    const V1_SHAPE_RESPONSE = () => ({
+        echo_req: { trading_times: '2026-10-13' },
+        msg_type: 'trading_times',
+        req_id: 2,
+        trading_times: {
+            markets: [
+                {
+                    name: 'Synthetic Indices',
+                    submarkets: [
+                        {
+                            name: 'Continuous Indices',
+                            symbols: [
+                                {
+                                    name: 'Volatility 10 (1s) Index',
+                                    underlying_symbol: '1HZ10V',
+                                    times: { open: ['00:00:00'], close: ['23:59:59'], settlement: '23:59:59' },
+                                    trading_days: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+                                    // events intentionally omitted — the V1 gap
+                                },
+                                {
+                                    name: 'Event Symbol',
+                                    symbol: 'EVT',
+                                    events: [{ dates: '2026-10-13', descrip: 'Closes early (at 13:00)' }],
+                                    times: { open: ['00:00:00'], close: ['23:59:59'] },
+                                    trading_days: ['Mon'],
+                                },
+                                {
+                                    name: 'Malformed Event Symbol',
+                                    symbol: 'BAD',
+                                    events: [null, { descrip: 'no dates' }, { dates: '2026-10-13' }],
+                                    times: { open: ['00:00:00'], close: ['23:59:59'] },
+                                    trading_days: ['Mon'],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        },
+    });
+
+    it('fills parser-critical arrays on the raw socket message path', () => {
+        const client = createClient();
+        client.messageListeners = new Set();
+        client.connectionListeners = { message: new Set() };
+        const listener = jest.fn();
+        client.messageListeners.add(listener);
+
+        client.emitMessage(V1_SHAPE_RESPONSE());
+
+        const symbol = listener.mock.calls[0][0].data.trading_times.markets[0].submarkets[0].symbols[0];
+        expect(Array.isArray(symbol.events)).toBe(true);
+    });
+
+    it('keeps every market open-flag safe when submarkets or symbols are absent', () => {
+        const client = createClient();
+        client.messageListeners = new Set();
+        client.connectionListeners = { message: new Set() };
+        const listener = jest.fn();
+        client.messageListeners.add(listener);
+
+        client.emitMessage({
+            trading_times: { markets: [{ name: 'Empty' }, { name: 'With Holes', submarkets: [null] }] },
+        });
+
+        const trading_times = listener.mock.calls[0][0].data.trading_times;
+        expect(trading_times.markets[0].submarkets).toEqual([]);
+        expect(trading_times.markets[1].submarkets[0]).toBeNull();
+    });
+});
