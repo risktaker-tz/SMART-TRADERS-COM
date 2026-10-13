@@ -56,7 +56,8 @@ import {
     isKnownMonitorVoiceClip,
     MONITOR_MARKET_CLIP_BY_SYMBOL,
     MONITOR_VOICE_PAUSE_CLAUSE,
-    numberToMonitorVoiceClips,
+    monitorVoiceMoreTailClip,
+    monitorVoiceSentenceClip,
     type TMonitorVoiceClipPlayer,
 } from './auto-market-monitor-realistic-voice';
 
@@ -363,21 +364,44 @@ const monitorVoiceSideClipPart = (
 ): string[] | null => {
     const symbols = events.filter(event => event.side === side).map(event => event.symbol);
     if (!symbols.length) return null;
-    const phraseClip = `phrase-${side}-${symbols.length === 1 ? 'signal' : 'signals'}-${type}`;
-    if (!isKnownMonitorVoiceClip(phraseClip)) return null;
-    const clips: string[] = [phraseClip];
-    const listed = symbols.slice(0, MONITOR_VOICE_MAX_NAMES);
-    for (let index = 0; index < listed.length; index += 1) {
-        if (index > 0 && index === listed.length - 1) clips.push('join-and');
-        const nameClip = MONITOR_MARKET_CLIP_BY_SYMBOL[listed[index]];
-        if (!nameClip) return null;
-        clips.push(nameClip);
+    // Gold path — a single market plays ONE whole recorded sentence: a
+    // single natural intonation contour, nothing stitched, no pauses
+    // that sound like hesitating.
+    if (symbols.length === 1) {
+        const sentence = monitorVoiceSentenceClip(side, type, symbols[0]);
+        if (sentence && isKnownMonitorVoiceClip(sentence)) return [sentence];
     }
+    // Continuation path — every clip ends with continuation prosody and
+    // its natural pause baked in, so the chain reads like one sentence.
+    const opener = `opener-${side}-${symbols.length === 1 ? 'signal' : 'signals'}-${type}`;
+    if (!isKnownMonitorVoiceClip(opener)) return null;
+    const clips: string[] = [opener];
+    const listed = symbols.slice(0, MONITOR_VOICE_MAX_NAMES);
     const remaining = symbols.length - listed.length;
+    for (let index = 0; index < listed.length; index += 1) {
+        const base = MONITOR_MARKET_CLIP_BY_SYMBOL[listed[index]];
+        if (!base) return null;
+        // Last-item prosody: a joined list member takes the "and" variant
+        // ("…and <name>") with continuation pitch while more names or the
+        // "and N more" tail follow, final pitch at the end. A SOLO composed
+        // name (single market without a whole-sentence clip) takes the
+        // plain final variant — no stray "and" that the text never has.
+        const isLast = index === listed.length - 1;
+        const variant = !isLast
+            ? '-c'
+            : listed.length > 1
+              ? remaining > 0
+                ? '-and-c'
+                : '-and-f'
+              : '-f';
+        const clip = `${base}${variant}`;
+        if (!isKnownMonitorVoiceClip(clip)) return null;
+        clips.push(clip);
+    }
     if (remaining > 0) {
-        const numberClips = numberToMonitorVoiceClips(remaining);
-        if (!numberClips) return null;
-        clips.push('join-and', ...numberClips, 'join-more');
+        const tail = monitorVoiceMoreTailClip(remaining);
+        if (!tail) return null;
+        clips.push(tail);
     }
     return clips;
 };
