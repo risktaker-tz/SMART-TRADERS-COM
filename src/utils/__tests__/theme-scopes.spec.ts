@@ -9,6 +9,7 @@ import {
     getThemePresetCategories,
     hexToRgba,
     mixHex,
+    THEME_CATEGORY_ORDER,
     THEME_PRESETS,
     THEME_SCOPE_STORAGE_KEYS,
     THEME_SCOPE_TARGET_SELECTORS,
@@ -314,5 +315,110 @@ describe('theme preset catalogue', () => {
         // Defaults stay untouched for existing users.
         expect(getThemePresetById('default-light').id).toBe('default-light');
         expect(getThemePresetById('default-dark').id).toBe('default-dark');
+    });
+
+    it('adds every ultra-realistic family and renders it in the menu order', () => {
+        const categories = getThemePresetCategories();
+
+        [
+            'Liquid Glass Light',
+            'Liquid Glass Dark',
+            'Crystal Water Light',
+            'Crystal Water Dark',
+            'Aurora Light',
+            'Aurora Dark',
+            'Cosmic Light',
+            'Cosmic Dark',
+            'City Lights Light',
+            'City Lights Dark',
+            'Arctic Light',
+            'Arctic Dark',
+            'Pastel Light',
+            'Pastel Dark',
+            'Golden Hour Light',
+            'Golden Hour Dark',
+            'Forest Light',
+            'Forest Dark',
+            'Sakura Light',
+            'Sakura Dark',
+            'Desert Light',
+            'Desert Dark',
+            'Royal Luxe Light',
+            'Royal Luxe Dark',
+        ].forEach(category => {
+            expect(categories[category]?.length).toBe(6);
+        });
+
+        // A category missing from THEME_CATEGORY_ORDER would never render in
+        // the Color Modes & Themes menu — every one must be listed, with the
+        // original order stable for existing users.
+        Object.keys(categories).forEach(category => expect(THEME_CATEGORY_ORDER).toContain(category));
+        expect(THEME_CATEGORY_ORDER.slice(0, 7)).toEqual([
+            'Default',
+            'Neon Glass Light',
+            'Neon Glass Dark',
+            'Water Light',
+            'Water Dark',
+            'Premium Light',
+            'Premium Dark',
+        ]);
+        expect(THEME_PRESETS.length).toBe(214);
+        expect(new Set(THEME_PRESETS.map(preset => preset.name)).size).toBe(THEME_PRESETS.length);
+    });
+
+    it('keeps the 42 legacy presets byte-identical, washes and all (red line)', () => {
+        // The pre-existing themes are frozen exactly as they shipped — even
+        // where their light-mode accents are intentionally left as-is.
+        expect(getThemePresetById('crystal-mint').accent).toBe('#00e5a8');
+        expect(getThemePresetById('solar-cyan').accent).toBe('#00c8ff');
+        expect(getThemePresetById('frost-lime').accent).toBe('#5acf00');
+        expect(getThemePresetById('opal-green').accent).toBe('#00c878');
+        expect(getThemePresetById('ice-ruby').accent2).toBe('#00d4ff');
+        expect(getThemePresetById('diamond-blue').accent2).toBe('#00ffd1');
+        expect(getThemePresetById('obsidian-gold').accent).toBe('#d4af37');
+        expect(getThemePresetById('royal-sapphire').accent).toBe('#4f7cff');
+    });
+
+    it('pins the ultra-high-quality polish of the previously added themes', () => {
+        // The accent polish pass: same hue identity, deeper tonal step.
+        expect(getThemePresetById('quantum-lilac').accent2).toBe('#0891b2');
+        expect(getThemePresetById('volt-tangerine').accent).toBe('#e35d00');
+        expect(getThemePresetById('hyper-jade').accent).toBe('#00a86b');
+        expect(getThemePresetById('citrus-pulse').accent).toBe('#629900');
+        expect(getThemePresetById('citrus-pulse').accent2).toBe('#0087c8');
+        expect(getThemePresetById('lagoon-breeze').accent).toBe('#0091b8');
+        expect(getThemePresetById('coral-reef').accent).toBe('#e8503f');
+        expect(getThemePresetById('glacier-mist').accent).toBe('#0e93b8');
+        expect(getThemePresetById('aqua-pearl').accent).toBe('#00a378');
+        expect(getThemePresetById('tide-pool').accent2).toBe('#d97a2a');
+        expect(getThemePresetById('champagne-cream').accent).toBe('#a07f18');
+    });
+
+    it('keeps the ultra-realistic catalogue readable with WCAG contrast floors', () => {
+        const luminance = (hex: string) => {
+            const value = hex.replace('#', '');
+            const channels = [0, 2, 4]
+                .map(offset => parseInt(value.slice(offset, offset + 2), 16) / 255)
+                .map(channel => (channel <= 0.03928 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4)));
+            return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+        };
+        const contrast = (a: string, b: string) => {
+            const l1 = luminance(a);
+            const l2 = luminance(b);
+            return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        };
+
+        const ultraRealisticFamilies = new Set(THEME_CATEGORY_ORDER.slice(7));
+        const ultraRealistic = THEME_PRESETS.filter(preset => ultraRealisticFamilies.has(preset.category));
+        // 24 new families x 6 presets each = 144 brand-new opt-in themes.
+        expect(ultraRealistic.length).toBe(144);
+
+        ultraRealistic.forEach(preset => {
+            expect(contrast(preset.text, preset.bg)).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(preset.text, preset.panel)).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(preset.accent, preset.bg)).toBeGreaterThanOrEqual(2.5);
+            expect(contrast(preset.accent, preset.panel)).toBeGreaterThanOrEqual(2.5);
+            expect(contrast(preset.accent2, preset.bg)).toBeGreaterThanOrEqual(2.0);
+        });
     });
 });

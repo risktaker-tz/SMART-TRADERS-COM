@@ -5,6 +5,7 @@ import {
     getScopedThemePresetId,
     getThemePresetById,
     getThemePresetCategories,
+    THEME_CATEGORY_ORDER,
     THEME_SCOPE_STORAGE_KEYS,
     TScopedThemeTarget,
     TThemeScope,
@@ -16,16 +17,6 @@ type TThemeSelectorProps = {
     onClose: () => void;
     onSelect: (preset_id: string) => void;
 };
-
-const CATEGORY_ORDER = [
-    'Default',
-    'Neon Glass Light',
-    'Neon Glass Dark',
-    'Water Light',
-    'Water Dark',
-    'Premium Light',
-    'Premium Dark',
-];
 
 type TSelectorScope = TThemeScope | 'all';
 
@@ -166,7 +157,7 @@ const ThemeSelector = ({ activePresetId, onClose, onSelect }: TThemeSelectorProp
                 )}
 
                 <div className='theme-selector__content'>
-                    {CATEGORY_ORDER.map(category => (
+                    {THEME_CATEGORY_ORDER.map(category => (
                         <section className='theme-selector__group' key={category}>
                             <h3>{category}</h3>
                             <div className='theme-selector__grid'>
