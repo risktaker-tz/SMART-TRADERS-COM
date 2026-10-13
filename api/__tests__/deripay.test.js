@@ -5,6 +5,10 @@ const { Readable } = require('stream');
 // its deployment configuration at load time, exactly like the copy-trading
 // and deriv-token functions do.
 process.env.DERIPAY_API_URL = 'https://deripay.test';
+// Security audit SEC-001: tests must never reference the real partner key —
+// the implementation no longer carries a fallback, so tests set their own.
+process.env.DERIPAY_API_KEY = 'deripay_sk_test_key';
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
 
 // Mutable so individual tests can simulate "no stored connection yet".
 let mockConnectionRow = {

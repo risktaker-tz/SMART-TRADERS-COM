@@ -4,6 +4,10 @@ const { Readable } = require('stream');
 // Environment must be set before the handler is required — the module reads
 // its deployment configuration at load time.
 process.env.DERIPAY_API_URL = 'https://deripay.test';
+// Security audit SEC-001: tests must never reference the real partner key —
+// the implementation no longer carries a fallback, so tests set their own.
+process.env.DERIPAY_API_KEY = 'deripay_sk_test_key';
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
 
 // Mutable so individual tests can simulate admin session states.
 let mockAdminSessionValid = false;
@@ -161,9 +165,7 @@ describe('Mobile Payments admin statistics (partner commission dashboard)', () =
         expect(lastDeripayCall.url).toBe(
             'https://deripay.test/api/deriv/statistics?from=2026-09-12&to=2026-10-11&timezone=Africa%2FNairobi&granularity=day&currency=KES'
         );
-        expect(lastDeripayCall.init.headers['X-API-Key']).toBe(
-            process.env.DERIPAY_API_KEY || 'deripay_sk_5X14vPBiU3Jke7kj-2wMH2qUJVc7C7E4YnmKQFLtvF4'
-        );
+        expect(lastDeripayCall.init.headers['X-API-Key']).toBe(process.env.DERIPAY_API_KEY);
         expect(lastDeripayCall.init.headers.Accept).toBe('application/json');
         const body = parseBody(response);
         expect(body.success).toBe(true);

@@ -58,3 +58,11 @@ playwright.config.ts
 
 # Private agent work notes — never part of the project
 worklog.md
+
+# Security hygiene (audit SEC-002): local build cache, internal AI tooling and
+# ghost submodule pointers are never part of the deployed site — keep them out
+# of the repository so no internal material can ever ship or leak.
+.next/
+skills/
+/SMART-TRADERS-COM
+/deriv-com

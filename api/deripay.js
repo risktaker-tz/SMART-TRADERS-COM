@@ -33,22 +33,22 @@ const {
 } = require('./_security');
 
 /**
- * Deployment configuration — the two values the Vercel project must configure
- * (DERIPAY_API_URL + DERIPAY_API_KEY), exactly as the spec's own backend
- * wrapper reads them (`process.env.DERIPAY_API_URL`, `process.env.DERIPAY_API_KEY`).
- * The API key mirrors the deployment-fallback convention used by
- * api/copy-trading.js so the service works before dashboard env vars are set;
- * explicit environment values always take precedence. The base URL is issued
- * per partner during onboarding and is therefore environment-configuration
- * only — it is never invented here. Both values stay server-side.
+ * Deployment configuration — the three values the Vercel project must configure
+ * (DERIPAY_API_URL + DERIPAY_API_KEY + SUPABASE_SERVICE_ROLE_KEY), exactly as
+ * the spec's own backend wrapper reads them (`process.env.DERIPAY_API_URL`,
+ * `process.env.DERIPAY_API_KEY`). SECURITY AUDIT (SEC-001): no secret literal
+ * may ever exist in source — a previous hardcoded fallback for the Deripay API
+ * key and the Supabase service-role key was removed. Secrets live ONLY in the
+ * Vercel environment; if one is missing the service fails closed with 503 and
+ * never guesses. The base URL is issued per partner during onboarding and is
+ * therefore environment-configuration only — it is never invented here. All
+ * values stay server-side and never reach the browser bundle.
  */
 const DERIPAY_API_URL = (process.env.DERIPAY_API_URL || '').replace(/\/+$/, '');
-const DERIPAY_API_KEY = process.env.DERIPAY_API_KEY || 'deripay_sk_5X14vPBiU3Jke7kj-2wMH2qUJVc7C7E4YnmKQFLtvF4';
+const DERIPAY_API_KEY = process.env.DERIPAY_API_KEY || '';
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://dlqubqbeemtjrqdbrvag.supabase.co';
 const SUPABASE_SERVICE_ROLE_KEY =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SERVICE_KEY ||
-    'sb_secret_QiytDTDvvr8x_Brp2V0cgg_iF1f12Kv';
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '';
 // The new-platform Deriv OAuth client id the customer authorizes (the same
 // application the site logs in with). Legacy numeric app ids are not accepted.
 const DERIV_OAUTH_CLIENT_ID = process.env.APP_ID || '33Iv4avyjrjcCHpv0zWZi';
@@ -95,6 +95,11 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
     auth: { persistSession: false, autoRefreshToken: false },
 });
 
+// Fail closed, loudly and once, when the deployment is missing its server-only
+// secrets (security audit SEC-001): the function answers 503 for every action
+// instead of attempting calls that could never authenticate.
+const isDeripayServiceConfigured = () => Boolean(DERIPAY_API_URL && DERIPAY_API_KEY && SUPABASE_SERVICE_ROLE_KEY);
+
 class ActionError extends Error {
     constructor(statusCode, code, message, extra = {}) {
         super(message);
@@ -109,7 +114,9 @@ const fail = (statusCode, code, message, extra = {}) => {
 };
 
 const requireDeripayConfig = () => {
-    if (!DERIPAY_API_URL) {
+    // SEC-001: both partner values are env-only. Failing closed here keeps any
+    // future call site honest even if the handler-level guard is bypassed.
+    if (!DERIPAY_API_URL || !DERIPAY_API_KEY) {
         // Machine-readable code only — the text stays generic so no
         // deployment/configuration detail ever reaches a site user.
         fail(503, 'MPAY_NOT_CONFIGURED', 'Mobile Services is temporarily unavailable. Please try again later.');
@@ -816,6 +823,17 @@ module.exports = async (request, response) => {
         if (!action) fail(400, 'MPAY_INVALID_ACTION', 'A Mobile Services action is required.');
         consumeActionRate(request, response, action);
 
+        // SEC-001 fail closed: without the server-only partner configuration no
+        // action can ever succeed, so the service answers 503 instead of
+        // emitting calls that could never authenticate. The `status` action is
+        // deliberately exempt — it reports `{ configured: false }` honestly so
+        // the UI can explain that Mobile Services is not active. The wording
+        // mirrors the established MPAY_NOT_CONFIGURED convention: machine
+        // readable code only, no deployment detail ever reaches a caller.
+        if (action !== 'status' && !isDeripayServiceConfigured()) {
+            fail(503, 'MPAY_NOT_CONFIGURED', 'Mobile Services is temporarily unavailable. Please try again later.');
+        }
+
         // Maintenance master switch: admin-only report actions are exempt so
         // the partner dashboard keeps working while customers are locked out.
         if (!ADMIN_ONLY_ACTIONS.has(action)) {
@@ -828,7 +846,7 @@ module.exports = async (request, response) => {
                 const { loginid } = await authenticate(request);
                 // An unconfigured deployment is reported honestly (no mock
                 // data) so the UI can explain that the service is not active.
-                if (!DERIPAY_API_URL) {
+                if (!isDeripayServiceConfigured()) {
                     sendJson(response, 200, { success: true, data: { connected: false, configured: false } });
                     return;
                 }

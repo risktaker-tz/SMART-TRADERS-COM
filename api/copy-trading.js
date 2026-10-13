@@ -20,17 +20,17 @@ const {
 } = require('./_copy_journal');
 
 /**
- * Deployment fallbacks — the two environment variables the Vercel project
- * must configure (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY). They mirror the
- * browser client defaults in src/utils/supabase/client.ts so the deployed
- * copy trading API keeps working even before the dashboard environment
- * variables are set; explicit environment values always take precedence.
+ * Deployment configuration — the two environment variables the Vercel project
+ * must configure (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY). SECURITY AUDIT
+ * (SEC-001): the previous hardcoded service-role key fallback was removed —
+ * no secret literal may ever exist in source. Secrets live ONLY in the Vercel
+ * environment (where they are configured); without them the service fails
+ * closed with 503, exactly like every other env-only API route in this
+ * project (admin.js, user-activity.js, competition-*.js).
  */
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://dlqubqbeemtjrqdbrvag.supabase.co';
 const SUPABASE_SERVICE_ROLE_KEY =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SERVICE_KEY ||
-    'sb_secret_QiytDTDvvr8x_Brp2V0cgg_iF1f12Kv';
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '';
 const DERIV_APP_ID = process.env.APP_ID || '33Iv4avyjrjcCHpv0zWZi';
 const DERIV_REST_BASE_URL = process.env.DERIV_REST_BASE_URL || 'https://api.derivws.com';
 const TOKEN_PATTERN = /^[A-Za-z0-9._~+\-/=]{10,4096}$/;
