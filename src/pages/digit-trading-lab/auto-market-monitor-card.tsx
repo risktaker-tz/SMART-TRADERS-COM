@@ -74,6 +74,14 @@ import {
 const SAMPLE_BATCH_CONCURRENCY = 4; // markets seeded per batch
 const PUBLISH_THROTTLE_MS = 250; // ranked-list UI refresh cadence
 const SUBSCRIBE_RETRY_MS = 60000; // ONLY failed subscriptions are retried — never a rescan cycle
+// Stability layer — every selected market must keep being analysed
+// individually no matter what the shared connection does between
+// publishes. A subscribed market that stops delivering live ticks
+// (zombie socket, lost stream, replaced connection) is detected here and
+// rebuilt on the slow cadence; the watchdog sweeps more often than the
+// retry cadence so recovery is measured in seconds, not minutes.
+const MONITOR_STALE_TICK_MS = 90000; // no live tick for this long = stream lost
+const MONITOR_WATCHDOG_INTERVAL_MS = 15000; // staleness + transport sweep
 
 // Same shape as the Over/Under scanner's per-market state (the lab's
 // established monitoring state conventions).
@@ -86,6 +94,8 @@ type TMonitorMarketState = {
     revision: number;
     hasFreshLiveTick: boolean;
     lastTickEpoch: number | null;
+    /** Epoch ms of the last LIVE tick appended (staleness detection). */
+    lastTickAtEpochMs: number | null;
     subscriptionId: string | null;
     subscribed: boolean;
     /** Epoch ms of the last subscription ATTEMPT (retry throttling for
@@ -212,6 +222,11 @@ export const AutoMarketMonitorCard = ({
         const states = new Map<string, TMonitorMarketState>();
         let publishTimer: ReturnType<typeof setTimeout> | null = null;
         let messageSubscription: { unsubscribe?: () => void } | null = null;
+        // The socket instance the shared tick listener is bound to. A
+        // connection revival replaces api_base.api entirely — the old
+        // listener dies with the old instance, so the identity is tracked
+        // to re-bind on the fresh one (staleness watchdog below).
+        let attachedApi: unknown = null;
         const symbols = selectedSymbolsKey.split('|');
 
         const buildRow = (state: TMonitorMarketState): AutoMarketMonitorRow => {
@@ -240,7 +255,18 @@ export const AutoMarketMonitorCard = ({
             publishTimer = setTimeout(() => {
                 publishTimer = null;
                 if (!active) return;
-                setRows(rankAutoMarketMonitorMarkets(Array.from(states.values()).map(buildRow)));
+                // Per-market isolation: one unusable snapshot must never
+                // freeze the whole ranked list — that market simply keeps
+                // its previous standing this publish and re-enters on the
+                // next fresh tick.
+                const rankedRows = Array.from(states.values()).map(state => {
+                    try {
+                        return buildRow(state);
+                    } catch {
+                        return null;
+                    }
+                }).filter((row): row is AutoMarketMonitorRow => row !== null);
+                setRows(rankAutoMarketMonitorMarkets(rankedRows));
             }, PUBLISH_THROTTLE_MS);
         };
 
@@ -248,7 +274,14 @@ export const AutoMarketMonitorCard = ({
         // monitor is never restarted for a threshold change.
         recalculateRef.current = () => {
             if (!active) return;
-            setRows(rankAutoMarketMonitorMarkets(Array.from(states.values()).map(buildRow)));
+            const rankedRows = Array.from(states.values()).map(state => {
+                try {
+                    return buildRow(state);
+                } catch {
+                    return null;
+                }
+            }).filter((row): row is AutoMarketMonitorRow => row !== null);
+            setRows(rankAutoMarketMonitorMarkets(rankedRows));
         };
 
         const appendDigit = (state: TMonitorMarketState, digit: number) => {
@@ -257,6 +290,13 @@ export const AutoMarketMonitorCard = ({
             appendOverUnderDigit(state.digits, state.counts, digit, requiredSampleSize);
             state.revision += 1;
             state.hasFreshLiveTick = true;
+            state.lastTickAtEpochMs = Date.now();
+        };
+
+        const resetAnalysisWindow = (state: TMonitorMarketState) => {
+            state.digits.length = 0;
+            state.counts = new Array(10).fill(0) as number[];
+            state.hasFreshLiveTick = false;
         };
 
         const subscribeMarket = async (symbol: string, displayName: string) => {
@@ -274,6 +314,7 @@ export const AutoMarketMonitorCard = ({
                     revision: 0,
                     hasFreshLiveTick: false,
                     lastTickEpoch: null,
+                    lastTickAtEpochMs: null,
                     subscriptionId: null,
                     subscribed: false,
                     lastAttemptAtEpochMs: 0,
@@ -281,6 +322,13 @@ export const AutoMarketMonitorCard = ({
             states.set(symbol, state);
             state.displayName = displayName;
             state.lastAttemptAtEpochMs = Date.now();
+            // Re-seed hygiene: a retry attempt (failed live subscribe,
+            // watchdog revival of a lost stream) must rebuild the rolling
+            // window from scratch — appending a second seed onto an
+            // existing window would double-count the history and distort
+            // the market's digit distribution. First attempts start empty,
+            // so this is a no-op for them.
+            resetAnalysisWindow(state);
 
             try {
                 // Step 1 — digit history seed (the Over/Under scanner's
@@ -346,26 +394,9 @@ export const AutoMarketMonitorCard = ({
         const start = async () => {
             // ONE shared onMessage listener for every monitored market
             // (the Over/Under scanner's convention — fewer subscriptions,
-            // no per-market listeners).
-            messageSubscription =
-                api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
-                    if (!active || data?.msg_type !== 'tick') return;
-                    const symbol = data?.tick?.symbol || data?.echo_req?.ticks;
-                    if (typeof symbol !== 'string') return;
-                    const state = states.get(symbol);
-                    if (!state || !state.subscribed) return;
-                    const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
-                    if (!liveTick) return;
-                    if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
-                    const digit = extractRowDigit(liveTick.tick.quote!, state.decimalPlaces);
-                    if (digit === null) return;
-                    const epoch = Number(liveTick.tick.epoch);
-                    if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
-                    appendDigit(state, digit);
-                    // Publish on EVERY fresh tick (throttled) — rankings
-                    // follow the live stream continuously.
-                    publish();
-                }) || null;
+            // no per-market listeners). Re-bindable: the watchdog re-attaches
+            // it whenever the connection instance is replaced.
+            attachMessageSubscription();
 
             for (let index = 0; index < symbols.length && active; index += SAMPLE_BATCH_CONCURRENCY) {
                 const batch = symbols.slice(index, index + SAMPLE_BATCH_CONCURRENCY);
@@ -377,6 +408,58 @@ export const AutoMarketMonitorCard = ({
                 );
             }
             publish();
+        };
+
+        // Shared-listener binding — tracked per connection instance so a
+        // revival (api_base.api replaced) is detected and repaired.
+        const detachMessageSubscription = () => {
+            try {
+                messageSubscription?.unsubscribe?.();
+            } catch {
+                /* the old stream may already be gone with its socket */
+            }
+            messageSubscription = null;
+            attachedApi = null;
+        };
+        const attachMessageSubscription = () => {
+            if (!active) return;
+            const api = api_base?.api;
+            if (!api || attachedApi === api) return;
+            detachMessageSubscription();
+            try {
+                messageSubscription =
+                    api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                        if (!active || data?.msg_type !== 'tick') return;
+                        // Per-tick isolation: one malformed tick must never
+                        // break the shared stream every monitored market
+                        // depends on.
+                        try {
+                            const symbol = data?.tick?.symbol || data?.echo_req?.ticks;
+                            if (typeof symbol !== 'string') return;
+                            const state = states.get(symbol);
+                            if (!state || !state.subscribed) return;
+                            const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
+                            if (!liveTick) return;
+                            if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
+                            const digit = extractRowDigit(liveTick.tick.quote!, state.decimalPlaces);
+                            if (digit === null) return;
+                            const epoch = Number(liveTick.tick.epoch);
+                            if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
+                            appendDigit(state, digit);
+                            // Publish on EVERY fresh tick (throttled) — rankings
+                            // follow the live stream continuously.
+                            publish();
+                        } catch {
+                            /* the stream stays alive for every other market */
+                        }
+                    }) || null;
+                attachedApi = api;
+            } catch {
+                // Attach failed (mid-revival socket) — the watchdog re-binds
+                // as soon as a fresh instance is observable.
+                messageSubscription = null;
+                attachedApi = null;
+            }
         };
 
         // Slow safety net: ONLY a market whose subscription attempt failed
@@ -392,6 +475,58 @@ export const AutoMarketMonitorCard = ({
             });
         }, SUBSCRIBE_RETRY_MS);
 
+        // Stability watchdog — every market keeps being analysed
+        // individually, forever:
+        //   1. Transport replacement: a connection revival swaps api_base.api
+        //      for a fresh instance; the shared listener and every live
+        //      subscription die with the old one. Re-bind the listener and
+        //      let the slow cadence rebuild each market on the new socket.
+        //   2. Lost streams: a market marked subscribed that stopped
+        //      delivering live ticks (zombie socket, dropped stream) is
+        //      rebuilt exactly like a failed attempt — same window, same
+        //      seeding, same rules. Qualification logic itself is untouched.
+        const watchdogInterval = setInterval(() => {
+            if (!active) return;
+            const now = Date.now();
+            if (api_base?.api && attachedApi !== api_base.api) {
+                attachMessageSubscription();
+                states.forEach(state => {
+                    if (!state.subscribed) return;
+                    if (state.subscriptionId) {
+                        try {
+                            void Promise.resolve(api_base.api!.send({ forget: state.subscriptionId })).catch(
+                                () => undefined
+                            );
+                        } catch {
+                            /* best effort */
+                        }
+                    }
+                    state.subscriptionId = null;
+                    state.subscribed = false;
+                    resetAnalysisWindow(state);
+                });
+            }
+            states.forEach(state => {
+                if (!state.subscribed) return;
+                const referenceMs = state.lastTickAtEpochMs ?? state.lastAttemptAtEpochMs;
+                if (now - referenceMs < MONITOR_STALE_TICK_MS) return;
+                if (now - state.lastAttemptAtEpochMs < SUBSCRIBE_RETRY_MS) return;
+                if (state.subscriptionId) {
+                    try {
+                        void Promise.resolve(api_base?.api?.send({ forget: state.subscriptionId })).catch(
+                            () => undefined
+                        );
+                    } catch {
+                        /* best effort */
+                    }
+                }
+                state.subscriptionId = null;
+                state.subscribed = false;
+                resetAnalysisWindow(state);
+                void subscribeMarket(state.symbol, state.displayName);
+            });
+        }, MONITOR_WATCHDOG_INTERVAL_MS);
+
         void start();
 
         return () => {
@@ -401,8 +536,8 @@ export const AutoMarketMonitorCard = ({
                 publishTimer = null;
             }
             clearInterval(retryInterval);
-            messageSubscription?.unsubscribe?.();
-            messageSubscription = null;
+            clearInterval(watchdogInterval);
+            detachMessageSubscription();
             recalculateRef.current = () => {};
             states.forEach(state => {
                 if (state.subscriptionId && api_base?.api) {
