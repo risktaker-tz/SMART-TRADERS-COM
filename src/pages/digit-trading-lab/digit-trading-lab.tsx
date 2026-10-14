@@ -1275,6 +1275,15 @@ const DigitTradingLabInner = () => {
     const strategyLastTradeTimeRef = useRef<Record<string, number>>({});
     const strategyTriggeredGroupRef = useRef<Record<string, number>>({});
     const strategySettlementUnsubsRef = useRef<Set<() => void>>(new Set());
+    // Hedge-leg settlement subscriptions — kept SEPARATE from the general
+    // settlement set so a manual Stop (or a contract-type switch, which
+    // stops the previous type) can never cancel the settlement of hedge
+    // legs that are already live. Hedge legs are REAL money: once
+    // purchased, their outcome is always recorded. Each subscription
+    // removes itself when its leg settles; a contract type's leftovers
+    // (never-settling stale contracts) are swept on that type's next
+    // Start and on unmount.
+    const hedgeSettlementUnsubsRef = useRef<Partial<Record<DigitContractType, Set<() => void>>>>({});
     const hedgeBatchInFlightRef = useRef(false);
     const hedgeBatchRunIdRef = useRef<string | null>(null);
     const hedgeCyclePnlRef = useRef(0);
@@ -7444,10 +7453,30 @@ const DigitTradingLabInner = () => {
             const settledLegContracts: Record<string, Record<string, unknown> | null> = {};
             const finishHedgeSettlement = () => {
                 if (Object.keys(settledLegProfits).length !== hedgeLegs.length) return;
-                if (!isRunActive(ct, generation, runId)) return;
+                // ── A settled hedge is REAL money — the combined outcome is
+                // always recorded (journal below), even when the run has
+                // since been stopped, replaced by a new run, or stopped by
+                // the partial/split-ack warnings. Everything that mutates
+                // this run's session or schedules the next trade stays
+                // gated: sameGeneration covers the warning-stopped state
+                // (loop cleared, session still running — the settlement
+                // resolves it honestly), while journal-only applies once a
+                // stop/new run has taken the session over.
+                const runOwned = isRunActive(ct, generation, runId);
+                const sameGeneration = runOwned || runGenerationRef.current[ct] === generation;
                 const combinedProfit = Math.round(
                     Object.values(settledLegProfits).reduce((total, profit) => total + profit, 0) * 100,
                 ) / 100;
+
+                // One journal entry for the settled hedge — ALWAYS, so a
+                // settled hedge can never vanish from the audit trail.
+                if (combinedProfit > 0) {
+                    emitToJournal(LogTypes.PROFIT, { currency: currentCurrency, profit: combinedProfit });
+                } else {
+                    emitToJournal(LogTypes.LOST, { currency: currentCurrency, profit: combinedProfit });
+                }
+
+                if (!sameGeneration) return;
                 const latestConfig = configsRef.current[ct];
                 const latestSession = sessionsRef.current[ct];
                 const settlementBalance = parseFloat(client.balance) || 0;
@@ -7467,17 +7496,9 @@ const DigitTradingLabInner = () => {
                 const hedgeExpiries = new Set(Object.values(settledLegContracts)
                     .map(contract => contract?.exit_tick_time ?? contract?.date_expiry)
                     .filter(Boolean));
-                if (hedgeLegs.length > 1 && (hedgeStarts.size > 1 || hedgeExpiries.size > 1)) {
+                if (runOwned && hedgeLegs.length > 1 && (hedgeStarts.size > 1 || hedgeExpiries.size > 1)) {
                     runningLoopRef.current[ct] = false;
                     emitError('High/Low Tick hedge timing warning: settled legs did not report identical entry and exit spots. New entries were stopped.');
-                }
-
-                // One journal entry for the settled hedge — the hedge is one
-                // trade, so the journal matches the session's accounting.
-                if (combinedProfit > 0) {
-                    emitToJournal(LogTypes.PROFIT, { currency: currentCurrency, profit: combinedProfit });
-                } else {
-                    emitToJournal(LogTypes.LOST, { currency: currentCurrency, profit: combinedProfit });
                 }
 
                 if (hedgeMustStop) {
@@ -7531,7 +7552,7 @@ const DigitTradingLabInner = () => {
                 // Skipped when hedgeMustStop — the auto-execute effect
                 // will handle the post-cycle restart/switch.
                 let midCycleSwitchDelay = 0;
-                if (!hedgeMustStop && ct === 'high_low_tick') {
+                if (runOwned && !hedgeMustStop && ct === 'high_low_tick') {
                     hltHedgeRunCountRef.current += 1;
                     const scannerResult = trendScannerResultRef.current;
                     const autoExecuteOn = latestConfig.trendScannerEnabled && latestConfig.trendScannerAutoExecute;
@@ -7578,7 +7599,11 @@ const DigitTradingLabInner = () => {
                     hedgeResult.contract_id,
                     (profit: number, settledContract: Record<string, unknown> | null) => {
                         strategySettlementUnsubsRef.current.delete(hedgeUnsubscribe);
-                        if (!isRunActive(ct, generation, runId)) return;
+                        hedgeSettlementUnsubsRef.current[ct]?.delete(hedgeUnsubscribe);
+                        // A settled leg is REAL money — it is recorded even
+                        // when the run has since been stopped or replaced.
+                        // Only the hedge-level decision below gates on the
+                        // run's lifecycle, never the per-leg outcome.
                         openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
                         settledLegProfits[legType] = profit;
                         settledLegContracts[legType] = settledContract;
@@ -7628,7 +7653,10 @@ const DigitTradingLabInner = () => {
                     },
                 );
                 hedgeUnsubscribe = hedgeSubscription.unsubscribe;
-                strategySettlementUnsubsRef.current.add(hedgeUnsubscribe);
+                // Registered ONLY in the hedge-safe registry: a manual Stop
+                // or a contract-type switch must never cancel a live hedge
+                // leg's settlement — the outcome is always recorded.
+                (hedgeSettlementUnsubsRef.current[ct] ||= new Set()).add(hedgeUnsubscribe);
             });
             return;
         }
@@ -7867,12 +7895,22 @@ const DigitTradingLabInner = () => {
                 // the hedge cycle stays PENDING — no final decision, no
                 // reset, no money-management progression.
                 if (Object.keys(rfSettledProfits).length !== rfHedgeLegs.length) return;
-                if (!isRunActive(ct, generation, runId)) return;
+                // ── A settled hedge is REAL money — the combined decision
+                // and its journal line are always recorded, even when the
+                // run has since been stopped, replaced, or stopped by the
+                // partial/split-ack warnings. Only the state mutations and
+                // the next-trade scheduling stay gated: sameGeneration
+                // covers the warning-stopped state (loop cleared, session
+                // still running — the settlement resolves it honestly);
+                // once a Stop or a new run owns the session, the outcome is
+                // recorded journal-only so no run can ever be polluted.
+                const runOwned = isRunActive(ct, generation, runId);
+                const sameGeneration = runOwned || runGenerationRef.current[ct] === generation;
                 const riseProfit = rfSettledProfits['CALL'] ?? 0;
                 const fallProfit = rfSettledProfits['PUT'] ?? 0;
                 const latestConfig = configsRef.current[ct];
                 const settlementBalance = parseFloat(client.balance) || 0;
-                const latestLegs = riseFallHedgeLegSessionsRef.current
+                const latestLegs = (sameGeneration && riseFallHedgeLegSessionsRef.current)
                     || createRiseFallHedgeLegSessions(latestConfig, settlementBalance);
                 const rfDecision: RiseFallHedgeDecision = processRiseFallHedgeResult(
                     riseProfit,
@@ -7881,10 +7919,12 @@ const DigitTradingLabInner = () => {
                     latestLegs,
                     settlementBalance,
                 );
-                riseFallHedgeLegSessionsRef.current = {
-                    rise: rfDecision.riseSession,
-                    fall: rfDecision.fallSession,
-                };
+                if (sameGeneration) {
+                    riseFallHedgeLegSessionsRef.current = {
+                        rise: rfDecision.riseSession,
+                        fall: rfDecision.fallSession,
+                    };
+                }
 
                 // ── Step Index Hedging Automation — execution cycle ──
                 // Applies ONLY while the automation (both toggles on) owns
@@ -7963,60 +8003,76 @@ const DigitTradingLabInner = () => {
                 const rfExpiries = new Set(Object.values(rfSettledContracts)
                     .map(contract => contract?.exit_tick_time ?? contract?.date_expiry)
                     .filter(Boolean));
-                if (rfHedgeLegs.length > 1 && (rfStarts.size > 1 || rfExpiries.size > 1)) {
+                if (runOwned && rfHedgeLegs.length > 1 && (rfStarts.size > 1 || rfExpiries.size > 1)) {
                     runningLoopRef.current[ct] = false;
                     emitError('Rise + Fall hedge timing warning: settled legs did not report identical entry and exit spots. New entries were stopped.');
                 }
 
-                // Aggregate session accounting: BOTH legs' REAL settled
-                // results are applied to the aggregate first — never
-                // leg-by-leg with an early exit — and Take Profit / Stop
-                // Loss / trade limit are evaluated ONCE on the COMBINED
-                // settled total (same combined-first architecture as the
-                // High/Low Tick hedge). A winning leg that settles first
-                // or sits at the first leg can never trip Take Profit on
-                // a partial total and mask the other leg's loss behind a
-                // "win": the hedge is a win only when the total settled
-                // P&L of both legs is positive, regardless of whether the
-                // Rise or the Fall leg won and regardless of settlement
-                // order. Per-leg money management lives in the leg
-                // sessions above and is untouched by this.
-                const rfRiskConfig: ContractTypeConfig = {
-                    ...latestConfig,
-                    mmType: 'none',
-                    activationTrigger: null,
-                    takeProfit: 0,
-                    stopLoss: 0,
-                    tradeLimit: 0,
-                };
-                let rfAggregate = sessionsRef.current[ct];
-                [riseProfit, fallProfit].forEach(profit => {
-                    rfAggregate = processTradeResult(profit, rfRiskConfig, rfAggregate).session;
-                });
-                const rfRiskStops = evaluateSessionRiskStops(latestConfig, rfAggregate);
-                const rfStopReason: string | null = rfRiskStops.shouldStop ? rfRiskStops.stopReason : null;
-                // The session's displayed stake is the next hedge's total
-                // exposure: rise leg stake + fall leg stake. Read from the
-                // stored legs (identical to rfDecision's legs on every
-                // manual path; on an automation recovery-limit reset they
-                // are the fresh base-stake legs).
-                const rfDisplayLegs = riseFallHedgeLegSessionsRef.current;
-                rfAggregate.currentStake = rfDisplayLegs
-                    ? rfDisplayLegs.rise.currentStake + rfDisplayLegs.fall.currentStake
-                    : rfDecision.riseSession.currentStake + rfDecision.fallSession.currentStake;
-                rfAggregate.isWaitingForSettlement = false;
-                rfAggregate.isRunning = runningLoopRef.current[ct] && !rfStopReason;
-                sessionsRef.current = { ...sessionsRef.current, [ct]: rfAggregate };
-                setSessions(prev => ({ ...prev, [ct]: rfAggregate }));
-                activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
-
-                // One auditable journal line for the settled hedge decision.
+                // One auditable journal line for the settled hedge decision —
+                // ALWAYS emitted, for every settled hedge of every run.
                 safeEmit('ui.log.notify', { message: formatRiseFallHedgeLog(riseProfit, fallProfit, rfDecision) });
 
-                if (rfStopReason) {
-                    runningLoopRef.current[ct] = false;
-                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
-                    emitError(`Digit Lab: ${rfStopReason} — Final PnL: ${rfAggregate.sessionPnl >= 0 ? '+' : ''}${rfAggregate.sessionPnl.toFixed(2)}`);
+                let rfStopReason: string | null = null;
+                if (sameGeneration && sessionsRef.current[ct].isRunning) {
+                    // Aggregate session accounting: BOTH legs' REAL settled
+                    // results are applied to the aggregate first — never
+                    // leg-by-leg with an early exit — and Take Profit / Stop
+                    // Loss / trade limit are evaluated ONCE on the COMBINED
+                    // settled total (same combined-first architecture as the
+                    // High/Low Tick hedge). A winning leg that settles first
+                    // or sits at the first leg can never trip Take Profit on
+                    // a partial total and mask the other leg's loss behind a
+                    // "win": the hedge is a win only when the total settled
+                    // P&L of both legs is positive, regardless of whether the
+                    // Rise or the Fall leg won and regardless of settlement
+                    // order. Per-leg money management lives in the leg
+                    // sessions above and is untouched by this.
+                    const rfRiskConfig: ContractTypeConfig = {
+                        ...latestConfig,
+                        mmType: 'none',
+                        activationTrigger: null,
+                        takeProfit: 0,
+                        stopLoss: 0,
+                        tradeLimit: 0,
+                    };
+                    let rfAggregate = sessionsRef.current[ct];
+                    [riseProfit, fallProfit].forEach(profit => {
+                        rfAggregate = processTradeResult(profit, rfRiskConfig, rfAggregate).session;
+                    });
+                    const rfRiskStops = evaluateSessionRiskStops(latestConfig, rfAggregate);
+                    rfStopReason = rfRiskStops.shouldStop ? rfRiskStops.stopReason : null;
+                    // The session's displayed stake is the next hedge's total
+                    // exposure: rise leg stake + fall leg stake. Read from the
+                    // stored legs (identical to rfDecision's legs on every
+                    // manual path; on an automation recovery-limit reset they
+                    // are the fresh base-stake legs).
+                    const rfDisplayLegs = riseFallHedgeLegSessionsRef.current;
+                    rfAggregate.currentStake = rfDisplayLegs
+                        ? rfDisplayLegs.rise.currentStake + rfDisplayLegs.fall.currentStake
+                        : rfDecision.riseSession.currentStake + rfDecision.fallSession.currentStake;
+                    rfAggregate.isWaitingForSettlement = false;
+                    rfAggregate.isRunning = runningLoopRef.current[ct] && !rfStopReason;
+                    sessionsRef.current = { ...sessionsRef.current, [ct]: rfAggregate };
+                    setSessions(prev => ({ ...prev, [ct]: rfAggregate }));
+                    activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+
+                    if (rfStopReason) {
+                        runningLoopRef.current[ct] = false;
+                        try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                        emitError(`Digit Lab: ${rfStopReason} — Final PnL: ${rfAggregate.sessionPnl >= 0 ? '+' : ''}${rfAggregate.sessionPnl.toFixed(2)}`);
+                    }
+                }
+                if (!runOwned) {
+                    // The run is no longer active (stopped, replaced, or
+                    // warning-stopped earlier): the settlement is fully
+                    // recorded above and there is no next trade to schedule.
+                    // Bring the panel down when this run's session was the
+                    // one just resolved so the UI never stays stuck on a
+                    // phantom "running" state.
+                    if (sameGeneration) {
+                        try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                    }
+                    return;
                 }
                 if (!runningLoopRef.current[ct]) {
                     try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
@@ -8059,7 +8115,11 @@ const DigitTradingLabInner = () => {
                     rfResult.contract_id,
                     (profit: number, settledContract: Record<string, unknown> | null) => {
                         strategySettlementUnsubsRef.current.delete(rfUnsubscribe);
-                        if (!isRunActive(ct, generation, runId)) return;
+                        hedgeSettlementUnsubsRef.current[ct]?.delete(rfUnsubscribe);
+                        // A settled leg is REAL money — it is recorded even
+                        // when the run has since been stopped or replaced.
+                        // Only the hedge-level decision below gates on the
+                        // run's lifecycle, never the per-leg outcome.
                         openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
                         rfSettledProfits[legType] = profit;
                         rfSettledContracts[legType] = settledContract;
@@ -8111,7 +8171,9 @@ const DigitTradingLabInner = () => {
                     },
                 );
                 rfUnsubscribe = rfSubscription.unsubscribe;
-                strategySettlementUnsubsRef.current.add(rfUnsubscribe);
+                // Registered ONLY in the hedge-safe registry (see the
+                // High/Low Tick block above).
+                (hedgeSettlementUnsubsRef.current[ct] ||= new Set()).add(rfUnsubscribe);
             });
             return;
         }
@@ -8309,12 +8371,19 @@ const DigitTradingLabInner = () => {
                 // the hedge cycle stays PENDING — no final decision, no
                 // reset, no money-management progression.
                 if (Object.keys(ouSettledProfits).length !== ouHedgeLegs.length) return;
-                if (!isRunActive(ct, generation, runId)) return;
+                // ── A settled hedge is REAL money — the combined decision
+                // and its journal line are always recorded, even when the
+                // run has since been stopped, replaced, or stopped by the
+                // partial/split-ack warnings. Only the state mutations and
+                // the next-trade scheduling stay gated (see the identical
+                // Rise + Fall settlement contract above).
+                const runOwned = isRunActive(ct, generation, runId);
+                const sameGeneration = runOwned || runGenerationRef.current[ct] === generation;
                 const overProfit = ouSettledProfits['DIGITOVER'] ?? 0;
                 const underProfit = ouSettledProfits['DIGITUNDER'] ?? 0;
                 const latestConfig = configsRef.current[ct];
                 const settlementBalance = parseFloat(client.balance) || 0;
-                const latestLegs = overUnderHedgeLegSessionsRef.current
+                const latestLegs = (sameGeneration && overUnderHedgeLegSessionsRef.current)
                     || createOverUnderHedgeLegSessions(latestConfig, settlementBalance);
                 const ouDecision: OverUnderHedgeDecision = processOverUnderHedgeResult(
                     overProfit,
@@ -8323,10 +8392,12 @@ const DigitTradingLabInner = () => {
                     latestLegs,
                     settlementBalance,
                 );
-                overUnderHedgeLegSessionsRef.current = {
-                    over: ouDecision.overSession,
-                    under: ouDecision.underSession,
-                };
+                if (sameGeneration) {
+                    overUnderHedgeLegSessionsRef.current = {
+                        over: ouDecision.overSession,
+                        under: ouDecision.underSession,
+                    };
+                }
 
                 // Same entry/exit spots are non-negotiable: if the settled
                 // legs report different entry or exit timestamps the hedge
@@ -8337,54 +8408,67 @@ const DigitTradingLabInner = () => {
                 const ouExpiries = new Set(Object.values(ouSettledContracts)
                     .map(contract => contract?.exit_tick_time ?? contract?.date_expiry)
                     .filter(Boolean));
-                if (ouHedgeLegs.length > 1 && (ouStarts.size > 1 || ouExpiries.size > 1)) {
+                if (runOwned && ouHedgeLegs.length > 1 && (ouStarts.size > 1 || ouExpiries.size > 1)) {
                     runningLoopRef.current[ct] = false;
                     emitError('Over + Under hedge timing warning: settled legs did not report identical entry and exit spots. New entries were stopped.');
                 }
 
-                // Aggregate session accounting: BOTH legs' REAL settled
-                // results are applied to the aggregate first — never
-                // leg-by-leg with an early exit — and Take Profit / Stop
-                // Loss / trade limit are evaluated ONCE on the COMBINED
-                // settled total (same combined-first architecture as the
-                // High/Low Tick hedge). A winning leg that settles first
-                // or sits at the first leg can never trip Take Profit on
-                // a partial total and mask the other leg's loss behind a
-                // "win": the hedge is a win only when the total settled
-                // P&L of both legs is positive, regardless of whether the
-                // Over or the Under leg won and regardless of settlement
-                // order. Per-leg money management lives in the leg
-                // sessions above and is untouched by this.
-                const ouRiskConfig: ContractTypeConfig = {
-                    ...latestConfig,
-                    mmType: 'none',
-                    activationTrigger: null,
-                    takeProfit: 0,
-                    stopLoss: 0,
-                    tradeLimit: 0,
-                };
-                let ouAggregate = sessionsRef.current[ct];
-                [overProfit, underProfit].forEach(profit => {
-                    ouAggregate = processTradeResult(profit, ouRiskConfig, ouAggregate).session;
-                });
-                const ouRiskStops = evaluateSessionRiskStops(latestConfig, ouAggregate);
-                const ouStopReason: string | null = ouRiskStops.shouldStop ? ouRiskStops.stopReason : null;
-                // The session's displayed stake is the next hedge's total
-                // exposure: over leg stake + under leg stake.
-                ouAggregate.currentStake = ouDecision.overSession.currentStake + ouDecision.underSession.currentStake;
-                ouAggregate.isWaitingForSettlement = false;
-                ouAggregate.isRunning = runningLoopRef.current[ct] && !ouStopReason;
-                sessionsRef.current = { ...sessionsRef.current, [ct]: ouAggregate };
-                setSessions(prev => ({ ...prev, [ct]: ouAggregate }));
-                activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
-
-                // One auditable journal line for the settled hedge decision.
+                // One auditable journal line for the settled hedge decision —
+                // ALWAYS emitted, for every settled hedge of every run.
                 safeEmit('ui.log.notify', { message: formatOverUnderHedgeLog(overProfit, underProfit, ouDecision) });
 
-                if (ouStopReason) {
-                    runningLoopRef.current[ct] = false;
-                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
-                    emitError(`Digit Lab: ${ouStopReason} — Final PnL: ${ouAggregate.sessionPnl >= 0 ? '+' : ''}${ouAggregate.sessionPnl.toFixed(2)}`);
+                let ouStopReason: string | null = null;
+                if (sameGeneration && sessionsRef.current[ct].isRunning) {
+                    // Aggregate session accounting: BOTH legs' REAL settled
+                    // results are applied to the aggregate first — never
+                    // leg-by-leg with an early exit — and Take Profit / Stop
+                    // Loss / trade limit are evaluated ONCE on the COMBINED
+                    // settled total (same combined-first architecture as the
+                    // High/Low Tick hedge). A winning leg that settles first
+                    // or sits at the first leg can never trip Take Profit on
+                    // a partial total and mask the other leg's loss behind a
+                    // "win": the hedge is a win only when the total settled
+                    // P&L of both legs is positive, regardless of whether the
+                    // Over or the Under leg won and regardless of settlement
+                    // order. Per-leg money management lives in the leg
+                    // sessions above and is untouched by this.
+                    const ouRiskConfig: ContractTypeConfig = {
+                        ...latestConfig,
+                        mmType: 'none',
+                        activationTrigger: null,
+                        takeProfit: 0,
+                        stopLoss: 0,
+                        tradeLimit: 0,
+                    };
+                    let ouAggregate = sessionsRef.current[ct];
+                    [overProfit, underProfit].forEach(profit => {
+                        ouAggregate = processTradeResult(profit, ouRiskConfig, ouAggregate).session;
+                    });
+                    const ouRiskStops = evaluateSessionRiskStops(latestConfig, ouAggregate);
+                    ouStopReason = ouRiskStops.shouldStop ? ouRiskStops.stopReason : null;
+                    // The session's displayed stake is the next hedge's total
+                    // exposure: over leg stake + under leg stake.
+                    ouAggregate.currentStake = ouDecision.overSession.currentStake + ouDecision.underSession.currentStake;
+                    ouAggregate.isWaitingForSettlement = false;
+                    ouAggregate.isRunning = runningLoopRef.current[ct] && !ouStopReason;
+                    sessionsRef.current = { ...sessionsRef.current, [ct]: ouAggregate };
+                    setSessions(prev => ({ ...prev, [ct]: ouAggregate }));
+                    activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+
+                    if (ouStopReason) {
+                        runningLoopRef.current[ct] = false;
+                        try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                        emitError(`Digit Lab: ${ouStopReason} — Final PnL: ${ouAggregate.sessionPnl >= 0 ? '+' : ''}${ouAggregate.sessionPnl.toFixed(2)}`);
+                    }
+                }
+                if (!runOwned) {
+                    // The run is no longer active (stopped, replaced, or
+                    // warning-stopped earlier): the settlement is fully
+                    // recorded above and there is no next trade to schedule.
+                    if (sameGeneration) {
+                        try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                    }
+                    return;
                 }
                 if (!runningLoopRef.current[ct]) {
                     try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
@@ -8400,7 +8484,11 @@ const DigitTradingLabInner = () => {
                     ouResult.contract_id,
                     (profit: number, settledContract: Record<string, unknown> | null) => {
                         strategySettlementUnsubsRef.current.delete(ouUnsubscribe);
-                        if (!isRunActive(ct, generation, runId)) return;
+                        hedgeSettlementUnsubsRef.current[ct]?.delete(ouUnsubscribe);
+                        // A settled leg is REAL money — it is recorded even
+                        // when the run has since been stopped or replaced.
+                        // Only the hedge-level decision below gates on the
+                        // run's lifecycle, never the per-leg outcome.
                         openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
                         ouSettledProfits[legType] = profit;
                         ouSettledContracts[legType] = settledContract;
@@ -8452,7 +8540,9 @@ const DigitTradingLabInner = () => {
                     },
                 );
                 ouUnsubscribe = ouSubscription.unsubscribe;
-                strategySettlementUnsubsRef.current.add(ouUnsubscribe);
+                // Registered ONLY in the hedge-safe registry (see the
+                // High/Low Tick block above).
+                (hedgeSettlementUnsubsRef.current[ct] ||= new Set()).add(ouUnsubscribe);
             });
             return;
         }
@@ -8641,12 +8731,19 @@ const DigitTradingLabInner = () => {
                 // the hedge cycle stays PENDING — no final decision, no
                 // reset, no money-management progression.
                 if (Object.keys(eoSettledProfits).length !== eoHedgeLegs.length) return;
-                if (!isRunActive(ct, generation, runId)) return;
+                // ── A settled hedge is REAL money — the combined decision
+                // and its journal line are always recorded, even when the
+                // run has since been stopped, replaced, or stopped by the
+                // partial/split-ack warnings. Only the state mutations and
+                // the next-trade scheduling stay gated (see the identical
+                // Rise + Fall settlement contract above).
+                const runOwned = isRunActive(ct, generation, runId);
+                const sameGeneration = runOwned || runGenerationRef.current[ct] === generation;
                 const evenProfit = eoSettledProfits['DIGITEVEN'] ?? 0;
                 const oddProfit = eoSettledProfits['DIGITODD'] ?? 0;
                 const latestConfig = configsRef.current[ct];
                 const settlementBalance = parseFloat(client.balance) || 0;
-                const latestLegs = evenOddHedgeLegSessionsRef.current
+                const latestLegs = (sameGeneration && evenOddHedgeLegSessionsRef.current)
                     || createEvenOddHedgeLegSessions(latestConfig, settlementBalance);
                 const eoDecision: EvenOddHedgeDecision = processEvenOddHedgeResult(
                     evenProfit,
@@ -8655,10 +8752,12 @@ const DigitTradingLabInner = () => {
                     latestLegs,
                     settlementBalance,
                 );
-                evenOddHedgeLegSessionsRef.current = {
-                    even: eoDecision.evenSession,
-                    odd: eoDecision.oddSession,
-                };
+                if (sameGeneration) {
+                    evenOddHedgeLegSessionsRef.current = {
+                        even: eoDecision.evenSession,
+                        odd: eoDecision.oddSession,
+                    };
+                }
 
                 // Same entry/exit spots are non-negotiable: if the settled
                 // legs report different entry or exit timestamps the hedge
@@ -8669,54 +8768,67 @@ const DigitTradingLabInner = () => {
                 const eoExpiries = new Set(Object.values(eoSettledContracts)
                     .map(contract => contract?.exit_tick_time ?? contract?.date_expiry)
                     .filter(Boolean));
-                if (eoHedgeLegs.length > 1 && (eoStarts.size > 1 || eoExpiries.size > 1)) {
+                if (runOwned && eoHedgeLegs.length > 1 && (eoStarts.size > 1 || eoExpiries.size > 1)) {
                     runningLoopRef.current[ct] = false;
                     emitError('Even + Odd hedge timing warning: settled legs did not report identical entry and exit spots. New entries were stopped.');
                 }
 
-                // Aggregate session accounting: BOTH legs' REAL settled
-                // results are applied to the aggregate first — never
-                // leg-by-leg with an early exit — and Take Profit / Stop
-                // Loss / trade limit are evaluated ONCE on the COMBINED
-                // settled total (same combined-first architecture as the
-                // Rise + Fall and Over + Under hedges). A winning leg that
-                // settles first or sits at the first leg can never trip
-                // Take Profit on a partial total and mask the other leg's
-                // loss behind a "win": the hedge is a win only when the
-                // total settled P&L of both legs is positive, regardless
-                // of whether the Even or the Odd leg won and regardless
-                // of settlement order. Per-leg money management lives in
-                // the leg sessions above and is untouched by this.
-                const eoRiskConfig: ContractTypeConfig = {
-                    ...latestConfig,
-                    mmType: 'none',
-                    activationTrigger: null,
-                    takeProfit: 0,
-                    stopLoss: 0,
-                    tradeLimit: 0,
-                };
-                let eoAggregate = sessionsRef.current[ct];
-                [evenProfit, oddProfit].forEach(profit => {
-                    eoAggregate = processTradeResult(profit, eoRiskConfig, eoAggregate).session;
-                });
-                const eoRiskStops = evaluateSessionRiskStops(latestConfig, eoAggregate);
-                const eoStopReason: string | null = eoRiskStops.shouldStop ? eoRiskStops.stopReason : null;
-                // The session's displayed stake is the next hedge's total
-                // exposure: even leg stake + odd leg stake.
-                eoAggregate.currentStake = eoDecision.evenSession.currentStake + eoDecision.oddSession.currentStake;
-                eoAggregate.isWaitingForSettlement = false;
-                eoAggregate.isRunning = runningLoopRef.current[ct] && !eoStopReason;
-                sessionsRef.current = { ...sessionsRef.current, [ct]: eoAggregate };
-                setSessions(prev => ({ ...prev, [ct]: eoAggregate }));
-                activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
-
-                // One auditable journal line for the settled hedge decision.
+                // One auditable journal line for the settled hedge decision —
+                // ALWAYS emitted, for every settled hedge of every run.
                 safeEmit('ui.log.notify', { message: formatEvenOddHedgeLog(evenProfit, oddProfit, eoDecision) });
 
-                if (eoStopReason) {
-                    runningLoopRef.current[ct] = false;
-                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
-                    emitError(`Digit Lab: ${eoStopReason} — Final PnL: ${eoAggregate.sessionPnl >= 0 ? '+' : ''}${eoAggregate.sessionPnl.toFixed(2)}`);
+                let eoStopReason: string | null = null;
+                if (sameGeneration && sessionsRef.current[ct].isRunning) {
+                    // Aggregate session accounting: BOTH legs' REAL settled
+                    // results are applied to the aggregate first — never
+                    // leg-by-leg with an early exit — and Take Profit / Stop
+                    // Loss / trade limit are evaluated ONCE on the COMBINED
+                    // settled total (same combined-first architecture as the
+                    // Rise + Fall and Over + Under hedges). A winning leg that
+                    // settles first or sits at the first leg can never trip
+                    // Take Profit on a partial total and mask the other leg's
+                    // loss behind a "win": the hedge is a win only when the
+                    // total settled P&L of both legs is positive, regardless
+                    // of whether the Even or the Odd leg won and regardless
+                    // of settlement order. Per-leg money management lives in
+                    // the leg sessions above and is untouched by this.
+                    const eoRiskConfig: ContractTypeConfig = {
+                        ...latestConfig,
+                        mmType: 'none',
+                        activationTrigger: null,
+                        takeProfit: 0,
+                        stopLoss: 0,
+                        tradeLimit: 0,
+                    };
+                    let eoAggregate = sessionsRef.current[ct];
+                    [evenProfit, oddProfit].forEach(profit => {
+                        eoAggregate = processTradeResult(profit, eoRiskConfig, eoAggregate).session;
+                    });
+                    const eoRiskStops = evaluateSessionRiskStops(latestConfig, eoAggregate);
+                    eoStopReason = eoRiskStops.shouldStop ? eoRiskStops.stopReason : null;
+                    // The session's displayed stake is the next hedge's total
+                    // exposure: even leg stake + odd leg stake.
+                    eoAggregate.currentStake = eoDecision.evenSession.currentStake + eoDecision.oddSession.currentStake;
+                    eoAggregate.isWaitingForSettlement = false;
+                    eoAggregate.isRunning = runningLoopRef.current[ct] && !eoStopReason;
+                    sessionsRef.current = { ...sessionsRef.current, [ct]: eoAggregate };
+                    setSessions(prev => ({ ...prev, [ct]: eoAggregate }));
+                    activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+
+                    if (eoStopReason) {
+                        runningLoopRef.current[ct] = false;
+                        try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                        emitError(`Digit Lab: ${eoStopReason} — Final PnL: ${eoAggregate.sessionPnl >= 0 ? '+' : ''}${eoAggregate.sessionPnl.toFixed(2)}`);
+                    }
+                }
+                if (!runOwned) {
+                    // The run is no longer active (stopped, replaced, or
+                    // warning-stopped earlier): the settlement is fully
+                    // recorded above and there is no next trade to schedule.
+                    if (sameGeneration) {
+                        try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                    }
+                    return;
                 }
                 if (!runningLoopRef.current[ct]) {
                     try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
@@ -8732,7 +8844,11 @@ const DigitTradingLabInner = () => {
                     eoResult.contract_id,
                     (profit: number, settledContract: Record<string, unknown> | null) => {
                         strategySettlementUnsubsRef.current.delete(eoUnsubscribe);
-                        if (!isRunActive(ct, generation, runId)) return;
+                        hedgeSettlementUnsubsRef.current[ct]?.delete(eoUnsubscribe);
+                        // A settled leg is REAL money — it is recorded even
+                        // when the run has since been stopped or replaced.
+                        // Only the hedge-level decision below gates on the
+                        // run's lifecycle, never the per-leg outcome.
                         openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
                         eoSettledProfits[legType] = profit;
                         eoSettledContracts[legType] = settledContract;
@@ -8784,7 +8900,9 @@ const DigitTradingLabInner = () => {
                     },
                 );
                 eoUnsubscribe = eoSubscription.unsubscribe;
-                strategySettlementUnsubsRef.current.add(eoUnsubscribe);
+                // Registered ONLY in the hedge-safe registry (see the
+                // High/Low Tick block above).
+                (hedgeSettlementUnsubsRef.current[ct] ||= new Set()).add(eoUnsubscribe);
             });
             return;
         }
@@ -10390,6 +10508,10 @@ const DigitTradingLabInner = () => {
             hedgeBatchInFlightRef.current = false;
         }
         clearHotProposalSubscriptions();
+        // NOTE: hedge-leg settlement subscriptions are deliberately NOT
+        // cancelled here — they live in hedgeSettlementUnsubsRef so the
+        // outcome of already-purchased legs is always recorded (real
+        // money). They self-remove when each leg settles.
         strategySettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
         strategySettlementUnsubsRef.current.clear();
         openContractCountRef.current[ct] = 0;
@@ -10667,6 +10789,11 @@ const DigitTradingLabInner = () => {
             Object.values(unsubRefs.current).forEach(unsub => unsub?.());
             strategySettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
             strategySettlementUnsubsRef.current.clear();
+            Object.values(hedgeSettlementUnsubsRef.current).forEach(set => {
+                set?.forEach(unsubscribe => unsubscribe());
+                set?.clear();
+            });
+            hedgeSettlementUnsubsRef.current = {};
             clearHotProposalSubscriptions();
             try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
             try {

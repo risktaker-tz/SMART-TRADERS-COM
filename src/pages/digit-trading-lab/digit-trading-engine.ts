@@ -3392,6 +3392,50 @@ export async function purchaseDigitContract(
 // ───────────── Core: Subscribe to contract settlement ─────────────
 // Uses BOTH onMessage subscription AND polling fallback (same pattern as useAIBotTrading.ts)
 // onSettled now receives (profit, contractData) so the caller can emit bot.contract events.
+//
+// ── Settlement reliability contract ──
+// A purchased contract is REAL money: its settlement must be reported
+// no matter what happens to the socket between the buy and the expiry.
+// Two failure modes used to silence it permanently:
+//   1. The real-time push is attached to the socket instance that existed
+//      at subscribe time — if that socket dies (background tab, network
+//      switch, sleep) the push dies with it.
+//   2. The poll silently swallowed every failure (throw OR an API error
+//      response), and on a half-open socket nothing ever fired the close
+//      event that drives the app's normal reconnection — so every poll
+//      failed forever with zero recovery and zero diagnostics.
+// The poll now counts consecutive failed reads and forces a fresh,
+// authorized connection (the app's own standard revival path) when the
+// streak proves the transport is broken. Reads only ever report REAL
+// broker data — a failed read can delay a settlement, it can never
+// fabricate or lose one.
+
+const SETTLEMENT_REVIVAL_FAILURE_THRESHOLD = 3;
+const SETTLEMENT_REVIVAL_MIN_INTERVAL_MS = 5000;
+
+let lastSettlementRevivalAt = 0;
+
+/**
+ * Force one fresh Deriv connection when settlement reads keep failing.
+ * Module-wide and rate-limited: every concurrent settlement subscription
+ * (e.g. both legs of a hedge) shares one revival clock, so a broken
+ * transport triggers at most one reconnect per interval — never a storm.
+ * Fire-and-forget: a revival failure leaves the next poll to retry.
+ */
+export const reviveSettlementConnection = (): void => {
+    const now = Date.now();
+    if (now - lastSettlementRevivalAt < SETTLEMENT_REVIVAL_MIN_INTERVAL_MS) return;
+    lastSettlementRevivalAt = now;
+    try {
+        const revival = api_base?.init?.(true) as Promise<unknown> | undefined;
+        if (revival && typeof revival.catch === 'function') {
+            revival.catch(() => undefined);
+        }
+    } catch {
+        // Settlement processing must never depend on the revival itself.
+    }
+};
+
 export function subscribeToContractSettlement(
     contractId: string,
     onSettled: (profit: number, contractData: Record<string, unknown> | null) => void,
@@ -3401,6 +3445,7 @@ export function subscribeToContractSettlement(
     let active = true;
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let consecutiveReadFailures = 0;
 
     const resolve = (profit: number, contractData: Record<string, unknown> | null) => {
         if (!active || settled) return;
@@ -3464,7 +3509,11 @@ export function subscribeToContractSettlement(
     doSubscribe();
 
     // Start polling as fallback — interval varies by tick speed
-    // This catches cases where the onMessage push is missed or late
+    // This catches cases where the onMessage push is missed or late.
+    // A read that throws OR answers with an API error counts as a failed
+    // read; a streak of them proves the transport itself is broken and
+    // forces the rate-limited connection revival above. The streak resets
+    // on the first successful contract read.
     pollTimer = setInterval(async () => {
         if (!active || settled) return;
         try {
@@ -3472,7 +3521,14 @@ export function subscribeToContractSettlement(
                 proposal_open_contract: 1,
                 contract_id: contractId,
             });
-            if (!resp?.proposal_open_contract) return;
+            if (!resp?.proposal_open_contract) {
+                consecutiveReadFailures += 1;
+                if (consecutiveReadFailures >= SETTLEMENT_REVIVAL_FAILURE_THRESHOLD) {
+                    reviveSettlementConnection();
+                }
+                return;
+            }
+            consecutiveReadFailures = 0;
             const c = resp.proposal_open_contract;
             if (String(c.contract_id) !== String(contractId)) return;
 
@@ -3486,7 +3542,13 @@ export function subscribeToContractSettlement(
                 resolve(profit, c);
             }
         } catch {
-            // Polling error — continue trying
+            // Polling error — keep trying, and prove the transport broken
+            // after a streak of silent failures so a half-open socket can
+            // never silence a settlement forever.
+            consecutiveReadFailures += 1;
+            if (consecutiveReadFailures >= SETTLEMENT_REVIVAL_FAILURE_THRESHOLD) {
+                reviveSettlementConnection();
+            }
         }
     }, pollInterval);
 
