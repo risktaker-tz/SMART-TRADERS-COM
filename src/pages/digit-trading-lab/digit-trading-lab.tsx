@@ -7651,6 +7651,9 @@ const DigitTradingLabInner = () => {
                             currency: currentCurrency,
                         });
                     },
+                    // Expiry backstop anchor: past this contract's expected
+                    // settle time the watcher escalates on its own.
+                    hedgeResult.buy_time ? computeExpiryEpoch(hedgeResult.buy_time, tradeDuration, tradeDurationUnit) ?? undefined : undefined,
                 );
                 hedgeUnsubscribe = hedgeSubscription.unsubscribe;
                 // Registered ONLY in the hedge-safe registry: a manual Stop
@@ -8169,6 +8172,9 @@ const DigitTradingLabInner = () => {
                             currency: currentCurrency,
                         });
                     },
+                    // Expiry backstop anchor: past this contract's expected
+                    // settle time the watcher escalates on its own.
+                    rfResult.buy_time ? computeExpiryEpoch(rfResult.buy_time, tradeDuration, tradeDurationUnit) ?? undefined : undefined,
                 );
                 rfUnsubscribe = rfSubscription.unsubscribe;
                 // Registered ONLY in the hedge-safe registry (see the
@@ -8538,6 +8544,9 @@ const DigitTradingLabInner = () => {
                             currency: currentCurrency,
                         });
                     },
+                    // Expiry backstop anchor: past this contract's expected
+                    // settle time the watcher escalates on its own.
+                    ouResult.buy_time ? computeExpiryEpoch(ouResult.buy_time, tradeDuration, tradeDurationUnit) ?? undefined : undefined,
                 );
                 ouUnsubscribe = ouSubscription.unsubscribe;
                 // Registered ONLY in the hedge-safe registry (see the
@@ -8898,6 +8907,9 @@ const DigitTradingLabInner = () => {
                             currency: currentCurrency,
                         });
                     },
+                    // Expiry backstop anchor: past this contract's expected
+                    // settle time the watcher escalates on its own.
+                    eoResult.buy_time ? computeExpiryEpoch(eoResult.buy_time, tradeDuration, tradeDurationUnit) ?? undefined : undefined,
                 );
                 eoUnsubscribe = eoSubscription.unsubscribe;
                 // Registered ONLY in the hedge-safe registry (see the

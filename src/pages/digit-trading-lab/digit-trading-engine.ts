@@ -3404,14 +3404,29 @@ export async function purchaseDigitContract(
 //      response), and on a half-open socket nothing ever fired the close
 //      event that drives the app's normal reconnection — so every poll
 //      failed forever with zero recovery and zero diagnostics.
-// The poll now counts consecutive failed reads and forces a fresh,
-// authorized connection (the app's own standard revival path) when the
-// streak proves the transport is broken. Reads only ever report REAL
-// broker data — a failed read can delay a settlement, it can never
+//   3. The worst variant of (2): a ZOMBIE socket (mobile network switch,
+//      NAT timeout, device sleep) keeps readyState OPEN but never answers.
+//      The poll's await then HANGS forever — no throw, no error payload,
+//      no failure to count — and the watcher goes silent for good.
+//   4. Even when a revival replaced the socket, the push stayed welded to
+//      the dead instance and the proposal_open_contract subscription was
+//      never re-sent, so real-time settlement could never come back.
+// The poll therefore treats a thrown read, an API-error answer, a socket
+// that is not OPEN, AND a read that hangs past a hard timeout ALL as
+// failed reads; a streak of them forces a fresh, authorized connection
+// (the app's own standard revival path) after which the push is re-bound
+// and the subscription re-sent. An expiry backstop tightens the poll once
+// a contract is past its expected settle time. Reads only ever report
+// REAL broker data — a failed read can delay a settlement, it can never
 // fabricate or lose one.
 
 const SETTLEMENT_REVIVAL_FAILURE_THRESHOLD = 3;
 const SETTLEMENT_REVIVAL_MIN_INTERVAL_MS = 5000;
+const SETTLEMENT_READ_TIMEOUT_MS = 8000;
+const SETTLEMENT_BACKSTOP_POLL_INTERVAL_MS = 1000;
+const SETTLEMENT_BACKSTOP_GRACE_MS = 30_000;
+const SETTLEMENT_REVIVAL_REATTACH_DELAY_MS = 2000;
+const SETTLEMENT_REVIVAL_REATTACH_RETRY_DELAY_MS = 6000;
 
 let lastSettlementRevivalAt = 0;
 
@@ -3441,11 +3456,17 @@ export function subscribeToContractSettlement(
     onSettled: (profit: number, contractData: Record<string, unknown> | null) => void,
     pollInterval: number = 1500,
     onLiveUpdate?: (contractData: Record<string, unknown>) => void,
+    expectedSettleByEpoch?: number,
 ): { unsubscribe: () => void } {
     let active = true;
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let consecutiveReadFailures = 0;
+    let readInFlight = false;
+    let currentPollInterval = pollInterval;
+    let backstopActive = false;
+    let msgSub: { unsubscribe?: () => void } | null = null;
+    const watcherTimers = new Set<ReturnType<typeof setTimeout>>();
 
     const resolve = (profit: number, contractData: Record<string, unknown> | null) => {
         if (!active || settled) return;
@@ -3456,7 +3477,13 @@ export function subscribeToContractSettlement(
         // seconds. Fire-and-forget; it can never disturb the settlement
         // handling below.
         dispatchCopyTradeJournalSync();
-        onSettled(profit, contractData);
+        // A consumer bug must never reach the shared push stream or the
+        // poll loop — the outcome has already been delivered once here.
+        try {
+            onSettled(profit, contractData);
+        } catch (consumerError) {
+            console.error(`[settlement] onSettled consumer error for contract ${contractId}:`, consumerError);
+        }
     };
 
     const cleanup = () => {
@@ -3465,12 +3492,22 @@ export function subscribeToContractSettlement(
             clearInterval(pollTimer);
             pollTimer = null;
         }
-        msgSub?.unsubscribe?.();
+        watcherTimers.forEach(timer => clearTimeout(timer));
+        watcherTimers.clear();
+        try {
+            msgSub?.unsubscribe?.();
+        } catch {
+            /* the stream may already be gone with its socket */
+        }
     };
 
     // ── Method 1: onMessage subscription (real-time push) ──
-    // The onMessage callback wraps data in { data: ... } — access via msg.data
-    const msgSub = api_base?.api?.onMessage()?.subscribe((msg: any) => {
+    // The onMessage callback wraps data in { data: ... } — access via msg.data.
+    // RE-ATTACHABLE: a revival replaces api_base.api with a fresh socket
+    // instance, so the push is re-bound to the live stream afterwards —
+    // otherwise it stays welded to the socket that existed at subscribe
+    // time and dies with it.
+    const handlePushMessage = (msg: any) => {
         if (!active || settled) return;
 
         // Handle both msg.data.proposal_open_contract and msg.proposal_open_contract
@@ -3481,7 +3518,11 @@ export function subscribeToContractSettlement(
 
         // Forward live updates (tick progress, indicative price) to summary card
         if (onLiveUpdate && !contract.is_sold && !contract.is_expired) {
-            onLiveUpdate(contract);
+            try {
+                onLiveUpdate(contract);
+            } catch {
+                /* a drawer update must never disturb the push stream */
+            }
         }
 
         // Contract is settled when sold or expired
@@ -3489,12 +3530,31 @@ export function subscribeToContractSettlement(
             const profit = parseFloat(contract.profit) || 0;
             resolve(profit, contract);
         }
-    });
+    };
 
-    // ── Method 2: Subscribe + Polling fallback (same pattern as working useAIBotTrading.ts) ──
-    // Send subscription request
+    const attachPush = () => {
+        if (!active || settled) return;
+        try {
+            msgSub?.unsubscribe?.();
+        } catch {
+            /* the previous stream may already be gone with its socket */
+        }
+        msgSub = null;
+        try {
+            msgSub = (api_base?.api?.onMessage?.()?.subscribe?.(handlePushMessage) as { unsubscribe?: () => void }) ?? null;
+        } catch {
+            // Push unavailable — polling alone still reports the settlement.
+            msgSub = null;
+        }
+    };
+
+    // ── Method 2: explicit subscription request (same pattern as working useAIBotTrading.ts) ──
+    // Idempotent and RE-SENDABLE: after a revival the fresh socket knows
+    // nothing about this contract, so the request must go out again or the
+    // real-time push can never return. Polling guards the settlement either
+    // way — a failed subscribe can delay a settlement, never lose one.
     const doSubscribe = async () => {
-        if (!api_base?.api || !active) return;
+        if (!api_base?.api || !active || settled) return;
         try {
             await api_base.api.send({
                 proposal_open_contract: 1,
@@ -3506,26 +3566,66 @@ export function subscribeToContractSettlement(
         }
     };
 
+    // After a revival the new socket needs a moment to open and authorize;
+    // re-bind the push and re-send the subscription request on two passes.
+    const scheduleRevivalReattach = () => {
+        [SETTLEMENT_REVIVAL_REATTACH_DELAY_MS, SETTLEMENT_REVIVAL_REATTACH_RETRY_DELAY_MS].forEach(delay => {
+            const timer = setTimeout(() => {
+                watcherTimers.delete(timer);
+                attachPush();
+                doSubscribe();
+            }, delay);
+            watcherTimers.add(timer);
+        });
+    };
+
+    attachPush();
     doSubscribe();
 
-    // Start polling as fallback — interval varies by tick speed
-    // This catches cases where the onMessage push is missed or late.
-    // A read that throws OR answers with an API error counts as a failed
-    // read; a streak of them proves the transport itself is broken and
-    // forces the rate-limited connection revival above. The streak resets
-    // on the first successful contract read.
-    pollTimer = setInterval(async () => {
-        if (!active || settled) return;
+    const countFailedRead = () => {
+        consecutiveReadFailures += 1;
+        // Past the expiry backstop a SINGLE suspicious read is already
+        // revival-worthy; before it, a streak must prove the transport
+        // broken so a transient hiccup never disturbs a healthy socket.
+        const threshold = backstopActive ? 1 : SETTLEMENT_REVIVAL_FAILURE_THRESHOLD;
+        if (consecutiveReadFailures >= threshold) {
+            consecutiveReadFailures = 0;
+            reviveSettlementConnection();
+            scheduleRevivalReattach();
+        }
+    };
+
+    const readOnce = async () => {
+        if (!active || settled || readInFlight) return;
+        const api = api_base?.api;
+        // A socket that is not OPEN cannot answer — treat it as a failed
+        // read instead of issuing a doomed request (a revival replaces it
+        // with a fresh, authorized connection).
+        const readyState = (api as unknown as { connection?: { readyState?: number } } | undefined)?.connection?.readyState;
+        if (readyState !== undefined && readyState !== 1) {
+            countFailedRead();
+            return;
+        }
+        readInFlight = true;
         try {
-            const resp: any = await api_base?.api?.send({
-                proposal_open_contract: 1,
-                contract_id: contractId,
+            const resp: any = await new Promise((resolveRead, rejectRead) => {
+                const timeoutTimer = setTimeout(
+                    () => rejectRead(new Error('settlement read timed out — transport is not answering')),
+                    SETTLEMENT_READ_TIMEOUT_MS,
+                );
+                Promise.resolve()
+                    .then(() => api?.send({ proposal_open_contract: 1, contract_id: contractId }))
+                    .then(value => {
+                        clearTimeout(timeoutTimer);
+                        resolveRead(value);
+                    })
+                    .catch(error => {
+                        clearTimeout(timeoutTimer);
+                        rejectRead(error);
+                    });
             });
             if (!resp?.proposal_open_contract) {
-                consecutiveReadFailures += 1;
-                if (consecutiveReadFailures >= SETTLEMENT_REVIVAL_FAILURE_THRESHOLD) {
-                    reviveSettlementConnection();
-                }
+                countFailedRead();
                 return;
             }
             consecutiveReadFailures = 0;
@@ -3534,7 +3634,11 @@ export function subscribeToContractSettlement(
 
             // Forward live updates from polling too
             if (onLiveUpdate && !c.is_sold && !c.is_expired) {
-                onLiveUpdate(c);
+                try {
+                    onLiveUpdate(c);
+                } catch {
+                    /* a drawer update must never disturb the poll loop */
+                }
             }
 
             if (c.is_sold || c.is_expired || c.status === 'sold' || c.status === 'lost' || c.status === 'won') {
@@ -3542,15 +3646,34 @@ export function subscribeToContractSettlement(
                 resolve(profit, c);
             }
         } catch {
-            // Polling error — keep trying, and prove the transport broken
-            // after a streak of silent failures so a half-open socket can
-            // never silence a settlement forever.
-            consecutiveReadFailures += 1;
-            if (consecutiveReadFailures >= SETTLEMENT_REVIVAL_FAILURE_THRESHOLD) {
-                reviveSettlementConnection();
-            }
+            // Thrown read OR a read that hung past the hard timeout — keep
+            // trying, and let the failure counter decide when the transport
+            // itself must be revived. A hung read used to be invisible
+            // forever on a zombie socket; it can never be invisible again.
+            countFailedRead();
+        } finally {
+            readInFlight = false;
         }
-    }, pollInterval);
+    };
+
+    // Expiry backstop: once the contract is past its expected settle time
+    // plus a grace window, poll harder and treat any further transport
+    // suspicion as revival-worthy immediately. Healthy reads still only
+    // ever report real broker data — a contract that genuinely has not
+    // settled yet is simply read again.
+    if (expectedSettleByEpoch && Number.isFinite(expectedSettleByEpoch)) {
+        const backstopTimer = setTimeout(() => {
+            watcherTimers.delete(backstopTimer);
+            if (!active || settled) return;
+            backstopActive = true;
+            if (pollTimer) clearInterval(pollTimer);
+            currentPollInterval = Math.min(currentPollInterval, SETTLEMENT_BACKSTOP_POLL_INTERVAL_MS);
+            pollTimer = setInterval(readOnce, currentPollInterval);
+        }, Math.max(0, expectedSettleByEpoch * 1000 + SETTLEMENT_BACKSTOP_GRACE_MS - Date.now()));
+        watcherTimers.add(backstopTimer);
+    }
+
+    pollTimer = setInterval(readOnce, currentPollInterval);
 
     return {
         unsubscribe: cleanup,

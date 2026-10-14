@@ -4,13 +4,20 @@
  * A purchased contract is real money: its settlement must reach the lab
  * (journal, session accounting, money management, next-hedge scheduling)
  * no matter what happens to the socket between the buy and the expiry.
- * These tests pin the three guarantees:
+ * These tests pin the guarantees:
  *   1. Real-time push settlement lands (baseline).
  *   2. Poll-only settlement lands when the push is missed.
  *   3. A streak of failed reads (thrown OR API-error responses) forces a
  *      rate-limited connection revival, after which the settlement still
  *      lands — and a permanently broken transport can delay a settlement
  *      but can never fabricate one.
+ *   4. A ZOMBIE socket whose reads hang forever (no throw, no response)
+ *      is caught by the hard read timeout and revived the same way.
+ *   5. After a revival the push is re-bound and the subscription request
+ *      re-sent on the fresh socket.
+ *   6. Past the expected settle time the backstop escalates on any
+ *      further transport suspicion, but never disturbs a healthy read
+ *      stream and never fabricates an outcome.
  */
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {} }));
 
@@ -24,28 +31,41 @@ const POLL_INTERVAL_MS = 25;
 let fakeClockBase = 1_700_000_000_000;
 
 describe('settlement reliability (push, poll, revival, no fabrication)', () => {
-    let pushHandler: ((message: unknown) => void) | null = null;
+    let pushHandlers: Set<(message: unknown) => void>;
     let sendMock: jest.Mock;
     let initMock: jest.Mock;
 
-    const installApi = (sendImpl: (request: AnyRecord) => Promise<AnyRecord>) => {
-        pushHandler = null;
+    // One push-stream registry per socket instance — several settlement
+    // subscriptions can be attached to the same stream at once (both legs
+    // of a hedge, a hedge leg plus a single contract).
+    const freshApi = (sendImpl: (request: AnyRecord) => Promise<AnyRecord>) => {
+        pushHandlers = new Set();
         sendMock = jest.fn(sendImpl);
-        initMock = jest.fn().mockResolvedValue(undefined);
-        (api_base as unknown as { api: unknown; init: jest.Mock }).api = {
+        const subscribeMock = jest.fn((handler: (message: unknown) => void) => {
+            pushHandlers.add(handler);
+            return { unsubscribe: () => { pushHandlers.delete(handler); } };
+        });
+        return {
             send: sendMock,
-            onMessage: jest.fn(() => ({
-                subscribe: jest.fn((handler: (message: unknown) => void) => {
-                    pushHandler = handler;
-                    return { unsubscribe: jest.fn() };
-                }),
-            })),
+            onMessage: jest.fn(() => ({ subscribe: subscribeMock })),
         };
+    };
+
+    const installApi = (sendImpl: (request: AnyRecord) => Promise<AnyRecord>) => {
+        initMock = jest.fn().mockResolvedValue(undefined);
+        (api_base as unknown as { api: unknown; init: jest.Mock }).api = freshApi(sendImpl);
         (api_base as unknown as { init: jest.Mock }).init = initMock;
     };
 
+    // Simulates what api_base.init(true) really does: replace the socket
+    // instance with a fresh one. The watcher must re-bind its push and
+    // re-send its subscription on the new instance.
+    const swapApi = (sendImpl: (request: AnyRecord) => Promise<AnyRecord>) => {
+        (api_base as unknown as { api: unknown }).api = freshApi(sendImpl);
+    };
+
     const push = (payload: unknown) => {
-        pushHandler?.({ data: payload });
+        [...pushHandlers].forEach(handler => handler({ data: payload }));
     };
 
     beforeEach(() => {
@@ -210,5 +230,114 @@ describe('settlement reliability (push, poll, revival, no fabrication)', () => {
 
         expect(onSettled).not.toHaveBeenCalled();
         expect(pollReads).toBe(0);
+    });
+
+    it('revives the connection when a zombie socket hangs every read forever, then re-binds push and re-sends the subscription on the fresh socket', async () => {
+        // Worst transport state: the socket claims to be alive but no read
+        // ever answers — no throw, no error payload, nothing to count.
+        // Only the hard read timeout can prove it broken.
+        installApi(() => new Promise<AnyRecord>(() => undefined));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement('55018', onSettled, POLL_INTERVAL_MS);
+
+        // Three hung reads at 8 s each prove the transport broken and force
+        // the revival; the revival replaces the socket with a healthy one.
+        initMock.mockImplementation(async () => {
+            swapApi(async request => {
+                if (request.proposal_open_contract) {
+                    return { proposal_open_contract: { contract_id: '55018', is_sold: 0, status: 'open' } };
+                }
+                return {};
+            });
+        });
+        await jest.advanceTimersByTimeAsync(26_000);
+
+        expect(initMock).toHaveBeenCalledWith(true);
+        expect(onSettled).not.toHaveBeenCalled();
+
+        // Post-revival re-attach: the subscription request must be re-sent
+        // on the fresh socket so the real-time push can come back.
+        await jest.advanceTimersByTimeAsync(2_100);
+        expect(sendMock).toHaveBeenCalledWith(
+            expect.objectContaining({ proposal_open_contract: 1, contract_id: '55018', subscribe: 1 }),
+        );
+
+        // The re-bound push stream delivers the settlement.
+        push({ proposal_open_contract: { contract_id: '55018', is_sold: 1, status: 'won', profit: '1.04' } });
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        expect(onSettled).toHaveBeenCalledWith(1.04, expect.objectContaining({ contract_id: '55018' }));
+        subscription.unsubscribe();
+    });
+
+    it('never disturbs a healthy read stream when the backstop window opens', async () => {
+        installApi(async request => {
+            if (request.proposal_open_contract) {
+                return { proposal_open_contract: { contract_id: '55019', is_sold: 0, status: 'open' } };
+            }
+            return {};
+        });
+        const onSettled = jest.fn();
+        // Expected settle time long past: the backstop is active from the
+        // first tick. Reads stay healthy, so no revival may ever fire.
+        const subscription = subscribeToContractSettlement(
+            '55019',
+            onSettled,
+            POLL_INTERVAL_MS,
+            undefined,
+            fakeClockBase / 1000 - 3_600,
+        );
+
+        await jest.advanceTimersByTimeAsync(2_000);
+
+        expect(onSettled).not.toHaveBeenCalled();
+        expect(initMock).not.toHaveBeenCalled();
+        subscription.unsubscribe();
+    });
+
+    it('escalates immediately on a failing read once the contract is past its expected settle time', async () => {
+        installApi(async () => {
+            throw new Error('WebSocket is closed before the connection is established.');
+        });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            '55020',
+            onSettled,
+            POLL_INTERVAL_MS,
+            undefined,
+            fakeClockBase / 1000 - 3_600,
+        );
+
+        // A single failed read is already revival-worthy under the backstop.
+        await jest.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 2);
+
+        expect(initMock).toHaveBeenCalledWith(true);
+        expect(onSettled).not.toHaveBeenCalled();
+        subscription.unsubscribe();
+    });
+
+    it('a consumer exception in one settlement callback can never silence the other legs', async () => {
+        installApi(async request => {
+            if (request.proposal_open_contract && request.subscribe) {
+                return { proposal_open_contract: { contract_id: '55021', is_sold: 0, status: 'open' } };
+            }
+            return {};
+        });
+        const crashingOnSettled = jest.fn(() => {
+            throw new Error('consumer bug');
+        });
+        const healthyOnSettled = jest.fn();
+        const crashing = subscribeToContractSettlement('55021', crashingOnSettled, POLL_INTERVAL_MS);
+        const healthy = subscribeToContractSettlement('55022', healthyOnSettled, POLL_INTERVAL_MS);
+
+        expect(() =>
+            push({ proposal_open_contract: { contract_id: '55021', is_sold: 1, status: 'won', profit: '0.5' } }),
+        ).not.toThrow();
+        push({ proposal_open_contract: { contract_id: 55022, is_sold: 1, status: 'lost', profit: '-0.25' } });
+
+        expect(crashingOnSettled).toHaveBeenCalledTimes(1);
+        expect(healthyOnSettled).toHaveBeenCalledTimes(1);
+        expect(healthyOnSettled).toHaveBeenCalledWith(-0.25, expect.objectContaining({ contract_id: 55022 }));
+        crashing.unsubscribe();
+        healthy.unsubscribe();
     });
 });
