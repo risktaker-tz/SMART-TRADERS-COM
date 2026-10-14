@@ -67,6 +67,7 @@ import {
     FixedEntryPointMode,
     FixedEntryPointSource,
     formatCountdown,
+    createEvenOddHedgeLegSessions,
     createOverUnderHedgeLegSessions,
     createRiseFallHedgeLegSessions,
     getCwrRecoveryDefaultParam,
@@ -74,6 +75,7 @@ import {
     getCwrRecoveryParamLabel,
     evaluateSessionRiskStops,
     getDerivContractType,
+    getEvenOddHedgeLegStake,
     getOverUnderHedgeLegStake,
     getRiseFallHedgeLegStake,
     hasExecutionPrediction,
@@ -100,11 +102,15 @@ import {
     PurchaseTimingMode,
     PurchaseTimingUnit,
     processTradeResult,
+    processEvenOddHedgeResult,
     processHedgeTradeResult,
     processOverUnderHedgeResult,
     processRiseFallHedgeResult,
+    formatEvenOddHedgeLog,
     formatOverUnderHedgeLog,
     formatRiseFallHedgeLog,
+    EvenOddHedgeDecision,
+    EvenOddHedgeLegSessions,
     OverUnderHedgeDecision,
     OverUnderHedgeLegSessions,
     RiseFallHedgeDecision,
@@ -1284,6 +1290,11 @@ const DigitTradingLabInner = () => {
     // Same lifecycle as the Rise + Fall hedge leg sessions: created on
     // Start when hedging is ON, dropped on Stop / when hedging is OFF.
     const overUnderHedgeLegSessionsRef = useRef<OverUnderHedgeLegSessions | null>(null);
+    // Even + Odd Hedging — per-leg money-management state for the
+    // DIGITEVEN + DIGITODD hedge cycle (Even/Odd contract only). Same
+    // lifecycle as the other hedge leg sessions: created on Start when
+    // hedging is ON, dropped on Stop / when hedging is OFF.
+    const evenOddHedgeLegSessionsRef = useRef<EvenOddHedgeLegSessions | null>(null);
     const strategyResolutionInFlightRef = useRef(false);
     const strategyAutoScannerCleanupRef = useRef<() => void>(() => {});
     // Stay On Winning Market: when enabled + auto markets, locks to the market that
@@ -6977,13 +6988,16 @@ const DigitTradingLabInner = () => {
         // always takes BOTH sides. Rise + Fall hedging needs no Rise/Fall
         // prediction for the same reason. Over + Under hedging needs no
         // single Over/Under prediction either — the two hedge barriers
-        // replace it. Every other contract type still requires its
+        // replace it. Even + Odd hedging likewise takes BOTH sides and
+        // needs no contract parameters beyond market, stake and
+        // duration. Every other contract type still requires its
         // prediction before a purchase may proceed.
         if (
             !prediction &&
             !(ct === 'high_low_tick' && config.highLowTickHedging) &&
             !(ct === 'rise_fall' && config.riseFallHedging) &&
-            !(ct === 'over_under' && config.overUnderHedging)
+            !(ct === 'over_under' && config.overUnderHedging) &&
+            !(ct === 'even_odd' && config.evenOddHedging)
         ) {
             if (strategyResolutionReserved) releaseStrategyReservation();
             return;
@@ -8439,6 +8453,338 @@ const DigitTradingLabInner = () => {
                 );
                 ouUnsubscribe = ouSubscription.unsubscribe;
                 strategySettlementUnsubsRef.current.add(ouUnsubscribe);
+            });
+            return;
+        }
+
+        // ─── Even + Odd Hedging (OFF by default) ───
+        // When enabled, the bot takes BOTH contract sides of the
+        // Even/Odd contract (DIGITEVEN + DIGITODD) as ONE synchronized
+        // hedge cycle: identical market and duration — and, because the
+        // batch validates every leg first and then submits both buy
+        // requests together with no micro delays, identical entry and
+        // exit spots. There is NO countdown and NO barrier for this
+        // hedge: Even and Odd are pure parity contracts, so upon Start
+        // (or the next back-to-back cycle) both legs are purchased
+        // immediately, together, with no delay and no fallback, and the
+        // single Even/Odd prediction is never used while hedging is ON.
+        // Each leg keeps its OWN money-management state and the final
+        // decision is made ONLY after BOTH legs have settled, from
+        // their actual settled P&Ls (see processEvenOddHedgeResult):
+        //   - combined PnL positive  → NO recovery — both legs return
+        //     to base, even if one leg individually lost.
+        //   - combined PnL negative  → ONLY the losing leg(s) advance
+        //     through the user-configured money-management system; the
+        //     winning leg stays at base.
+        //   - combined PnL exactly 0 → break-even policy (no progression).
+        if (ct === 'even_odd' && config.evenOddHedging) {
+            // ── Per-leg stakes: each leg uses its OWN money-management
+            // state. After a negative hedge only the losing leg(s) carry a
+            // progressed stake; the winning leg is back at base.
+            const eoLiveBalance = parseFloat(client.balance) || 0;
+            if (!evenOddHedgeLegSessionsRef.current) {
+                evenOddHedgeLegSessionsRef.current = createEvenOddHedgeLegSessions(config, eoLiveBalance);
+            }
+            const eoLegSessions = evenOddHedgeLegSessionsRef.current;
+            const eoLegTypes: ('DIGITEVEN' | 'DIGITODD')[] = ['DIGITEVEN', 'DIGITODD'];
+            const eoHedgeParams: DigitContractPurchaseParams[] = [
+                {
+                    symbol: tradeSymbol,
+                    currency: currentCurrency,
+                    stake: getEvenOddHedgeLegStake(config, eoLegSessions.even, eoLiveBalance),
+                    contractType: 'DIGITEVEN',
+                    duration: tradeDuration,
+                    durationUnit: tradeDurationUnit,
+                },
+                {
+                    symbol: tradeSymbol,
+                    currency: currentCurrency,
+                    stake: getEvenOddHedgeLegStake(config, eoLegSessions.odd, eoLiveBalance),
+                    contractType: 'DIGITODD',
+                    duration: tradeDuration,
+                    durationUnit: tradeDurationUnit,
+                },
+            ];
+
+            // Same retry policy as the Rise + Fall and Over + Under
+            // hedges: retry only when EVERY leg failed (nothing was
+            // purchased). A partial result means at least one leg is
+            // live — never retry that.
+            let eoHedgeResults: DigitContractPurchaseResult[] = [];
+            let eoLastError = '';
+            for (let eoAttempt = 1; eoAttempt <= 5; eoAttempt++) {
+                if (!isRunActive(ct, generation, runId)) {
+                    releasePurchaseOwnership();
+                    return;
+                }
+                eoHedgeResults = await purchaseDigitContractsBatch(eoHedgeParams, {
+                    shouldContinue: () => isRunActive(ct, generation, runId),
+                    signal: runContext.controller.signal,
+                });
+                if (!eoHedgeResults.every(eoResult => eoResult.error)) break;
+                eoLastError = eoHedgeResults[0]?.error || 'Unknown error';
+                const eoIsDefinitive = eoLastError.includes('InputValidationFailed')
+                    || eoLastError.includes('InvalidContractProposal')
+                    || eoLastError.includes('Insufficient funds')
+                    || eoLastError.includes('MinMax')
+                    || eoLastError.includes('Authorization required');
+                if (eoIsDefinitive || !shouldRetryPurchaseAttempt(eoLastError) || eoAttempt === 5) break;
+                const eoMayRetry = await waitForPurchaseRetry(1000 * Math.pow(2, eoAttempt - 1), {
+                    shouldContinue: () => isRunActive(ct, generation, runId),
+                    signal: runContext.controller.signal,
+                });
+                if (!eoMayRetry) break;
+            }
+
+            releasePurchaseOwnership();
+            if (!isRunActive(ct, generation, runId)) return;
+
+            const eoHedgeLegs = eoHedgeResults
+                .map((eoResult, index) => ({ result: eoResult, legType: eoLegTypes[index] }))
+                .filter(leg => !leg.result.error && leg.result.contract_id);
+
+            if (!eoHedgeLegs.length) {
+                runningLoopRef.current[ct] = false;
+                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
+                updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
+                emitError(`Digit Lab purchase failed: ${eoLastError || 'Unknown error'}`);
+                try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                return;
+            }
+
+            // A partial hedge (one leg only) or split buy acknowledgments
+            // break the both-sides / same-entry invariant — stop NEW
+            // entries; the purchased legs still settle and feed the
+            // session below so the user never loses sight of the exposure.
+            if (eoHedgeLegs.length !== eoLegTypes.length) {
+                runningLoopRef.current[ct] = false;
+                emitError('Even + Odd hedge warning: only part of the hedge was purchased. New entries were stopped; review the open contracts in Transactions.');
+            } else {
+                const eoBuyTimes = new Set(eoHedgeLegs.map(leg => leg.result.buy_time).filter(Boolean));
+                if (eoBuyTimes.size > 1) {
+                    runningLoopRef.current[ct] = false;
+                    emitError('Even + Odd hedge timing warning: the provider acknowledged the hedge legs at different entry times. New entries were stopped.');
+                }
+            }
+
+            try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
+            openContractCountRef.current[ct] += eoHedgeLegs.length;
+            continuousRecoveryAnalysisPendingRef.current[ct] = false;
+
+            const eoFirstLeg = eoHedgeLegs[0];
+            if (eoFirstLeg.result.buy_time) {
+                activeContractRef.current[ct] = {
+                    expiryEpoch: computeExpiryEpoch(eoFirstLeg.result.buy_time, tradeDuration, tradeDurationUnit),
+                    isTicks: tradeDurationUnit === 't',
+                };
+            }
+
+            // Money management must wait for settlement so the next hedge's
+            // legs always stake the latest per-leg MM values.
+            if (!canOverlapContracts) {
+                updateSession(ct, { isWaitingForSettlement: true });
+                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+            }
+
+            const eoMarketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
+            const eoDurationText = tradeDurationUnit === 't'
+                ? `${tradeDuration} tick${tradeDuration > 1 ? 's' : ''}`
+                : `${tradeDuration} ${DURATION_UNIT_OPTIONS.find(o => o.value === tradeDurationUnit)?.label || tradeDurationUnit}${tradeDuration > 1 ? 's' : ''}`;
+
+            // ── Emit each purchased leg to the journal + Summary drawer ──
+            eoHedgeLegs.forEach(({ result: eoResult, legType }) => {
+                const eoLegLabel = legType === 'DIGITEVEN' ? 'Even' : 'Odd';
+                const eoLongcode = `${eoLegLabel} on ${eoMarketName} with ${eoDurationText} duration — synchronized hedge`;
+                emitToJournal(LogTypes.PURCHASE, { longcode: eoLongcode, transaction_id: eoResult.transaction_ids?.buy });
+                emitContract({
+                    contract_id: eoResult.contract_id,
+                    id: eoResult.contract_id,
+                    accountID: client.loginid,
+                    contract_type: legType,
+                    shortcode: legType,
+                    longcode: eoLongcode,
+                    underlying_symbol: tradeSymbol,
+                    display_name: eoMarketName,
+                    purchase_time: eoResult.buy_time,
+                    date_start: eoResult.buy_time,
+                    date_expiry: eoResult.buy_time
+                        ? computeExpiryEpoch(eoResult.buy_time, tradeDuration, tradeDurationUnit)
+                        : undefined,
+                    tick_count: tradeDurationUnit === 't' ? tradeDuration : undefined,
+                    tick_passed: 0,
+                    is_sold: 0,
+                    is_expired: 0,
+                    status: 'open',
+                    buy_price: eoResult.buy_price,
+                    payout: eoResult.payout,
+                    bid_price: eoResult.buy_price,
+                    profit: 0,
+                    currency: currentCurrency,
+                    sell_price: 0,
+                    transaction_ids: eoResult.transaction_ids,
+                    entry_spot: undefined,
+                    exit_spot: undefined,
+                    current_spot: undefined,
+                });
+            });
+
+            // ── Settlement: wait for BOTH legs, then apply the hedge
+            // decision matrix on the combined settled P&L ──
+            // Each leg settles independently (drawer updates + per-leg
+            // sounds + per-leg journal lines), but the hedge-level money
+            // management decision (which leg recovers) is deferred until
+            // both legs have reported their actual settled P&L.
+            const eoSettledProfits: Record<string, number> = {};
+            const eoSettledContracts: Record<string, Record<string, unknown> | null> = {};
+            const finishEvenOddHedgeSettlement = () => {
+                // PARTIAL SETTLEMENT STATE: while only one leg has settled
+                // the hedge cycle stays PENDING — no final decision, no
+                // reset, no money-management progression.
+                if (Object.keys(eoSettledProfits).length !== eoHedgeLegs.length) return;
+                if (!isRunActive(ct, generation, runId)) return;
+                const evenProfit = eoSettledProfits['DIGITEVEN'] ?? 0;
+                const oddProfit = eoSettledProfits['DIGITODD'] ?? 0;
+                const latestConfig = configsRef.current[ct];
+                const settlementBalance = parseFloat(client.balance) || 0;
+                const latestLegs = evenOddHedgeLegSessionsRef.current
+                    || createEvenOddHedgeLegSessions(latestConfig, settlementBalance);
+                const eoDecision: EvenOddHedgeDecision = processEvenOddHedgeResult(
+                    evenProfit,
+                    oddProfit,
+                    latestConfig,
+                    latestLegs,
+                    settlementBalance,
+                );
+                evenOddHedgeLegSessionsRef.current = {
+                    even: eoDecision.evenSession,
+                    odd: eoDecision.oddSession,
+                };
+
+                // Same entry/exit spots are non-negotiable: if the settled
+                // legs report different entry or exit timestamps the hedge
+                // invariant was broken by the provider — stop new entries.
+                const eoStarts = new Set(Object.values(eoSettledContracts)
+                    .map(contract => contract?.entry_tick_time ?? contract?.date_start)
+                    .filter(Boolean));
+                const eoExpiries = new Set(Object.values(eoSettledContracts)
+                    .map(contract => contract?.exit_tick_time ?? contract?.date_expiry)
+                    .filter(Boolean));
+                if (eoHedgeLegs.length > 1 && (eoStarts.size > 1 || eoExpiries.size > 1)) {
+                    runningLoopRef.current[ct] = false;
+                    emitError('Even + Odd hedge timing warning: settled legs did not report identical entry and exit spots. New entries were stopped.');
+                }
+
+                // Aggregate session accounting: BOTH legs' REAL settled
+                // results are applied to the aggregate first — never
+                // leg-by-leg with an early exit — and Take Profit / Stop
+                // Loss / trade limit are evaluated ONCE on the COMBINED
+                // settled total (same combined-first architecture as the
+                // Rise + Fall and Over + Under hedges). A winning leg that
+                // settles first or sits at the first leg can never trip
+                // Take Profit on a partial total and mask the other leg's
+                // loss behind a "win": the hedge is a win only when the
+                // total settled P&L of both legs is positive, regardless
+                // of whether the Even or the Odd leg won and regardless
+                // of settlement order. Per-leg money management lives in
+                // the leg sessions above and is untouched by this.
+                const eoRiskConfig: ContractTypeConfig = {
+                    ...latestConfig,
+                    mmType: 'none',
+                    activationTrigger: null,
+                    takeProfit: 0,
+                    stopLoss: 0,
+                    tradeLimit: 0,
+                };
+                let eoAggregate = sessionsRef.current[ct];
+                [evenProfit, oddProfit].forEach(profit => {
+                    eoAggregate = processTradeResult(profit, eoRiskConfig, eoAggregate).session;
+                });
+                const eoRiskStops = evaluateSessionRiskStops(latestConfig, eoAggregate);
+                const eoStopReason: string | null = eoRiskStops.shouldStop ? eoRiskStops.stopReason : null;
+                // The session's displayed stake is the next hedge's total
+                // exposure: even leg stake + odd leg stake.
+                eoAggregate.currentStake = eoDecision.evenSession.currentStake + eoDecision.oddSession.currentStake;
+                eoAggregate.isWaitingForSettlement = false;
+                eoAggregate.isRunning = runningLoopRef.current[ct] && !eoStopReason;
+                sessionsRef.current = { ...sessionsRef.current, [ct]: eoAggregate };
+                setSessions(prev => ({ ...prev, [ct]: eoAggregate }));
+                activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+
+                // One auditable journal line for the settled hedge decision.
+                safeEmit('ui.log.notify', { message: formatEvenOddHedgeLog(evenProfit, oddProfit, eoDecision) });
+
+                if (eoStopReason) {
+                    runningLoopRef.current[ct] = false;
+                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                    emitError(`Digit Lab: ${eoStopReason} — Final PnL: ${eoAggregate.sessionPnl >= 0 ? '+' : ''}${eoAggregate.sessionPnl.toFixed(2)}`);
+                }
+                if (!runningLoopRef.current[ct]) {
+                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                    return;
+                }
+                const eoSpeed = configsRef.current[ct].tickSpeed;
+                if (eoSpeed !== 'fast') scheduleTrade(ct, generation, getTickDelay(eoSpeed));
+            };
+
+            eoHedgeLegs.forEach(({ result: eoResult, legType }) => {
+                let eoUnsubscribe: () => void = () => undefined;
+                const eoSubscription = subscribeToContractSettlement(
+                    eoResult.contract_id,
+                    (profit: number, settledContract: Record<string, unknown> | null) => {
+                        strategySettlementUnsubsRef.current.delete(eoUnsubscribe);
+                        if (!isRunActive(ct, generation, runId)) return;
+                        openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                        eoSettledProfits[legType] = profit;
+                        eoSettledContracts[legType] = settledContract;
+                        playSettlementSound(profit, settlementSoundsEnabledRef.current);
+
+                        // Feed the settled leg to the Summary drawer.
+                        if (settledContract) {
+                            emitContract({
+                                ...settledContract,
+                                id: (settledContract as any).contract_id,
+                                accountID: client.loginid,
+                                shortcode: legType,
+                                contract_type: legType,
+                                underlying_symbol: tradeSymbol,
+                                display_name: eoMarketName,
+                                currency: currentCurrency,
+                                is_sold: true,
+                                is_completed: true,
+                                buy_price: eoResult.buy_price,
+                                payout: eoResult.payout,
+                                profit,
+                                transaction_ids: eoResult.transaction_ids
+                                    ? { ...(settledContract as any).transaction_ids, buy: eoResult.transaction_ids.buy }
+                                    : (settledContract as any).transaction_ids,
+                            });
+                        }
+                        // Per-leg journal entry — each leg is a real contract.
+                        emitToJournal(profit > 0 ? LogTypes.PROFIT : LogTypes.LOST, { currency: currentCurrency, profit });
+                        emitContractStatus({ id: eoResult.contract_id, data: 3 });
+                        finishEvenOddHedgeSettlement();
+                    },
+                    tradeDurationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
+                    // onLiveUpdate — THIS leg's live stream keeps its own
+                    // drawer card (status + countdown) updated continuously.
+                    (liveContract: Record<string, unknown>) => {
+                        if (!isRunActive(ct, generation, runId)) return;
+                        emitLegLiveUpdate({
+                            liveContract,
+                            contractId: eoResult.contract_id,
+                            legType,
+                            tradeSymbol,
+                            marketName: eoMarketName,
+                            buyPrice: eoResult.buy_price,
+                            payout: eoResult.payout,
+                            transactionIds: eoResult.transaction_ids,
+                            loginid: client.loginid,
+                            currency: currentCurrency,
+                        });
+                    },
+                );
+                eoUnsubscribe = eoSubscription.unsubscribe;
+                strategySettlementUnsubsRef.current.add(eoUnsubscribe);
             });
             return;
         }
@@ -9957,13 +10303,23 @@ const DigitTradingLabInner = () => {
         } else if (ct === 'over_under') {
             overUnderHedgeLegSessionsRef.current = null;
         }
+        // Even + Odd Hedging: same fresh per-leg money-management state
+        // for the DIGITEVEN + DIGITODD hedge cycle. Cleared again on
+        // stop / when hedging is off.
+        if (ct === 'even_odd' && config.evenOddHedging) {
+            evenOddHedgeLegSessionsRef.current = createEvenOddHedgeLegSessions(config, startingBalance);
+        } else if (ct === 'even_odd') {
+            evenOddHedgeLegSessionsRef.current = null;
+        }
         const groupedStake = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode !== 'disabled'
             ? Object.values(strategyLegSessionsRef.current).reduce((total, leg) => total + leg.currentStake, 0)
             : ct === 'rise_fall' && config.riseFallHedging && riseFallHedgeLegSessionsRef.current
                 ? riseFallHedgeLegSessionsRef.current.rise.currentStake + riseFallHedgeLegSessionsRef.current.fall.currentStake
                 : ct === 'over_under' && config.overUnderHedging && overUnderHedgeLegSessionsRef.current
                     ? overUnderHedgeLegSessionsRef.current.over.currentStake + overUnderHedgeLegSessionsRef.current.under.currentStake
-                    : calculateNextStake(config, DEFAULT_SESSION, startingBalance);
+                    : ct === 'even_odd' && config.evenOddHedging && evenOddHedgeLegSessionsRef.current
+                        ? evenOddHedgeLegSessionsRef.current.even.currentStake + evenOddHedgeLegSessionsRef.current.odd.currentStake
+                        : calculateNextStake(config, DEFAULT_SESSION, startingBalance);
         const freshSession: SessionState = {
             ...DEFAULT_SESSION,
             isRunning: true,
@@ -10149,6 +10505,13 @@ const DigitTradingLabInner = () => {
             // contaminate the next run. The next start rebuilds both legs
             // fresh at the base stake.
             overUnderHedgeLegSessionsRef.current = null;
+        }
+        if (ct === 'even_odd') {
+            // Even + Odd Hedging: same cleanup — drop the per-leg
+            // money-management state so a stopped hedge cycle can never
+            // contaminate the next run. The next start rebuilds both legs
+            // fresh at the base stake.
+            evenOddHedgeLegSessionsRef.current = null;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -11470,6 +11833,10 @@ const DigitTradingLabInner = () => {
                             panelColor='#22c55e'
                             contractInfo={activeContractRef.current.even_odd}
                             serverTimeEpoch={serverTimeEpoch}
+                            canStart={configs.even_odd.evenOddHedging || Boolean(configs.even_odd.prediction)}
+                            startHint={configs.even_odd.evenOddHedging
+                                ? 'Even + Odd Hedging buys both sides together — no prediction needed'
+                                : 'Choose Even or Odd first'}
                             renderSection='trading-card'
                         />
                         </SortableCard>
@@ -11509,6 +11876,10 @@ const DigitTradingLabInner = () => {
                             panelColor='#22c55e'
                             contractInfo={activeContractRef.current.even_odd}
                             serverTimeEpoch={serverTimeEpoch}
+                            canStart={configs.even_odd.evenOddHedging || Boolean(configs.even_odd.prediction)}
+                            startHint={configs.even_odd.evenOddHedging
+                                ? 'Even + Odd Hedging buys both sides together — no prediction needed'
+                                : 'Choose Even or Odd first'}
                             renderSection='start-control'
                             wrapCard={tradingPanelCardWrapper}
                         />
@@ -19754,6 +20125,26 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 )}
             </div>
         </CollapsibleCard>
+    ) : contractType === 'even_odd' ? (
+        <CollapsibleCard title='Hedging (Even + Odd)' defaultOpen={false}>
+            <div className='dtl__mm-body'>
+                <div className='dtl__mm-reset-heading'>
+                    <div className='dtl__mm-labelrow'>
+                        <Text size='xs' color='prominent'>Hedging</Text>
+                        <QuestionHint
+                            label='Hedging'
+                            text='Off by default. When enabled, every trade buys BOTH sides (Even + Odd) together at the same entry spot — same exit spot, no countdown, no delay or fallback. Even and Odd carry no barrier, so the hedge needs no contract parameters beyond market, stake and duration, and the single Even/Odd prediction is not used while hedging is ON. Each leg keeps its own money management: a profitable hedge returns both legs to base, a negative hedge recovers only the losing leg(s), and both legs recover only when both lose.'
+                        />
+                    </div>
+                    <ToggleSwitch
+                        id={`dtl-eo-hedging-${contractType}`}
+                        name='Hedging (Even + Odd)'
+                        is_enabled={config.evenOddHedging}
+                        handleToggle={() => updateConfig(contractType, { evenOddHedging: !config.evenOddHedging })}
+                    />
+                </div>
+            </div>
+        </CollapsibleCard>
     ) : null;
 
     // Shared Trade Settings body — rendered inline inside the trading
@@ -20292,7 +20683,8 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     const hedgingLocked =
         (contractType === 'over_under' && config.overUnderHedging) ||
         (contractType === 'rise_fall' && config.riseFallHedging) ||
-        (contractType === 'high_low_tick' && config.highLowTickHedging);
+        (contractType === 'high_low_tick' && config.highLowTickHedging) ||
+        (contractType === 'even_odd' && config.evenOddHedging);
 
     const tradingCard = (
         <CollapsibleCard

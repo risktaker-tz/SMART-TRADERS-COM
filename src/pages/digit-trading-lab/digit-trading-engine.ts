@@ -479,6 +479,21 @@ export interface ContractTypeConfig {
      */
     overUnderHedgeUnderBarrier: number;
     /**
+     * ─── Even + Odd Hedging (Even/Odd contract only) ───
+     * OFF by default. When enabled, the bot takes BOTH contract sides
+     * (DIGITEVEN + DIGITODD) as ONE synchronized hedge cycle: same
+     * market and duration — and, because the batch validates every leg
+     * first and then submits both buy requests together with NO micro
+     * delays and NO countdown, identical entry and exit spots. Even and
+     * Odd carry NO barrier — the hedge needs no contract parameters
+     * beyond market, stake and duration, and the single Even/Odd
+     * prediction is never used while hedging is ON. Each leg keeps its
+     * OWN money-management state and the COMBINED settled PnL decides
+     * recovery through the same decision matrix the Rise + Fall and
+     * Over + Under hedges use (see processEvenOddHedgeResult).
+     */
+    evenOddHedging: boolean;
+    /**
      * Auto Market Trend Scanner — analyzes supported High/Low Tick
      * markets for directional trends using EMA, Bollinger Bands, and
      * candle confirmation. OFF by default. When ON, selects the
@@ -813,6 +828,11 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     overUnderHedging: false,
     overUnderHedgeOverBarrier: 5,
     overUnderHedgeUnderBarrier: 4,
+    // Even + Odd Hedging is OFF by default — the bot only takes both
+    // sides (DIGITEVEN + DIGITODD) when the user explicitly enables it.
+    // Even and Odd carry no barrier — the hedge needs no parameters
+    // beyond market, stake and duration.
+    evenOddHedging: false,
     trendScannerEnabled: false,
     trendScannerTimeframe: '1h',
     trendScannerDirection: 'both',
@@ -843,7 +863,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
 
 export const hasExecutionPrediction = (
     contractType: DigitContractType,
-    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute'> & { highLowTickHedging?: boolean; riseFallHedging?: boolean; overUnderHedging?: boolean }
+    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute'> & { highLowTickHedging?: boolean; riseFallHedging?: boolean; overUnderHedging?: boolean; evenOddHedging?: boolean }
 ): boolean =>
     contractType === 'strategy_builder' ||
     Boolean(config.prediction) ||
@@ -858,6 +878,11 @@ export const hasExecutionPrediction = (
     // DIGITUNDER) with its own two barriers, so no single Over/Under
     // prediction is required to start the hedge.
     (contractType === 'over_under' && config.overUnderHedging === true) ||
+    // Even + Odd hedging likewise takes BOTH sides (DIGITEVEN +
+    // DIGITODD) and needs no contract parameters beyond market, stake
+    // and duration, so no single Even/Odd prediction is required to
+    // start the hedge.
+    (contractType === 'even_odd' && config.evenOddHedging === true) ||
     (contractType === 'over_under_tool' && config.overUnderAutoPurchase) ||
     (contractType === 'even_odd_tool' && config.evenOddAutoPurchase) ||
     (contractType === 'advanced_over_under_pro' && config.oupScannerAutoExecute);
@@ -2309,6 +2334,131 @@ export function formatOverUnderHedgeLog(
     return `Over + Under Hedge — Over: ${legResult(overProfit)} (${signed(overProfit)}) | Under: ${legResult(underProfit)} (${signed(underProfit)}) | Combined P&L: ${signed(decision.combinedPnl)} | Result: ${result} | Recovery: ${recovery}`;
 }
 
+// ───────────── Core: Even + Odd hedge → per-leg MM ─────────────
+//
+// An Even + Odd hedge is ONE cycle with TWO legs (DIGITEVEN +
+// DIGITODD) bought together at the same entry spot — NO countdown,
+// the batch fires immediately on Start, and NO barrier: Even and Odd
+// are pure parity contracts, so the hedge needs no contract parameters
+// beyond market, stake and duration. The legs settle independently at
+// the broker, but the money-management decision is made ONLY after
+// BOTH legs have settled, using their ACTUAL settled P&Ls through the
+// exact same combined-PnL decision matrix the Rise + Fall hedge uses
+// (the matrix implementation is delegated to processRiseFallHedgeResult
+// so the hedge features can never diverge):
+//
+//   combinedHedgePnL = evenPnL + oddPnL
+//
+//   - combined > 0 → PROFITABLE hedge: NO recovery for either leg.
+//   - combined < 0 → NEGATIVE hedge: ONLY the losing leg(s) advance
+//     through the user-configured money-management system.
+//   - combined === 0 → break-even: no progression, streaks break.
+//
+// Every digit is either even or odd, so exactly ONE leg wins every
+// settled cycle (no both-lose outcome exists for Even + Odd); the
+// matrix above still handles every payout combination — including
+// failed/partial purchases reported as zero P&L — without
+// special-casing.
+export interface EvenOddHedgeLegSessions {
+    even: SessionState;
+    odd: SessionState;
+}
+
+export interface EvenOddHedgeDecision {
+    evenSession: SessionState;
+    oddSession: SessionState;
+    combinedPnl: number;
+    outcome: RiseFallHedgeOutcome;
+    /** True when the Even leg lost under a negative hedge and must advance its money-management progression. */
+    evenRecovery: boolean;
+    /** True when the Odd leg lost under a negative hedge and must advance its money-management progression. */
+    oddRecovery: boolean;
+}
+
+/**
+ * Fresh per-leg sessions for a new Even + Odd hedging run — the exact
+ * same base-stake computation the Rise + Fall hedge legs use (respects
+ * fixed vs % of balance stake modes).
+ */
+export function createEvenOddHedgeLegSessions(
+    config: ContractTypeConfig,
+    currentBalance: number,
+): EvenOddHedgeLegSessions {
+    const legs = createRiseFallHedgeLegSessions(config, currentBalance);
+    return { even: legs.rise, odd: legs.fall };
+}
+
+/**
+ * Stake for one leg of the next Even + Odd hedge — identical
+ * resolution to the Rise + Fall hedge legs (percentage-of-balance
+ * without money management reads the live balance; every other mode
+ * uses the leg's own tracked stake state).
+ */
+export function getEvenOddHedgeLegStake(
+    config: ContractTypeConfig,
+    legSession: SessionState,
+    currentBalance: number,
+): number {
+    return getRiseFallHedgeLegStake(config, legSession, currentBalance);
+}
+
+/**
+ * The Even + Odd hedge decision matrix. Called ONLY after BOTH legs
+ * of the hedge cycle have settled with their actual broker-reported
+ * P&Ls. Delegates to processRiseFallHedgeResult — the single source of
+ * truth for the two-legged combined-PnL matrix — mapping Even→Rise and
+ * Odd→Fall, so the hedge features can never drift apart.
+ */
+export function processEvenOddHedgeResult(
+    evenProfit: number,
+    oddProfit: number,
+    config: ContractTypeConfig,
+    previousLegs: EvenOddHedgeLegSessions,
+    currentBalance = 0,
+): EvenOddHedgeDecision {
+    const decision = processRiseFallHedgeResult(
+        evenProfit,
+        oddProfit,
+        config,
+        { rise: previousLegs.even, fall: previousLegs.odd },
+        currentBalance,
+    );
+    return {
+        evenSession: decision.riseSession,
+        oddSession: decision.fallSession,
+        combinedPnl: decision.combinedPnl,
+        outcome: decision.outcome,
+        evenRecovery: decision.riseRecovery,
+        oddRecovery: decision.fallRecovery,
+    };
+}
+
+/**
+ * Single auditable journal line for a settled Even + Odd hedge — the
+ * Even/Odd sibling of formatRiseFallHedgeLog.
+ */
+export function formatEvenOddHedgeLog(
+    evenProfit: number,
+    oddProfit: number,
+    decision: EvenOddHedgeDecision,
+): string {
+    const legResult = (profit: number): string => (profit > 0 ? 'WIN' : profit < 0 ? 'LOSS' : 'DRAW');
+    const signed = (value: number): string => `${value >= 0 ? '+' : ''}${value.toFixed(2)}`;
+    const recovery = decision.evenRecovery && decision.oddRecovery
+        ? 'EVEN + ODD'
+        : decision.evenRecovery
+            ? 'EVEN ONLY'
+            : decision.oddRecovery
+                ? 'ODD ONLY'
+                : 'NONE';
+    const result = decision.outcome === 'PROFITABLE'
+        ? 'PROFITABLE HEDGE'
+        : decision.outcome === 'BREAK_EVEN'
+            ? 'BREAK-EVEN HEDGE'
+            : 'NEGATIVE HEDGE';
+    return `Even + Odd Hedge — Even: ${legResult(evenProfit)} (${signed(evenProfit)}) | Odd: ${legResult(oddProfit)} (${signed(oddProfit)}) | Combined P&L: ${signed(decision.combinedPnl)} | Result: ${result} | Recovery: ${recovery}`;
+}
+
 // ───────────── Entry Trigger: Digit Barrier Count ─────────────
 
 export interface BarrierCountTriggerSettings {
@@ -3544,6 +3694,10 @@ const mergeStoredConfig = (
         overUnderHedging: stored?.overUnderHedging === true,
         overUnderHedgeOverBarrier: Math.min(8, Math.max(0, Math.round(finiteStoredNumber(stored?.overUnderHedgeOverBarrier, 5)))),
         overUnderHedgeUnderBarrier: Math.min(9, Math.max(1, Math.round(finiteStoredNumber(stored?.overUnderHedgeUnderBarrier, 4)))),
+        // Even + Odd Hedging stays opt-in exactly like the other hedges:
+        // only an explicit `true` re-enables it — missing, falsy or
+        // malformed stored values all resolve to OFF.
+        evenOddHedging: stored?.evenOddHedging === true,
         // Over/Under Auto Market Monitor — monitor-only. Master toggle is
         // opt-in (only an explicit true re-enables it), the threshold is
         // clamped to its band, and both selection layers default to
