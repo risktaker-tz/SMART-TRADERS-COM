@@ -479,21 +479,6 @@ export interface ContractTypeConfig {
      */
     overUnderHedgeUnderBarrier: number;
     /**
-     * ─── Even + Odd Hedging (Even/Odd contract only) ───
-     * OFF by default. When enabled, the bot takes BOTH contract sides
-     * (DIGITEVEN + DIGITODD) as ONE synchronized hedge cycle: same
-     * market and duration — and, because the batch validates every leg
-     * first and then submits both buy requests together with NO micro
-     * delays and NO countdown, identical entry and exit spots. Even and
-     * Odd carry NO barrier — the hedge needs no contract parameters
-     * beyond market, stake and duration, and the single Even/Odd
-     * prediction is never used while hedging is ON. Each leg keeps its
-     * OWN money-management state and the COMBINED settled PnL decides
-     * recovery through the same decision matrix the Rise + Fall and
-     * Over + Under hedges use (see processEvenOddHedgeResult).
-     */
-    evenOddHedging: boolean;
-    /**
      * Auto Market Trend Scanner — analyzes supported High/Low Tick
      * markets for directional trends using EMA, Bollinger Bands, and
      * candle confirmation. OFF by default. When ON, selects the
@@ -828,11 +813,6 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     overUnderHedging: false,
     overUnderHedgeOverBarrier: 5,
     overUnderHedgeUnderBarrier: 4,
-    // Even + Odd Hedging is OFF by default — the bot only takes both
-    // sides (DIGITEVEN + DIGITODD) when the user explicitly enables it.
-    // Even and Odd carry no barrier — the hedge needs no parameters
-    // beyond market, stake and duration.
-    evenOddHedging: false,
     trendScannerEnabled: false,
     trendScannerTimeframe: '1h',
     trendScannerDirection: 'both',
@@ -863,7 +843,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
 
 export const hasExecutionPrediction = (
     contractType: DigitContractType,
-    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute'> & { highLowTickHedging?: boolean; riseFallHedging?: boolean; overUnderHedging?: boolean; evenOddHedging?: boolean }
+    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute'> & { highLowTickHedging?: boolean; riseFallHedging?: boolean; overUnderHedging?: boolean }
 ): boolean =>
     contractType === 'strategy_builder' ||
     Boolean(config.prediction) ||
@@ -878,11 +858,6 @@ export const hasExecutionPrediction = (
     // DIGITUNDER) with its own two barriers, so no single Over/Under
     // prediction is required to start the hedge.
     (contractType === 'over_under' && config.overUnderHedging === true) ||
-    // Even + Odd hedging likewise takes BOTH sides (DIGITEVEN +
-    // DIGITODD) and needs no contract parameters beyond market, stake
-    // and duration, so no single Even/Odd prediction is required to
-    // start the hedge.
-    (contractType === 'even_odd' && config.evenOddHedging === true) ||
     (contractType === 'over_under_tool' && config.overUnderAutoPurchase) ||
     (contractType === 'even_odd_tool' && config.evenOddAutoPurchase) ||
     (contractType === 'advanced_over_under_pro' && config.oupScannerAutoExecute);
@@ -2334,131 +2309,6 @@ export function formatOverUnderHedgeLog(
     return `Over + Under Hedge — Over: ${legResult(overProfit)} (${signed(overProfit)}) | Under: ${legResult(underProfit)} (${signed(underProfit)}) | Combined P&L: ${signed(decision.combinedPnl)} | Result: ${result} | Recovery: ${recovery}`;
 }
 
-// ───────────── Core: Even + Odd hedge → per-leg MM ─────────────
-//
-// An Even + Odd hedge is ONE cycle with TWO legs (DIGITEVEN +
-// DIGITODD) bought together at the same entry spot — NO countdown,
-// the batch fires immediately on Start, and NO barrier: Even and Odd
-// are pure parity contracts, so the hedge needs no contract parameters
-// beyond market, stake and duration. The legs settle independently at
-// the broker, but the money-management decision is made ONLY after
-// BOTH legs have settled, using their ACTUAL settled P&Ls through the
-// exact same combined-PnL decision matrix the Rise + Fall hedge uses
-// (the matrix implementation is delegated to processRiseFallHedgeResult
-// so the hedge features can never diverge):
-//
-//   combinedHedgePnL = evenPnL + oddPnL
-//
-//   - combined > 0 → PROFITABLE hedge: NO recovery for either leg.
-//   - combined < 0 → NEGATIVE hedge: ONLY the losing leg(s) advance
-//     through the user-configured money-management system.
-//   - combined === 0 → break-even: no progression, streaks break.
-//
-// Every digit is either even or odd, so exactly ONE leg wins every
-// settled cycle (no both-lose outcome exists for Even + Odd); the
-// matrix above still handles every payout combination — including
-// failed/partial purchases reported as zero P&L — without
-// special-casing.
-export interface EvenOddHedgeLegSessions {
-    even: SessionState;
-    odd: SessionState;
-}
-
-export interface EvenOddHedgeDecision {
-    evenSession: SessionState;
-    oddSession: SessionState;
-    combinedPnl: number;
-    outcome: RiseFallHedgeOutcome;
-    /** True when the Even leg lost under a negative hedge and must advance its money-management progression. */
-    evenRecovery: boolean;
-    /** True when the Odd leg lost under a negative hedge and must advance its money-management progression. */
-    oddRecovery: boolean;
-}
-
-/**
- * Fresh per-leg sessions for a new Even + Odd hedging run — the exact
- * same base-stake computation the Rise + Fall hedge legs use (respects
- * fixed vs % of balance stake modes).
- */
-export function createEvenOddHedgeLegSessions(
-    config: ContractTypeConfig,
-    currentBalance: number,
-): EvenOddHedgeLegSessions {
-    const legs = createRiseFallHedgeLegSessions(config, currentBalance);
-    return { even: legs.rise, odd: legs.fall };
-}
-
-/**
- * Stake for one leg of the next Even + Odd hedge — identical
- * resolution to the Rise + Fall hedge legs (percentage-of-balance
- * without money management reads the live balance; every other mode
- * uses the leg's own tracked stake state).
- */
-export function getEvenOddHedgeLegStake(
-    config: ContractTypeConfig,
-    legSession: SessionState,
-    currentBalance: number,
-): number {
-    return getRiseFallHedgeLegStake(config, legSession, currentBalance);
-}
-
-/**
- * The Even + Odd hedge decision matrix. Called ONLY after BOTH legs
- * of the hedge cycle have settled with their actual broker-reported
- * P&Ls. Delegates to processRiseFallHedgeResult — the single source of
- * truth for the two-legged combined-PnL matrix — mapping Even→Rise and
- * Odd→Fall, so the hedge features can never drift apart.
- */
-export function processEvenOddHedgeResult(
-    evenProfit: number,
-    oddProfit: number,
-    config: ContractTypeConfig,
-    previousLegs: EvenOddHedgeLegSessions,
-    currentBalance = 0,
-): EvenOddHedgeDecision {
-    const decision = processRiseFallHedgeResult(
-        evenProfit,
-        oddProfit,
-        config,
-        { rise: previousLegs.even, fall: previousLegs.odd },
-        currentBalance,
-    );
-    return {
-        evenSession: decision.riseSession,
-        oddSession: decision.fallSession,
-        combinedPnl: decision.combinedPnl,
-        outcome: decision.outcome,
-        evenRecovery: decision.riseRecovery,
-        oddRecovery: decision.fallRecovery,
-    };
-}
-
-/**
- * Single auditable journal line for a settled Even + Odd hedge — the
- * Even/Odd sibling of formatRiseFallHedgeLog.
- */
-export function formatEvenOddHedgeLog(
-    evenProfit: number,
-    oddProfit: number,
-    decision: EvenOddHedgeDecision,
-): string {
-    const legResult = (profit: number): string => (profit > 0 ? 'WIN' : profit < 0 ? 'LOSS' : 'DRAW');
-    const signed = (value: number): string => `${value >= 0 ? '+' : ''}${value.toFixed(2)}`;
-    const recovery = decision.evenRecovery && decision.oddRecovery
-        ? 'EVEN + ODD'
-        : decision.evenRecovery
-            ? 'EVEN ONLY'
-            : decision.oddRecovery
-                ? 'ODD ONLY'
-                : 'NONE';
-    const result = decision.outcome === 'PROFITABLE'
-        ? 'PROFITABLE HEDGE'
-        : decision.outcome === 'BREAK_EVEN'
-            ? 'BREAK-EVEN HEDGE'
-            : 'NEGATIVE HEDGE';
-    return `Even + Odd Hedge — Even: ${legResult(evenProfit)} (${signed(evenProfit)}) | Odd: ${legResult(oddProfit)} (${signed(oddProfit)}) | Combined P&L: ${signed(decision.combinedPnl)} | Result: ${result} | Recovery: ${recovery}`;
-}
-
 // ───────────── Entry Trigger: Digit Barrier Count ─────────────
 
 export interface BarrierCountTriggerSettings {
@@ -3392,81 +3242,15 @@ export async function purchaseDigitContract(
 // ───────────── Core: Subscribe to contract settlement ─────────────
 // Uses BOTH onMessage subscription AND polling fallback (same pattern as useAIBotTrading.ts)
 // onSettled now receives (profit, contractData) so the caller can emit bot.contract events.
-//
-// ── Settlement reliability contract ──
-// A purchased contract is REAL money: its settlement must be reported
-// no matter what happens to the socket between the buy and the expiry.
-// Two failure modes used to silence it permanently:
-//   1. The real-time push is attached to the socket instance that existed
-//      at subscribe time — if that socket dies (background tab, network
-//      switch, sleep) the push dies with it.
-//   2. The poll silently swallowed every failure (throw OR an API error
-//      response), and on a half-open socket nothing ever fired the close
-//      event that drives the app's normal reconnection — so every poll
-//      failed forever with zero recovery and zero diagnostics.
-//   3. The worst variant of (2): a ZOMBIE socket (mobile network switch,
-//      NAT timeout, device sleep) keeps readyState OPEN but never answers.
-//      The poll's await then HANGS forever — no throw, no error payload,
-//      no failure to count — and the watcher goes silent for good.
-//   4. Even when a revival replaced the socket, the push stayed welded to
-//      the dead instance and the proposal_open_contract subscription was
-//      never re-sent, so real-time settlement could never come back.
-// The poll therefore treats a thrown read, an API-error answer, a socket
-// that is not OPEN, AND a read that hangs past a hard timeout ALL as
-// failed reads; a streak of them forces a fresh, authorized connection
-// (the app's own standard revival path) after which the push is re-bound
-// and the subscription re-sent. An expiry backstop tightens the poll once
-// a contract is past its expected settle time. Reads only ever report
-// REAL broker data — a failed read can delay a settlement, it can never
-// fabricate or lose one.
-
-const SETTLEMENT_REVIVAL_FAILURE_THRESHOLD = 3;
-const SETTLEMENT_REVIVAL_MIN_INTERVAL_MS = 5000;
-const SETTLEMENT_READ_TIMEOUT_MS = 8000;
-const SETTLEMENT_BACKSTOP_POLL_INTERVAL_MS = 1000;
-const SETTLEMENT_BACKSTOP_GRACE_MS = 30_000;
-const SETTLEMENT_REVIVAL_REATTACH_DELAY_MS = 2000;
-const SETTLEMENT_REVIVAL_REATTACH_RETRY_DELAY_MS = 6000;
-
-let lastSettlementRevivalAt = 0;
-
-/**
- * Force one fresh Deriv connection when settlement reads keep failing.
- * Module-wide and rate-limited: every concurrent settlement subscription
- * (e.g. both legs of a hedge) shares one revival clock, so a broken
- * transport triggers at most one reconnect per interval — never a storm.
- * Fire-and-forget: a revival failure leaves the next poll to retry.
- */
-export const reviveSettlementConnection = (): void => {
-    const now = Date.now();
-    if (now - lastSettlementRevivalAt < SETTLEMENT_REVIVAL_MIN_INTERVAL_MS) return;
-    lastSettlementRevivalAt = now;
-    try {
-        const revival = api_base?.init?.(true) as Promise<unknown> | undefined;
-        if (revival && typeof revival.catch === 'function') {
-            revival.catch(() => undefined);
-        }
-    } catch {
-        // Settlement processing must never depend on the revival itself.
-    }
-};
-
 export function subscribeToContractSettlement(
     contractId: string,
     onSettled: (profit: number, contractData: Record<string, unknown> | null) => void,
     pollInterval: number = 1500,
     onLiveUpdate?: (contractData: Record<string, unknown>) => void,
-    expectedSettleByEpoch?: number,
 ): { unsubscribe: () => void } {
     let active = true;
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
-    let consecutiveReadFailures = 0;
-    let readInFlight = false;
-    let currentPollInterval = pollInterval;
-    let backstopActive = false;
-    let msgSub: { unsubscribe?: () => void } | null = null;
-    const watcherTimers = new Set<ReturnType<typeof setTimeout>>();
 
     const resolve = (profit: number, contractData: Record<string, unknown> | null) => {
         if (!active || settled) return;
@@ -3477,13 +3261,7 @@ export function subscribeToContractSettlement(
         // seconds. Fire-and-forget; it can never disturb the settlement
         // handling below.
         dispatchCopyTradeJournalSync();
-        // A consumer bug must never reach the shared push stream or the
-        // poll loop — the outcome has already been delivered once here.
-        try {
-            onSettled(profit, contractData);
-        } catch (consumerError) {
-            console.error(`[settlement] onSettled consumer error for contract ${contractId}:`, consumerError);
-        }
+        onSettled(profit, contractData);
     };
 
     const cleanup = () => {
@@ -3492,22 +3270,12 @@ export function subscribeToContractSettlement(
             clearInterval(pollTimer);
             pollTimer = null;
         }
-        watcherTimers.forEach(timer => clearTimeout(timer));
-        watcherTimers.clear();
-        try {
-            msgSub?.unsubscribe?.();
-        } catch {
-            /* the stream may already be gone with its socket */
-        }
+        msgSub?.unsubscribe?.();
     };
 
     // ── Method 1: onMessage subscription (real-time push) ──
-    // The onMessage callback wraps data in { data: ... } — access via msg.data.
-    // RE-ATTACHABLE: a revival replaces api_base.api with a fresh socket
-    // instance, so the push is re-bound to the live stream afterwards —
-    // otherwise it stays welded to the socket that existed at subscribe
-    // time and dies with it.
-    const handlePushMessage = (msg: any) => {
+    // The onMessage callback wraps data in { data: ... } — access via msg.data
+    const msgSub = api_base?.api?.onMessage()?.subscribe((msg: any) => {
         if (!active || settled) return;
 
         // Handle both msg.data.proposal_open_contract and msg.proposal_open_contract
@@ -3518,11 +3286,7 @@ export function subscribeToContractSettlement(
 
         // Forward live updates (tick progress, indicative price) to summary card
         if (onLiveUpdate && !contract.is_sold && !contract.is_expired) {
-            try {
-                onLiveUpdate(contract);
-            } catch {
-                /* a drawer update must never disturb the push stream */
-            }
+            onLiveUpdate(contract);
         }
 
         // Contract is settled when sold or expired
@@ -3530,31 +3294,12 @@ export function subscribeToContractSettlement(
             const profit = parseFloat(contract.profit) || 0;
             resolve(profit, contract);
         }
-    };
+    });
 
-    const attachPush = () => {
-        if (!active || settled) return;
-        try {
-            msgSub?.unsubscribe?.();
-        } catch {
-            /* the previous stream may already be gone with its socket */
-        }
-        msgSub = null;
-        try {
-            msgSub = (api_base?.api?.onMessage?.()?.subscribe?.(handlePushMessage) as { unsubscribe?: () => void }) ?? null;
-        } catch {
-            // Push unavailable — polling alone still reports the settlement.
-            msgSub = null;
-        }
-    };
-
-    // ── Method 2: explicit subscription request (same pattern as working useAIBotTrading.ts) ──
-    // Idempotent and RE-SENDABLE: after a revival the fresh socket knows
-    // nothing about this contract, so the request must go out again or the
-    // real-time push can never return. Polling guards the settlement either
-    // way — a failed subscribe can delay a settlement, never lose one.
+    // ── Method 2: Subscribe + Polling fallback (same pattern as working useAIBotTrading.ts) ──
+    // Send subscription request
     const doSubscribe = async () => {
-        if (!api_base?.api || !active || settled) return;
+        if (!api_base?.api || !active) return;
         try {
             await api_base.api.send({
                 proposal_open_contract: 1,
@@ -3566,79 +3311,24 @@ export function subscribeToContractSettlement(
         }
     };
 
-    // After a revival the new socket needs a moment to open and authorize;
-    // re-bind the push and re-send the subscription request on two passes.
-    const scheduleRevivalReattach = () => {
-        [SETTLEMENT_REVIVAL_REATTACH_DELAY_MS, SETTLEMENT_REVIVAL_REATTACH_RETRY_DELAY_MS].forEach(delay => {
-            const timer = setTimeout(() => {
-                watcherTimers.delete(timer);
-                attachPush();
-                doSubscribe();
-            }, delay);
-            watcherTimers.add(timer);
-        });
-    };
-
-    attachPush();
     doSubscribe();
 
-    const countFailedRead = () => {
-        consecutiveReadFailures += 1;
-        // Past the expiry backstop a SINGLE suspicious read is already
-        // revival-worthy; before it, a streak must prove the transport
-        // broken so a transient hiccup never disturbs a healthy socket.
-        const threshold = backstopActive ? 1 : SETTLEMENT_REVIVAL_FAILURE_THRESHOLD;
-        if (consecutiveReadFailures >= threshold) {
-            consecutiveReadFailures = 0;
-            reviveSettlementConnection();
-            scheduleRevivalReattach();
-        }
-    };
-
-    const readOnce = async () => {
-        if (!active || settled || readInFlight) return;
-        const api = api_base?.api;
-        // A socket that is not OPEN cannot answer — treat it as a failed
-        // read instead of issuing a doomed request (a revival replaces it
-        // with a fresh, authorized connection).
-        const readyState = (api as unknown as { connection?: { readyState?: number } } | undefined)?.connection?.readyState;
-        if (readyState !== undefined && readyState !== 1) {
-            countFailedRead();
-            return;
-        }
-        readInFlight = true;
+    // Start polling as fallback — interval varies by tick speed
+    // This catches cases where the onMessage push is missed or late
+    pollTimer = setInterval(async () => {
+        if (!active || settled) return;
         try {
-            const resp: any = await new Promise((resolveRead, rejectRead) => {
-                const timeoutTimer = setTimeout(
-                    () => rejectRead(new Error('settlement read timed out — transport is not answering')),
-                    SETTLEMENT_READ_TIMEOUT_MS,
-                );
-                Promise.resolve()
-                    .then(() => api?.send({ proposal_open_contract: 1, contract_id: contractId }))
-                    .then(value => {
-                        clearTimeout(timeoutTimer);
-                        resolveRead(value);
-                    })
-                    .catch(error => {
-                        clearTimeout(timeoutTimer);
-                        rejectRead(error);
-                    });
+            const resp: any = await api_base?.api?.send({
+                proposal_open_contract: 1,
+                contract_id: contractId,
             });
-            if (!resp?.proposal_open_contract) {
-                countFailedRead();
-                return;
-            }
-            consecutiveReadFailures = 0;
+            if (!resp?.proposal_open_contract) return;
             const c = resp.proposal_open_contract;
             if (String(c.contract_id) !== String(contractId)) return;
 
             // Forward live updates from polling too
             if (onLiveUpdate && !c.is_sold && !c.is_expired) {
-                try {
-                    onLiveUpdate(c);
-                } catch {
-                    /* a drawer update must never disturb the poll loop */
-                }
+                onLiveUpdate(c);
             }
 
             if (c.is_sold || c.is_expired || c.status === 'sold' || c.status === 'lost' || c.status === 'won') {
@@ -3646,34 +3336,9 @@ export function subscribeToContractSettlement(
                 resolve(profit, c);
             }
         } catch {
-            // Thrown read OR a read that hung past the hard timeout — keep
-            // trying, and let the failure counter decide when the transport
-            // itself must be revived. A hung read used to be invisible
-            // forever on a zombie socket; it can never be invisible again.
-            countFailedRead();
-        } finally {
-            readInFlight = false;
+            // Polling error — continue trying
         }
-    };
-
-    // Expiry backstop: once the contract is past its expected settle time
-    // plus a grace window, poll harder and treat any further transport
-    // suspicion as revival-worthy immediately. Healthy reads still only
-    // ever report real broker data — a contract that genuinely has not
-    // settled yet is simply read again.
-    if (expectedSettleByEpoch && Number.isFinite(expectedSettleByEpoch)) {
-        const backstopTimer = setTimeout(() => {
-            watcherTimers.delete(backstopTimer);
-            if (!active || settled) return;
-            backstopActive = true;
-            if (pollTimer) clearInterval(pollTimer);
-            currentPollInterval = Math.min(currentPollInterval, SETTLEMENT_BACKSTOP_POLL_INTERVAL_MS);
-            pollTimer = setInterval(readOnce, currentPollInterval);
-        }, Math.max(0, expectedSettleByEpoch * 1000 + SETTLEMENT_BACKSTOP_GRACE_MS - Date.now()));
-        watcherTimers.add(backstopTimer);
-    }
-
-    pollTimer = setInterval(readOnce, currentPollInterval);
+    }, pollInterval);
 
     return {
         unsubscribe: cleanup,
@@ -3879,10 +3544,6 @@ const mergeStoredConfig = (
         overUnderHedging: stored?.overUnderHedging === true,
         overUnderHedgeOverBarrier: Math.min(8, Math.max(0, Math.round(finiteStoredNumber(stored?.overUnderHedgeOverBarrier, 5)))),
         overUnderHedgeUnderBarrier: Math.min(9, Math.max(1, Math.round(finiteStoredNumber(stored?.overUnderHedgeUnderBarrier, 4)))),
-        // Even + Odd Hedging stays opt-in exactly like the other hedges:
-        // only an explicit `true` re-enables it — missing, falsy or
-        // malformed stored values all resolve to OFF.
-        evenOddHedging: stored?.evenOddHedging === true,
         // Over/Under Auto Market Monitor — monitor-only. Master toggle is
         // opt-in (only an explicit true re-enables it), the threshold is
         // clamped to its band, and both selection layers default to
