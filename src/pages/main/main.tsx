@@ -238,10 +238,19 @@ const AppWrapper = observer(() => {
     }, []);
 
     // Connection status effect: ported from protrades (official source)
+    // Scope guard: this stop-on-disconnect belongs to the BOT BUILDER engine
+    // only. `api_base.is_running` is set true exclusively by the bot-builder
+    // trade engine's own lifecycle (scratch/dbot.js) — the Digit Trading Lab
+    // never touches it. The previous DOM-marker check (`db-animation__stop-button`)
+    // also matched Trading-Lab sessions on non-desktop devices (the lab opens
+    // the run-panel drawer on Start, which mounts that button), so any routine
+    // connection blip killed the lab's session mid-hedge, swept its pending
+    // hedge-settlement subscriptions and showed the "bot has stopped" dialog.
+    // A transient disconnect must never stop a lab session: lab legs settle
+    // through the lab's own self-healing settlement transport.
     React.useEffect(() => {
         if (connectionStatus !== CONNECTION_STATUS.OPENED) {
-            const is_bot_running = document.getElementById('db-animation__stop-button') !== null;
-            if (is_bot_running) {
+            if (api_base.is_running) {
                 clear();
                 stopBot();
                 api_base.setIsRunning(false);

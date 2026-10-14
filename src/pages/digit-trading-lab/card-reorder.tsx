@@ -159,6 +159,7 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             'automation',
             'histogram',
             'start_stop',
+            'hedging',
             'trade_settings',
         ],
         titles: {
@@ -168,6 +169,7 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             automation: 'Histogram Automation',
             histogram: 'Even/Odd Histogram',
             start_stop: 'Start/Stop Control',
+            hedging: 'Hedging (Even + Odd)',
             trade_settings: 'Trade Settings',
         },
     },
