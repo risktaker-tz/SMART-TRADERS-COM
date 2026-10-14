@@ -126,6 +126,39 @@ describe('settlement reliability (push, poll, revival, no fabrication)', () => {
         subscription.unsubscribe();
     });
 
+    it('treats AlreadySubscribed poll answers as healthy reads — no revival, push still settles', async () => {
+        // The broker's answer when the contract already has a live push
+        // subscription: a REAL response proving the transport is alive.
+        // Counting it as a failed read sent the poller into an endless
+        // revive-the-healthy-socket loop that tore down the shared
+        // connection while the settlement waited on the healthy push.
+        installApi(async request => {
+            if (request.proposal_open_contract && request.subscribe) {
+                return { proposal_open_contract: { contract_id: '55099', is_sold: 0, status: 'open' } };
+            }
+            if (request.proposal_open_contract) {
+                return {
+                    error: { code: 'AlreadySubscribed', message: 'You are already subscribed to proposal_open_contract.' },
+                    msg_type: 'proposal_open_contract',
+                };
+            }
+            return {};
+        });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement('55099', onSettled, POLL_INTERVAL_MS);
+
+        // Far past the 3-failure revival threshold, with the revival rate
+        // limit long elapsed — the poller must never count
+        // AlreadySubscribed as a failed read.
+        await jest.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 12);
+        expect(initMock).not.toHaveBeenCalled();
+
+        push({ proposal_open_contract: { contract_id: 55099, is_sold: 1, status: 'won', profit: '0.61' } });
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        expect(onSettled).toHaveBeenCalledWith(0.61, expect.objectContaining({ contract_id: 55099 }));
+        subscription.unsubscribe();
+    });
+
     it('revives the connection after a streak of thrown reads and still settles', async () => {
         let pollReads = 0;
         installApi(async request => {

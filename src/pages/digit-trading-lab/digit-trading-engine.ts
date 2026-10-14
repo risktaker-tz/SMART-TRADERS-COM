@@ -2650,8 +2650,7 @@ export function shouldRetryPurchaseAttempt(error: string): boolean {
         // from an answered API call — no contract was created — so re-purchasing
         // from a fresh proposal can never duplicate one. Network-ambiguous buy
         // failures ('Buy failed: …') deliberately stay non-retryable.
-        (error.startsWith('Buy rejected:') && isUnknownContractProposalError(error)) ||
-        error.startsWith('Hedge legs were acknowledged at different entry ticks');
+        error.startsWith('Buy rejected:') && isUnknownContractProposalError(error);
 }
 
 /**
@@ -3448,6 +3447,24 @@ const sendWithReadTimeout = async (request: Record<string, unknown>): Promise<Re
     }
 };
 
+/**
+ * The broker's answer to a read for a contract whose push subscription is
+ * already live: the transport is HEALTHY (a real response arrived) and the
+ * settlement will arrive on the push stream. Never a failed read, never a
+ * revival trigger. Recognized on both shapes the shared connection can
+ * deliver: the V3 `{ error: { code } }` envelope and the compatibility
+ * layer's normalized `{ errors: [...] }` / message-text variants.
+ */
+const isAlreadySubscribedResponse = (resp: unknown): boolean => {
+    if (!resp || typeof resp !== 'object') return false;
+    const record = resp as Record<string, any>;
+    const error = record.error || record.errors?.[0];
+    if (!error) return false;
+    const code = String(error.code || error.error_code || '').toLowerCase();
+    const message = String(error.message || error.detail || '').toLowerCase();
+    return code.includes('alreadysubscribed') || message.includes('already subscribed');
+};
+
 export function subscribeToContractSettlement(
     contractId: string,
     onSettled: (profit: number, contractData: Record<string, unknown> | null) => void,
@@ -3565,7 +3582,18 @@ export function subscribeToContractSettlement(
                 proposal_open_contract: 1,
                 contract_id: contractId,
             });
-            if (!resp?.proposal_open_contract) {
+            // A real broker response — ANY real broker response — proves the
+            // transport is alive. `AlreadySubscribed` (the broker's answer
+            // when this contract already has a live push subscription) is
+            // exactly that: the subscription exists, the push stream will
+            // deliver the settlement. Counting it as a failed read (as an
+            // earlier revision did) sent the poller into an endless
+            // revive-the-healthy-socket loop that tore down the shared
+            // connection — and every other stream riding on it — while the
+            // actual settlement was waiting on the healthy push channel.
+            if (isAlreadySubscribedResponse(resp)) {
+                consecutiveFailures = 0;
+            } else if (!resp?.proposal_open_contract) {
                 consecutiveFailures += 1;
             } else {
                 consecutiveFailures = 0;
@@ -4373,28 +4401,27 @@ export async function purchaseDigitContractsBatch(
             };
         }
     })).then((results: DigitContractPurchaseResult[]) => {
-        // ── Same-entry enforcement: after ALL buys return, verify
-        // every successful leg shares the SAME buy_time (entry tick).
-        // If any leg has a different buy_time, mark ALL legs as
-        // errors so the caller treats the batch as a retryable
-        // failure — preventing mismatched entry/exit spots that
-        // would break the hedge invariant. The lab's retry loop
-        // (line 5889) will re-attempt the batch on the next tick.
-        const successfulResults = results.filter(r => !r.error && r.contract_id);
-        if (successfulResults.length > 1) {
-            const buyTimes = new Set(successfulResults.map(r => r.buy_time).filter(Boolean));
-            if (buyTimes.size > 1) {
-                // Mismatched entry ticks — mark ALL as errors so
-                // the caller retries or stops cleanly.
-                return results.map(() => ({
-                    contract_id: '',
-                    buy_price: 0,
-                    payout: 0,
-                    balance_after: 0,
-                    error: 'Hedge legs were acknowledged at different entry ticks — retrying for same entry',
-                }));
-            }
-        }
+        // ── Purchased legs are REAL MONEY — they are never rewritten into
+        // errors. An earlier revision marked an entire batch as an error
+        // when the broker acknowledged the legs with different buy_time
+        // values (a same-entry mismatch), expecting the caller to retry.
+        // That silently ORPHANED the already-purchased contracts: the
+        // stakes were deducted on the broker, yet the caller saw a failed
+        // batch, so no settlement subscription was ever attached — the
+        // legs settled on the broker and vanished from the journal,
+        // session, money management and the next hedge (the exact
+        // "purchased and deducted but the hedging legs never settle"
+        // report). Worst case, every retry bought ANOTHER real pair that
+        // was discarded the same way.
+        //
+        // The same-entry invariant is still enforced — one layer up. Each
+        // hedge block in the lab already detects split buy
+        // acknowledgments (buy_time mismatch) and stops NEW entries with
+        // an explicit timing warning, while the purchased legs keep their
+        // settlement subscriptions, their journal lines, their drawer
+        // cards and their combined-P&L decision. Purchase logic itself is
+        // untouched: same batch, same simultaneous legs, same entry/exit
+        // spots.
         return results;
     });
 }

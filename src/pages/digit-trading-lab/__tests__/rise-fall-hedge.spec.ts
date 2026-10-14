@@ -356,7 +356,7 @@ describe('Trading Lab Rise + Fall hedge — same-entry batch enforcement (spec �
         expect(results[0].error).toContain('Hedge batch requires one market');
     });
 
-    it('fails the batch as retryable when the legs are acknowledged at different entry ticks — same entry, no room for mistake', async () => {
+    it('never rewrites purchased legs into errors when the legs are acknowledged at different entry ticks — real money is always settled', async () => {
         const send = jest.fn()
             .mockResolvedValueOnce({ proposal: { id: 'p1', ask_price: 0.35 } })
             .mockResolvedValueOnce({ proposal: { id: 'p2', ask_price: 0.35 } })
@@ -364,8 +364,14 @@ describe('Trading Lab Rise + Fall hedge — same-entry batch enforcement (spec �
             .mockResolvedValueOnce({ buy: { contract_id: 222, buy_price: 0.35, payout: 0.63, buy_time: 1002, transaction_ids: { buy: 2 } } });
         installApi(send);
         const results = await purchaseDigitContractsBatch(legParams(), {});
-        expect(results.every(r => r.error)).toBe(true);
-        expect(results[0].error).toContain('different entry ticks');
+        // The legs were really purchased (stakes deducted on the broker):
+        // they are returned as the purchases they are, so the caller can
+        // attach settlement, journal and money management — the same-entry
+        // invariant is enforced one layer up by the lab's timing warning
+        // (new entries stop; the legs still settle).
+        expect(results.every(r => r.error)).toBe(false);
+        expect(results.map(r => r.contract_id)).toEqual(['111', '222']);
+        expect(results.map(r => r.buy_time)).toEqual([1000, 1002]);
     });
 });
 

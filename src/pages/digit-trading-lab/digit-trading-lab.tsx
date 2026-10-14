@@ -5527,16 +5527,21 @@ const DigitTradingLabInner = () => {
         });
         releasePurchaseOwnership();
         activeStrategyIdsRef.current.clear();
-        if (!isRunActive(ct, generation, runId)) {
-            releaseHedgeOwnership();
-            return;
-        }
 
         const successfulLegs = results
             .map((result, index) => ({ result, strategy: selectedStrategies[index], params: params[index] }))
             .filter(leg => !leg.result.error && leg.result.contract_id);
+
+        // Purchased legs are REAL MONEY: even if the run was stopped while
+        // the batch was in flight, every purchased leg is journaled, drawn
+        // and settled below. Only the session/run-panel state writes stay
+        // gated on the active run so a stopped/replaced batch can never
+        // pollute a fresh session.
+        const batchRunStillActive = isRunActive(ct, generation, runId);
+
         if (!successfulLegs.length) {
             releaseHedgeOwnership();
+            if (!batchRunStillActive) return;
             runningLoopRef.current[ct] = false;
             const stopped = { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false };
             sessionsRef.current = { ...sessionsRef.current, [ct]: stopped };
@@ -5547,26 +5552,28 @@ const DigitTradingLabInner = () => {
         }
 
         if (successfulLegs.length !== selectedStrategies.length) {
-            runningLoopRef.current[ct] = false;
+            if (batchRunStillActive) runningLoopRef.current[ct] = false;
             emitError('Hedging warning: only part of the selected hedge was purchased. New entries were stopped; review the open contracts in Transactions.');
         }
         const buyTimes = new Set(successfulLegs.map(leg => leg.result.buy_time).filter(Boolean));
         if (buyTimes.size > 1) {
-            runningLoopRef.current[ct] = false;
+            if (batchRunStillActive) runningLoopRef.current[ct] = false;
             emitError('Hedging timing warning: the provider acknowledged hedge legs at different entry times. New entries were stopped.');
         }
 
         const firstLeg = successfulLegs[0];
-        try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
-        activeContractRef.current[ct] = {
-            expiryEpoch: firstLeg.result.buy_time
-                ? computeExpiryEpoch(firstLeg.result.buy_time, firstLeg.params.duration, firstLeg.params.durationUnit)
-                : null,
-            isTicks: firstLeg.params.durationUnit === 't',
-        };
-        const waitingSession = { ...sessionsRef.current[ct], isWaitingForSettlement: true };
-        sessionsRef.current = { ...sessionsRef.current, [ct]: waitingSession };
-        updateSession(ct, waitingSession);
+        if (batchRunStillActive) {
+            try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
+            activeContractRef.current[ct] = {
+                expiryEpoch: firstLeg.result.buy_time
+                    ? computeExpiryEpoch(firstLeg.result.buy_time, firstLeg.params.duration, firstLeg.params.durationUnit)
+                    : null,
+                isTicks: firstLeg.params.durationUnit === 't',
+            };
+            const waitingSession = { ...sessionsRef.current[ct], isWaitingForSettlement: true };
+            sessionsRef.current = { ...sessionsRef.current, [ct]: waitingSession };
+            updateSession(ct, waitingSession);
+        }
 
         const marketName = (api_base?.active_symbols as any[])?.find((market: any) => market.symbol === symbol)?.display_name || symbol;
         successfulLegs.forEach(({ result, strategy, params: legParams }) => {
@@ -7363,14 +7370,19 @@ const DigitTradingLabInner = () => {
             // Clear purchase-in-flight immediately after the batch returns
             releasePurchaseOwnership();
 
-            // Re-check running state after async purchase (may have been stopped)
-            if (!isRunActive(ct, generation, runId)) return;
+            // Purchased legs are REAL MONEY: even if the run was stopped
+            // while the batch was in flight, every purchased leg is
+            // journaled, drawn and settled below — only the session/
+            // run-panel state writes stay gated on the active run so a
+            // stopped/replaced batch can never pollute a fresh session.
+            const hedgeRunStillActive = isRunActive(ct, generation, runId);
 
             const hedgeLegs = hedgeResults
                 .map((hedgeResult, index) => ({ result: hedgeResult, legType: hedgeLegTypes[index] }))
                 .filter(leg => !leg.result.error && leg.result.contract_id);
 
             if (!hedgeLegs.length) {
+                if (!hedgeRunStillActive) return;
                 runningLoopRef.current[ct] = false;
                 sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
                 updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
@@ -7385,33 +7397,35 @@ const DigitTradingLabInner = () => {
             // the purchased legs still settle and feed the session below so
             // the user never loses sight of the open exposure.
             if (hedgeLegs.length !== hedgeLegTypes.length) {
-                runningLoopRef.current[ct] = false;
+                if (hedgeRunStillActive) runningLoopRef.current[ct] = false;
                 emitError('High/Low Tick hedge warning: only part of the hedge was purchased. New entries were stopped; review the open contracts in Transactions.');
             } else {
                 const hedgeBuyTimes = new Set(hedgeLegs.map(leg => leg.result.buy_time).filter(Boolean));
                 if (hedgeBuyTimes.size > 1) {
-                    runningLoopRef.current[ct] = false;
+                    if (hedgeRunStillActive) runningLoopRef.current[ct] = false;
                     emitError('High/Low Tick hedge timing warning: the provider acknowledged the hedge legs at different entry times. New entries were stopped.');
                 }
             }
 
-            try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
             openContractCountRef.current[ct] += hedgeLegs.length;
-            continuousRecoveryAnalysisPendingRef.current[ct] = false;
 
             const firstHedgeLeg = hedgeLegs[0];
-            if (firstHedgeLeg.result.buy_time) {
-                activeContractRef.current[ct] = {
-                    expiryEpoch: computeExpiryEpoch(firstHedgeLeg.result.buy_time, tradeDuration, 't'),
-                    isTicks: true,
-                };
-            }
+            if (hedgeRunStillActive) {
+                try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
+                continuousRecoveryAnalysisPendingRef.current[ct] = false;
+                if (firstHedgeLeg.result.buy_time) {
+                    activeContractRef.current[ct] = {
+                        expiryEpoch: computeExpiryEpoch(firstHedgeLeg.result.buy_time, tradeDuration, 't'),
+                        isTicks: true,
+                    };
+                }
 
-            // Money management must wait for settlement so the next hedge's
-            // legs always stake the latest MM value.
-            if (!canOverlapContracts) {
-                updateSession(ct, { isWaitingForSettlement: true });
-                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+                // Money management must wait for settlement so the next hedge's
+                // legs always stake the latest MM value.
+                if (!canOverlapContracts) {
+                    updateSession(ct, { isWaitingForSettlement: true });
+                    sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+                }
             }
 
             const hedgeMarketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
@@ -7793,13 +7807,19 @@ const DigitTradingLabInner = () => {
             }
 
             releasePurchaseOwnership();
-            if (!isRunActive(ct, generation, runId)) return;
+            // Purchased legs are REAL MONEY: even if the run was stopped
+            // while the batch was in flight, every purchased leg is
+            // journaled, drawn and settled below — only the session/
+            // run-panel state writes stay gated on the active run so a
+            // stopped/replaced batch can never pollute a fresh session.
+            const rfRunStillActive = isRunActive(ct, generation, runId);
 
             const rfHedgeLegs = rfHedgeResults
                 .map((rfResult, index) => ({ result: rfResult, legType: rfLegTypes[index] }))
                 .filter(leg => !leg.result.error && leg.result.contract_id);
 
             if (!rfHedgeLegs.length) {
+                if (!rfRunStillActive) return;
                 runningLoopRef.current[ct] = false;
                 sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
                 updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
@@ -7813,33 +7833,35 @@ const DigitTradingLabInner = () => {
             // entries; the purchased legs still settle and feed the
             // session below so the user never loses sight of the exposure.
             if (rfHedgeLegs.length !== rfLegTypes.length) {
-                runningLoopRef.current[ct] = false;
+                if (rfRunStillActive) runningLoopRef.current[ct] = false;
                 emitError('Rise + Fall hedge warning: only part of the hedge was purchased. New entries were stopped; review the open contracts in Transactions.');
             } else {
                 const rfBuyTimes = new Set(rfHedgeLegs.map(leg => leg.result.buy_time).filter(Boolean));
                 if (rfBuyTimes.size > 1) {
-                    runningLoopRef.current[ct] = false;
+                    if (rfRunStillActive) runningLoopRef.current[ct] = false;
                     emitError('Rise + Fall hedge timing warning: the provider acknowledged the hedge legs at different entry times. New entries were stopped.');
                 }
             }
 
-            try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
             openContractCountRef.current[ct] += rfHedgeLegs.length;
-            continuousRecoveryAnalysisPendingRef.current[ct] = false;
 
             const rfFirstLeg = rfHedgeLegs[0];
-            if (rfFirstLeg.result.buy_time) {
-                activeContractRef.current[ct] = {
-                    expiryEpoch: computeExpiryEpoch(rfFirstLeg.result.buy_time, tradeDuration, tradeDurationUnit),
-                    isTicks: tradeDurationUnit === 't',
-                };
-            }
+            if (rfRunStillActive) {
+                try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
+                continuousRecoveryAnalysisPendingRef.current[ct] = false;
+                if (rfFirstLeg.result.buy_time) {
+                    activeContractRef.current[ct] = {
+                        expiryEpoch: computeExpiryEpoch(rfFirstLeg.result.buy_time, tradeDuration, tradeDurationUnit),
+                        isTicks: tradeDurationUnit === 't',
+                    };
+                }
 
-            // Money management must wait for settlement so the next hedge's
-            // legs always stake the latest per-leg MM values.
-            if (!canOverlapContracts) {
-                updateSession(ct, { isWaitingForSettlement: true });
-                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+                // Money management must wait for settlement so the next hedge's
+                // legs always stake the latest per-leg MM values.
+                if (!canOverlapContracts) {
+                    updateSession(ct, { isWaitingForSettlement: true });
+                    sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+                }
             }
 
             const rfMarketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
@@ -8254,13 +8276,19 @@ const DigitTradingLabInner = () => {
             }
 
             releasePurchaseOwnership();
-            if (!isRunActive(ct, generation, runId)) return;
+            // Purchased legs are REAL MONEY: even if the run was stopped
+            // while the batch was in flight, every purchased leg is
+            // journaled, drawn and settled below — only the session/
+            // run-panel state writes stay gated on the active run so a
+            // stopped/replaced batch can never pollute a fresh session.
+            const ouRunStillActive = isRunActive(ct, generation, runId);
 
             const ouHedgeLegs = ouHedgeResults
                 .map((ouResult, index) => ({ result: ouResult, legType: ouLegTypes[index] }))
                 .filter(leg => !leg.result.error && leg.result.contract_id);
 
             if (!ouHedgeLegs.length) {
+                if (!ouRunStillActive) return;
                 runningLoopRef.current[ct] = false;
                 sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
                 updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
@@ -8274,33 +8302,35 @@ const DigitTradingLabInner = () => {
             // entries; the purchased legs still settle and feed the
             // session below so the user never loses sight of the exposure.
             if (ouHedgeLegs.length !== ouLegTypes.length) {
-                runningLoopRef.current[ct] = false;
+                if (ouRunStillActive) runningLoopRef.current[ct] = false;
                 emitError('Over + Under hedge warning: only part of the hedge was purchased. New entries were stopped; review the open contracts in Transactions.');
             } else {
                 const ouBuyTimes = new Set(ouHedgeLegs.map(leg => leg.result.buy_time).filter(Boolean));
                 if (ouBuyTimes.size > 1) {
-                    runningLoopRef.current[ct] = false;
+                    if (ouRunStillActive) runningLoopRef.current[ct] = false;
                     emitError('Over + Under hedge timing warning: the provider acknowledged the hedge legs at different entry times. New entries were stopped.');
                 }
             }
 
-            try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
             openContractCountRef.current[ct] += ouHedgeLegs.length;
-            continuousRecoveryAnalysisPendingRef.current[ct] = false;
 
             const ouFirstLeg = ouHedgeLegs[0];
-            if (ouFirstLeg.result.buy_time) {
-                activeContractRef.current[ct] = {
-                    expiryEpoch: computeExpiryEpoch(ouFirstLeg.result.buy_time, tradeDuration, tradeDurationUnit),
-                    isTicks: tradeDurationUnit === 't',
-                };
-            }
+            if (ouRunStillActive) {
+                try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
+                continuousRecoveryAnalysisPendingRef.current[ct] = false;
+                if (ouFirstLeg.result.buy_time) {
+                    activeContractRef.current[ct] = {
+                        expiryEpoch: computeExpiryEpoch(ouFirstLeg.result.buy_time, tradeDuration, tradeDurationUnit),
+                        isTicks: tradeDurationUnit === 't',
+                    };
+                }
 
-            // Money management must wait for settlement so the next hedge's
-            // legs always stake the latest per-leg MM values.
-            if (!canOverlapContracts) {
-                updateSession(ct, { isWaitingForSettlement: true });
-                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+                // Money management must wait for settlement so the next hedge's
+                // legs always stake the latest per-leg MM values.
+                if (!canOverlapContracts) {
+                    updateSession(ct, { isWaitingForSettlement: true });
+                    sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+                }
             }
 
             const ouMarketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
@@ -8598,13 +8628,19 @@ const DigitTradingLabInner = () => {
             }
 
             releasePurchaseOwnership();
-            if (!isRunActive(ct, generation, runId)) return;
+            // Purchased legs are REAL MONEY: even if the run was stopped
+            // while the batch was in flight, every purchased leg is
+            // journaled, drawn and settled below — only the session/
+            // run-panel state writes stay gated on the active run so a
+            // stopped/replaced batch can never pollute a fresh session.
+            const eoRunStillActive = isRunActive(ct, generation, runId);
 
             const eoHedgeLegs = eoHedgeResults
                 .map((eoResult, index) => ({ result: eoResult, legType: eoLegTypes[index] }))
                 .filter(leg => !leg.result.error && leg.result.contract_id);
 
             if (!eoHedgeLegs.length) {
+                if (!eoRunStillActive) return;
                 runningLoopRef.current[ct] = false;
                 sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
                 updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
@@ -8618,33 +8654,35 @@ const DigitTradingLabInner = () => {
             // entries; the purchased legs still settle and feed the
             // session below so the user never loses sight of the exposure.
             if (eoHedgeLegs.length !== eoLegTypes.length) {
-                runningLoopRef.current[ct] = false;
+                if (eoRunStillActive) runningLoopRef.current[ct] = false;
                 emitError('Even + Odd hedge warning: only part of the hedge was purchased. New entries were stopped; review the open contracts in Transactions.');
             } else {
                 const eoBuyTimes = new Set(eoHedgeLegs.map(leg => leg.result.buy_time).filter(Boolean));
                 if (eoBuyTimes.size > 1) {
-                    runningLoopRef.current[ct] = false;
+                    if (eoRunStillActive) runningLoopRef.current[ct] = false;
                     emitError('Even + Odd hedge timing warning: the provider acknowledged the hedge legs at different entry times. New entries were stopped.');
                 }
             }
 
-            try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
             openContractCountRef.current[ct] += eoHedgeLegs.length;
-            continuousRecoveryAnalysisPendingRef.current[ct] = false;
 
             const eoFirstLeg = eoHedgeLegs[0];
-            if (eoFirstLeg.result.buy_time) {
-                activeContractRef.current[ct] = {
-                    expiryEpoch: computeExpiryEpoch(eoFirstLeg.result.buy_time, tradeDuration, tradeDurationUnit),
-                    isTicks: tradeDurationUnit === 't',
-                };
-            }
+            if (eoRunStillActive) {
+                try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
+                continuousRecoveryAnalysisPendingRef.current[ct] = false;
+                if (eoFirstLeg.result.buy_time) {
+                    activeContractRef.current[ct] = {
+                        expiryEpoch: computeExpiryEpoch(eoFirstLeg.result.buy_time, tradeDuration, tradeDurationUnit),
+                        isTicks: tradeDurationUnit === 't',
+                    };
+                }
 
-            // Money management must wait for settlement so the next hedge's
-            // legs always stake the latest per-leg MM values.
-            if (!canOverlapContracts) {
-                updateSession(ct, { isWaitingForSettlement: true });
-                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+                // Money management must wait for settlement so the next hedge's
+                // legs always stake the latest per-leg MM values.
+                if (!canOverlapContracts) {
+                    updateSession(ct, { isWaitingForSettlement: true });
+                    sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+                }
             }
 
             const eoMarketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
