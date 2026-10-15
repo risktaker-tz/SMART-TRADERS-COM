@@ -34,6 +34,7 @@ import {
     TAdminGuide,
 } from '@/utils/supabase/adminGuides';
 import CollapsibleCard from './collapsible-card';
+import { createHedgeContractPublisher } from './hedge-contract-events';
 import {
     ACTIVATION_OPTIONS,
     ActivationTrigger,
@@ -807,9 +808,9 @@ const emitLegLiveUpdate = (params: {
     transactionIds: { buy?: string | number } | undefined;
     loginid: string;
     currency: string;
-}) => {
+}, publishContract = emitContract) => {
     const { liveContract, contractId, legType, tradeSymbol, marketName, buyPrice, payout, transactionIds, loginid, currency } = params;
-    emitContract({
+    publishContract({
         ...liveContract,
         id: (liveContract as any).contract_id || contractId,
         accountID: loginid,
@@ -880,6 +881,11 @@ const DigitTradingLabInner = () => {
         symbol: streamSymbol,
     } = useDigitAnalysisContext();
     const { client, chart_store, run_panel, summary_card, transactions, common } = useStore();
+    const publishHedgeContract = useMemo(() => createHedgeContractPublisher(
+        [summary_card?.onBotContractEvent, transactions?.onBotContractEvent],
+        client.loginid,
+        () => client.loginid,
+    ), [summary_card, transactions, client, client.loginid]);
 
     // ── Active contract expiry tracking (for countdown display) ──
     // Maps contractType → { expiryEpoch, isTicks, tickPassed?, tickCount? }.
@@ -5721,7 +5727,7 @@ const DigitTradingLabInner = () => {
                     const isWin = profit > 0;
                     playSettlementSound(profit, settlementSoundsEnabledRef.current);
                     if (settledContract) {
-                        emitContract({
+                        publishHedgeContract({
                             ...settledContract,
                             id: (settledContract as any).contract_id,
                             accountID: client.loginid,
@@ -5764,7 +5770,7 @@ const DigitTradingLabInner = () => {
                         transactionIds: result.transaction_ids,
                         loginid: client.loginid,
                         currency: currentCurrency,
-                    });
+                    }, publishHedgeContract);
                 },
                 // Expiry anchor for the settlement transport's backstop.
                 result.buy_time
@@ -5774,7 +5780,7 @@ const DigitTradingLabInner = () => {
             unsubscribe = subscription.unsubscribe;
             hedgeSettlementUnsubsRef.current.add(unsubscribe);
         });
-    }, [client.balance, client.loginid, currentCurrency, isRunActive, run_panel, scheduleTrade, updateSession]);
+    }, [client.balance, client.loginid, currentCurrency, isRunActive, publishHedgeContract, run_panel, scheduleTrade, updateSession]);
 
     // ── Chained action: evaluate activation rules, advance state ──
     // ── Chained action: apply escape route after chain step settles ──
@@ -7619,14 +7625,16 @@ const DigitTradingLabInner = () => {
                         // ALWAYS record the real settled outcome — a run that
                         // was stopped while this leg was pending never
                         // silences it (see the Rise + Fall hedge block).
-                        openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                        if (runContextRef.current[ct]?.id === runId) {
+                            openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                        }
                         settledLegProfits[legType] = profit;
                         settledLegContracts[legType] = settledContract;
                         playSettlementSound(profit, settlementSoundsEnabledRef.current);
 
                         // Feed the settled leg to the Summary drawer.
                         if (settledContract) {
-                            emitContract({
+                            publishHedgeContract({
                                 ...settledContract,
                                 id: (settledContract as any).contract_id,
                                 accountID: client.loginid,
@@ -7664,7 +7672,7 @@ const DigitTradingLabInner = () => {
                             transactionIds: hedgeResult.transaction_ids,
                             loginid: client.loginid,
                             currency: currentCurrency,
-                        });
+                        }, publishHedgeContract);
                     },
                     // Expiry anchor for the settlement transport's backstop.
                     firstHedgeLeg.result.buy_time
@@ -8123,14 +8131,16 @@ const DigitTradingLabInner = () => {
                         // what the broker actually paid. Only the next-trade
                         // scheduling and session/state writes stay gated on
                         // the active run (inside finishRfHedgeSettlement).
-                        openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                        if (runContextRef.current[ct]?.id === runId) {
+                            openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                        }
                         rfSettledProfits[legType] = profit;
                         rfSettledContracts[legType] = settledContract;
                         playSettlementSound(profit, settlementSoundsEnabledRef.current);
 
                         // Feed the settled leg to the Summary drawer.
                         if (settledContract) {
-                            emitContract({
+                            publishHedgeContract({
                                 ...settledContract,
                                 id: (settledContract as any).contract_id,
                                 accountID: client.loginid,
@@ -8171,7 +8181,7 @@ const DigitTradingLabInner = () => {
                             transactionIds: rfResult.transaction_ids,
                             loginid: client.loginid,
                             currency: currentCurrency,
-                        });
+                        }, publishHedgeContract);
                     },
                     // Expiry anchor: buy_time + duration — the settlement
                     // transport's backstop accelerates polling and forces a
@@ -8487,14 +8497,16 @@ const DigitTradingLabInner = () => {
                         // ALWAYS record the real settled outcome — a run that
                         // was stopped while this leg was pending never
                         // silences it (see the Rise + Fall hedge block).
-                        openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                        if (runContextRef.current[ct]?.id === runId) {
+                            openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                        }
                         ouSettledProfits[legType] = profit;
                         ouSettledContracts[legType] = settledContract;
                         playSettlementSound(profit, settlementSoundsEnabledRef.current);
 
                         // Feed the settled leg to the Summary drawer.
                         if (settledContract) {
-                            emitContract({
+                            publishHedgeContract({
                                 ...settledContract,
                                 id: (settledContract as any).contract_id,
                                 accountID: client.loginid,
@@ -8534,7 +8546,7 @@ const DigitTradingLabInner = () => {
                             transactionIds: ouResult.transaction_ids,
                             loginid: client.loginid,
                             currency: currentCurrency,
-                        });
+                        }, publishHedgeContract);
                     },
                     // Expiry anchor for the settlement transport's backstop.
                     ouFirstLeg.result.buy_time
@@ -8833,14 +8845,16 @@ const DigitTradingLabInner = () => {
                         // ALWAYS record the real settled outcome — a run that
                         // was stopped while this leg was pending never
                         // silences it (see the Rise + Fall hedge block).
-                        openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                        if (runContextRef.current[ct]?.id === runId) {
+                            openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                        }
                         eoSettledProfits[legType] = profit;
                         eoSettledContracts[legType] = settledContract;
                         playSettlementSound(profit, settlementSoundsEnabledRef.current);
 
                         // Feed the settled leg to the Summary drawer.
                         if (settledContract) {
-                            emitContract({
+                            publishHedgeContract({
                                 ...settledContract,
                                 id: (settledContract as any).contract_id,
                                 accountID: client.loginid,
@@ -8880,7 +8894,7 @@ const DigitTradingLabInner = () => {
                             transactionIds: eoResult.transaction_ids,
                             loginid: client.loginid,
                             currency: currentCurrency,
-                        });
+                        }, publishHedgeContract);
                     },
                     // Expiry anchor for the settlement transport's backstop.
                     eoFirstLeg.result.buy_time
@@ -10240,7 +10254,7 @@ const DigitTradingLabInner = () => {
 
         strategySettlementUnsubsRef.current.add(unsubscribe);
         if (!canOverlapContracts && !isMultipleStrategies) unsubRefs.current[ct] = unsubscribe;
-    }, [currentCurrency, client.balance, client.loginid, evaluateFixedEntryPoint, executeHedgeTrade, isRunActive, requestStrategyScannerRestart, resolvePathActionResult, resolveStrategySignal, run_panel, scheduleFastTrade, scheduleTrade, tickCount, updateSession]);
+    }, [currentCurrency, client.balance, client.loginid, evaluateFixedEntryPoint, executeHedgeTrade, isRunActive, publishHedgeContract, requestStrategyScannerRestart, resolvePathActionResult, resolveStrategySignal, run_panel, scheduleFastTrade, scheduleTrade, tickCount, updateSession]);
 
     fireTradeRef.current = fireTrade;
 
@@ -10771,8 +10785,9 @@ const DigitTradingLabInner = () => {
             Object.values(unsubRefs.current).forEach(unsub => unsub?.());
             strategySettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
             strategySettlementUnsubsRef.current.clear();
-            hedgeSettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
-            hedgeSettlementUnsubsRef.current.clear();
+            // Purchased hedge legs must finish on the broker even when the
+            // view unmounts. Their settlement watchers clean themselves
+            // up on the final outcome; run-generation guards prevent re-entry.
             clearHotProposalSubscriptions();
             try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
             try {
@@ -16711,7 +16726,7 @@ const HighLowTickMarketsPanel: React.FC<{
     useEffect(() => {
         if (!api_base?.api || !activeSymbol) return;
         let active = true;
-        let subscriptionIds: (string | null)[] = [];
+        const subscriptionIds: (string | null)[] = [];
         let messageSubscription: { unsubscribe?: () => void } | null = null;
 
         const applyProposal = (proposal: any, leg: 'single' | 'high' | 'low') => {

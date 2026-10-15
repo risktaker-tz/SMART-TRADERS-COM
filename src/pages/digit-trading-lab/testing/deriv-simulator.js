@@ -56,14 +56,9 @@ class DerivSimulator {
             clearTimeout(this.dropTimer);
             this.dropTimer = null;
         }
-        if (this.scenario.dropSocketsAfterMs !== null && this.wss) {
-            this.dropTimer = setTimeout(() => {
-                this.log(`[sim] scenario: dropping ${this.clients.size} client socket(s) mid-contract`);
-                for (const client of [...this.clients]) {
-                    try { client.close(4000, 'simulated connection drop'); } catch { /* ignore */ }
-                }
-            }, this.scenario.dropSocketsAfterMs);
-        }
+        // Arm a mid-contract drop only once a contract has actually been
+        // purchased. Starting here allowed slow test setup to consume the
+        // entire delay before any socket/contract existed.
     }
 
     clearState() {
@@ -279,6 +274,15 @@ class DerivSimulator {
         this.contracts.set(contract_id, contract);
         this.proposals.delete(String(request.buy));
 
+        if (this.buyCounter === 1 && this.scenario.dropSocketsAfterMs !== null) {
+            this.dropTimer = setTimeout(() => {
+                this.log(`[sim] scenario: dropping ${this.clients.size} client socket(s) mid-contract`);
+                for (const client of [...this.clients]) {
+                    try { client.close(4000, 'simulated connection drop'); } catch { /* ignore */ }
+                }
+            }, this.scenario.dropSocketsAfterMs);
+        }
+
         this.send(socket, {
             buy: {
                 contract_id,
@@ -301,6 +305,17 @@ class DerivSimulator {
     }
 
     handleOpenContract(socket, request, echo, req_id) {
+        // Match the real Deriv request schema. Silently accepting a string
+        // here hid the production hedge-settlement failure from every test.
+        if (!Number.isSafeInteger(request.contract_id) || request.contract_id <= 0) {
+            this.send(socket, {
+                error: { code: 'InputValidationFailed', message: 'contract_id must be an integer.' },
+                msg_type: 'proposal_open_contract',
+                echo_req: echo,
+                req_id,
+            });
+            return;
+        }
         const contract = this.contracts.get(String(request.contract_id));
         if (!contract) {
             this.send(socket, {

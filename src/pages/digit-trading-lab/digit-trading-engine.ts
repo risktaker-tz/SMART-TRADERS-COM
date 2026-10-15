@@ -3414,6 +3414,7 @@ const SETTLEMENT_FAILURE_REVIVAL_THRESHOLD = 3;
 const SETTLEMENT_REVIVAL_MIN_INTERVAL_MS = 5000;
 const SETTLEMENT_EXPIRY_GRACE_MS = 30000;
 const SETTLEMENT_BACKSTOP_POLL_MS = 1000;
+const SETTLEMENT_SILENT_STREAM_REFRESH_MS = 30000;
 let lastSettlementRevivalAt = 0;
 
 const reviveSettlementConnection = (reason: string): boolean => {
@@ -3422,7 +3423,7 @@ const reviveSettlementConnection = (reason: string): boolean => {
     lastSettlementRevivalAt = now;
     try {
         console.warn(`[DigitLab] Settlement transport revival (${reason}) — re-initializing the shared connection.`);
-        void api_base.init(true);
+        void Promise.resolve(api_base.init(true)).catch(() => undefined);
         return true;
     } catch {
         return false;
@@ -3472,12 +3473,33 @@ export function subscribeToContractSettlement(
     onLiveUpdate?: (contractData: Record<string, unknown>) => void,
     expectedSettleEpoch?: number | null,
 ): { unsubscribe: () => void } {
+    // Batch purchases keep IDs as strings for UI identity, but Deriv's
+    // proposal_open_contract schema requires an INTEGER on the wire.
+    // Passing the string rejected every hedge subscribe/poll and caused
+    // the reconnect loop while its purchased cards stayed at Tick 0.
+    const numericContractId = Number(contractId);
+    const requestContractId = Number.isSafeInteger(numericContractId) && numericContractId > 0
+        ? numericContractId
+        : contractId;
     let active = true;
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let consecutiveFailures = 0;
     let msgSub: { unsubscribe: () => void } | null = null;
     let currentApi: typeof api_base.api = api_base?.api;
+    let pollInFlight = false;
+    let ownedSubscription: { api: typeof api_base.api; id: string } | null = null;
+    let lastContractUpdateAt = Date.now();
+    let lastStreamRefreshAt = Date.now();
+
+    const forgetOwnedSubscription = () => {
+        const subscription = ownedSubscription;
+        ownedSubscription = null;
+        if (!subscription) return;
+        try {
+            void Promise.resolve(subscription.api?.send({ forget: subscription.id })).catch(() => undefined);
+        } catch { /* The old socket may already be closed. */ }
+    };
 
     const resolve = (profit: number, contractData: Record<string, unknown> | null) => {
         if (!active || settled) return;
@@ -3505,6 +3527,7 @@ export function subscribeToContractSettlement(
         }
         msgSub?.unsubscribe?.();
         msgSub = null;
+        forgetOwnedSubscription();
     };
 
     const extractContract = (msg: any): Record<string, any> | null => {
@@ -3516,15 +3539,25 @@ export function subscribeToContractSettlement(
     };
 
     const handleContractUpdate = (contract: Record<string, any>): boolean => {
-        // Forward live updates (tick progress, indicative price) to summary card
-        if (!contract.is_sold && !contract.is_expired && onLiveUpdate) {
-            onLiveUpdate(contract);
-        }
-        // Contract is settled when sold or expired
-        if (contract.is_sold || contract.is_expired || contract.status === 'sold' || contract.status === 'lost' || contract.status === 'won') {
-            const profit = parseFloat(contract.profit) || 0;
+        // A poll already in flight can return an older OPEN snapshot after
+        // push settled the leg. Never resurrect its card after finalization.
+        if (!active || settled) return true;
+        lastContractUpdateAt = Date.now();
+        const isSold = contract.is_sold === true || Number(contract.is_sold) === 1;
+        const finalStatus = ['sold', 'lost', 'won'].includes(contract.status);
+        const profit = parseFloat(contract.profit);
+        // Expiry closes trading, but payout accounting may arrive later.
+        // Wait for a real final outcome with a finite broker-reported P&L.
+        if ((isSold || finalStatus) && Number.isFinite(profit)) {
             resolve(profit, contract);
             return true;
+        }
+        if (!isSold && !finalStatus && !contract.is_expired && onLiveUpdate) {
+            try {
+                onLiveUpdate(contract);
+            } catch (consumerError) {
+                console.error('[DigitLab] Live contract consumer error:', consumerError);
+            }
         }
         return false;
     };
@@ -3550,12 +3583,29 @@ export function subscribeToContractSettlement(
     // Send subscription request
     const doSubscribe = async () => {
         if (!api_base?.api || !active) return;
+        const subscriptionApi = api_base.api;
         try {
-            await api_base.api.send({
+            const response = await subscriptionApi.send({
                 proposal_open_contract: 1,
-                contract_id: contractId,
+                contract_id: requestContractId,
                 subscribe: 1,
             });
+            const subscriptionId = response?.subscription?.id;
+            if (subscriptionId && !response?.error) {
+                if (!active || settled || subscriptionApi !== api_base?.api) {
+                    // A delayed response from the old socket must never
+                    // release the new socket's already-acquired stream.
+                    void Promise.resolve(subscriptionApi.send({ forget: subscriptionId })).catch(() => undefined);
+                    return;
+                }
+                forgetOwnedSubscription();
+                ownedSubscription = { api: subscriptionApi, id: subscriptionId };
+            }
+            if (!active || settled || subscriptionApi !== api_base?.api) return;
+            // The first snapshot may be the only final update available
+            // (e.g. the leg expired while its buy acknowledgment was delayed).
+            const contract = extractContract(response);
+            if (contract) handleContractUpdate(contract);
         } catch {
             // Subscription request failed — polling will still work
         }
@@ -3569,6 +3619,15 @@ export function subscribeToContractSettlement(
     let pollTimerPeriod = pollInterval;
     const runPoll = async () => {
         if (!active || settled) return;
+        // api_base can replace its instance through its own reconnect path,
+        // independently of this watcher's revival. Healthy error envelopes
+        // such as AlreadySubscribed cannot repair a listener on the old API.
+        if (currentApi !== api_base?.api) {
+            bindPushListener();
+            void doSubscribe();
+        }
+        if (pollInFlight) return;
+        pollInFlight = true;
         const backstopDue = Number.isFinite(expectedSettleEpoch)
             && Date.now() > (expectedSettleEpoch as number) * 1000 + SETTLEMENT_EXPIRY_GRACE_MS;
         if (backstopDue && pollTimerPeriod !== SETTLEMENT_BACKSTOP_POLL_MS) {
@@ -3578,10 +3637,12 @@ export function subscribeToContractSettlement(
             pollTimer = setInterval(runPoll, pollTimerPeriod);
         }
         try {
+            const pollingApi = api_base?.api;
             const resp: any = await sendWithReadTimeout({
                 proposal_open_contract: 1,
-                contract_id: contractId,
+                contract_id: requestContractId,
             });
+            if (!active || settled || pollingApi !== api_base?.api) return;
             // A real broker response — ANY real broker response — proves the
             // transport is alive. `AlreadySubscribed` (the broker's answer
             // when this contract already has a live push subscription) is
@@ -3593,6 +3654,15 @@ export function subscribeToContractSettlement(
             // actual settlement was waiting on the healthy push channel.
             if (isAlreadySubscribedResponse(resp)) {
                 consecutiveFailures = 0;
+                // A healthy socket does not prove this contract's push
+                // stream is delivering. Refresh ONLY the stream we own
+                // after prolonged silence, retrieving its latest snapshot.
+                if (ownedSubscription && Date.now() - Math.max(lastContractUpdateAt, lastStreamRefreshAt)
+                    >= SETTLEMENT_SILENT_STREAM_REFRESH_MS) {
+                    lastStreamRefreshAt = Date.now();
+                    forgetOwnedSubscription();
+                    void doSubscribe();
+                }
             } else if (!resp?.proposal_open_contract) {
                 consecutiveFailures += 1;
             } else {
@@ -3605,7 +3675,10 @@ export function subscribeToContractSettlement(
             // Polling error (thrown read, non-OPEN socket, or hung read past
             // the hard timeout) — counted like every other failed read.
             consecutiveFailures += 1;
+        } finally {
+            pollInFlight = false;
         }
+        if (!active || settled) return;
         // Failed reads can delay a settlement; they can never fabricate or
         // lose one. After a failure streak, revive the shared connection —
         // the push listener re-binds to the fresh instance and the

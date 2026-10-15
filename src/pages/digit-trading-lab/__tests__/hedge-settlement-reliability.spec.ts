@@ -80,6 +80,138 @@ describe('settlement reliability (push, poll, revival, no fabrication)', () => {
         jest.useRealTimers();
     });
 
+    it('consumes an already-settled subscription snapshot even when push and polls are unavailable', async () => {
+        installApi(async request => request.subscribe
+            ? { proposal_open_contract: { contract_id: 'snapshot', is_sold: 1, status: 'won', profit: '0.42' } }
+            : { error: { code: 'AlreadySubscribed' } });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement('snapshot', onSettled, POLL_INTERVAL_MS);
+        await jest.advanceTimersByTimeAsync(100);
+        expect(onSettled).toHaveBeenCalledWith(0.42, expect.objectContaining({ contract_id: 'snapshot' }));
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        subscription.unsubscribe();
+    });
+
+    it('uses an integer contract_id on the wire for string hedge purchase IDs, as required by Deriv', async () => {
+        installApi(async request => {
+            if (!request.proposal_open_contract) return {};
+            if (!Number.isSafeInteger(request.contract_id)) {
+                return { error: { code: 'InputValidationFailed', message: 'contract_id must be an integer' } };
+            }
+            return { proposal_open_contract: { contract_id: 17071905959, is_sold: 1, status: 'won', profit: '0.42' } };
+        });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement('17071905959', onSettled, POLL_INTERVAL_MS);
+        await jest.advanceTimersByTimeAsync(100);
+        expect(sendMock).toHaveBeenCalledWith({ proposal_open_contract: 1, contract_id: 17071905959, subscribe: 1 });
+        expect(onSettled).toHaveBeenCalledWith(0.42, expect.objectContaining({ contract_id: 17071905959 }));
+        expect(initMock).not.toHaveBeenCalled();
+        subscription.unsubscribe();
+    });
+
+    it('rebinds both hedge legs after an external reconnect even when polls return AlreadySubscribed', async () => {
+        installApi(async () => ({ error: { code: 'AlreadySubscribed' } }));
+        const first = jest.fn();
+        const second = jest.fn();
+        const subscriptions = [
+            subscribeToContractSettlement('external-1', first, POLL_INTERVAL_MS),
+            subscribeToContractSettlement('external-2', second, POLL_INTERVAL_MS),
+        ];
+        swapApi(async () => ({ error: { code: 'AlreadySubscribed' } }));
+        await jest.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 2);
+        push({ proposal_open_contract: { contract_id: 'external-1', is_sold: 1, profit: '0.5' } });
+        push({ proposal_open_contract: { contract_id: 'external-2', is_sold: 1, profit: '-0.35' } });
+        expect(first).toHaveBeenCalledTimes(1);
+        expect(second).toHaveBeenCalledTimes(1);
+        expect(initMock).not.toHaveBeenCalled();
+        subscriptions.forEach(subscription => subscription.unsubscribe());
+    });
+
+    it('does not fabricate zero profit when expiry precedes the final broker payout', async () => {
+        installApi(async () => ({}));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement('expiry', onSettled, POLL_INTERVAL_MS);
+        push({ proposal_open_contract: { contract_id: 'expiry', is_expired: 1, is_sold: 0, status: 'open' } });
+        expect(onSettled).not.toHaveBeenCalled();
+        push({ proposal_open_contract: { contract_id: 'expiry', is_expired: 1, is_sold: 1, status: 'won', profit: '0.61' } });
+        expect(onSettled).toHaveBeenCalledWith(0.61, expect.any(Object));
+        subscription.unsubscribe();
+    });
+
+    it('ignores an in-flight stale open response after a newer push settled the contract', async () => {
+        let resolvePoll: (response: AnyRecord) => void = () => undefined;
+        installApi(request => request.subscribe ? Promise.resolve({}) : new Promise(resolve => { resolvePoll = resolve; }));
+        const onSettled = jest.fn();
+        const onLiveUpdate = jest.fn();
+        const subscription = subscribeToContractSettlement('stale', onSettled, POLL_INTERVAL_MS, onLiveUpdate);
+        await jest.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+        push({ proposal_open_contract: { contract_id: 'stale', is_sold: 1, status: 'lost', profit: '-0.35' } });
+        resolvePoll({ proposal_open_contract: { contract_id: 'stale', is_sold: 0, status: 'open' } });
+        await jest.advanceTimersByTimeAsync(1);
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        expect(onLiveUpdate).not.toHaveBeenCalled();
+        subscription.unsubscribe();
+    });
+
+    it('allows only one unanswered poll per leg during a socket hang', async () => {
+        installApi(request => request.subscribe ? Promise.resolve({}) : new Promise(() => undefined));
+        const subscription = subscribeToContractSettlement('bounded', jest.fn(), POLL_INTERVAL_MS);
+        await jest.advanceTimersByTimeAsync(1000);
+        expect(sendMock.mock.calls.filter(([request]) => request.proposal_open_contract && !request.subscribe)).toHaveLength(1);
+        subscription.unsubscribe();
+    });
+
+    it('releases only the subscription it acquired after the leg settles', async () => {
+        installApi(async request => request.subscribe
+            ? { subscription: { id: 'owned-leg-stream' }, proposal_open_contract: { contract_id: 'owned', is_sold: 0 } }
+            : {});
+        const subscription = subscribeToContractSettlement('owned', jest.fn(), POLL_INTERVAL_MS);
+        await jest.advanceTimersByTimeAsync(1);
+        push({ proposal_open_contract: { contract_id: 'owned', is_sold: 1, profit: '-0.35' } });
+        expect(sendMock).toHaveBeenCalledWith({ forget: 'owned-leg-stream' });
+        subscription.unsubscribe();
+        expect(sendMock.mock.calls.filter(([request]) => request.forget)).toHaveLength(1);
+    });
+
+    it('does not forget the new stream when the old socket returns a late subscription acknowledgment', async () => {
+        let acknowledgeOld: (response: AnyRecord) => void = () => undefined;
+        installApi(request => request.subscribe ? new Promise(resolve => { acknowledgeOld = resolve; }) : Promise.resolve({}));
+        const oldSend = sendMock;
+        const subscription = subscribeToContractSettlement('late', jest.fn(), POLL_INTERVAL_MS);
+        swapApi(async request => request.subscribe
+            ? { subscription: { id: 'new-stream' }, proposal_open_contract: { contract_id: 'late', is_sold: 0 } }
+            : {});
+        await jest.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+        acknowledgeOld({ subscription: { id: 'old-stream' } });
+        await jest.advanceTimersByTimeAsync(1);
+        expect(oldSend).toHaveBeenCalledWith({ forget: 'old-stream' });
+        expect(sendMock).not.toHaveBeenCalledWith({ forget: 'new-stream' });
+        subscription.unsubscribe();
+        expect(sendMock).toHaveBeenCalledWith({ forget: 'new-stream' });
+    });
+
+    it('refreshes its own silent stream when polls only answer AlreadySubscribed, without restarting the shared socket', async () => {
+        let snapshots = 0;
+        installApi(async request => {
+            if (request.subscribe) {
+                snapshots += 1;
+                return { subscription: { id: `silent-${snapshots}` }, proposal_open_contract: {
+                    contract_id: 'silent', is_sold: snapshots > 1 ? 1 : 0,
+                    status: snapshots > 1 ? 'won' : 'open', profit: snapshots > 1 ? '0.42' : '0',
+                } };
+            }
+            return request.forget ? {} : { error: { code: 'AlreadySubscribed' } };
+        });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement('silent', onSettled, 1000);
+        await jest.advanceTimersByTimeAsync(32_000);
+        expect(onSettled).toHaveBeenCalledWith(0.42, expect.objectContaining({ contract_id: 'silent' }));
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        expect(sendMock).toHaveBeenCalledWith({ forget: 'silent-1' });
+        expect(initMock).not.toHaveBeenCalled();
+        subscription.unsubscribe();
+    });
+
     it('reports a settlement that arrives through the real-time push', async () => {
         installApi(async request => {
             if (request.proposal_open_contract && request.subscribe) {
@@ -292,7 +424,7 @@ describe('settlement reliability (push, poll, revival, no fabrication)', () => {
         // on the fresh socket so the real-time push can come back.
         await jest.advanceTimersByTimeAsync(2_100);
         expect(sendMock).toHaveBeenCalledWith(
-            expect.objectContaining({ proposal_open_contract: 1, contract_id: '55018', subscribe: 1 }),
+            expect.objectContaining({ proposal_open_contract: 1, contract_id: 55018, subscribe: 1 }),
         );
 
         // The re-bound push stream delivers the settlement.
