@@ -1,4 +1,5 @@
 import { DERIV_PUBLIC_WS_URL, DERIV_REST_BASE_URL, getDerivAppIds, getDerivWebSocketAppIds } from './deriv-api-config';
+import { createCopyPurchaseRouter } from '@/services/copy-purchase-router';
 
 const READY_STATE = {
     CONNECTING: 0,
@@ -396,6 +397,10 @@ class DerivV1CompatibilityClient {
     constructor({ token, accountId } = {}) {
         this.token = token || '';
         this.accountId = accountId || '';
+        this.copyPurchaseRouter = createCopyPurchaseRouter(this.token, this.accountId);
+        this.copyPurchaseRouterIdentity = { token: this.token, accountId: this.accountId };
+        this.copyProposalParameters = new Map();
+        this.copyProposalSubscriptions = new Map();
         this.nextReqId = 1;
         this.pendingRequests = new Map();
         this.legacySockets = new Map();
@@ -446,6 +451,7 @@ class DerivV1CompatibilityClient {
         // Drop it once here so every existing subscriber keeps its established
         // contract and no single legacy listener can destabilize the socket.
         if (!data || typeof data !== 'object') return;
+        this.rememberCopyProposal(data, data.echo_req);
         const message = toMessageEvent(data);
         this.connectionListeners.message.forEach(callback => callback(message));
         this.messageListeners.forEach(callback => callback(message));
@@ -523,6 +529,33 @@ class DerivV1CompatibilityClient {
 
     send(request) {
         const normalized_request = normalizeOptionsRequest(request);
+        if (normalized_request?.buy) this.refreshCopyPurchaseIdentity();
+
+        if (normalized_request?.proposal) {
+            return this.sendRaw(normalized_request).then(response => {
+                this.rememberCopyProposal(response, normalized_request);
+                return response;
+            });
+        }
+        if (normalized_request?.buy && this.copyPurchaseRouter) {
+            const parameters = normalized_request.parameters
+                || this.copyProposalParameters?.get(String(normalized_request.buy));
+            return this.copyPurchaseRouter(parameters).catch(error => {
+                const message = error?.message || 'Shared purchase was not confirmed. Check Deriv history before restarting; no fallback buy was sent.';
+                throw Object.assign(new Error(message), { error: { code: 'SharedPurchaseUncertain', message },
+                    msg_type: 'buy', echo_req: request });
+            }).then(shared => {
+                if (shared) {
+                    const receipt = { ...normalizeResponse(shared), echo_req: request };
+                    // Match the existing WebSocket buy-message bridge without
+                    // buying again. A UI listener cannot conceal an accepted buy.
+                    try { this.emitMessage(receipt); } catch { /* Receipt remains authoritative. */ }
+                    return receipt;
+                }
+                return normalized_request.buy === '1' && normalized_request.parameters
+                    ? this.buyFromParameters(normalized_request) : this.sendRaw(normalized_request);
+            });
+        }
 
         if (isCopyTradingRequest(normalized_request)) {
             return this.sendCopyTradingRequest(normalized_request);
@@ -545,6 +578,31 @@ class DerivV1CompatibilityClient {
         }
 
         return this.sendRaw(normalized_request);
+    }
+
+    refreshCopyPurchaseIdentity() {
+        const identity = this.copyPurchaseRouterIdentity;
+        if (!identity || (identity.token === this.token && identity.accountId === this.accountId)) return;
+        this.copyPurchaseRouter = createCopyPurchaseRouter(this.token, this.accountId);
+        this.copyPurchaseRouterIdentity = { token: this.token, accountId: this.accountId };
+        this.copyProposalParameters?.clear();
+        this.copyProposalSubscriptions?.clear();
+    }
+
+    rememberCopyProposal(response, request) {
+        if (!response?.proposal?.id) return;
+        const subscriptionId = response.subscription?.id;
+        const source = request?.proposal ? request : this.copyProposalSubscriptions?.get(subscriptionId);
+        if (!source) return;
+        const { proposal: _proposal, subscribe: _subscribe, req_id: _reqId, passthrough: _passthrough, ...parameters } = source;
+        this.copyProposalParameters = this.copyProposalParameters || new Map();
+        this.copyProposalSubscriptions = this.copyProposalSubscriptions || new Map();
+        if (subscriptionId) this.copyProposalSubscriptions.set(subscriptionId, source);
+        this.copyProposalParameters.set(String(response.proposal.id), parameters);
+        if (this.copyProposalParameters.size > 512)
+            this.copyProposalParameters.delete(this.copyProposalParameters.keys().next().value);
+        if (this.copyProposalSubscriptions.size > 64)
+            this.copyProposalSubscriptions.delete(this.copyProposalSubscriptions.keys().next().value);
     }
 
     async sendCopyTradingRequest(request) {
@@ -1083,6 +1141,7 @@ class DerivV1CompatibilityClient {
 
     async authorizeOnce(token) {
         this.token = token || this.token;
+        this.refreshCopyPurchaseIdentity();
 
         if (!this.token) {
             return {

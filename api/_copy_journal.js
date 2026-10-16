@@ -98,7 +98,8 @@ const fetchOpenContracts = (token, loginid, contractIds) =>
     new Promise((resolve, reject) => {
         let settled = false;
         let socket;
-        const ids = [...new Set((contractIds || []).map(id => String(id)).filter(Boolean))];
+        const ids = [...new Set((contractIds || []).map(id => String(id)))]
+            .filter(id => Number.isSafeInteger(Number(id)) && Number(id) > 0);
         const timer = setTimeout(() => {
             if (settled) return;
             settled = true;
@@ -131,7 +132,9 @@ const fetchOpenContracts = (token, loginid, contractIds) =>
                 const pending = new Set(ids);
                 socket.on('open', () => {
                     for (const contractId of ids) {
-                        socket.send(JSON.stringify({ proposal_open_contract: 1, contract_id: contractId }));
+                        // Journal identifiers are text in Postgres; the broker
+                        // requires an integer on the contract-status wire.
+                        socket.send(JSON.stringify({ proposal_open_contract: 1, contract_id: Number(contractId) }));
                     }
                 });
                 socket.on('message', raw => {

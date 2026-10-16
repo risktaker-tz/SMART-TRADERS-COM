@@ -10,6 +10,8 @@ import {
     createTraderProfile,
     getCopierAccountBalances,
     getCopyTradingOverview,
+    getTraderExecutionStatus,
+    registerTraderExecutionToken,
     registerCopierToken,
     removeCopierToken,
     setCopierCredentialEnabled,
@@ -36,6 +38,8 @@ const TraderTab = observer(() => {
     const [overview, setOverview] = useState<CopyTradingOverview | null>(null);
     const [displayName, setDisplayName] = useState('');
     const [copierToken, setCopierToken] = useState('');
+    const [executionToken, setExecutionToken] = useState('');
+    const [executionReady, setExecutionReady] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
     const [busyId, setBusyId] = useState('');
     const [error, setError] = useState('');
@@ -54,6 +58,9 @@ const TraderTab = observer(() => {
         try {
             const nextOverview = await getCopyTradingOverview();
             setOverview(nextOverview);
+            setExecutionReady(false);
+            const executionStatus = await getTraderExecutionStatus();
+            setExecutionReady(executionStatus.execution_token_registered === true);
             // Balances load after the overview so they never block the UI;
             // a failed balance read degrades to 'unavailable' per account.
             if (nextOverview.copier_credentials.length) {
@@ -135,6 +142,21 @@ const TraderTab = observer(() => {
             await refresh();
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : localize('Copier access could not be registered.'));
+            setIsLoading(false);
+        }
+    };
+
+    const registerExecutionToken = async () => {
+        if (!executionToken.trim()) return;
+        setIsLoading(true);
+        setError('');
+        try {
+            await registerTraderExecutionToken(executionToken.trim());
+            await refresh();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('Trader PAT could not be registered.'));
+        } finally {
+            setExecutionToken('');
             setIsLoading(false);
         }
     };
@@ -336,6 +358,29 @@ const TraderTab = observer(() => {
                     </div>
                 )}
             </section>
+
+            {overview?.profile && (
+                <section className='copy-trading__section'>
+                    <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
+                        <Localize i18n_default_text='Shared purchase setup' />
+                    </Text>
+                    <Text as='p' size='xs' className='copy-trading__muted'>
+                        {executionReady ? localize('Trader PAT registered securely.') : localize('Register your own trade-enabled PAT for this signed-in trader account before trading with sharing on.')}
+                    </Text>
+                    <Text as='p' size='xs' className='copy-trading__muted'>
+                        <Localize i18n_default_text='The trader and up to 99 copiers submit each stake-based contract in one Deriv request, even when copiers are offline. Deriv can return partial failures; identical execution spots are not guaranteed. No independent fallback purchase is sent. Refresh other trading tabs after registering your PAT.' />
+                    </Text>
+                    <div className='copy-trading__form'>
+                        <Input type='password' autoComplete='new-password'
+                            label={localize('Your trader trade-enabled PAT')}
+                            value={executionToken}
+                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => setExecutionToken(event.target.value)}
+                            className='copy-trading__input' />
+                        <Button text={localize('Register trader PAT')} onClick={registerExecutionToken}
+                            is_loading={isLoading} is_disabled={!executionToken.trim() || isLoading} primary />
+                    </div>
+                </section>
+            )}
 
             {overview?.profile && (
                 <section className='copy-trading__section'>

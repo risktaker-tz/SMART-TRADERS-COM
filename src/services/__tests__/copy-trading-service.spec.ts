@@ -14,6 +14,8 @@ import {
     getCopierAccountBalances,
     getCopierJournalSummary,
     getCopyTradingJournalSummary,
+    getTraderExecutionStatus,
+    registerTraderExecutionToken,
     joinTraderByCode,
     listCopierJournalEntries,
     listCopyTradingJournalEntries,
@@ -41,6 +43,22 @@ describe('copy trading purchase notification', () => {
         sessionStorage.clear();
         localStorage.clear();
         global.fetch = jest.fn();
+    });
+
+    it('persists registered shared mode as metadata and suppresses legacy purchase notifications', async () => {
+        (fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({ sharing_enabled: true, execution_token_registered: true }) });
+        await getTraderExecutionStatus();
+        expect(localStorage.getItem('copy_trading_purchase_route:VRTC1234')).toBe('true');
+        await notifyCopyTradingPurchase(parameters, 'shared-suppressed');
+        expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('registers a trader PAT only through the authenticated API without storing it in browser storage', async () => {
+        (fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({ registered: true }) });
+        await registerTraderExecutionToken('synthetic-trader-pat');
+        expect(JSON.parse((fetch as jest.Mock).mock.calls[0][1].body)).toMatchObject({ action: 'register_trader_token', execution_token: 'synthetic-trader-pat', loginid: 'VRTC1234' });
+        expect(localStorage.length).toBe(0);
+        expect(sessionStorage.length).toBe(0);
     });
 
     it('dispatches the first trade immediately and learns sharing is off from the execute response', async () => {

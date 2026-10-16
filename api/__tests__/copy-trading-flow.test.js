@@ -175,8 +175,7 @@ describe('copy trading endpoint flow', () => {
 
         expect(response.statusCode).toBe(200);
         expect(response.payload.copier_credentials[0]).not.toHaveProperty('encrypted_token');
-        // The provider never registers an execution token anymore — the
-        // overview carries no execution_token field at all.
+        // Private execution credentials never belong in public overviews.
         expect(response.payload).not.toHaveProperty('execution_token');
     });
 
@@ -198,6 +197,66 @@ describe('copy trading endpoint flow', () => {
         expect(response.payload.copying).toHaveLength(1);
         expect(response.payload.copying[0].id).toBe('sub-1');
         expect(response.payload.copying[0].trader_sharing_enabled).toBe(true);
+    });
+
+    it('rejects a legacy resume of a shared request even when confirmation was uncertain', async () => {
+        global.fetch = jest.fn();
+        const { response } = await invoke({ action: 'execute', resume_execution_id: 'execution-shared' }, [
+            { data: { id: 'profile-1', is_enabled: true } },
+            { data: { id: 'execution-shared', status: 'processing', result_summary: { shared_request: true } } },
+        ]);
+        expect(response.statusCode).toBe(409);
+        expect(response.payload.fallback_allowed).toBe(false);
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('never fans out an independent purchase from a shared-protocol client', async () => {
+        global.fetch = jest.fn();
+        const { response } = await invoke({ action: 'execute', purchase_protocol: 'shared-batch-v1' }, [
+            { data: { id: 'profile-1', is_enabled: true } },
+        ]);
+        expect(response.payload.reason).toBe('shared_purchase_required');
+        expect(fetch).not.toHaveBeenCalled();
+    });
+    it('blocks old cached clients from independent fan-out once shared execution is registered', async () => {
+        global.fetch = jest.fn();
+        const { response } = await invoke({ action: 'execute' }, [
+            { data: { id: 'profile-1', is_enabled: true, copy_trading_trader_credentials: { is_enabled: true } } },
+        ]);
+        expect(response.payload.reason).toBe('shared_purchase_required');
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('authorizes and decrypts both accounts into one real bulk request, returning only the trader receipt', async () => {
+        const trader = handler.__test.encryptToken('trader-pat-private');
+        const copier = handler.__test.encryptToken('copier-pat-private');
+        global.fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: { transactions: [
+            { account_id: 'CRTRADER1', contract_id: 111, transaction_id: 222, buy_price: 1 },
+            { account_id: 'CRFOLLOW1', contract_id: 333, transaction_id: 444, buy_price: 1 },
+        ] } }) }));
+        const { response, calls } = await invoke({ action: 'shared_purchase', source_transaction_id: 'shared:integration',
+            contract_parameters: { amount: 1, basis: 'stake', contract_type: 'DIGITEVEN', currency: 'USD', duration: 1, duration_unit: 't', symbol: 'R_100' },
+        }, [
+            { data: { id: 'profile-1', is_enabled: true } },
+            { data: { ...trader, loginid: 'CRTRADER1', account_type: 'real', currency: 'USD' } },
+            { data: [{ id: 'sub-1', credential_id: 'credential-1', copier_loginid: 'CRFOLLOW1', copier_account_type: 'real', copier_currency: 'USD' }] },
+            { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', ...copier }] },
+            { data: { id: 'execution-1' } },
+            { data: null },
+            { data: null },
+        ]);
+        expect(response.statusCode).toBe(200);
+        expect(response.payload).toMatchObject({ copy_shared: true, buy: { contract_id: 111 }, copied: 1, requested: 1 });
+        expect(fetch).toHaveBeenCalledTimes(1);
+        const [url, options] = fetch.mock.calls[0];
+        expect(url).toContain('/contracts/bulk-purchase/real');
+        expect(options.headers).not.toHaveProperty('Authorization');
+        expect(JSON.parse(options.body)).toEqual({
+            contract_parameters: { amount: 1, basis: 'stake', contract_type: 'DIGITEVEN', currency: 'USD', duration: 1, duration_unit: 't', underlying_symbol: 'R_100' },
+            accounts: [{ account_id: 'CRTRADER1', token: 'trader-pat-private' }, { account_id: 'CRFOLLOW1', token: 'copier-pat-private' }],
+        });
+        expect(JSON.stringify(calls)).not.toMatch(/trader-pat-private|copier-pat-private/);
+        expect(JSON.stringify(response.payload)).not.toMatch(/trader-pat-private|copier-pat-private/);
     });
 
     it('registers every eligible account returned by one copier token', async () => {

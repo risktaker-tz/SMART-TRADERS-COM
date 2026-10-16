@@ -1,4 +1,6 @@
 import DerivV1CompatibilityClient from '../deriv-api-compat';
+import { createCopyPurchaseRouter } from '@/services/copy-purchase-router';
+jest.mock('@/services/copy-purchase-router', () => ({ createCopyPurchaseRouter: jest.fn(() => null) }));
 
 const createClient = () => {
     const client = Object.create(DerivV1CompatibilityClient.prototype);
@@ -22,6 +24,84 @@ const request = {
 };
 
 describe('Deriv parameter purchase routing', () => {
+    it('rebinds shared routing and discards old proposals when the active account changes on a reused client', async () => {
+        const client = createClient();
+        const oldRouter = jest.fn();
+        const newRouter = jest.fn(async () => null);
+        client.copyPurchaseRouter = oldRouter;
+        client.copyPurchaseRouterIdentity = { token: 'old-auth', accountId: 'OLDACCOUNT' };
+        client.token = 'new-auth'; client.accountId = 'NEWACCOUNT';
+        client.copyProposalParameters = new Map([['old-proposal', request.parameters]]);
+        client.copyProposalSubscriptions = new Map([['old-stream', request.parameters]]);
+        createCopyPurchaseRouter.mockReturnValueOnce(newRouter);
+        client.buyFromParameters = jest.fn(async () => ({ buy: { contract_id: 123 } }));
+        await client.send(request);
+        expect(createCopyPurchaseRouter).toHaveBeenCalledWith('new-auth', 'NEWACCOUNT');
+        expect(oldRouter).not.toHaveBeenCalled();
+        expect(newRouter).toHaveBeenCalledWith(request.parameters);
+        expect(client.copyProposalParameters.size).toBe(0);
+        expect(client.copyProposalSubscriptions.size).toBe(0);
+    });
+
+    it('routes sharing-enabled parameter buys once without a WebSocket fallback', async () => {
+        const client = createClient();
+        client.messageListeners = new Set();
+        client.connectionListeners = { message: new Set() };
+        const onMessage = jest.fn();
+        client.messageListeners.add(onMessage);
+        client.copyPurchaseRouter = jest.fn(async () => ({ copy_shared: true, buy: { contract_id: 123, transaction_id: 456 } }));
+        const response = await client.send(request);
+        expect(response.buy.contract_id).toBe(123);
+        expect(client.copyPurchaseRouter).toHaveBeenCalledTimes(1);
+        expect(client.sendRaw).not.toHaveBeenCalled();
+        expect(onMessage).toHaveBeenCalledTimes(1);
+        expect(onMessage.mock.calls[0][0].data).toMatchObject({ buy: { contract_id: 123 }, echo_req: request });
+    });
+
+    it('retains the exact ordinary buy path when sharing is off', async () => {
+        const client = createClient();
+        client.copyPurchaseRouter = jest.fn(async () => null);
+        client.buyFromParameters = jest.fn(async () => ({ buy: { contract_id: 123 } }));
+        await client.send(request);
+        expect(client.buyFromParameters).toHaveBeenCalledWith(request);
+        expect(client.sendRaw).not.toHaveBeenCalled();
+    });
+
+    it('does not retry shared uncertainty through an independent WebSocket buy', async () => {
+        const client = createClient();
+        client.copyPurchaseRouter = jest.fn(async () => { throw new Error('uncertain'); });
+        await expect(client.send(request)).rejects.toMatchObject({ error: { code: 'SharedPurchaseUncertain', message: 'uncertain' } });
+        expect(client.sendRaw).not.toHaveBeenCalled();
+    });
+
+    it('preserves an accepted shared receipt even if a UI listener throws', async () => {
+        const client = createClient();
+        client.copyPurchaseRouter = jest.fn(async () => ({ buy: { contract_id: 123 } }));
+        client.emitMessage = jest.fn(() => { throw new Error('UI listener failed'); });
+        expect((await client.send(request)).buy.contract_id).toBe(123);
+        expect(client.sendRaw).not.toHaveBeenCalled();
+    });
+
+    it('captures proposal and streaming replacement parameters for proposal-ID buys', async () => {
+        const client = createClient();
+        client.copyPurchaseRouter = jest.fn(async () => ({ buy: { contract_id: 123 } }));
+        const proposal = { proposal: 1, subscribe: 1, req_id: 99, ...request.parameters };
+        client.sendRaw.mockResolvedValue({ proposal: { id: 'first' }, subscription: { id: 'stream' } });
+        await client.send(proposal);
+        client.rememberCopyProposal({ proposal: { id: 'next' }, subscription: { id: 'stream' } });
+        await client.send({ buy: 'next', price: 1 });
+        expect(client.copyPurchaseRouter).toHaveBeenCalledWith(request.parameters);
+        expect(client.sendRaw).toHaveBeenCalledTimes(1);
+    });
+
+    it('bounds proposal history without adding subscriptions or workers', () => {
+        const client = createClient();
+        for (let i = 0; i < 600; i++) client.rememberCopyProposal({ proposal: { id: String(i) }, subscription: { id: String(i) } }, { proposal: 1, ...request.parameters });
+        expect(client.copyProposalParameters.size).toBe(512);
+        expect(client.copyProposalSubscriptions.size).toBe(64);
+        expect(client.sendRaw).not.toHaveBeenCalled();
+    });
+
     it('drops empty transport frames before notifying message subscribers', () => {
         const client = createClient();
         client.messageListeners = new Set();

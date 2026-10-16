@@ -44,10 +44,8 @@ export interface CopyTradingBalance {
     currency?: string;
 }
 
-/** The provider's own registered execution token — REMOVED: the trader never
- * registers a Deriv token for copy trading. The trader's own purchase always
- * executes through their normal instant WebSocket buy, and the mirror
- * dispatch runs in parallel. Kept as a comment anchor only. */
+// Shared execution credentials are registered server-side. Plaintext tokens
+// are never included in overview/status responses or persisted in the browser.
 
 export interface CopyTradingOverview {
     account: { loginid: string; account_type: 'demo' | 'real' };
@@ -131,6 +129,20 @@ export const setTraderSharingEnabled = async (enabled: boolean): Promise<CopyTra
     setSharingMarker(loginid, Boolean(profile?.is_enabled));
     return profile;
 };
+
+export const getTraderExecutionStatus = async () => {
+    const { loginid } = getAuth();
+    const status = await request<{ sharing_enabled: boolean; execution_token_registered?: boolean }>('shared_status');
+    try {
+        const key = `copy_trading_purchase_route:${loginid}`;
+        localStorage.setItem(key, String(status.execution_token_registered === true));
+        sessionStorage.setItem(key, String(status.execution_token_registered === true));
+    } catch { /* The transport also maintains an in-memory status. */ }
+    return status;
+};
+
+export const registerTraderExecutionToken = (token: string) =>
+    request<{ registered: boolean }>('register_trader_token', { execution_token: token });
 
 export const registerCopierToken = async (copierToken: string): Promise<CopyTradingCopierCredential[]> => {
     const { credentials } = await request<{ credentials: CopyTradingCopierCredential[] }>('register_copier_token', {
@@ -325,13 +337,20 @@ interface CopyExecutionResult {
     reason?: string;
 }
 
-/** One fire-and-forget mirror dispatch per accepted trade — the server does
- * the whole replication; this client never retries it. */
+/** Compatibility notification until the trader registers shared execution.
+ * Activated shared accounts suppress this path both here and on the server. */
 export const notifyCopyTradingPurchase = async (
     contractParameters: Record<string, unknown>,
     sourceTransactionId: string | number
 ): Promise<void> => {
     if (!contractParameters || !sourceTransactionId) return;
+    // Shared routing owns the only buy. Never send a second fan-out beside
+    // it, including the Lab's older pre-buy notification hook.
+    try {
+        const id = V2GetActiveClientId?.();
+        if (localStorage.getItem(`copy_trading_purchase_route:${id}`) === 'true'
+            || sessionStorage.getItem(`copy_trading_purchase_route:${id}`) === 'true') return;
+    } catch { /* The server also gates profiles with registered shared execution. */ }
     const transactionKey = `${V2GetActiveClientId?.() || ''}:${sourceTransactionId}`;
     if (notifiedTransactions.has(transactionKey)) return;
     notifiedTransactions.add(transactionKey);
@@ -354,24 +373,9 @@ export const notifyCopyTradingPurchase = async (
         const recheckDue = Date.now() - lastSharingRecheckAt >= SHARING_RECHECK_INTERVAL_MS;
         if (cached === 'false' && !recheckDue) return;
         lastSharingRecheckAt = Date.now();
-        // The FIRST trade of a session dispatches IMMEDIATELY — the execute
-        // request itself is the probe. No overview round trip ever sits in
-        // front of the fan-out, so the copiers' bulk purchase races the
-        // trader's own tick window from the very first trade. The server
-        // re-checks authorization on every execute, so a stale marker can
-        // never copy anything; when sharing is genuinely off the response
-        // is one harmless `sharing_disabled` skip.
-        // Exactly ONE execute call per accepted trade — never a retry loop.
-        // The server drains the whole copy audience inside that single
-        // invocation (official bulk-purchase, 100-account pages, exact keyset
-        // continuation), so the trade mirrors uniformly from the trader's one
-        // dispatch. If this request itself fails, the mirror is intentionally
-        // NOT re-attempted here: a browser-driven retry is a duplicated-
-        // purchase risk, while the server-side unique (trader, source
-        // transaction) constraint already makes an accidental re-fire of the
-        // same trade a harmless `duplicate` no-op. The dispatch is keepalive
-        // so closing or navigating the tab right after a purchase can never
-        // silently drop the fan-out.
+        // Preserve existing callers during setup. After trader PAT registration,
+        // the transport owns the shared request and the server rejects this
+        // legacy fan-out even from an older cached tab. Never retry here.
         const result = await request<CopyExecutionResult>(
             'execute',
             {

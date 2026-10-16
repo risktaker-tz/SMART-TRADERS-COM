@@ -6,8 +6,9 @@
 -- (developers.deriv.com/llms/bulk-purchase.md: "per-account PAT; never
 -- Bearer"). Unified same-request execution therefore needs ONE stored,
 -- trade-scoped token for the TRADER's own account so their contract can be
--- purchased inside the SAME official request as their copiers (identical
--- entry/exit ticks).
+-- purchased inside the SAME official request as their copiers. This reduces
+-- separate-request timing drift; the broker does not guarantee identical
+-- entry/exit ticks or atomic success for every account.
 --
 -- One row per trader profile (unique), encrypted with the same server-side
 -- AES-256-GCM machinery as copier credentials. Token material never leaves

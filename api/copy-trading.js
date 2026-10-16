@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { createClient } = require('@supabase/supabase-js');
 const { createCipheriv, createDecipheriv, createHash, randomBytes } = require('crypto');
+const { handleSharedCopyAction } = require('./_copy_shared');
 const {
     authorizeDerivToken,
     consumeRateLimit,
@@ -986,11 +987,11 @@ module.exports = async (request, response) => {
         // while authorization is still in flight, and nothing is consumed
         // unless execute actually reaches the branch.
         const profilePrefetch =
-            action === 'execute' && expectedLoginid
+            ['execute', 'shared_purchase'].includes(action) && expectedLoginid
                 ? new Promise(resolve => {
                       supabase
                           .from('copy_trading_profiles')
-                          .select('*')
+                          .select('*,copy_trading_trader_credentials(is_enabled)')
                           .eq('trader_loginid', expectedLoginid)
                           .eq('is_enabled', true)
                           .maybeSingle()
@@ -999,10 +1000,18 @@ module.exports = async (request, response) => {
                 : null;
         const requestStartedAt = Date.now();
         const activeAccount =
-            action === 'execute'
+            ['execute', 'shared_purchase', 'shared_status'].includes(action)
                 ? await resolveExecuteAuthorization(bearerToken, expectedLoginid)
                 : await authorizeDerivToken(bearerToken, expectedLoginid);
         const loginid = activeAccount.loginid;
+
+        const sharedResult = await handleSharedCopyAction({ action, body, supabase, account: activeAccount, profilePrefetch, startedAt: requestStartedAt,
+            helpers: { encryptToken, decryptToken, listAccounts: listDerivAccountsForToken,
+                validateParameters: validateContractParameters, buildAccounts: buildBulkAccounts,
+                callBulk: callBulkPurchase, buildJournalRows: buildJournalRowsForBatch, insertJournalRows,
+                sourcePattern: SOURCE_ID_PATTERN, tokenPattern: TOKEN_PATTERN,
+                restBase: DERIV_REST_BASE_URL, appId: DERIV_APP_ID } });
+        if (sharedResult) return sendJson(response, sharedResult.status, sharedResult.body);
 
         if (action === 'overview') {
             const [{ data: profile, error: profileError }, { data: copying, error: copyingError }] = await Promise.all([
@@ -1493,7 +1502,7 @@ module.exports = async (request, response) => {
             } else {
                 const { data, error } = await supabase
                     .from('copy_trading_profiles')
-                    .select('*')
+                    .select('*,copy_trading_trader_credentials(is_enabled)')
                     .eq('trader_loginid', loginid)
                     .eq('is_enabled', true)
                     .maybeSingle();
@@ -1501,6 +1510,13 @@ module.exports = async (request, response) => {
                 profile = data;
             }
             if (!profile) return sendJson(response, 200, { copied: 0, skipped: true, reason: 'sharing_disabled' });
+            // New clients never fan out AFTER an independent trader buy.
+            // The next purchase is routed through the common broker request.
+            const traderCredentials = profile.copy_trading_trader_credentials;
+            const usesSharedPurchase = Array.isArray(traderCredentials)
+                ? traderCredentials.some(item => item.is_enabled === true) : traderCredentials?.is_enabled === true;
+            if (body.purchase_protocol === 'shared-batch-v1' || usesSharedPurchase)
+                return sendJson(response, 200, { copied: 0, skipped: true, reason: 'shared_purchase_required' });
 
             let execution;
             let parameters;
@@ -1525,6 +1541,8 @@ module.exports = async (request, response) => {
                     .maybeSingle();
                 if (storedError) throw storedError;
                 if (!stored) throw Object.assign(new Error('Copy execution was not found.'), { statusCode: 404 });
+                if (stored.result_summary?.shared_request === true)
+                    return sendJson(response, 409, { error: 'Shared purchases cannot be resumed or retried. Check Deriv history.', fallback_allowed: false });
                 if (stored.status === 'completed')
                     return sendJson(response, 200, {
                         ...(stored.result_summary || {}),

@@ -265,7 +265,7 @@ describe('copy trading journal reconciliation', () => {
             const contracts = await fetchOpenContracts('copier-token', 'CRFOLLOW1', ['4867502908', '4867502908']);
 
             expect(socketInstances).toHaveLength(1);
-            expect(JSON.parse(socketInstances[0].sent[0])).toEqual({ proposal_open_contract: 1, contract_id: '4867502908' });
+            expect(JSON.parse(socketInstances[0].sent[0])).toEqual({ proposal_open_contract: 1, contract_id: 4867502908 });
             expect(contracts.get('4867502908')).toEqual(
                 expect.objectContaining({ is_sold: 1, entry_spot: 10, exit_spot: 9 })
             );

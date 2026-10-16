@@ -35,6 +35,8 @@
  *   7. Even + Odd parity hedge end-to-end
  *   8. outage with the contract genuinely open → no outcome is fabricated
  */
+// This broker simulation exercises non-sharing purchases, never HTTP copy APIs.
+jest.mock('@/services/copy-purchase-router', () => ({ createCopyPurchaseRouter: () => null }));
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => {
     const state: any = { api: null, onInit: null };
     const api_base: any = {
