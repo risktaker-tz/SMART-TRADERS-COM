@@ -204,6 +204,22 @@ const handleSharedCopyAction = async context => {
         };
     }
     const brokerCompletedAt = Date.now();
+    // Persist only a fixed diagnostic category, never broker text/fields that
+    // may echo submitted PATs. A rejection still never authorizes a fallback.
+    const brokerStatus = Number(response.status) || 502;
+    const accountValidationFailed =
+        brokerStatus === 400 &&
+        Array.isArray(payload?.errors) &&
+        payload.errors.some(error => /^accounts(?:\[\d+\]|\.\d+)(?:\.|$)/.test(String(error?.field || '')));
+    const brokerFailure = response.ok
+        ? null
+        : accountValidationFailed
+          ? 'account_validation'
+          : brokerStatus === 400
+            ? 'request_validation'
+            : brokerStatus === 401
+              ? 'authentication'
+              : 'upstream';
     const requestedIds = new Set(accounts.map(item => item.account_id));
     const transactions = Array.isArray(payload?.data?.transactions) ? payload.data.transactions : [];
     const results = [
@@ -247,6 +263,8 @@ const handleSharedCopyAction = async context => {
     }
     const summary = {
         shared_request: true,
+        broker_status: brokerStatus,
+        broker_failure: brokerFailure,
         trader_contract_id: buy?.contract_id || null,
         requested: copiers.length,
         copied: copierResults.filter(item => !item.error && (item.contract_id || item.buy?.contract_id)).length,
@@ -276,7 +294,9 @@ const handleSharedCopyAction = async context => {
         return {
             status: 502,
             body: {
-                error: 'The broker did not confirm the trader purchase. Copiers may have per-account results; inspect the journal before restarting.',
+                error: accountValidationFailed
+                    ? 'Deriv rejected account/token validation. Register valid trade-enabled Personal Access Tokens for the trader and copier in Share My Trades. No fallback purchase was sent.'
+                    : 'The broker did not confirm the trader purchase. Copiers may have per-account results; inspect the journal before restarting.',
                 fallback_allowed: false,
                 execution_id: execution.id,
             },

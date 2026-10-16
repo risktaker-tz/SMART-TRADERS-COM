@@ -90,6 +90,30 @@ const setup = () => {
 };
 
 describe('one-request shared purchases', () => {
+    it('reports account-validation rejection without exposing broker messages or credentials', async () => {
+        const { context, helpers, writes } = setup();
+        helpers.callBulk.mockResolvedValue({
+            ok: false,
+            status: 400,
+            json: async () => ({
+                errors: [
+                    {
+                        code: 'BadInputRequest',
+                        field: 'accounts[0].account_id',
+                        message: 'Token trader-secret rejected',
+                        token: 'copier-secret',
+                    },
+                ],
+            }),
+        });
+        const result = await handleSharedCopyAction(context);
+        expect(result.body.error).toContain('account/token validation');
+        expect(result.body.fallback_allowed).toBe(false);
+        expect(writes.at(-1).payload.result_summary.broker_failure).toBe('account_validation');
+        expect(writes.at(-1).payload.result_summary.broker_status).toBe(400);
+        expect(JSON.stringify({ result, writes })).not.toMatch(/trader-secret|copier-secret|BadInputRequest/);
+        expect(helpers.callBulk).toHaveBeenCalledTimes(1);
+    });
     it('includes trader and offline copier once in the same broker call, without exposing tokens', async () => {
         const { context, helpers, writes } = setup();
         const result = await handleSharedCopyAction(context);
