@@ -3074,12 +3074,21 @@ async function initializeHotProposalStream(
     stream: HotProposalStream,
 ): Promise<HotProposal | null> {
     if (!api_base?.api) return null;
-    const response: any = await api_base.api.send(makeProposalRequest(params, true));
+    const subscriptionApi = api_base.api;
+    const response: any = await subscriptionApi.send(makeProposalRequest(params, true));
     if (response?.error) return null;
+    // Stop, eviction, or reconnect may finish before this acknowledgment.
+    // Never resurrect its listener or apply its quote to a replacement stream.
+    if (hotProposalStreams.get(getHotProposalKey(params)) !== stream || subscriptionApi !== api_base?.api) {
+        if (response?.subscription?.id) {
+            void Promise.resolve(subscriptionApi.send({ forget: response.subscription.id })).catch(() => undefined);
+        }
+        return null;
+    }
     stream.subscriptionId = response?.subscription?.id ?? null;
     const initial = normalizeProposal(response, params.stake);
     publishHotProposal(stream, initial);
-    stream.messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+    stream.messageSubscription = subscriptionApi.onMessage?.()?.subscribe(({ data }: { data: any }) => {
         if (data?.msg_type !== 'proposal' || !data?.proposal) return;
         if (stream.subscriptionId && data?.subscription?.id !== stream.subscriptionId) return;
         publishHotProposal(stream, normalizeProposal(data, params.stake));
@@ -3130,11 +3139,15 @@ async function takeHotProposal(params: DigitContractPurchaseParams): Promise<Hot
     }
     stream.lastUsedAt = Date.now();
     if (!stream.initializing && !stream.subscriptionId) {
-        stream.initializing = initializeHotProposalStream(params, stream).finally(() => {
-            if (stream) stream.initializing = null;
-        });
+        stream.initializing = initializeHotProposalStream(params, stream)
+            .catch(() => null)
+            .finally(() => {
+                if (stream) stream.initializing = null;
+            });
     }
-    if (stream.initializing) await stream.initializing;
+    // Initialization is an optimization, never an execution gate. The waiter
+    // below accepts its first fresh quote immediately or falls back after
+    // 120 ms, including on the very first purchase and after reconnects.
     if (stream.latest && stream.latest.id !== stream.lastConsumedId) {
         if (Date.now() - stream.latest.publishedAt <= HOT_PROPOSAL_MAX_AGE_MS) {
             stream.lastConsumedId = stream.latest.id;
@@ -3256,9 +3269,30 @@ export async function purchaseDigitContract(
         if (!isPurchaseExecutionActive(control)) {
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before proposal' };
         }
-        const proposalResp: any = hotProposal
-            ? { proposal: { id: hotProposal.id, ask_price: hotProposal.askPrice } }
-            : await api_base.api.send(proposalReq);
+        let proposalResp: any;
+        if (hotProposal) {
+            proposalResp = { proposal: { id: hotProposal.id, ask_price: hotProposal.askPrice } };
+        } else {
+            const fresh = Promise.resolve(api_base.api.send(proposalReq))
+                .then(response => ({ response, hotProposal: null as HotProposal | null }));
+            const key = getHotProposalKey(params);
+            const stream = control.useHotProposal ? hotProposalStreams.get(key) : undefined;
+            const initializing = stream?.initializing;
+            // The bounded fallback must not penalize a healthy but slower
+            // initial stream: whichever valid read wins supplies the ONE buy.
+            // Losing reads only return quotes; they can never purchase.
+            const selected = initializing ? await Promise.race([
+                fresh,
+                initializing.then(proposal => {
+                    if (!proposal || hotProposalStreams.get(key) !== stream
+                        || proposal.id === stream?.lastConsumedId
+                        || Date.now() - proposal.publishedAt > HOT_PROPOSAL_MAX_AGE_MS) return fresh;
+                    return { response: { proposal: { id: proposal.id, ask_price: proposal.askPrice } }, hotProposal: proposal };
+                }),
+            ]) : await fresh;
+            if (selected.hotProposal && stream) stream.lastConsumedId = selected.hotProposal.id;
+            proposalResp = selected.response;
+        }
         if (!isPurchaseExecutionActive(control)) {
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before buy' };
         }

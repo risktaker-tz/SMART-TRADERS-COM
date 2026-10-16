@@ -172,7 +172,7 @@ export const useDigitStream = (enabled = true) => {
             if (subscriptionId && analysis_api?.api?.forget) {
                 try {
                     await analysis_api.api.forget(subscriptionId);
-                } catch (e) {
+                } catch (_e) {
                     // ignore cleanup errors
                 }
             }
@@ -485,7 +485,10 @@ export const useDigitStream = (enabled = true) => {
         requestHistory();
 
         const watchdog = window.setInterval(() => requestRecovery(false), LIVE_FEED_WATCHDOG_INTERVAL_MS);
-        const ensureLive = () => requestRecovery(true);
+        // Start/Stop asks us to ensure liveness, not reload healthy history.
+        // A forced restart drops the tick listener and re-fetches 20,000
+        // history ticks before subscribing to live updates on every click.
+        const ensureLive = () => requestRecovery(false);
         const recoverIfStale = () => requestRecovery(false);
         const recoverWhenVisible = () => {
             if (document.visibilityState === 'visible') recoverIfStale();
