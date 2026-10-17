@@ -7,6 +7,42 @@ const settle = async () => {
 };
 
 describe('shared purchase transport routing', () => {
+    it('allows each normal hedge leg once after definite copy validation rejection without latching an uncertain purchase', async () => {
+        global.fetch = jest.fn((_url, options) => JSON.parse(String(options?.body)).action === 'shared_status'
+            ? reply({ sharing_enabled: true, execution_token_registered: true })
+            : reply({ shared_purchase_required: false, purchase_not_sent: true, fallback_allowed: true,
+                copy_skipped_reason: 'copy_account_validation_rejected' }));
+        const route = createCopyPurchaseRouter('auth', 'VRTC1')!;
+        const normalBuy = jest.fn(async (_parameters: typeof params) => ({ contract_id: 123 }));
+        await Promise.all([params, { ...params, contract_type: 'DIGITODD' }].map(async leg => {
+            if (await route(leg) === null) await normalBuy(leg);
+        }));
+        expect(normalBuy).toHaveBeenCalledTimes(2);
+        expect(fetch).toHaveBeenCalledTimes(3);
+        // Fresh-quote recovery and following normal trades do not re-enter
+        // the known-rejected copy path and age another quote immediately.
+        expect(await route(params)).toBeNull();
+        expect(fetch).toHaveBeenCalledTimes(3);
+    });
+    it('checks copy execution again after bounded rejection backoff without replaying an old purchase', async () => {
+        const now = jest.spyOn(Date, 'now').mockReturnValue(100_000);
+        global.fetch = jest.fn()
+            .mockImplementationOnce(() => reply({ sharing_enabled: true, execution_token_registered: true }))
+            .mockImplementationOnce(() => reply({ shared_purchase_required: false, purchase_not_sent: true,
+                fallback_allowed: true, copy_skipped_reason: 'copy_account_validation_rejected' }))
+            .mockImplementationOnce(() => reply({ sharing_enabled: true, execution_token_registered: true }))
+            .mockImplementationOnce(() => reply({ copy_shared: true, buy: { contract_id: 111 } }));
+        try {
+            const route = createCopyPurchaseRouter('auth', 'VRTC1')!;
+            expect(await route(params)).toBeNull();
+            expect(await route(params)).toBeNull();
+            expect(fetch).toHaveBeenCalledTimes(2);
+            now.mockReturnValue(116_000);
+            expect(await route(params)).toMatchObject({ buy: { contract_id: 111 } });
+            const requests = (fetch as jest.Mock).mock.calls.map(([, options]) => JSON.parse(options.body));
+            expect(requests[1].source_transaction_id).not.toBe(requests[3].source_transaction_id);
+        } finally { now.mockRestore(); }
+    });
     beforeEach(() => {
         localStorage.clear();
         sessionStorage.clear();
@@ -50,9 +86,23 @@ describe('shared purchase transport routing', () => {
         expect(await createCopyPurchaseRouter('auth', 'VRTC1')!(params)).toBeNull();
         expect(fetch).toHaveBeenCalledTimes(1);
     });
-    it('does not purchase independently when sharing is on but its activation state cannot be verified', async () => {
+    it('recovers optional sharing after a status outage without blocking normal buys during the outage', async () => {
+        const now = jest.spyOn(Date, 'now').mockReturnValue(100_000);
+        global.fetch = jest.fn()
+            .mockRejectedValueOnce(new Error('offline'))
+            .mockImplementationOnce(() => reply({ sharing_enabled: true, execution_token_registered: true }))
+            .mockImplementationOnce(() => reply({ copy_shared: true, buy: { contract_id: 111 } }));
+        try {
+            const route = createCopyPurchaseRouter('auth', 'VRTC1')!;
+            expect(await route(params)).toBeNull();
+            now.mockReturnValue(116_000);
+            expect(await route(params)).toMatchObject({ buy: { contract_id: 111 } });
+            expect(fetch).toHaveBeenCalledTimes(3);
+        } finally { now.mockRestore(); }
+    });
+    it('keeps ordinary trading available when optional sharing status cannot be verified before buying', async () => {
         global.fetch = jest.fn().mockRejectedValue(new Error('offline'));
-        await expect(createCopyPurchaseRouter('auth', 'VRTC1')!(params)).rejects.toThrow('No purchase was sent');
+        expect(await createCopyPurchaseRouter('auth', 'VRTC1')!(params)).toBeNull();
         expect(fetch).toHaveBeenCalledTimes(1);
     });
     it('times out an uncertain purchase without retrying or returning ordinary fallback', async () => {
@@ -107,10 +157,10 @@ describe('shared purchase transport routing', () => {
         await expect(route(params)).rejects.toThrow('confirmation is uncertain');
         expect(fetch).toHaveBeenCalledTimes(2);
     });
-    it('fails closed when proposal parameters are missing', async () => {
+    it('keeps the original proposal-ID buy available when copy parameters are missing', async () => {
         global.fetch = jest.fn(() => reply({ sharing_enabled: true, execution_token_registered: true }));
         const route = createCopyPurchaseRouter('auth', 'VRTC1')!;
-        await expect(route(undefined)).rejects.toThrow('parameters are unavailable');
+        expect(await route(undefined)).toBeNull();
         expect(fetch).toHaveBeenCalledTimes(1);
     });
     it('accepts an explicit sharing-disabled response as safe fallback', async () => {

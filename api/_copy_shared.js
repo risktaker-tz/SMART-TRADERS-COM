@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 // Shared purchases never page or retry: one trader plus at most 99 copiers
-// enter ONE broker request. No response from this module authorizes a retry.
+// enter ONE broker request. Only definite non-execution allows the trader's
+// original normal buy; uncertain/accepted shared requests can never be retried.
 const safeTraderBuy = result => {
     const buy = result?.buy || result;
     if (result?.error || !buy?.contract_id) return null;
@@ -24,7 +25,12 @@ const safeTraderBuy = result => {
     return safe;
 };
 
-const handleSharedCopyAction = async context => {
+const ordinaryPurchase = reason => ({
+    status: 200,
+    body: { shared_purchase_required: false, fallback_allowed: true, purchase_not_sent: true, copy_skipped_reason: reason },
+});
+
+const runSharedCopyAction = async (context, markSubmitted) => {
     const startedAt = context.startedAt || Date.now();
     const { action, body, supabase, account, helpers } = context;
     const {
@@ -111,10 +117,7 @@ const handleSharedCopyAction = async context => {
     const sourceId = String(body.source_transaction_id || '');
     if (!sourcePattern.test(sourceId)) return { status: 400, body: { error: 'A valid purchase ID is required.' } };
     if (parameters.basis !== 'stake')
-        return {
-            status: 409,
-            body: { error: 'Shared purchases currently require stake-based contracts. No purchase was made.' },
-        };
+        return ordinaryPurchase('unsupported_copy_basis');
     const accountType = account.is_virtual || account.account_type === 'demo' ? 'demo' : 'real';
     const [trader, followers, credentials] = await Promise.all([
         supabase
@@ -148,22 +151,14 @@ const handleSharedCopyAction = async context => {
     // ordinary trader purchase, even if a public profile exists without a PAT.
     if (!unique.length) return { status: 200, body: { shared_purchase_required: false, fallback_allowed: true } };
     if (!trader.data || trader.data.account_type !== accountType || trader.data.currency !== parameters.currency)
-        return {
-            status: 409,
-            body: {
-                error: 'Register a trade-enabled PAT for this trader account and currency in Share My Trades. No purchase was made.',
-            },
-        };
+        return ordinaryPurchase('trader_copy_credential_unavailable');
     // The 100th audience row proves this cannot fit with the trader. Never
     // silently split batches and claim that separate requests are synchronized.
     if ((followers.data || []).length >= 100 || unique.length > 99)
-        return {
-            status: 409,
-            body: { error: 'A shared request supports the trader plus up to 99 copiers. No purchase was made.' },
-        };
+        return ordinaryPurchase('copy_audience_limit');
     const copiers = buildAccounts(unique, credentials.data || []);
     if (copiers.length !== unique.length)
-        return { status: 409, body: { error: 'A copier credential needs attention. No purchase was made.' } };
+        return ordinaryPurchase('copier_credential_unavailable');
     const accounts = [{ account_id: loginid, token: decryptToken(trader.data) }, ...copiers];
     const { data: execution, error: reserveError } = await supabase
         .from('copy_trading_executions')
@@ -189,6 +184,7 @@ const handleSharedCopyAction = async context => {
     let payload;
     const brokerStartedAt = Date.now();
     try {
+        markSubmitted();
         response = await callBulk(accountType, parameters, accounts);
         payload = await response.json();
     } catch {
@@ -205,7 +201,8 @@ const handleSharedCopyAction = async context => {
     }
     const brokerCompletedAt = Date.now();
     // Persist only a fixed diagnostic category, never broker text/fields that
-    // may echo submitted PATs. A rejection still never authorizes a fallback.
+    // may echo submitted PATs. Only the documented validation rejection with
+    // no transaction results below permits an ordinary trader purchase.
     const brokerStatus = Number(response.status) || 502;
     const accountValidationFailed =
         brokerStatus === 400 &&
@@ -290,6 +287,13 @@ const handleSharedCopyAction = async context => {
     } catch {
         /* The durable reservation still prevents a replay. */
     }
+    // Deriv documents a 400 account-validation rejection when no submitted
+    // accounts are valid. With no transaction results this is a definite
+    // rejection, not an uncertain purchase. Allow the trader's authenticated
+    // normal buy once; never re-dispatch copiers or retry this shared ID.
+    if (!buy && accountValidationFailed &&
+        (!payload.data || (Array.isArray(payload.data.transactions) && payload.data.transactions.length === 0)))
+        return ordinaryPurchase('copy_account_validation_rejected');
     if (!buy)
         return {
             status: 502,
@@ -312,6 +316,19 @@ const handleSharedCopyAction = async context => {
             requested: summary.requested,
         },
     };
+};
+
+const handleSharedCopyAction = async context => {
+    let submitted = false;
+    try {
+        return await runSharedCopyAction(context, () => { submitted = true; });
+    } catch (error) {
+        // A copy setup/database/decryption failure before the broker call
+        // cannot have placed an order. It must not stop ordinary trading.
+        if (context.action === 'shared_purchase' && !submitted)
+            return ordinaryPurchase('copy_setup_unavailable');
+        throw error;
+    }
 };
 
 module.exports = { handleSharedCopyAction, safeTraderBuy };

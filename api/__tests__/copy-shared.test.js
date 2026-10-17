@@ -90,6 +90,35 @@ const setup = () => {
 };
 
 describe('one-request shared purchases', () => {
+    it('does not block ordinary trading on a copy credential preparation failure before submission', async () => {
+        const { context, helpers } = setup();
+        helpers.decryptToken.mockImplementation(() => { throw new Error('bad encrypted copy credential'); });
+        expect((await handleSharedCopyAction(context)).body).toMatchObject({
+            fallback_allowed: true, purchase_not_sent: true, shared_purchase_required: false,
+        });
+        expect(helpers.callBulk).not.toHaveBeenCalled();
+    });
+    it('keeps the accepted trader receipt when a zero-balance copier is rejected', async () => {
+        const { context, helpers } = setup();
+        helpers.callBulk.mockResolvedValue({ ok: true, status: 200, json: async () => ({ data: { transactions: [
+            { account_id: 'VRTC1', contract_id: 111, buy_price: 1 },
+            { account_id: 'VRTC2', error: { code: 'InsufficientBalance' } },
+        ] } }) });
+        const result = await handleSharedCopyAction(context);
+        expect(result.body.buy.contract_id).toBe(111);
+        expect(result.body.copied).toBe(0);
+        expect(result.body.fallback_allowed).toBe(false);
+        expect(helpers.callBulk).toHaveBeenCalledTimes(1);
+    });
+    it('never permits fallback from a validation reply that also contains transaction results', async () => {
+        const { context, helpers } = setup();
+        helpers.callBulk.mockResolvedValue({ ok: false, status: 400, json: async () => ({
+            errors: [{ field: 'accounts[0].account_id' }],
+            data: { transactions: [{ account_id: 'VRTC2', contract_id: 333 }] },
+        }) });
+        expect((await handleSharedCopyAction(context)).body.fallback_allowed).toBe(false);
+        expect(helpers.callBulk).toHaveBeenCalledTimes(1);
+    });
     it('reports account-validation rejection without exposing broker messages or credentials', async () => {
         const { context, helpers, writes } = setup();
         helpers.callBulk.mockResolvedValue({
@@ -107,8 +136,8 @@ describe('one-request shared purchases', () => {
             }),
         });
         const result = await handleSharedCopyAction(context);
-        expect(result.body.error).toContain('account/token validation');
-        expect(result.body.fallback_allowed).toBe(false);
+        expect(result.body.purchase_not_sent).toBe(true);
+        expect(result.body.fallback_allowed).toBe(true);
         expect(writes.at(-1).payload.result_summary.broker_failure).toBe('account_validation');
         expect(writes.at(-1).payload.result_summary.broker_status).toBe(400);
         expect(JSON.stringify({ result, writes })).not.toMatch(/trader-secret|copier-secret|BadInputRequest/);
@@ -137,7 +166,7 @@ describe('one-request shared purchases', () => {
     it('does not split more than 99 copiers into staggered requests', async () => {
         const { context, helpers, data } = setup();
         data.copy_trading_subscriptions = Array.from({ length: 100 }, (_, i) => ({ copier_loginid: `VRTC${i + 2}` }));
-        expect((await handleSharedCopyAction(context)).status).toBe(409);
+        expect((await handleSharedCopyAction(context)).body.purchase_not_sent).toBe(true);
         expect(helpers.callBulk).not.toHaveBeenCalled();
     });
     it('accepts exactly 99 unique copiers with the trader in one request', async () => {
@@ -150,7 +179,7 @@ describe('one-request shared purchases', () => {
         const { context, helpers, data } = setup();
         if (field === 'type') data.copy_trading_trader_credentials.account_type = 'real';
         else data.copy_trading_trader_credentials.currency = 'EUR';
-        expect((await handleSharedCopyAction(context)).status).toBe(409);
+        expect((await handleSharedCopyAction(context)).body.purchase_not_sent).toBe(true);
         expect(helpers.callBulk).not.toHaveBeenCalled();
     });
     it.each(['json', 'transactions'])('does not retry a malformed broker %s response', async field => {
@@ -194,7 +223,7 @@ describe('one-request shared purchases', () => {
         const { context, helpers, data } = setup();
         if (kind === 'trader') data.copy_trading_trader_credentials = null;
         else helpers.buildAccounts.mockReturnValue([]);
-        expect((await handleSharedCopyAction(context)).status).toBe(409);
+        expect((await handleSharedCopyAction(context)).body.purchase_not_sent).toBe(true);
         expect(helpers.callBulk).not.toHaveBeenCalled();
     });
     it('leaves an uncertain reservation intact and never repeats its broker request', async () => {

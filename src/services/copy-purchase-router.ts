@@ -7,6 +7,7 @@ export const createCopyPurchaseRouter = (token: string, loginid: string) => {
     let memoryMarker: string | null = null;
     let memoryRegistration: string | null = null;
     let uncertainPurchase: Error | null = null;
+    let copyUnavailableUntil = 0;
     const readRegistration = () => {
         try {
             return localStorage.getItem(routeKey) ?? sessionStorage.getItem(routeKey) ?? memoryRegistration;
@@ -72,6 +73,7 @@ export const createCopyPurchaseRouter = (token: string, loginid: string) => {
     // of every ordinary trade. Unknown state never enables delayed copying.
     let checkedAt = 0;
     let initialCheckSettled = false;
+    let statusVerified = false;
     let check: Promise<void> | null = null;
     const refresh = () => {
         const markerBefore = readMarker();
@@ -79,11 +81,13 @@ export const createCopyPurchaseRouter = (token: string, loginid: string) => {
         if (!check)
             check = call('shared_status')
                 .then(data => {
+                    statusVerified = true;
                     if (readMarker() === markerBefore && readRegistration() === registrationBefore)
                         saveMarker(data.sharing_enabled === true, data.execution_token_registered === true);
                     checkedAt = Date.now();
                 })
                 .catch(() => {
+                    statusVerified = false;
                     checkedAt = Date.now();
                 })
                 .finally(() => {
@@ -95,32 +99,30 @@ export const createCopyPurchaseRouter = (token: string, loginid: string) => {
     void refresh();
     return async (parameters: Record<string, unknown> | undefined) => {
         if (uncertainPurchase) throw uncertainPurchase;
+        // A definite copy-only rejection must not repeatedly age the normal
+        // trader's quote (including its existing expired-quote recovery).
+        // This is action-driven, bounded backoff, not a worker or a retry.
+        if (Date.now() < copyUnavailableUntil) return null;
         // A fresh browser cannot assume an existing trader is unregistered.
         // Resolve its one startup prewarm before choosing the purchase path.
         // Failure still leaves never-activated ordinary accounts available.
-        if (!initialCheckSettled && readRegistration() === null) await refresh();
+        if (!initialCheckSettled && (readRegistration() === null || readMarker() === 'true' || readRegistration() === 'true')) await refresh();
         const stale = !checkedAt || Date.now() - checkedAt > 15_000;
         // Verify stale state before a sharing-enabled provider's first buy,
         // including activation elsewhere. Non-sharing/unknown ordinary users
         // keep their original path even if the optional copy service is down.
         if (stale && (readMarker() === 'true' || readRegistration() === 'true')) await refresh();
         else if (stale) void refresh();
-        if (readMarker() === 'true' && readRegistration() === null)
-            throw new Error(
-                'Shared execution setup could not be verified. No purchase was sent; restore the copy-service connection first.'
-            );
+        // Status checks never buy. Optional copy-service setup/availability
+        // cannot prevent the account's own authenticated normal purchase.
+        if (!statusVerified) return null;
+        if (readMarker() === 'true' && readRegistration() === null) return null;
         if (readRegistration() !== 'true') return null;
-        if (readMarker() === null)
-            throw new Error(
-                'Sharing status could not be verified. No purchase was sent; try again after the connection recovers.'
-            );
+        if (readMarker() === null) return null;
         // Account-owned PAT registration explicitly activates shared execution.
         // Existing providers retain their old path until that secure setup.
         if (readMarker() !== 'true' || readRegistration() !== 'true') return null;
-        if (!parameters)
-            throw new Error(
-                'Shared purchase parameters are unavailable. Restart the bot after refreshing proposals; no purchase was sent.'
-            );
+        if (!parameters) return null;
         const sourceId = `shared:${typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
         // No retry or timeout fallback: the server may already have bought
         // for all accounts even when the response cannot reach this browser.
@@ -140,6 +142,8 @@ export const createCopyPurchaseRouter = (token: string, loginid: string) => {
             (result.sharing_enabled === false || result.shared_purchase_required === false)
         ) {
             if (result.sharing_enabled === false) saveMarker(false);
+            if (result.purchase_not_sent === true && result.copy_skipped_reason)
+                copyUnavailableUntil = Date.now() + 15_000;
             return null;
         }
         if (!result.copy_shared || !result.buy?.contract_id) {
