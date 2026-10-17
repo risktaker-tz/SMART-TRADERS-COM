@@ -38,8 +38,17 @@ it('preserves a real zero Options balance when wallet access is denied', async (
     const result = await loadWalletOptions('token');
     expect(result.accounts[0].balance).toBe(0);
     expect(result.wallets).toEqual([]);
-    expect(result.walletError).toContain('Deriv denied access');
+    expect(result.walletError).toContain('Deriv denied this request');
     expect(result.optionsError).toBe('');
+});
+it('isolates an unexpected wallet response without hiding a valid Options balance or exposing values', async () => {
+    request.mockResolvedValueOnce({ wallets: [], secret: 'must-not-leak' });
+    request.mockResolvedValueOnce([{ ...selection().account, balance: 0 }]);
+    const result = await loadWalletOptions('token');
+    expect(result.accounts[0].balance).toBe(0);
+    expect(result.walletError).toContain('object: wallets');
+    expect(result.walletError).not.toContain('must-not-leak');
+    expect(result.walletError).not.toContain('secret');
 });
 it('preserves a zero USD wallet when the Options request fails', async () => {
     request.mockResolvedValueOnce([{ ...selection().wallet, balances: { USD: { balance: '0.00' } } }]);

@@ -12,9 +12,11 @@ import { localize } from '@deriv-com/translations';
 export default function WalletOptionsTransfer({
     account,
     onReconnect,
+    paymentPermissionActive = false,
 }: {
     account: TPaymentAccount | null;
     onReconnect: () => void;
+    paymentPermissionActive?: boolean;
 }) {
     const [open, setOpen] = useState(false);
     const [options, setOptions] = useState<Awaited<ReturnType<typeof loadWalletOptions>> | null>(null);
@@ -62,8 +64,7 @@ export default function WalletOptionsTransfer({
             setWalletId(result.wallets[0]?.wallet_id || '');
             setOptionsId(result.accounts[0]?.account_id || '');
         } catch {
-            if (isCurrentOwner(owner))
-                setMessage('Unable to load accounts. Check your payment permission and try Refresh.');
+            if (isCurrentOwner(owner)) setMessage('The balance response could not be processed. No transfer was sent.');
         } finally {
             if (isCurrentOwner(owner)) {
                 lock.current = false;
@@ -163,9 +164,11 @@ export default function WalletOptionsTransfer({
                     <button type='button' disabled={busy} onClick={refresh}>
                         {localize('Refresh balances')}
                     </button>
-                    <button type='button' disabled={busy} onClick={onReconnect}>
-                        {localize('Reconnect with payment permission')}
-                    </button>
+                    {!paymentPermissionActive && (
+                        <button type='button' disabled={busy} onClick={onReconnect}>
+                            {localize('Reconnect with payment permission')}
+                        </button>
+                    )}
                     {options && (
                         <>
                             <ul aria-label='Current transfer balances'>

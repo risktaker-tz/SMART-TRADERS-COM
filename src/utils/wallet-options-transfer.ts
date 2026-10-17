@@ -24,9 +24,25 @@ export type TransferReview = {
 };
 
 export const loadWalletOptions = async (token: string) => {
+    const readList = async <T>(path: string): Promise<T[]> => {
+        const value = await paymentAgentRequest<unknown>(path, { token });
+        if (!Array.isArray(value)) {
+            const shape = value === null ? 'null' : typeof value;
+            // Structural field names only: never include response values, tokens or account data.
+            const fields =
+                value && typeof value === 'object'
+                    ? Object.keys(value)
+                          .filter(key => /^[a-z_]{1,32}$/i.test(key) && !/token|secret|auth|email/i.test(key))
+                          .slice(0, 8)
+                          .join(', ')
+                    : '';
+            throw new Error(`Unsupported Deriv account-list response (${shape}${fields ? `: ${fields}` : ''}).`);
+        }
+        return value.filter(item => item && typeof item === 'object') as T[];
+    };
     const [wallets, accounts] = await Promise.allSettled([
-        paymentAgentRequest<Wallet[]>('/wallet/v1/wallets', { token }),
-        paymentAgentRequest<OptionsAccount[]>('/trading/v1/options/accounts', { token }),
+        readList<Wallet>('/wallet/v1/wallets'),
+        readList<OptionsAccount>('/trading/v1/options/accounts'),
     ]);
     const failure = (result: PromiseSettledResult<unknown>, label: string) => {
         if (result.status === 'fulfilled') return '';
@@ -34,7 +50,9 @@ export const loadWalletOptions = async (token: string) => {
         if (error instanceof PaymentAgentApiError && error.status === 401)
             return `${label}: your Deriv session needs reconnecting. No balance is assumed.`;
         if (error instanceof PaymentAgentApiError && error.status === 403)
-            return `${label}: Deriv denied access. Reconnect with payment permission. No balance is assumed.`;
+            return `${label}: Deriv denied this request. This does not establish that payment permission is missing. No balance is assumed.`;
+        if (error instanceof Error && error.message.startsWith('Unsupported Deriv account-list response ('))
+            return `${label}: ${error.message} No balance is assumed.`;
         return `${label}: temporarily unavailable. Try Refresh balances. No balance is assumed.`;
     };
     return {

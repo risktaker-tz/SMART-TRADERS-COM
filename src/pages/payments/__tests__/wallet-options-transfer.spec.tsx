@@ -38,6 +38,10 @@ it('does no background loading while collapsed', () => {
     expect(loadWalletOptions).not.toHaveBeenCalled();
     expect(submitWalletOptionsTransfer).not.toHaveBeenCalled();
 });
+it('does not ask for payment permission when the connected session already has it', () => {
+    render(<WalletOptionsTransfer account={account} onReconnect={jest.fn()} paymentPermissionActive />);
+    expect(screen.queryByText('Reconnect with payment permission')).toBeNull();
+});
 it('shows both zero balances and keeps the editable transfer form', async () => {
     (loadWalletOptions as jest.Mock).mockResolvedValueOnce({
         wallets: [{ wallet_id: 'wallet', type: 'main', balances: { USD: { balance: '0.00' } } }],

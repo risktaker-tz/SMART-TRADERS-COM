@@ -1036,7 +1036,11 @@ const Payments = () => {
                     </div>
                 </div>
 
-                <WalletOptionsTransfer account={account} onReconnect={reconnectWithPaymentPermission} />
+                <WalletOptionsTransfer
+                    account={account}
+                    onReconnect={reconnectWithPaymentPermission}
+                    paymentPermissionActive={canDisconnectPayment}
+                />
 
                 {arePaymentFlagsLoaded && isMobileServicesEnabled && (
                     <div
