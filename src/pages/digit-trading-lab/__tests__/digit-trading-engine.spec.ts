@@ -1429,13 +1429,13 @@ describe('Trading Lab proposal payloads', () => {
             nowSpy.mockReturnValue(1_000_000 + 5_000);
 
             // The second purchase must NEVER buy the dead id: the quiet stream
-            // is re-armed and the purchase lands on the re-armed fresh quote.
+            // is re-armed without delaying the independent fresh request.
             const second = await purchaseDigitContract(params, { useHotProposal: true });
             expect(second?.error).toBeUndefined();
             const boughtIds = send.mock.calls
                 .filter(call => 'buy' in (call[0] as Record<string, unknown>))
                 .map(call => String((call[0] as Record<string, unknown>).buy));
-            expect(boughtIds).toEqual(['hot-1', 'hot-2']);
+            expect(boughtIds).toEqual(['hot-1', 'fresh-3']);
             const forgetCalls = send.mock.calls
                 .map(call => call[0] as Record<string, unknown>)
                 .filter(request => 'forget' in request);

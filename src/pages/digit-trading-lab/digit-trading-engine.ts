@@ -2868,12 +2868,9 @@ export interface PurchaseExecutionControl {
      * fresh `proposal: 1` round trip. The stream is keyed by the exact
      * purchase shape and re-published by Deriv on every tick, so the buy
      * goes out the moment the decision to purchase is made — no avoidable
-     * proposal latency. When no unconsumed proposal is available within
-     * the built-in 120 ms wait, the purchase automatically falls back to
-     * the exact fresh-request path, so enabling this flag can never stall
-     * or slow a purchase. (120 ms, not longer: when a hot proposal is not
-     * already waiting, the fresh request is the faster path — waiting
-     * longer only adds latency to every re-entry.)
+     * proposal latency. When no unconsumed proposal is available, start
+     * the exact fresh-request path immediately, racing any pending stream
+     * initialization. Quote reads never submit purchases themselves.
      */
     useHotProposal?: boolean;
 }
@@ -2925,21 +2922,13 @@ type HotProposalStream = {
 const hotProposalStreams = new Map<string, HotProposalStream>();
 
 /**
- * How long a hot-proposal purchase waits for the NEXT unconsumed proposal
- * push before falling back to a fresh `proposal: 1` request. Kept short —
- * see PurchaseExecutionControl.useHotProposal.
- */
-const HOT_PROPOSAL_FALLBACK_WAIT_MS = 120;
-
-/**
  * How old a pushed hot proposal may be when it is served. Deriv
  * re-publishes the subscribed proposal on every tick and retires the
  * previous quote quickly — buying an id from an older push is rejected
  * with "Unknown contract proposal". The window covers the tick cadence of
  * every digit-tradeable market (1–2 s) with margin, so a healthy stream
  * still serves its latest push instantly; anything older is treated as
- * consumed and the purchase falls through to the bounded wait / fresh
- * request exactly as before.
+ * consumed and the purchase falls through to a fresh request immediately.
  */
 const HOT_PROPOSAL_MAX_AGE_MS = 2500;
 
@@ -3101,7 +3090,7 @@ async function initializeHotProposalStream(
  * would ever arrive, pinning every future purchase to the fresh-request
  * fallback). The dead subscription is forgotten and a fresh subscribed
  * stream opens in the background — the purchase that noticed the staleness
- * continues through its own bounded wait / fresh-request fallback meanwhile. */
+ * continues through its own fresh-request fallback meanwhile. */
 function rearmQuietHotProposalStream(stream: HotProposalStream, params: DigitContractPurchaseParams): void {
     if (stream.initializing) return;
     const deadSubscriptionId = stream.subscriptionId;
@@ -3145,9 +3134,11 @@ async function takeHotProposal(params: DigitContractPurchaseParams): Promise<Hot
                 if (stream) stream.initializing = null;
             });
     }
-    // Initialization is an optimization, never an execution gate. The waiter
-    // below accepts its first fresh quote immediately or falls back after
-    // 120 ms, including on the very first purchase and after reconnects.
+    // Let an already-resolved initialization publish within this same turn;
+    // no timer or broker response is awaited here.
+    await Promise.resolve();
+    // A cached quote is an optimization, never a reason to delay a fresh
+    // request. The caller races initialization against that fresh request.
     if (stream.latest && stream.latest.id !== stream.lastConsumedId) {
         if (Date.now() - stream.latest.publishedAt <= HOT_PROPOSAL_MAX_AGE_MS) {
             stream.lastConsumedId = stream.latest.id;
@@ -3157,23 +3148,11 @@ async function takeHotProposal(params: DigitContractPurchaseParams): Promise<Hot
         // been superseded server-side and buying it would be rejected as an
         // unknown contract proposal. Consume it silently (never re-served),
         // re-arm the quiet stream in the background, and let this purchase
-        // continue through the bounded wait / fresh-request fallback below.
+        // continue through the fresh-request fallback below.
         stream.lastConsumedId = stream.latest.id;
         rearmQuietHotProposalStream(stream, params);
     }
-    const proposal = await new Promise<HotProposal | null>(resolve => {
-        const onProposal = (next: HotProposal | null) => {
-            clearTimeout(timeout);
-            resolve(next);
-        };
-        const timeout = setTimeout(() => {
-            stream?.waiters.delete(onProposal);
-            resolve(null);
-        }, HOT_PROPOSAL_FALLBACK_WAIT_MS);
-        stream?.waiters.add(onProposal);
-    });
-    if (proposal && stream) stream.lastConsumedId = proposal.id;
-    return proposal;
+    return null;
 }
 
 export function clearHotProposalSubscriptions(): void {

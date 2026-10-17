@@ -25,7 +25,7 @@ describe('purchase latency bounds', () => {
         expect(send.mock.calls.filter(([request]) => request.proposal && !request.subscribe)).toHaveLength(0);
     });
 
-    it('falls back within 120 ms even when the first stream initialization never responds', async () => {
+    it('starts the fresh proposal immediately when stream initialization never responds', async () => {
         const send = jest.fn((request: Record<string, unknown>) => {
             if (request.subscribe) return new Promise(() => undefined);
             if (request.buy) return Promise.resolve({ buy: { contract_id: 12345, buy_price: 0.35 } });
@@ -36,7 +36,7 @@ describe('purchase latency bounds', () => {
         const purchase = purchaseDigitContract({ symbol: 'R_100', currency: 'USD', stake: 0.35,
             contractType: 'DIGITEVEN', duration: 1, durationUnit: 't' }, { useHotProposal: true })
             .then(result => { completed = true; return result; });
-        await jest.advanceTimersByTimeAsync(120);
+        await jest.advanceTimersByTimeAsync(0);
         expect(completed).toBe(true);
         expect((await purchase)?.contract_id).toBe(12345);
         expect(send.mock.calls.filter(([request]) => request.buy)).toHaveLength(1);
