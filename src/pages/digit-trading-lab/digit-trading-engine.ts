@@ -3181,16 +3181,18 @@ const toCopyTradingParameters = (proposalRequest: Record<string, unknown>): Reco
     return parameters;
 };
 
-/** Fire-and-forget mirror dispatch to copy trading. Fired in the SAME
- * instant as the trader's own WebSocket buy (never before it and never
- * awaiting it) so the copier bulk purchase and the trader's contract start
- * inside the same tick window — the maximum entry/exit alignment the
- * copier-token model allows. It can never delay, block, or fail the buy. */
+/** Keep quoted Lab buys on the trader's direct WebSocket connection. */
+const sendLabPurchase = (request: Record<string, unknown>) => {
+    const api = api_base.api;
+    const direct = (api as unknown as { sendLabPurchase?: (request: Record<string, unknown>) => Promise<unknown> }).sendLabPurchase;
+    return direct ? direct.call(api, request) : api.send(request);
+};
+
 const dispatchCopyTradeMirroring = (contractParameters: Record<string, unknown>, sourceTransactionId: string): void => {
     try {
         if (!contractParameters || !sourceTransactionId) return;
         void import('@/services/copy-trading-service')
-            .then(({ notifyCopyTradingPurchase }) => notifyCopyTradingPurchase(contractParameters, sourceTransactionId))
+            .then(({ notifyCopyTradingPurchase }) => notifyCopyTradingPurchase(contractParameters, sourceTransactionId, { independentTrader: true }))
             .catch(() => undefined);
     } catch {
         // Copy mirroring must never disturb trade execution.
@@ -3308,18 +3310,10 @@ export async function purchaseDigitContract(
         return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before buy' };
     }
 
-    // ── Step 1.5: Parallel mirror dispatch (fired WITH the buy) ──
-    // The trader's own purchase ALWAYS goes through the instant WebSocket
-    // buy below — exactly as it would with copy trading switched off — so
-    // the copy pipeline can never delay, block, or fail it (zero added
-    // latency). The mirror dispatch for every authorized copier is fired in
-    // the SAME instant as the buy message so both land inside the same tick
-    // window, with byte-identical contract parameters. If the buy then
-    // fails, the abort signal stops any fan-out page that has not been
-    // dispatched yet (idempotent, never re-buys — at-most-once).
+    // Prepare mirroring metadata without awaiting any copy service. Dispatch
+    // only after broker acceptance; independent accounts may enter on different ticks.
     const copyParameters = toCopyTradingParameters(proposalReq);
     const copySourceId = makeCopySourceTransactionId();
-    dispatchCopyTradeMirroring(copyParameters, copySourceId);
 
     // ── Step 2: Buy using the proposal ID ──
     const buyRequest = {
@@ -3328,7 +3322,7 @@ export async function purchaseDigitContract(
     };
 
     try {
-        let response: any = await api_base.api.send(buyRequest);
+        let response: any = await sendLabPurchase(buyRequest);
         if (
             response?.error &&
             isPurchaseExecutionActive(control) &&
@@ -3351,7 +3345,7 @@ export async function purchaseDigitContract(
                 return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Proposal rejected: ${String(freshProposal.error.message || freshProposal.error.code || 'Proposal rejected')}` };
             }
             if (freshProposal?.proposal?.id) {
-                response = await api_base.api.send({
+                response = await sendLabPurchase({
                     buy: String(freshProposal.proposal.id),
                     price: parseFloat(freshProposal.proposal.ask_price) || params.stake,
                 });
@@ -3363,8 +3357,8 @@ export async function purchaseDigitContract(
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Buy rejected: ${String(errMsg)}` };
         }
         if (response?.buy) {
-            // Accepted purchase — the mirror dispatch is already in flight
-            // with the same contract parameters; nothing else to do.
+            // Only accepted trader purchases may fan out; never await copying.
+            dispatchCopyTradeMirroring(copyParameters, copySourceId);
             return {
                 contract_id: response.buy.contract_id,
                 buy_price: parseFloat(response.buy.buy_price) || params.stake,
@@ -4444,18 +4438,12 @@ export async function purchaseDigitContractsBatch(
         if (!isPurchaseExecutionActive(control)) {
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Hedge purchase cancelled before buy' };
         }
-        // ── Parallel mirror dispatch (fired WITH this leg's buy): the leg's
-        // own purchase always uses the instant WebSocket buy below — the
-        // copy pipeline can never delay, block, or fail it. The mirror
-        // dispatch for this leg's own contract shape is fired in the SAME
-        // instant as the buy so copiers enter inside the same tick window.
-        // A rejected leg aborts its mirror dispatch (idempotent, at-most-once).
+        // Each leg buys directly; only accepted legs are mirrored, without awaiting copying.
         const legCopyParameters =
             (proposal as { copyParameters?: Record<string, unknown> }).copyParameters || {};
         const legCopySourceId = makeCopySourceTransactionId();
-        dispatchCopyTradeMirroring(legCopyParameters, legCopySourceId);
         try {
-            const response: any = await api_base.api.send({ buy: proposal.proposalId, price: proposal.askPrice });
+            const response: any = await sendLabPurchase({ buy: proposal.proposalId, price: proposal.askPrice });
             if (response?.error || !response?.buy || !response.buy.contract_id) {
                 abortCopyTradeMirroring(legCopySourceId);
                 return {
@@ -4466,7 +4454,8 @@ export async function purchaseDigitContractsBatch(
                     error: `Hedge buy failed: ${String(response?.error?.message || response?.error?.code || 'No buy response')}`,
                 };
             }
-            // Accepted hedge leg — its mirror dispatch is already in flight.
+            // Copy accepted legs independently without blocking trader execution.
+            dispatchCopyTradeMirroring(legCopyParameters, legCopySourceId);
             return {
                 contract_id: String(response.buy.contract_id),
                 buy_price: parseFloat(response.buy.buy_price) || params[index].stake,

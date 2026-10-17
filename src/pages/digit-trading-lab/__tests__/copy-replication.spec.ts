@@ -90,7 +90,8 @@ describe('copy trading replication — parallel mirror dispatch', () => {
                 duration_unit: 't',
                 symbol: 'R_100',
             },
-            'src-1'
+            'src-1',
+            { independentTrader: true }
         );
         // An accepted purchase never aborts its own dispatch.
         expect(mockAbortExecution).not.toHaveBeenCalled();
@@ -113,12 +114,10 @@ describe('copy trading replication — parallel mirror dispatch', () => {
 
         expect(result?.error).toContain('Buy rejected');
         await flushAsync();
-        // The dispatch itself was already fired in parallel with the buy —
-        // the abort signal stops any fan-out page that had not been served.
-        expect(mockNotifyPurchase).toHaveBeenCalledTimes(1);
+        // Rejected trader purchases must never fan out to copiers.
+        expect(mockNotifyPurchase).not.toHaveBeenCalled();
         expect(mockAbortExecution).toHaveBeenCalledTimes(1);
         expect(mockAbortExecution).toHaveBeenCalledWith('src-1');
-        expect(mockNotifyPurchase.mock.calls[0][1]).toBe('src-1');
     });
 
     it('aborts its dispatch when the buy request throws (connection failure)', async () => {
@@ -191,7 +190,8 @@ describe('copy trading replication — parallel mirror dispatch', () => {
                 duration_unit: 't',
                 symbol: 'R_100',
             },
-            'src-1'
+            'src-1',
+            { independentTrader: true }
         );
     });
 
@@ -260,11 +260,13 @@ describe('copy trading replication — parallel mirror dispatch', () => {
         expect(mockNotifyPurchase).toHaveBeenCalledTimes(2);
         expect(mockNotifyPurchase).toHaveBeenCalledWith(
             expect.objectContaining({ contract_type: 'DIGITOVER', barrier: '5' }),
-            'src-1'
+            'src-1',
+            { independentTrader: true }
         );
         expect(mockNotifyPurchase).toHaveBeenCalledWith(
             expect.objectContaining({ contract_type: 'DIGITUNDER', barrier: '4' }),
-            'src-2'
+            'src-2',
+            { independentTrader: true }
         );
         // Both legs accepted — no aborts.
         expect(mockAbortExecution).not.toHaveBeenCalled();
@@ -310,6 +312,6 @@ describe('copy trading replication — parallel mirror dispatch', () => {
         expect(mockAbortExecution).toHaveBeenCalledTimes(1);
         expect(mockAbortExecution).toHaveBeenCalledWith('src-2');
         expect(mockNotifyPurchase.mock.calls[0][1]).toBe('src-1');
-        expect(mockNotifyPurchase.mock.calls[1][1]).toBe('src-2');
+        expect(mockNotifyPurchase).toHaveBeenCalledTimes(1);
     });
 });

@@ -337,19 +337,19 @@ interface CopyExecutionResult {
     reason?: string;
 }
 
-/** Compatibility notification until the trader registers shared execution.
- * Activated shared accounts suppress this path both here and on the server. */
+/** Notify copier-only execution after a direct trader purchase. Shared-router
+ * callers stay suppressed unless they explicitly own an independent Lab buy. */
 export const notifyCopyTradingPurchase = async (
     contractParameters: Record<string, unknown>,
-    sourceTransactionId: string | number
+    sourceTransactionId: string | number,
+    options: { independentTrader?: boolean } = {}
 ): Promise<void> => {
     if (!contractParameters || !sourceTransactionId) return;
-    // Shared routing owns the only buy. Never send a second fan-out beside
-    // it, including the Lab's older pre-buy notification hook.
+    // Never send a second fan-out alongside a shared-router purchase.
     try {
         const id = V2GetActiveClientId?.();
-        if (localStorage.getItem(`copy_trading_purchase_route:${id}`) === 'true'
-            || sessionStorage.getItem(`copy_trading_purchase_route:${id}`) === 'true') return;
+        if (!options.independentTrader && (localStorage.getItem(`copy_trading_purchase_route:${id}`) === 'true'
+            || sessionStorage.getItem(`copy_trading_purchase_route:${id}`) === 'true')) return;
     } catch { /* The server also gates profiles with registered shared execution. */ }
     const transactionKey = `${V2GetActiveClientId?.() || ''}:${sourceTransactionId}`;
     if (notifiedTransactions.has(transactionKey)) return;
@@ -381,6 +381,7 @@ export const notifyCopyTradingPurchase = async (
             {
                 contract_parameters: contractParameters,
                 source_transaction_id: String(sourceTransactionId),
+                ...(options.independentTrader ? { purchase_protocol: 'independent-trader-v1' } : {}),
             },
             { keepalive: true }
         );

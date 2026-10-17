@@ -1,11 +1,8 @@
 // ═══════════════════════════════════════════════════════════════════
 // Parallel mirror dispatch — Trading Lab purchase routing.
-// Verifies the ZERO-LATENCY guarantee: the trader's own purchase ALWAYS
-// executes through the instant direct WebSocket buy — the copy pipeline
-// (dispatch, abort, journaling) can never delay, block, replace, or fail
-// it. The mirror dispatch is fired in the same instant as the buy so both
-// land inside the same tick window, and a failed buy aborts its own
-// dispatch with the same correlation id (at-most-once — never a re-buy).
+// Trader buys use the direct WebSocket without waiting for copy services.
+// Copier dispatch is nonblocking and requires an accepted trader receipt.
+// Independent accounts are not guaranteed identical entry or exit ticks.
 // ═══════════════════════════════════════════════════════════════════
 
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {} }));
@@ -59,6 +56,57 @@ beforeEach(resetApi);
 afterEach(resetApi);
 
 describe('parallel mirror dispatch routing', () => {
+    it('does not dispatch a copier purchase before the trader receipt', async () => {
+        let accept!: (value: unknown) => void;
+        const receipt = new Promise(resolve => { accept = resolve; });
+        installApi(jest.fn().mockResolvedValue({ proposal: { id: 'pending', ask_price: 10 } }));
+        const direct = jest.fn(() => receipt);
+        Object.assign(api_base.api, { sendLabPurchase: direct });
+        const purchase = purchaseDigitContract(baseParams);
+        await flushAsync();
+        expect(direct).toHaveBeenCalledTimes(1);
+        expect(mockNotifyPurchase).not.toHaveBeenCalled();
+        accept({ buy: { contract_id: 'accepted', buy_price: 10 } });
+        await purchase;
+        await flushAsync();
+        expect(mockNotifyPurchase).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends both hedge legs directly without shared routing', async () => {
+        const send = jest.fn()
+            .mockResolvedValueOnce({ proposal: { id: 'even', ask_price: 1 } })
+            .mockResolvedValueOnce({ proposal: { id: 'odd', ask_price: 1 } });
+        installApi(send);
+        const direct = jest.fn()
+            .mockResolvedValueOnce({ buy: { contract_id: 'even-contract', buy_price: 1 } })
+            .mockResolvedValueOnce({ buy: { contract_id: 'odd-contract', buy_price: 1 } });
+        Object.assign(api_base.api, { sendLabPurchase: direct });
+        const results = await purchaseDigitContractsBatch([
+            { ...baseParams, stake: 1, contractType: 'DIGITEVEN' },
+            { ...baseParams, stake: 1, contractType: 'DIGITODD' },
+        ]);
+        expect(results.map(result => result.contract_id)).toEqual(['even-contract', 'odd-contract']);
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(direct).toHaveBeenCalledTimes(2);
+        await flushAsync();
+        expect(mockNotifyPurchase).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['DIGITEVEN', 'DIGITODD', 'DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF',
+        'CALL', 'PUT', 'TICKHIGH', 'TICKLOW', 'MULTUP', 'MULTDOWN', 'ONETOUCH', 'NOTOUCH',
+        'VANILLALONGCALL', 'VANILLALONGPUT', 'TURBOSLONG', 'TURBOSSHORT', 'EXPIRYRANGE', 'EXPIRYMISS',
+        'RANGE', 'UPORDOWN', 'ASIANU', 'ASIAND', 'RESETCALL', 'RESETPUT', 'ACCU'])(
+        'uses the direct quoted buy for %s without entering the shared purchase router', async contractType => {
+            const send = jest.fn(async (_request: Record<string, unknown>) => ({ proposal: { id: 'instant-quote', ask_price: 10 } }));
+            const direct = jest.fn(async () => ({ buy: { contract_id: 'direct-contract', buy_price: 10 } }));
+            installApi(send);
+            Object.assign(api_base.api, { sendLabPurchase: direct });
+            const result = await purchaseDigitContract({ ...baseParams, contractType });
+            expect(result?.contract_id).toBe('direct-contract');
+            expect(direct).toHaveBeenCalledTimes(1);
+            expect(direct).toHaveBeenCalledWith({ buy: 'instant-quote', price: 10 });
+            expect(send.mock.calls.every(([request]) => !request?.buy)).toBe(true);
+        });
     it('always takes the direct WebSocket buy — the copy pipeline never replaces it', async () => {
         const send = jest.fn()
             .mockResolvedValueOnce({ proposal: { id: 'p-1', ask_price: '10' } })
@@ -79,22 +127,20 @@ describe('parallel mirror dispatch routing', () => {
                 transaction_ids: { buy: 77 },
             })
         );
-        // The mirror dispatch ran alongside the buy with the exact same
+        // The mirror dispatch followed acceptance with the exact same
         // contract parameters — never INSTEAD of the buy.
         await flushAsync();
         expect(mockNotifyPurchase).toHaveBeenCalledTimes(1);
         expect(mockNotifyPurchase).toHaveBeenCalledWith(
             expect.objectContaining({ contract_type: 'CALL', amount: 10, symbol: 'R_100' }),
-            'src-1'
+            'src-1',
+            { independentTrader: true }
         );
         expect(mockAbortExecution).not.toHaveBeenCalled();
     });
 
     it('keeps the purchase instant: no copy-trading call ever sits between proposal and buy', async () => {
-        // The send order proves the zero-latency guarantee: proposal first,
-        // buy second — nothing else in between. The dispatch is fired
-        // fire-and-forget, synchronously with the buy (it can never be
-        // awaited ahead of it).
+        // Proposal then buy, without awaiting a copy-service request.
         const send = jest.fn()
             .mockResolvedValueOnce({ proposal: { id: 'p-2', ask_price: '10' } })
             .mockResolvedValueOnce({
@@ -120,11 +166,9 @@ describe('parallel mirror dispatch routing', () => {
         expect(result?.error).toContain('Buy rejected');
         expect(result?.error).toContain('Insufficient balance');
         await flushAsync();
-        // Same correlation id on dispatch and abort; exactly one abort and
-        // no re-buy anywhere.
-        expect(mockNotifyPurchase).toHaveBeenCalledTimes(1);
+        // No copier dispatch for a rejected buy, and no re-buy anywhere.
+        expect(mockNotifyPurchase).not.toHaveBeenCalled();
         expect(mockAbortExecution).toHaveBeenCalledTimes(1);
-        expect(mockNotifyPurchase.mock.calls[0][1]).toBe('src-1');
         expect(mockAbortExecution.mock.calls[0][0]).toBe('src-1');
     });
 

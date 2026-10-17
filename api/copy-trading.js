@@ -1510,12 +1510,13 @@ module.exports = async (request, response) => {
                 profile = data;
             }
             if (!profile) return sendJson(response, 200, { copied: 0, skipped: true, reason: 'sharing_disabled' });
-            // New clients never fan out AFTER an independent trader buy.
-            // The next purchase is routed through the common broker request.
+            // Shared-router clients must not duplicate their copier purchase.
+            // Lab explicitly owns a direct trader buy and requests copier-only fan-out.
             const traderCredentials = profile.copy_trading_trader_credentials;
             const usesSharedPurchase = Array.isArray(traderCredentials)
                 ? traderCredentials.some(item => item.is_enabled === true) : traderCredentials?.is_enabled === true;
-            if (body.purchase_protocol === 'shared-batch-v1' || usesSharedPurchase)
+            if (body.purchase_protocol === 'shared-batch-v1' ||
+                (usesSharedPurchase && body.purchase_protocol !== 'independent-trader-v1'))
                 return sendJson(response, 200, { copied: 0, skipped: true, reason: 'shared_purchase_required' });
 
             let execution;

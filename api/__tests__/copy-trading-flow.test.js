@@ -617,7 +617,7 @@ describe('copy trading endpoint flow', () => {
         expect(response.payload).toEqual({ revoked: true });
     });
 
-    it('fans an accepted trader purchase out only to matching active credentials', async () => {
+    it.each([false, true])('fans an independent trader purchase only to matching copiers (registered shared mode: %s)', async independentTrader => {
         const encrypted = handler.__test.encryptToken('trade-enabled-copier-token');
         global.fetch = jest.fn().mockResolvedValue({
             ok: true,
@@ -628,6 +628,7 @@ describe('copy trading endpoint flow', () => {
             {
                 action: 'execute',
                 source_transaction_id: 'tx-1',
+                ...(independentTrader ? { purchase_protocol: 'independent-trader-v1' } : {}),
                 contract_parameters: {
                     amount: 1,
                     basis: 'stake',
@@ -639,7 +640,7 @@ describe('copy trading endpoint flow', () => {
                 },
             },
             [
-                { data: { id: 'profile-1', is_enabled: true } },
+                { data: { id: 'profile-1', is_enabled: true, ...(independentTrader ? { copy_trading_trader_credentials: { is_enabled: true } } : {}) } },
                 { data: { id: 'execution-1' } },
                 { data: [{ id: 'credential-1', copier_loginid: 'CRFOLLOW1', ...encrypted }] },
                 {

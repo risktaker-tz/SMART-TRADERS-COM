@@ -527,6 +527,12 @@ class DerivV1CompatibilityClient {
         await this.ensureOpen();
     }
 
+    // Trading Lab owns its direct trader buy and separate copier notification.
+    // Do not route this quoted buy through copy status or shared REST execution.
+    sendLabPurchase(request) {
+        return this.sendRaw(normalizeOptionsRequest(request));
+    }
+
     send(request) {
         const normalized_request = normalizeOptionsRequest(request);
         if (normalized_request?.buy) this.refreshCopyPurchaseIdentity();

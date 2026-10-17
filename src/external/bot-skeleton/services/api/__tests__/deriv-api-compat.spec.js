@@ -24,6 +24,14 @@ const request = {
 };
 
 describe('Deriv parameter purchase routing', () => {
+    it('sends a quoted Trading Lab buy directly even while the shared copy router never resolves', async () => {
+        const client = createClient();
+        client.copyPurchaseRouter = jest.fn(() => new Promise(() => undefined));
+        client.sendRaw.mockResolvedValue({ buy: { contract_id: 123 } });
+        expect((await client.sendLabPurchase({ buy: 'quoted-id', price: 0.35 })).buy.contract_id).toBe(123);
+        expect(client.sendRaw).toHaveBeenCalledTimes(1);
+        expect(client.copyPurchaseRouter).not.toHaveBeenCalled();
+    });
     it('rebinds shared routing and discards old proposals when the active account changes on a reused client', async () => {
         const client = createClient();
         const oldRouter = jest.fn();

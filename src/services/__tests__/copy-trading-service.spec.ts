@@ -52,6 +52,16 @@ describe('copy trading purchase notification', () => {
         await notifyCopyTradingPurchase(parameters, 'shared-suppressed');
         expect(fetch).toHaveBeenCalledTimes(1);
     });
+    it('allows the Lab independent-trader protocol to notify copiers without changing shared registration', async () => {
+        localStorage.setItem('copy_trading_purchase_route:VRTC1234', 'true');
+        (fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({ copied: 1 }) });
+        await notifyCopyTradingPurchase(parameters, 'lab-independent', { independentTrader: true });
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(JSON.parse((fetch as jest.Mock).mock.calls[0][1].body)).toMatchObject({
+            action: 'execute', purchase_protocol: 'independent-trader-v1', source_transaction_id: 'lab-independent',
+        });
+        expect(localStorage.getItem('copy_trading_purchase_route:VRTC1234')).toBe('true');
+    });
 
     it('registers a trader PAT only through the authenticated API without storing it in browser storage', async () => {
         (fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({ registered: true }) });
