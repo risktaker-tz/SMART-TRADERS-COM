@@ -150,6 +150,38 @@
     display: block;
 }
 
+.payments-wallet-options {
+    background: var(--general-main-2);
+    border: 1px solid var(--border-normal);
+    border-radius: 0.8rem;
+    color: var(--text-general);
+    font-size: 1.6rem;
+    line-height: 1.6;
+    padding: 1.6rem;
+    margin-block: 1.4rem;
+    summary { cursor: pointer; font-weight: 700; }
+    p { margin-block: 1rem; overflow-wrap: anywhere; }
+    fieldset { display: grid; gap: 1.2rem; border: 0; padding: 1.2rem 0; }
+    label { display: grid; gap: 0.5rem; }
+    input, select, button {
+        background: var(--general-main-1);
+        color: var(--text-general);
+        border: 1px solid var(--border-normal);
+        border-radius: 0.6rem;
+        padding: 0.9rem;
+        font: inherit;
+        min-width: 0;
+        max-width: 100%;
+    }
+    button { cursor: pointer; margin: 0.4rem; }
+    input, select, button { min-height: 4.4rem; }
+    summary:focus-visible, input:focus-visible, select:focus-visible, button:focus-visible {
+        outline: 2px solid currentColor;
+        outline-offset: 2px;
+    }
+    button:disabled { cursor: not-allowed; opacity: 0.6; }
+}
+
 .payments-status {
     align-items: center;
     border-radius: 0.8rem;

@@ -1,0 +1,107 @@
+import { paymentAgentRequest } from './payment-agents';
+
+export type Wallet = { wallet_id: string; type: string; balances: Record<string, { balance: string }> };
+export type OptionsAccount = {
+    account_id: string;
+    currency: string;
+    balance: number;
+    account_type: string;
+    status: string;
+};
+export type TransferSelection = {
+    wallet: Wallet;
+    account: OptionsAccount;
+    amount: string;
+    direction: 'from_wallet' | 'to_wallet';
+};
+export type TransferReview = {
+    is_valid: boolean;
+    details: {
+        source: { id: string; currency: string; amount: string };
+        destination: { id: string; currency: string; amount: string };
+        fee: { amount: string; currency: string };
+    };
+};
+
+export const loadWalletOptions = async (token: string) => {
+    const [wallets, accounts] = await Promise.all([
+        paymentAgentRequest<Wallet[]>('/wallet/v1/wallets', { token }),
+        paymentAgentRequest<OptionsAccount[]>('/trading/v1/options/accounts', { token }),
+    ]);
+    return {
+        wallets: wallets.filter(wallet => wallet.type === 'main' && wallet.balances?.USD),
+        accounts: accounts.filter(
+            account => account.account_type === 'real' && account.currency === 'USD' && account.status === 'active'
+        ),
+    };
+};
+
+export const getTransferBody = (selection: TransferSelection, requestId: string) => {
+    const { wallet, account, amount, direction } = selection;
+    const balance = direction === 'from_wallet' ? wallet.balances?.USD?.balance : account.balance;
+    if (
+        wallet.type !== 'main' ||
+        !wallet.balances?.USD ||
+        account.account_type !== 'real' ||
+        account.currency !== 'USD' ||
+        account.status !== 'active' ||
+        !['from_wallet', 'to_wallet'].includes(direction) ||
+        !/^\d+(\.\d{1,2})?$/.test(amount) ||
+        !Number.isFinite(Number(amount)) ||
+        Number(amount) <= 0 ||
+        !Number.isFinite(Number(balance)) ||
+        Number(amount) > Number(balance)
+    )
+        throw new Error(
+            'Choose your USD wallet and real USD Options account, and an amount within the available balance.'
+        );
+    return {
+        wallet_id: wallet.wallet_id,
+        platform_account_id: account.account_id,
+        platform_name: 'options',
+        direction,
+        amount,
+        currency: 'USD',
+        request_id: requestId,
+    };
+};
+
+export const reviewWalletOptionsTransfer = async (token: string, selection: TransferSelection) => {
+    const body = getTransferBody(selection, crypto.randomUUID());
+    const fromWallet = selection.direction === 'from_wallet';
+    const result = await paymentAgentRequest<TransferReview>('/wallet/v1/transfers/validate', {
+        token,
+        method: 'POST',
+        body: {
+            source_type: fromWallet ? 'main' : 'platform',
+            destination_type: fromWallet ? 'platform' : 'main',
+            source_id: fromWallet ? body.wallet_id : body.platform_account_id,
+            destination_id: fromWallet ? body.platform_account_id : body.wallet_id,
+            amount: body.amount,
+            balance: String(fromWallet ? selection.wallet.balances.USD.balance : selection.account.balance),
+            source_currency: 'USD',
+            destination_currency: 'USD',
+            ...(fromWallet ? { destination_platform_name: 'options' } : { source_platform_name: 'options' }),
+        },
+    });
+    if (
+        !result?.is_valid ||
+        result.details?.source?.currency !== 'USD' ||
+        result.details?.destination?.currency !== 'USD' ||
+        result.details.source.id !== (fromWallet ? body.wallet_id : body.platform_account_id) ||
+        result.details.destination.id !== (fromWallet ? body.platform_account_id : body.wallet_id) ||
+        Number(result.details.source.amount) !== Number(body.amount) ||
+        result.details.fee?.currency !== 'USD'
+    )
+        throw new Error('Deriv did not return a matching transfer review. No transfer was sent.');
+    return result;
+};
+
+// One explicit submission, never an automatic retry. The caller retains this
+// idempotency reference if the response is uncertain.
+export const submitWalletOptionsTransfer = (token: string, selection: TransferSelection, requestId: string) =>
+    paymentAgentRequest<{ request_id: string; status: Record<string, unknown> }>('/wallet/v1/transfers/platforms', {
+        token,
+        method: 'POST',
+        body: getTransferBody(selection, requestId),
+    });
