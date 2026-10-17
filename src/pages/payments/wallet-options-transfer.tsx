@@ -167,20 +167,30 @@ export default function WalletOptionsTransfer({
                         {localize('Reconnect with payment permission')}
                     </button>
                     {options && (
-                        <ul aria-label='Current transfer balances'>
-                            {options.wallets.map((wallet, index) => (
-                                <li key={wallet.wallet_id}>
-                                    USD wallet {index + 1}: {wallet.balances.USD.balance} USD
-                                </li>
-                            ))}
-                            {options.accounts.map(item => (
-                                <li key={item.account_id}>
-                                    Options {item.account_id}: {item.balance} USD
-                                </li>
-                            ))}
-                        </ul>
+                        <>
+                            <ul aria-label='Current transfer balances'>
+                                {options.wallets.map((wallet, index) => (
+                                    <li key={wallet.wallet_id}>
+                                        USD wallet {index + 1}: {wallet.balances.USD.balance} USD
+                                    </li>
+                                ))}
+                                {options.accounts.map(item => (
+                                    <li key={item.account_id}>
+                                        Options {item.account_id}: {item.balance} USD
+                                    </li>
+                                ))}
+                            </ul>
+                            {options.walletError && <p role='status'>{options.walletError}</p>}
+                            {options.optionsError && <p role='status'>{options.optionsError}</p>}
+                            {!options.walletError && !options.wallets.length && (
+                                <p>{localize('No USD wallet was returned by Deriv.')}</p>
+                            )}
+                            {!options.optionsError && !options.accounts.length && (
+                                <p>{localize('No real USD Options account was returned by Deriv.')}</p>
+                            )}
+                        </>
                     )}
-                    {options && !pending && (
+                    {options && options.wallets.length > 0 && options.accounts.length > 0 && !pending && (
                         <fieldset disabled={busy} onChange={() => setReview(null)}>
                             <label>
                                 {localize('USD wallet')}
@@ -227,9 +237,12 @@ export default function WalletOptionsTransfer({
                             </button>
                         </fieldset>
                     )}
-                    {options && (!options.wallets.length || !options.accounts.length) && (
-                        <p>{localize('No eligible USD wallet and real USD Options account pair was found.')}</p>
-                    )}
+                    {options &&
+                        !options.walletError &&
+                        !options.optionsError &&
+                        (!options.wallets.length || !options.accounts.length) && (
+                            <p>{localize('No eligible USD wallet and real USD Options account pair was found.')}</p>
+                        )}
                     {review && (
                         <section aria-label='Transfer review'>
                             <p>

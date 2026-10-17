@@ -1,4 +1,4 @@
-import { paymentAgentRequest } from './payment-agents';
+import { PaymentAgentApiError, paymentAgentRequest } from './payment-agents';
 
 export type Wallet = { wallet_id: string; type: string; balances: Record<string, { balance: string }> };
 export type OptionsAccount = {
@@ -24,15 +24,33 @@ export type TransferReview = {
 };
 
 export const loadWalletOptions = async (token: string) => {
-    const [wallets, accounts] = await Promise.all([
+    const [wallets, accounts] = await Promise.allSettled([
         paymentAgentRequest<Wallet[]>('/wallet/v1/wallets', { token }),
         paymentAgentRequest<OptionsAccount[]>('/trading/v1/options/accounts', { token }),
     ]);
+    const failure = (result: PromiseSettledResult<unknown>, label: string) => {
+        if (result.status === 'fulfilled') return '';
+        const error = result.reason;
+        if (error instanceof PaymentAgentApiError && error.status === 401)
+            return `${label}: your Deriv session needs reconnecting. No balance is assumed.`;
+        if (error instanceof PaymentAgentApiError && error.status === 403)
+            return `${label}: Deriv denied access. Reconnect with payment permission. No balance is assumed.`;
+        return `${label}: temporarily unavailable. Try Refresh balances. No balance is assumed.`;
+    };
     return {
-        wallets: wallets.filter(wallet => wallet.type === 'main' && wallet.balances?.USD),
-        accounts: accounts.filter(
-            account => account.account_type === 'real' && account.currency === 'USD' && account.status === 'active'
-        ),
+        wallets:
+            wallets.status === 'fulfilled'
+                ? wallets.value.filter(wallet => wallet.type === 'main' && wallet.balances?.USD)
+                : [],
+        accounts:
+            accounts.status === 'fulfilled'
+                ? accounts.value.filter(
+                      account =>
+                          account.account_type === 'real' && account.currency === 'USD' && account.status === 'active'
+                  )
+                : [],
+        walletError: failure(wallets, 'USD wallet'),
+        optionsError: failure(accounts, 'Options accounts'),
     };
 };
 

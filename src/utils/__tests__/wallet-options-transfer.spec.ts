@@ -1,4 +1,4 @@
-import { paymentAgentRequest } from '../payment-agents';
+import { PaymentAgentApiError, paymentAgentRequest } from '../payment-agents';
 import {
     getTransferBody,
     loadWalletOptions,
@@ -6,7 +6,7 @@ import {
     submitWalletOptionsTransfer,
     TransferSelection,
 } from '../wallet-options-transfer';
-jest.mock('../payment-agents', () => ({ paymentAgentRequest: jest.fn() }));
+jest.mock('../payment-agents', () => ({ ...jest.requireActual('../payment-agents'), paymentAgentRequest: jest.fn() }));
 const request = paymentAgentRequest as jest.Mock;
 const selection = (): TransferSelection => ({
     wallet: { wallet_id: 'wallet', type: 'main', balances: { USD: { balance: '20.00' } } },
@@ -28,7 +28,26 @@ it('loads owned accounts and excludes demo, non-USD and non-main wallets', async
     expect(await loadWalletOptions('token')).toEqual({
         wallets: [selection().wallet],
         accounts: [selection().account],
+        walletError: '',
+        optionsError: '',
     });
+});
+it('preserves a real zero Options balance when wallet access is denied', async () => {
+    request.mockRejectedValueOnce(new PaymentAgentApiError('denied', 403));
+    request.mockResolvedValueOnce([{ ...selection().account, balance: 0 }]);
+    const result = await loadWalletOptions('token');
+    expect(result.accounts[0].balance).toBe(0);
+    expect(result.wallets).toEqual([]);
+    expect(result.walletError).toContain('Deriv denied access');
+    expect(result.optionsError).toBe('');
+});
+it('preserves a zero USD wallet when the Options request fails', async () => {
+    request.mockResolvedValueOnce([{ ...selection().wallet, balances: { USD: { balance: '0.00' } } }]);
+    request.mockRejectedValueOnce(new Error('network'));
+    const result = await loadWalletOptions('token');
+    expect(result.wallets[0].balances.USD.balance).toBe('0.00');
+    expect(result.walletError).toBe('');
+    expect(result.optionsError).toContain('temporarily unavailable');
 });
 it.each(['from_wallet', 'to_wallet'] as const)(
     'uses the official %s direction and strict platform body',

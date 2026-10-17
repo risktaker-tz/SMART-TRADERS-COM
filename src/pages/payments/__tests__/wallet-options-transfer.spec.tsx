@@ -38,6 +38,33 @@ it('does no background loading while collapsed', () => {
     expect(loadWalletOptions).not.toHaveBeenCalled();
     expect(submitWalletOptionsTransfer).not.toHaveBeenCalled();
 });
+it('shows both zero balances and keeps the editable transfer form', async () => {
+    (loadWalletOptions as jest.Mock).mockResolvedValueOnce({
+        wallets: [{ wallet_id: 'wallet', type: 'main', balances: { USD: { balance: '0.00' } } }],
+        accounts: [{ account_id: 'DOT1', currency: 'USD', account_type: 'real', status: 'active', balance: 0 }],
+        walletError: '',
+        optionsError: '',
+    });
+    await open();
+    expect(screen.getByText('USD wallet 1: 0.00 USD')).toBeTruthy();
+    expect(screen.getByText('Options DOT1: 0 USD')).toBeTruthy();
+    expect(screen.queryByText(/Unable to load accounts/)).toBeNull();
+});
+it('shows the available zero Options balance when the wallet request fails without offering a transfer', async () => {
+    (loadWalletOptions as jest.Mock).mockResolvedValueOnce({
+        wallets: [],
+        accounts: [{ account_id: 'DOT1', currency: 'USD', account_type: 'real', status: 'active', balance: 0 }],
+        walletError: 'USD wallet: Deriv denied access. Reconnect with payment permission. No balance is assumed.',
+        optionsError: '',
+    });
+    render(<WalletOptionsTransfer account={account} onReconnect={jest.fn()} />);
+    const details = screen.getByText('USD Wallet ↔ Options transfer').closest('details')!;
+    details.open = true;
+    fireEvent(details, new Event('toggle'));
+    expect(await screen.findByText('Options DOT1: 0 USD')).toBeTruthy();
+    expect(screen.getByText(/USD wallet: Deriv denied access/)).toBeTruthy();
+    expect(screen.queryByText('Review transfer')).toBeNull();
+});
 it('finishes a pending load when the parent refresh replaces the same account object', async () => {
     let finish: (value: unknown) => void = () => undefined;
     const loaded = {
