@@ -52,7 +52,6 @@ import {
 } from '@/utils/payment-permission';
 import { localize } from '@deriv-com/translations';
 import MobilePaymentsPanel from './mobile-payments-panel';
-import WalletOptionsTransfer from './wallet-options-transfer';
 import './payments.scss';
 
 type TOperationStatus = {
@@ -1035,12 +1034,6 @@ const Payments = () => {
                         </div>
                     </div>
                 </div>
-
-                <WalletOptionsTransfer
-                    account={account}
-                    onReconnect={reconnectWithPaymentPermission}
-                    paymentPermissionActive={canDisconnectPayment}
-                />
 
                 {arePaymentFlagsLoaded && isMobileServicesEnabled && (
                     <div
