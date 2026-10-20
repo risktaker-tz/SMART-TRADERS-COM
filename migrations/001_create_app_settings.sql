@@ -12,6 +12,9 @@ CREATE TABLE IF NOT EXISTS public.app_settings (
 
 -- Enable Row Level Security
 ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
+-- Backend access must also work when automatic grants are disabled.
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.app_settings TO service_role;
+GRANT SELECT ON TABLE public.app_settings TO anon, authenticated;
 
 -- Create policy for public read access (app needs to read settings)
 CREATE POLICY "Allow public read access" ON public.app_settings

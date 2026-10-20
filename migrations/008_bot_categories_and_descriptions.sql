@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS public.bot_categories (
 );
 
 ALTER TABLE public.bot_categories ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.bot_categories TO service_role;
 
 DROP POLICY IF EXISTS "Allow public read bot categories" ON public.bot_categories;
 CREATE POLICY "Allow public read bot categories"

@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS public.admin_sessions (
 );
 
 ALTER TABLE public.admin_sessions ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.admin_sessions TO service_role;
 
 DROP POLICY IF EXISTS "Deny direct admin session reads" ON public.admin_sessions;
 DROP POLICY IF EXISTS "Deny direct admin session writes" ON public.admin_sessions;

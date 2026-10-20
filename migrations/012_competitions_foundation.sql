@@ -131,6 +131,18 @@ ALTER TABLE public.competition_cash_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.competition_winners ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.competition_audit_logs ENABLE ROW LEVEL SECURITY;
 
+-- Explicit backend grants survive fresh installs without automatic privileges.
+-- Public reads remain limited by the later privileged API cutover migration.
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.competitions TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.competition_prizes TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.competition_participants TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.competition_trade_events TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.competition_cash_events TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.competition_winners TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.competition_audit_logs TO service_role;
+GRANT SELECT ON TABLE public.competitions TO anon, authenticated;
+GRANT SELECT ON TABLE public.competition_prizes TO anon, authenticated;
+
 DROP POLICY IF EXISTS "Public can read launched competitions" ON public.competitions;
 CREATE POLICY "Public can read launched competitions" ON public.competitions
     FOR SELECT USING (feature_enabled = true AND status IN ('scheduled', 'active', 'closed'));

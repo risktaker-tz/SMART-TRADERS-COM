@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS public.community_links (
 
 -- Enable Row Level Security
 ALTER TABLE public.community_links ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.community_links TO service_role;
+GRANT SELECT ON TABLE public.community_links TO anon, authenticated;
 
 -- Create policy for public read access (app needs to read links)
 CREATE POLICY "Allow public read access" ON public.community_links

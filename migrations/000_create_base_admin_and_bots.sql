@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS public.admin (
 );
 
 ALTER TABLE public.admin ENABLE ROW LEVEL SECURITY;
+-- Backend access must not depend on Supabase's automatic table grants.
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.admin TO service_role;
 
 DROP POLICY IF EXISTS "Deny direct admin reads" ON public.admin;
 DROP POLICY IF EXISTS "Deny direct admin writes" ON public.admin;
@@ -44,6 +46,8 @@ CREATE TABLE IF NOT EXISTS public.bots_data (
 );
 
 ALTER TABLE public.bots_data ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.bots_data TO service_role;
+GRANT SELECT ON TABLE public.bots_data TO anon, authenticated;
 
 DROP POLICY IF EXISTS "Allow public read bots" ON public.bots_data;
 DROP POLICY IF EXISTS "Allow public insert bots" ON public.bots_data;

@@ -57,6 +57,27 @@ The production bundle is written to `dist/`.
 
 ## Verification
 
+### Supabase table access
+
+Do not rely on automatic grants when creating tables. Every public table creation
+migration must enable RLS and explicitly grant the required backend privileges to
+`service_role`. Keep browser grants limited to the reviewed public read models in
+`020_privileged_api_cutover.sql`; admin, activity, copy-trading and payment records
+remain backend-only. Do not restore blanket default grants or grant browser writes
+to resolve a permission error.
+
+The historical bootstrap lives in `migrations/`; later migrations also live in
+`supabase/migrations/`. Changes to grants must be represented in the creation
+migration for fresh environments, not only applied manually to an existing project.
+The migration-grants test checks both directories. Existing deployed grants are
+unchanged by the October 30, 2026 default-grants change.
+
+Run the migration regression check before publishing schema changes:
+
+```sh
+npx jest --runInBand --coverage=false api/__tests__/migration-grants.test.js
+```
+
 Before publishing changes:
 
 ```sh
