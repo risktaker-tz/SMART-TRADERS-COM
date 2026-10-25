@@ -292,6 +292,56 @@ describe('settlement reliability (push, poll, revival, no fabrication)', () => {
         expect(onSettled).not.toHaveBeenCalled();
     });
 
+    it('keeps timing diagnostics off for existing callers', () => {
+        const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+        try {
+            installApi(async () => ({}));
+            const subscription = subscribeToContractSettlement('no-trace', jest.fn());
+            push({ proposal_open_contract: { contract_id: 'no-trace', is_sold: 1, profit: '0.43' } });
+            expect(info).not.toHaveBeenCalled();
+            subscription.unsubscribe();
+        } finally { info.mockRestore(); }
+    });
+
+    it('traces expiry and final-result timing without logging sensitive contract data', () => {
+        const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+        try {
+            installApi(async () => ({}));
+            const onSettled = jest.fn();
+            const subscription = subscribeToContractSettlement(
+                'private-contract-id', onSettled, 1500, undefined, undefined, { traceTiming: true },
+            );
+            push({ proposal_open_contract: {
+                contract_id: 'private-contract-id', is_expired: 1, is_sold: 0,
+                token: 'private-token', buy_price: '0.35', profit: '0.43',
+            } });
+            jest.setSystemTime(Date.now() + 700);
+            push({ proposal_open_contract: { contract_id: 'private-contract-id', is_expired: 1, is_sold: 1, profit: '0.43' } });
+            const messages = info.mock.calls.map(([message]) => String(message));
+            expect(messages.some(message => message.includes('"elapsedMs":700'))).toBe(true);
+            expect(messages.some(message => message.includes('expired:true;sold:false'))).toBe(true);
+            expect(messages.some(message => message.includes('expired:true;sold:true'))).toBe(true);
+            expect(messages.some(message => message.includes('consumer-returned'))).toBe(true);
+            expect(messages.join(' ')).not.toMatch(/private-contract-id|private-token|0\.35|0\.43/);
+            expect(onSettled).toHaveBeenCalledTimes(1);
+            subscription.unsubscribe();
+        } finally { info.mockRestore(); }
+    });
+
+    it('cannot block settlement when the timing logger throws', () => {
+        const info = jest.spyOn(console, 'info').mockImplementation(() => { throw new Error('logger unavailable'); });
+        try {
+            installApi(async () => ({}));
+            const onSettled = jest.fn();
+            const subscription = subscribeToContractSettlement(
+                'trace-failure', onSettled, 1500, undefined, undefined, { traceTiming: true },
+            );
+            push({ proposal_open_contract: { contract_id: 'trace-failure', is_sold: 1, profit: '0.43' } });
+            expect(onSettled).toHaveBeenCalledTimes(1);
+            subscription.unsubscribe();
+        } finally { info.mockRestore(); }
+    });
+
     it('does not fabricate zero profit when expiry precedes the final broker payout', async () => {
         installApi(async () => ({}));
         const onSettled = jest.fn();

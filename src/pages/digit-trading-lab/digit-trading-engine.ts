@@ -3471,7 +3471,7 @@ export function subscribeToContractSettlement(
     pollInterval: number = 1500,
     onLiveUpdate?: (contractData: Record<string, unknown>) => void,
     expectedSettleEpoch?: number | null,
-    options: { refreshOnExpiry?: boolean } = {},
+    options: { refreshOnExpiry?: boolean; traceTiming?: boolean } = {},
 ): { unsubscribe: () => void } {
     // Batch purchases keep IDs as strings for UI identity, but Deriv's
     // proposal_open_contract schema requires an INTEGER on the wire.
@@ -3494,6 +3494,18 @@ export function subscribeToContractSettlement(
     let expiryRefreshRequested = false;
     let expiryRefreshPending = false;
     let requestExpiryRefresh: () => void = () => undefined;
+    const timingStartedAt = options.traceTiming ? Date.now() : 0;
+    let timingEvents = 0;
+    let lastTimingState = '';
+    const traceTiming = (event: string, state = '') => {
+        if (!options.traceTiming || timingEvents >= 12) return;
+        timingEvents += 1;
+        // Deliberately exclude contract/account IDs, tokens, prices and P&L.
+        try {
+            console.info(`[DigitLab settlement timing] ${JSON.stringify({ event, elapsedMs: Date.now() - timingStartedAt, state })}`);
+        } catch { /* Diagnostics must never affect a purchased contract. */ }
+    };
+    traceTiming('watch-started');
 
     const forgetOwnedSubscription = () => {
         const subscription = ownedSubscription;
@@ -3517,6 +3529,7 @@ export function subscribeToContractSettlement(
         // edge case) must never take down the settlement or other legs.
         try {
             onSettled(profit, contractData);
+            traceTiming('consumer-returned');
         } catch (consumerError) {
             console.error('[DigitLab] Settlement consumer error (outcome already recorded):', consumerError);
         }
@@ -3541,7 +3554,7 @@ export function subscribeToContractSettlement(
         return contract;
     };
 
-    const handleContractUpdate = (contract: Record<string, any>): boolean => {
+    const handleContractUpdate = (contract: Record<string, any>, source: 'push' | 'subscription' | 'poll'): boolean => {
         // A poll already in flight can return an older OPEN snapshot after
         // push settled the leg. Never resurrect its card after finalization.
         if (!active || settled) return true;
@@ -3549,6 +3562,13 @@ export function subscribeToContractSettlement(
         const isSold = contract.is_sold === true || Number(contract.is_sold) === 1;
         const finalStatus = ['sold', 'lost', 'won'].includes(contract.status);
         const profit = parseFloat(contract.profit);
+        if (options.traceTiming) {
+            const state = `expired:${Number(contract.is_expired) === 1};sold:${isSold};final:${finalStatus};profitAvailable:${Number.isFinite(profit)};saleRecorded:${!!contract.transaction_ids?.sell};saleAmountAvailable:${Number.isFinite(parseFloat(contract.sell_price))}`;
+            if (state !== lastTimingState) {
+                lastTimingState = state;
+                traceTiming(source, state);
+            }
+        }
         // Expiry closes trading, but payout accounting may arrive later.
         // Wait for a real final outcome with a finite broker-reported P&L.
         if ((isSold || finalStatus) && Number.isFinite(profit)) {
@@ -3587,7 +3607,7 @@ export function subscribeToContractSettlement(
             if (!active || settled) return;
             const contract = extractContract(msg);
             if (!contract) return;
-            handleContractUpdate(contract);
+            handleContractUpdate(contract, 'push');
         }) ?? null;
     };
     bindPushListener();
@@ -3618,7 +3638,7 @@ export function subscribeToContractSettlement(
             // The first snapshot may be the only final update available
             // (e.g. the leg expired while its buy acknowledgment was delayed).
             const contract = extractContract(response);
-            if (contract) handleContractUpdate(contract);
+            if (contract) handleContractUpdate(contract, 'subscription');
         } catch {
             // Subscription request failed — polling will still work
         }
@@ -3682,7 +3702,7 @@ export function subscribeToContractSettlement(
                 consecutiveFailures = 0;
                 const c = resp.proposal_open_contract;
                 if (String(c.contract_id) !== String(contractId)) return;
-                if (handleContractUpdate(c)) return;
+                if (handleContractUpdate(c, 'poll')) return;
             }
         } catch {
             // Polling error (thrown read, non-OPEN socket, or hung read past

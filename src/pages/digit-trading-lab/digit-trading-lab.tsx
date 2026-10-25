@@ -10250,7 +10250,10 @@ const DigitTradingLabInner = () => {
                 }
             },
             undefined,
-            { refreshOnExpiry: true },
+            {
+                refreshOnExpiry: true,
+                traceTiming: !!client.is_virtual && new URLSearchParams(window.location.search).get('lab_settlement_timing') === '1',
+            },
         );
         settlementUnsubscribe = unsubscribe;
 
