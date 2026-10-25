@@ -3471,6 +3471,7 @@ export function subscribeToContractSettlement(
     pollInterval: number = 1500,
     onLiveUpdate?: (contractData: Record<string, unknown>) => void,
     expectedSettleEpoch?: number | null,
+    options: { refreshOnExpiry?: boolean } = {},
 ): { unsubscribe: () => void } {
     // Batch purchases keep IDs as strings for UI identity, but Deriv's
     // proposal_open_contract schema requires an INTEGER on the wire.
@@ -3490,6 +3491,9 @@ export function subscribeToContractSettlement(
     let ownedSubscription: { api: typeof api_base.api; id: string } | null = null;
     let lastContractUpdateAt = Date.now();
     let lastStreamRefreshAt = Date.now();
+    let expiryRefreshRequested = false;
+    let expiryRefreshPending = false;
+    let requestExpiryRefresh: () => void = () => undefined;
 
     const forgetOwnedSubscription = () => {
         const subscription = ownedSubscription;
@@ -3550,6 +3554,16 @@ export function subscribeToContractSettlement(
         if ((isSold || finalStatus) && Number.isFinite(profit)) {
             resolve(profit, contract);
             return true;
+        }
+        // Normal trades can request the final snapshot as soon as the
+        // broker announces expiry, rather than waiting for the next timer.
+        // Expiry itself is never an accounting result. Coalesce repeated
+        // expiry pushes into one read, behind any read already in flight.
+        const isExpired = contract.is_expired === true || Number(contract.is_expired) === 1;
+        if (options.refreshOnExpiry && isExpired && !expiryRefreshRequested) {
+            expiryRefreshRequested = true;
+            expiryRefreshPending = true;
+            requestExpiryRefresh();
         }
         if (!isSold && !finalStatus && !contract.is_expired && onLiveUpdate) {
             try {
@@ -3676,6 +3690,7 @@ export function subscribeToContractSettlement(
             consecutiveFailures += 1;
         } finally {
             pollInFlight = false;
+            requestExpiryRefresh();
         }
         if (!active || settled) return;
         // Failed reads can delay a settlement; they can never fabricate or
@@ -3694,6 +3709,12 @@ export function subscribeToContractSettlement(
             }
         }
     };
+    requestExpiryRefresh = () => {
+        if (!expiryRefreshPending || !active || settled || pollInFlight) return;
+        expiryRefreshPending = false;
+        void runPoll();
+    };
+    requestExpiryRefresh();
     pollTimer = setInterval(runPoll, pollTimerPeriod);
 
     return {

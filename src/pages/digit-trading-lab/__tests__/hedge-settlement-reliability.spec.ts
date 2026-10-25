@@ -20,6 +20,7 @@
  *      stream and never fabricates an outcome.
  */
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {} }));
+jest.mock('@/services/copy-trading-service', () => ({ notifyCopyTradingSettlement: jest.fn() }));
 
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { subscribeToContractSettlement } from '../digit-trading-engine';
@@ -125,6 +126,170 @@ describe('settlement reliability (push, poll, revival, no fabrication)', () => {
         expect(second).toHaveBeenCalledTimes(1);
         expect(initMock).not.toHaveBeenCalled();
         subscriptions.forEach(subscription => subscription.unsubscribe());
+    });
+
+    it.each([200, 300, 1500, 5000])('refreshes an expired normal contract immediately with a %i ms poll interval', async pollInterval => {
+        installApi(async request => request.subscribe ? {} : {
+            proposal_open_contract: { contract_id: 'normal-expiry', is_sold: 1, status: 'won', profit: '0.43' },
+        });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'normal-expiry', onSettled, pollInterval, undefined, undefined, { refreshOnExpiry: true },
+        );
+        push({ proposal_open_contract: { contract_id: 'normal-expiry', is_expired: 1, is_sold: 0 } });
+        expect(onSettled).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(0);
+        expect(onSettled).toHaveBeenCalledWith(0.43, expect.objectContaining({ is_sold: 1 }));
+        expect(sendMock.mock.calls.filter(([request]) => request.proposal_open_contract && !request.subscribe)).toHaveLength(1);
+        subscription.unsubscribe();
+    });
+
+    it('leaves the default hedge polling cadence unchanged on expiry', async () => {
+        installApi(async request => request.subscribe ? {} : {
+            proposal_open_contract: { contract_id: 'hedge-expiry', is_sold: 1, profit: '-0.35' },
+        });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement('hedge-expiry', onSettled, 1500);
+        push({ proposal_open_contract: { contract_id: 'hedge-expiry', is_expired: 1, is_sold: 0 } });
+        await jest.advanceTimersByTimeAsync(1499);
+        expect(onSettled).not.toHaveBeenCalled();
+        expect(sendMock.mock.calls.filter(([request]) => request.proposal_open_contract && !request.subscribe)).toHaveLength(0);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(onSettled).toHaveBeenCalledWith(-0.35, expect.any(Object));
+        subscription.unsubscribe();
+    });
+
+    it('coalesces repeated expiry pushes and never treats a pending payout as final', async () => {
+        installApi(async () => ({}));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'pending-expiry', onSettled, 1500, undefined, undefined, { refreshOnExpiry: true },
+        );
+        for (let i = 0; i < 10; i += 1) {
+            push({ proposal_open_contract: { contract_id: 'pending-expiry', is_expired: 1, is_sold: 0, profit: '0' } });
+        }
+        await jest.advanceTimersByTimeAsync(0);
+        expect(sendMock.mock.calls.filter(([request]) => request.proposal_open_contract && !request.subscribe)).toHaveLength(1);
+        expect(onSettled).not.toHaveBeenCalled();
+        push({ proposal_open_contract: { contract_id: 'pending-expiry', is_sold: 1, profit: '-0.35' } });
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        subscription.unsubscribe();
+    });
+
+    it('queues one expiry refresh behind an older in-flight read without duplicate reads', async () => {
+        let resolvePoll: (response: AnyRecord) => void = () => undefined;
+        let reads = 0;
+        installApi(request => {
+            if (request.subscribe) return Promise.resolve({});
+            reads += 1;
+            if (reads === 1) return new Promise(resolve => { resolvePoll = resolve; });
+            return Promise.resolve({ proposal_open_contract: { contract_id: 'queued-expiry', is_sold: 1, profit: '0.43' } });
+        });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'queued-expiry', onSettled, 1500, undefined, undefined, { refreshOnExpiry: true },
+        );
+        await jest.advanceTimersByTimeAsync(1500);
+        push({ proposal_open_contract: { contract_id: 'queued-expiry', is_expired: 1, is_sold: 0 } });
+        expect(reads).toBe(1);
+        resolvePoll({ proposal_open_contract: { contract_id: 'queued-expiry', is_sold: 0 } });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(reads).toBe(2);
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        subscription.unsubscribe();
+    });
+
+    it('refreshes an expired initial subscription snapshot without creating a second subscription', async () => {
+        installApi(async request => ({ proposal_open_contract: {
+            contract_id: 'initial-expiry', is_expired: 1,
+            is_sold: request.subscribe ? 0 : 1, profit: request.subscribe ? undefined : '0.43',
+        } }));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'initial-expiry', onSettled, 1500, undefined, undefined, { refreshOnExpiry: true },
+        );
+        await jest.advanceTimersByTimeAsync(0);
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        expect(sendMock.mock.calls.filter(([request]) => request.subscribe)).toHaveLength(1);
+        subscription.unsubscribe();
+    });
+
+    it('drops a queued expiry refresh after a final push settles the contract', async () => {
+        let resolvePoll: (response: AnyRecord) => void = () => undefined;
+        installApi(request => request.subscribe ? Promise.resolve({}) : new Promise(resolve => { resolvePoll = resolve; }));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'final-before-read', onSettled, 1500, undefined, undefined, { refreshOnExpiry: true },
+        );
+        await jest.advanceTimersByTimeAsync(1500);
+        push({ proposal_open_contract: { contract_id: 'final-before-read', is_expired: 1, is_sold: 0 } });
+        push({ proposal_open_contract: { contract_id: 'final-before-read', is_sold: 1, profit: '0.43' } });
+        resolvePoll({ proposal_open_contract: { contract_id: 'final-before-read', is_sold: 0 } });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        expect(sendMock.mock.calls.filter(([request]) => request.proposal_open_contract && !request.subscribe)).toHaveLength(1);
+        subscription.unsubscribe();
+    });
+
+    it('keeps a healthy owned stream when the expiry refresh returns AlreadySubscribed', async () => {
+        installApi(async request => request.subscribe
+            ? { subscription: { id: 'expiry-owned' } }
+            : { error: { code: 'AlreadySubscribed' } });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'subscribed-expiry', onSettled, 1500, undefined, undefined, { refreshOnExpiry: true },
+        );
+        await jest.advanceTimersByTimeAsync(0);
+        push({ proposal_open_contract: { contract_id: 'subscribed-expiry', is_expired: 1 } });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(initMock).not.toHaveBeenCalled();
+        expect(sendMock.mock.calls.filter(([request]) => request.subscribe)).toHaveLength(1);
+        expect(sendMock).not.toHaveBeenCalledWith({ forget: 'expiry-owned' });
+        push({ proposal_open_contract: { contract_id: 'subscribed-expiry', is_sold: 1, profit: '0.43' } });
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        subscription.unsubscribe();
+    });
+
+    it.each(['throw', 'error'])('recovers through ordinary polling after an expiry refresh %s', async failure => {
+        let reads = 0;
+        installApi(async request => {
+            if (request.subscribe) return {};
+            reads += 1;
+            if (reads === 1) {
+                if (failure === 'throw') throw new Error('read failed');
+                return { error: { code: 'TemporaryError' } };
+            }
+            return { proposal_open_contract: { contract_id: 'failed-expiry', is_sold: 1, profit: '-0.35' } };
+        });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'failed-expiry', onSettled, 1500, undefined, undefined, { refreshOnExpiry: true },
+        );
+        push({ proposal_open_contract: { contract_id: 'failed-expiry', is_expired: 1 } });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(onSettled).not.toHaveBeenCalled();
+        expect(reads).toBe(1);
+        await jest.advanceTimersByTimeAsync(1500);
+        expect(reads).toBe(2);
+        expect(onSettled).toHaveBeenCalledWith(-0.35, expect.any(Object));
+        expect(initMock).not.toHaveBeenCalled();
+        subscription.unsubscribe();
+    });
+
+    it('cancels a queued expiry refresh when the watcher unsubscribes', async () => {
+        let resolvePoll: (response: AnyRecord) => void = () => undefined;
+        installApi(request => request.subscribe ? Promise.resolve({}) : new Promise(resolve => { resolvePoll = resolve; }));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'cancelled-expiry', onSettled, 1500, undefined, undefined, { refreshOnExpiry: true },
+        );
+        await jest.advanceTimersByTimeAsync(1500);
+        push({ proposal_open_contract: { contract_id: 'cancelled-expiry', is_expired: 1 } });
+        subscription.unsubscribe();
+        resolvePoll({ proposal_open_contract: { contract_id: 'cancelled-expiry', is_sold: 0 } });
+        await jest.advanceTimersByTimeAsync(1500);
+        expect(sendMock.mock.calls.filter(([request]) => request.proposal_open_contract && !request.subscribe)).toHaveLength(1);
+        expect(onSettled).not.toHaveBeenCalled();
     });
 
     it('does not fabricate zero profit when expiry precedes the final broker payout', async () => {

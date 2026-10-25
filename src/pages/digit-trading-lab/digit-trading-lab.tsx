@@ -10249,6 +10249,8 @@ const DigitTradingLabInner = () => {
                     setNewContractLiveProfit(parseFloat(liveContract?.current_profit as string) || 0);
                 }
             },
+            undefined,
+            { refreshOnExpiry: true },
         );
         settlementUnsubscribe = unsubscribe;
 
