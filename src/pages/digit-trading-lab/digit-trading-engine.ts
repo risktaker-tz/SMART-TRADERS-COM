@@ -2868,9 +2868,9 @@ export interface PurchaseExecutionControl {
      * fresh `proposal: 1` round trip. The stream is keyed by the exact
      * purchase shape and re-published by Deriv on every tick, so the buy
      * goes out the moment the decision to purchase is made — no avoidable
-     * proposal latency. When no unconsumed proposal is available, start
-     * the exact fresh-request path immediately, racing any pending stream
-     * initialization. Quote reads never submit purchases themselves.
+     * proposal latency. A cold purchase requests one fresh quote immediately;
+     * its stream is warmed only after acceptance, outside the buy path.
+     * Quote reads never submit purchases themselves.
      */
     useHotProposal?: boolean;
 }
@@ -3108,7 +3108,7 @@ function rearmQuietHotProposalStream(stream: HotProposalStream, params: DigitCon
         });
 }
 
-async function takeHotProposal(params: DigitContractPurchaseParams): Promise<HotProposal | null> {
+function primeHotProposalStream(params: DigitContractPurchaseParams): void {
     const key = getHotProposalKey(params);
     let stream = hotProposalStreams.get(key);
     if (!stream) {
@@ -3134,11 +3134,14 @@ async function takeHotProposal(params: DigitContractPurchaseParams): Promise<Hot
                 if (stream) stream.initializing = null;
             });
     }
-    // Let an already-resolved initialization publish within this same turn;
-    // no timer or broker response is awaited here.
-    await Promise.resolve();
-    // A cached quote is an optimization, never a reason to delay a fresh
-    // request. The caller races initialization against that fresh request.
+}
+
+async function takeHotProposal(params: DigitContractPurchaseParams): Promise<HotProposal | null> {
+    const stream = hotProposalStreams.get(getHotProposalKey(params));
+    // Never open or await a subscription on the critical purchase path.
+    // A cold/initializing cache is a miss, not a second competing quote read.
+    if (!stream) return null;
+    stream.lastUsedAt = Date.now();
     if (stream.latest && stream.latest.id !== stream.lastConsumedId) {
         if (Date.now() - stream.latest.publishedAt <= HOT_PROPOSAL_MAX_AGE_MS) {
             stream.lastConsumedId = stream.latest.id;
@@ -3239,6 +3242,8 @@ export async function purchaseDigitContract(
     }
     if (!api_base?.api) return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'API not connected' };
 
+    const purchaseApi = api_base.api;
+
     // ── Step 1: Get a proposal (validates availability + gets price) ──
     const proposalReq = makeProposalRequest(params);
 
@@ -3254,25 +3259,7 @@ export async function purchaseDigitContract(
         if (hotProposal) {
             proposalResp = { proposal: { id: hotProposal.id, ask_price: hotProposal.askPrice } };
         } else {
-            const fresh = Promise.resolve(api_base.api.send(proposalReq))
-                .then(response => ({ response, hotProposal: null as HotProposal | null }));
-            const key = getHotProposalKey(params);
-            const stream = control.useHotProposal ? hotProposalStreams.get(key) : undefined;
-            const initializing = stream?.initializing;
-            // The bounded fallback must not penalize a healthy but slower
-            // initial stream: whichever valid read wins supplies the ONE buy.
-            // Losing reads only return quotes; they can never purchase.
-            const selected = initializing ? await Promise.race([
-                fresh,
-                initializing.then(proposal => {
-                    if (!proposal || hotProposalStreams.get(key) !== stream
-                        || proposal.id === stream?.lastConsumedId
-                        || Date.now() - proposal.publishedAt > HOT_PROPOSAL_MAX_AGE_MS) return fresh;
-                    return { response: { proposal: { id: proposal.id, ask_price: proposal.askPrice } }, hotProposal: proposal };
-                }),
-            ]) : await fresh;
-            if (selected.hotProposal && stream) stream.lastConsumedId = selected.hotProposal.id;
-            proposalResp = selected.response;
+            proposalResp = await api_base.api.send(proposalReq);
         }
         if (!isPurchaseExecutionActive(control)) {
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before buy' };
@@ -3357,6 +3344,11 @@ export async function purchaseDigitContract(
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Buy rejected: ${String(errMsg)}` };
         }
         if (response?.buy) {
+            if (control.useHotProposal && isPurchaseExecutionActive(control) && api_base.api === purchaseApi) {
+                // Only accepted normal buys warm their next quote. A cache
+                // failure must never hide the authoritative purchase receipt.
+                try { primeHotProposalStream(params); } catch { /* optional read only */ }
+            }
             // Only accepted trader purchases may fan out; never await copying.
             dispatchCopyTradeMirroring(copyParameters, copySourceId);
             return {

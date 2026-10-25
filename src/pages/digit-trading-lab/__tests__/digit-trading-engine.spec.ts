@@ -1340,20 +1340,23 @@ describe('Trading Lab proposal payloads', () => {
             .map(call => call[0] as Record<string, unknown>)
             .filter(request => 'forget' in request);
         expect(forgetCalls.length).toBe(1);
-        expect(forgetCalls[0].forget).toBe('sub-1');
+        expect(forgetCalls[0].forget).toBe('sub-2'); // First fresh quote precedes its warm stream.
 
         clearHotProposalSubscriptions();
         expect(unsubscribe).toHaveBeenCalled();
     });
 
-    it('opens a subscribed hot proposal stream for Fast Tick purchases', async () => {
+    it('opens a subscribed hot proposal stream after accepting a Fast Tick purchase', async () => {
         const unsubscribe = jest.fn();
         const send = jest.fn()
             .mockResolvedValueOnce({
                 proposal: { id: 'hot-proposal-1', ask_price: '0.35' },
-                subscription: { id: 'hot-sub-1' },
             })
-            .mockResolvedValueOnce({ buy: { contract_id: 'hot-contract-1', buy_price: '0.35' } });
+            .mockResolvedValueOnce({ buy: { contract_id: 'hot-contract-1', buy_price: '0.35' } })
+            .mockResolvedValueOnce({
+                proposal: { id: 'hot-proposal-2', ask_price: '0.35' },
+                subscription: { id: 'hot-sub-1' },
+            });
         (api_base as unknown as {
             api: {
                 send: jest.Mock;
@@ -1373,8 +1376,10 @@ describe('Trading Lab proposal payloads', () => {
             durationUnit: 't',
         }, { useHotProposal: true });
 
-        expect(send.mock.calls[0][0]).toMatchObject({ proposal: 1, subscribe: 1 });
+        expect(send.mock.calls[0][0]).toMatchObject({ proposal: 1 });
+        expect(send.mock.calls[0][0].subscribe).toBeUndefined();
         expect(send.mock.calls[1][0]).toEqual({ buy: 'hot-proposal-1', price: 0.35 });
+        expect(send.mock.calls[2][0]).toMatchObject({ proposal: 1, subscribe: 1 });
         clearHotProposalSubscriptions();
         expect(unsubscribe).toHaveBeenCalledTimes(1);
     });
@@ -1417,15 +1422,17 @@ describe('Trading Lab proposal payloads', () => {
                 durationUnit: 't' as const,
             };
 
-            // First purchase — consumes the stream's brand-new initial proposal.
+            // First purchase uses one fresh quote, then warms its stream.
             const first = await purchaseDigitContract(params, { useHotProposal: true });
             expect(first?.error).toBeUndefined();
-            expect(send.mock.calls[1][0]).toEqual({ buy: 'hot-1', price: 0.35 });
+            expect(send.mock.calls[1][0]).toEqual({ buy: 'fresh-1', price: 0.35 });
+            // Warming is deliberately outside the accepted purchase promise.
+            for (let turn = 0; turn < 4; turn++) await Promise.resolve();
 
             // One more proposal push arrives, then the stream goes quiet while
             // time advances past the freshness window (server-side the quoted
             // id is already dead).
-            subscribers[0]?.({ data: { msg_type: 'proposal', proposal: { id: 'stale-1', ask_price: '0.35' }, subscription: { id: 'hot-sub-1' } } });
+            subscribers[0]?.({ data: { msg_type: 'proposal', proposal: { id: 'stale-1', ask_price: '0.35' }, subscription: { id: 'hot-sub-2' } } });
             nowSpy.mockReturnValue(1_000_000 + 5_000);
 
             // The second purchase must NEVER buy the dead id: the quiet stream
@@ -1435,11 +1442,11 @@ describe('Trading Lab proposal payloads', () => {
             const boughtIds = send.mock.calls
                 .filter(call => 'buy' in (call[0] as Record<string, unknown>))
                 .map(call => String((call[0] as Record<string, unknown>).buy));
-            expect(boughtIds).toEqual(['hot-1', 'fresh-3']);
+            expect(boughtIds).toEqual(['fresh-1', 'fresh-4']);
             const forgetCalls = send.mock.calls
                 .map(call => call[0] as Record<string, unknown>)
                 .filter(request => 'forget' in request);
-            expect(forgetCalls).toEqual([expect.objectContaining({ forget: 'hot-sub-1' })]);
+            expect(forgetCalls).toEqual([expect.objectContaining({ forget: 'hot-sub-2' })]);
             const subscribedRequests = send.mock.calls
                 .map(call => call[0] as Record<string, unknown>)
                 .filter(request => request.proposal === 1 && request.subscribe === 1);
@@ -1494,26 +1501,28 @@ describe('Trading Lab proposal payloads', () => {
             const first = await purchaseDigitContract(params, { useHotProposal: true });
             expect(first?.error).toBeUndefined();
 
-            subscribers[0]?.({ data: { msg_type: 'proposal', proposal: { id: 'stale-1', ask_price: '0.35' }, subscription: { id: 'hot-sub-1' } } });
+            // Let post-acceptance warm-up finish before simulating a quiet stream.
+            for (let turn = 0; turn < 4; turn++) await Promise.resolve();
+            subscribers[0]?.({ data: { msg_type: 'proposal', proposal: { id: 'stale-1', ask_price: '0.35' }, subscription: { id: 'hot-sub-2' } } });
             nowSpy.mockReturnValue(1_000_000 + 5_000);
             hangRearm = true;
 
-            // The re-arm never answers within the bounded wait — the purchase
-            // proceeds through the exact fresh-request path and still succeeds.
+            // The re-arm never answers — the purchase uses a fresh request
+            // immediately and still succeeds, without waiting on the stream.
             const second = await purchaseDigitContract(params, { useHotProposal: true });
             expect(second?.error).toBeUndefined();
             const boughtIds = send.mock.calls
                 .filter(call => 'buy' in (call[0] as Record<string, unknown>))
                 .map(call => String((call[0] as Record<string, unknown>).buy));
-            expect(boughtIds).toEqual(['hot-1', 'fresh-2']);
+            expect(boughtIds).toEqual(['fresh-1', 'fresh-3']);
             const freshRequests = send.mock.calls
                 .map(call => call[0] as Record<string, unknown>)
                 .filter(request => request.proposal === 1 && request.subscribe !== 1);
-            expect(freshRequests.length).toBe(1);
+            expect(freshRequests.length).toBe(2);
             const forgetCalls = send.mock.calls
                 .map(call => call[0] as Record<string, unknown>)
                 .filter(request => 'forget' in request);
-            expect(forgetCalls).toEqual([expect.objectContaining({ forget: 'hot-sub-1' })]);
+            expect(forgetCalls).toEqual([expect.objectContaining({ forget: 'hot-sub-2' })]);
         } finally {
             nowSpy.mockRestore();
             clearHotProposalSubscriptions();
