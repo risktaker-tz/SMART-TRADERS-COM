@@ -51,7 +51,7 @@ export type TCardDropPosition = 'before' | 'after';
 // order and `titles` carries the human-readable name used by the drag
 // handle's aria-label and the screen-reader drag announcement. Tool
 // workspaces expose their inner foldable cards individually (analysis,
-// distribution, automation, histogram, scanner, ...) so each of them can
+// distribution, histogram, scanner, ...) so each of them can
 // be dragged on its own — no card is assumed to belong to a group.
 
 export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<string, string> }> = {
@@ -60,7 +60,6 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             'trading',
             'analysis',
             'digit_distribution',
-            'automation',
             'histogram',
             'start_stop',
             'hedging',
@@ -73,7 +72,6 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             trading: 'Over/Under Trading',
             analysis: 'Over/Under Analysis',
             digit_distribution: 'Live Digit Distribution',
-            automation: 'Histogram Automation',
             histogram: 'Over/Under Histogram',
             start_stop: 'Start/Stop Control',
             hedging: 'Hedging (Over + Under)',
@@ -85,7 +83,6 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         defaults: [
             'analysis',
             'digit_distribution',
-            'automation',
             'histogram',
             'start_stop',
             'auto_scan',
@@ -96,7 +93,6 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         titles: {
             analysis: 'Over / Under Analysis',
             digit_distribution: 'Live Digit Distribution',
-            automation: 'Histogram Automation',
             histogram: 'Over/Under Histogram',
             start_stop: 'Start / Stop controls',
             auto_scan: 'Auto Market Scan',
@@ -109,7 +105,6 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         defaults: [
             'analysis',
             'digit_distribution',
-            'automation',
             'histogram',
             'start_stop',
             'auto_scan',
@@ -120,7 +115,6 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         titles: {
             analysis: 'Even / Odd Analysis',
             digit_distribution: 'Live Digit Distribution',
-            automation: 'Histogram Automation',
             histogram: 'Even/Odd Histogram',
             start_stop: 'Start / Stop controls',
             auto_scan: 'Auto Market Scan',
@@ -156,7 +150,6 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             'trading',
             'analysis',
             'digit_distribution',
-            'automation',
             'histogram',
             'start_stop',
             'hedging',
@@ -166,7 +159,6 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             trading: 'Even/Odd Trading',
             analysis: 'Even/Odd Analysis',
             digit_distribution: 'Live Digit Distribution',
-            automation: 'Histogram Automation',
             histogram: 'Even/Odd Histogram',
             start_stop: 'Start/Stop Control',
             hedging: 'Hedging (Even + Odd)',
@@ -174,11 +166,10 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     matches_differs: {
-        defaults: ['analysis', 'digit_distribution', 'automation', 'md_auto_monitor', 'histogram', 'trading'],
+        defaults: ['analysis', 'digit_distribution', 'md_auto_monitor', 'histogram', 'trading'],
         titles: {
             analysis: 'Matches/Differs Analysis',
             digit_distribution: 'Live Digit Distribution',
-            automation: 'Histogram Automation',
             md_auto_monitor: 'Matches/Differs Histogram Automation',
             histogram: 'Matches/Differs Histogram',
             trading: 'Matches/Differs Trading',
@@ -232,7 +223,6 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         defaults: [
             'main',
             'ou_analysis',
-            'automation',
             'histogram',
             'digit_distribution',
             'most_appearing',
@@ -244,7 +234,6 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         titles: {
             main: 'Advanced Over & Under Pro',
             ou_analysis: 'O/U Analysis',
-            automation: 'Histogram Automation',
             histogram: 'Over/Under Barrier Histogram',
             digit_distribution: 'Live Digit Distribution',
             most_appearing: 'Most Appearing (Ranks 1–4)',
@@ -260,7 +249,6 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             'analysis',
             'chart',
             'trend_identifier',
-            'automation',
             'histogram',
             'start_stop',
             'hedging',
@@ -272,7 +260,6 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             analysis: 'Rise/Fall Analysis',
             chart: 'Rise/Fall Chart',
             trend_identifier: 'Trend Identifier',
-            automation: 'Histogram Automation',
             histogram: 'Rise/Fall Histogram',
             start_stop: 'Start/Stop Control',
             hedging: 'Hedging (Rise + Fall)',
@@ -281,10 +268,9 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     rise_fall_tool: {
-        defaults: ['analysis', 'automation', 'histogram', 'trading', 'purchase_timing'],
+        defaults: ['analysis', 'histogram', 'trading', 'purchase_timing'],
         titles: {
             analysis: 'Rise/Fall Analysis',
-            automation: 'Histogram Automation',
             histogram: 'Rise/Fall Histogram',
             trading: 'Rise and Fall Tool Trading',
             purchase_timing: 'Purchase Timing',
@@ -309,11 +295,10 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     multipliers: {
-        defaults: ['trading', 'multiplier_settings', 'automation', 'histogram', 'chart', 'start_stop', 'open_deal'],
+        defaults: ['trading', 'multiplier_settings', 'histogram', 'chart', 'start_stop', 'open_deal'],
         titles: {
             trading: 'Multipliers Trading',
             multiplier_settings: 'Multiplier Settings',
-            automation: 'Histogram Automation',
             histogram: 'Rise/Fall Histogram',
             chart: 'Multipliers Chart',
             start_stop: 'Start/Stop Control',
@@ -337,10 +322,9 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     touch_no_touch: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
         titles: {
             trading: 'Touch/No Touch Trading',
-            automation: 'Histogram Automation',
             histogram: 'Rise/Fall Histogram',
             chart: 'Touch/No Touch Chart',
             start_stop: 'Start/Stop Control',
@@ -349,10 +333,9 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     vanilla_options: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
         titles: {
             trading: 'Vanilla Options Trading',
-            automation: 'Histogram Automation',
             histogram: 'Rise/Fall Histogram',
             chart: 'Vanilla Options Chart',
             start_stop: 'Start/Stop Control',
@@ -361,10 +344,9 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     turbo_options: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
         titles: {
             trading: 'Turbo Options Trading',
-            automation: 'Histogram Automation',
             histogram: 'Rise/Fall Histogram',
             chart: 'Turbo Options Chart',
             start_stop: 'Start/Stop Control',
@@ -373,10 +355,9 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     between_contracts: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
         titles: {
             trading: 'Ends Between / Stays Between Trading',
-            automation: 'Histogram Automation',
             histogram: 'Rise/Fall Histogram',
             chart: 'Ends Between / Stays Between Chart',
             start_stop: 'Start/Stop Control',
@@ -385,10 +366,9 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     in_out_contracts: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
         titles: {
             trading: 'In/Out Trading',
-            automation: 'Histogram Automation',
             histogram: 'Rise/Fall Histogram',
             chart: 'In/Out Chart',
             start_stop: 'Start/Stop Control',
@@ -397,10 +377,9 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     asian_options: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'open_deal'],
         titles: {
             trading: 'Asian Options Trading',
-            automation: 'Histogram Automation',
             histogram: 'Rise/Fall Histogram',
             chart: 'Asian Options Chart',
             start_stop: 'Start/Stop Control',
@@ -408,10 +387,9 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     reset_call_put: {
-        defaults: ['trading', 'automation', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
         titles: {
             trading: 'Reset Call / Reset Put Trading',
-            automation: 'Histogram Automation',
             histogram: 'Rise/Fall Histogram',
             chart: 'Reset Call / Reset Put Chart',
             start_stop: 'Start/Stop Control',

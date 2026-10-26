@@ -90,7 +90,6 @@ describe('card registry', () => {
     it('leaves already-granular views untouched', () => {
         expect(CARD_REGISTRY.rise_fall_tool.defaults).toEqual([
             'analysis',
-            'automation',
             'histogram',
             'trading',
             'purchase_timing',

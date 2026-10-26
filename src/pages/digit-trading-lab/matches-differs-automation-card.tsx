@@ -179,7 +179,6 @@ type TMatchesDiffersAutomationCardProps = {
     barrierRank: PercentageRank;
     /** Mutual-exclusion context — shown as status guidance. */
     entryConditionActive: boolean;
-    histogramAutomationActive: boolean;
 };
 
 export const MatchesDiffersHistogramAutomationCard = ({
@@ -194,7 +193,6 @@ export const MatchesDiffersHistogramAutomationCard = ({
     barrier,
     barrierRank,
     entryConditionActive,
-    histogramAutomationActive,
 }: TMatchesDiffersAutomationCardProps) => {
     const bridge = useContext(MatchesDiffersAutomationBridgeContext);
     const [helpOpen, setHelpOpen] = useState(false);
@@ -798,19 +796,13 @@ export const MatchesDiffersHistogramAutomationCard = ({
                 {/* Execution-surface guidance — the automation executes the
                     user's existing prediction through the existing pipeline;
                     these notes surface any conflicting setup. */}
-                {settings.enabled && (entryConditionActive || histogramAutomationActive || !predictionLabel) && (
+                {settings.enabled && (entryConditionActive || !predictionLabel) && (
                     <div className='dtl__step-hedging-help'>
                         {entryConditionActive && (
                             <Text size='xxs' color='general'>
                                 <strong>Entry Condition is active</strong> — the existing Matches/Differs entry
                                 condition owns this card&apos;s execution. Disable it to let this automation execute;
                                 monitoring still works.
-                            </Text>
-                        )}
-                        {histogramAutomationActive && (
-                            <Text size='xxs' color='general'>
-                                <strong>Histogram Automation Auto Execute is on</strong> — it owns Matches/Differs
-                                execution. Turn one of the two automations off; monitoring still works.
                             </Text>
                         )}
                         {!predictionLabel && (

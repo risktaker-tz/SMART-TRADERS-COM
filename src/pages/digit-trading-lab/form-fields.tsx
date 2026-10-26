@@ -29,7 +29,7 @@ export const HintsBehindQuestion: React.FC<{ enabled?: boolean; children: React.
 }) => <HintsBehindQuestionContext.Provider value={enabled}>{children}</HintsBehindQuestionContext.Provider>;
 
 /** Small clickable "?" that reveals its explanation only when clicked —
- * the same visual language as the histogram automation card's HintDot.
+ * the lab's shared hint visual language.
  * Used both per-field (by the shared fields above) and standalone for
  * static hint lines (hedging locks, mode descriptions). */
 export const QuestionHint: React.FC<{ text: string; label?: string; className?: string }> = ({

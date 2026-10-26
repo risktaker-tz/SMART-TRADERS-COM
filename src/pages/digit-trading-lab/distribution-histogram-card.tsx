@@ -603,8 +603,8 @@ const sameMirrorSelection = (
 // the prediction side or effective barrier changes (manual edit,
 // ranked-digit resolution, prediction flip) — "first mirror by default,
 // then leave the user to override".
-// Lifted to the lab when the Histogram Automation card must read the SAME
-// selections — both cards then receive the identical state object.
+// Lifted to the lab so the lab-level render and this card receive the
+// identical state object.
 export const useMirrorBarrierSelection = (
     prediction: 'over' | 'under' | null | undefined,
     barrier: number
@@ -639,7 +639,7 @@ export const useMirrorBarrierSelection = (
 // survives ticks, card folds and market switches, and resets to the
 // prediction the moment the prediction side or effective barrier changes
 // (manual edit, ranked-digit resolution, prediction flip).
-// Lifted alongside useMirrorBarrierSelection for the automation bridge.
+// Lifted alongside useMirrorBarrierSelection.
 export const useMajorDataSelection = (
     prediction: 'over' | 'under' | null | undefined,
     barrier: number
@@ -922,8 +922,8 @@ export const OverUnderHistogramCard = ({
     prediction,
     persistenceKey,
     /** Controlled selection state lifted by the lab — when provided, the
-     * card mirrors it exactly so the Histogram Automation card can read
-     * the SAME Major-data / Mirror barriers the user configured. */
+     * card mirrors it exactly (the lab shares this state across its
+     * Over/Under render). */
     mirrorSelectionState,
     majorDataSelectionState,
 }: {

@@ -29,11 +29,6 @@ import {
     EvenOddToolScope,
 } from './even-odd-tool-engine';
 import {
-    createDefaultHistogramAutomationSettings,
-    normalizeHistogramAutomationSettings,
-    type THistogramAutomationSettings,
-} from './histogram-automation-engine';
-import {
     createDefaultMatchesDiffersAutomationSettings,
     normalizeMatchesDiffersAutomationSettings,
     type TMatchesDiffersAutomationSettings,
@@ -162,11 +157,6 @@ export interface ContractTypeConfig {
     mmParam: number;
     /** Comma-separated stake values for the Stake List money-management type. Parsed at trade time with the existing stake validation rules. */
     stakeList: string;
-    /** Histogram Automation Engine settings (per contract type). All
-     * toggles are disabled by default; when enabled + AUTO EXECUTE, the
-     * existing execution pipeline only purchases on a fresh qualifying
-     * signal from the automation engine. */
-    histogramAutomation: THistogramAutomationSettings;
     /** Step Index Hedging Automation (Rise/Fall contract only). The
      * standalone card below the Hedging (Rise + Fall) card. Master toggle
      * disabled by default; when enabled + AUTO EXECUTE, the existing
@@ -667,7 +657,6 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     mmType: 'none',
     mmParam: 2,
     stakeList: DEFAULT_STAKE_LIST,
-    histogramAutomation: createDefaultHistogramAutomationSettings(),
     stepIndexHedging: createDefaultStepIndexHedgingSettings(),
     matchesDiffersAutomation: createDefaultMatchesDiffersAutomationSettings(),
     cwrRecoveryMode: 'none',
@@ -3848,9 +3837,6 @@ const mergeStoredConfig = (
         ...migratedCwr,
         ...migratedCwrActivation,
         ...migratedMmActivation,
-        // Histogram Automation Engine — deep-sanitized nested settings; the
-        // defaults keep every toggle disabled (the feature is opt-in).
-        histogramAutomation: normalizeHistogramAutomationSettings(stored?.histogramAutomation),
         // Step Index Hedging Automation — deep-sanitized nested settings;
         // the defaults keep the master toggle disabled (opt-in) and unused
         // contract types simply carry the disabled object harmlessly.
