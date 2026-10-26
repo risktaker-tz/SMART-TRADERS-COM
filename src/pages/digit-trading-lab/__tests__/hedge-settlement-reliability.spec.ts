@@ -303,6 +303,157 @@ describe('settlement reliability (push, poll, revival, no fabrication)', () => {
         } finally { info.mockRestore(); }
     });
 
+    it('reads the final normal snapshot immediately on a matching sale without booking the notification amount', async () => {
+        installApi(async request => request.subscribe ? {} : {
+            proposal_open_contract: { contract_id: 12345, is_sold: 1, status: 'won', profit: '0.43' },
+        });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            '12345', onSettled, 1500, undefined, undefined, { refreshOnSale: true },
+        );
+        push({ msg_type: 'transaction', transaction: { contract_id: 12345, action: 'sell', amount: '999' } });
+        expect(onSettled).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(0);
+        expect(onSettled).toHaveBeenCalledWith(0.43, expect.objectContaining({ is_sold: 1 }));
+        expect(sendMock.mock.calls.filter(([request]) => !request.subscribe)).toHaveLength(1);
+        expect(initMock).not.toHaveBeenCalled();
+        subscription.unsubscribe();
+    });
+
+    it('coalesces duplicate sale signals and ignores unrelated sales and buys', async () => {
+        installApi(async () => ({}));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'sale-match', onSettled, 1500, undefined, undefined, { refreshOnSale: true },
+        );
+        push({ msg_type: 'transaction', transaction: { contract_id: 'another', action: 'sell' } });
+        push({ msg_type: 'transaction', transaction: { contract_id: 'sale-match', action: 'buy' } });
+        expect(sendMock).toHaveBeenCalledTimes(1);
+        for (let i = 0; i < 10; i += 1) {
+            push({ msg_type: 'transaction', transaction: { contract_id: 'sale-match', action: 'sell' } });
+        }
+        await jest.advanceTimersByTimeAsync(0);
+        expect(sendMock.mock.calls.filter(([request]) => !request.subscribe)).toHaveLength(1);
+        expect(onSettled).not.toHaveBeenCalled();
+        subscription.unsubscribe();
+    });
+
+    it('refreshes again on sale after an expiry read returned only provisional profit', async () => {
+        let reads = 0;
+        installApi(async request => request.subscribe ? {} : {
+            proposal_open_contract: {
+                contract_id: 'expiry-then-sale', is_expired: 1, is_sold: ++reads === 1 ? 0 : 1,
+                profit: reads === 1 ? '9.99' : '-0.35',
+            },
+        });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'expiry-then-sale', onSettled, 1500, undefined, undefined, { refreshOnExpiry: true, refreshOnSale: true },
+        );
+        push({ proposal_open_contract: { contract_id: 'expiry-then-sale', is_expired: 1, is_sold: 0, profit: '9.99' } });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(onSettled).not.toHaveBeenCalled();
+        push({ msg_type: 'transaction', transaction: { contract_id: 'expiry-then-sale', action: 'sell' } });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(reads).toBe(2);
+        expect(onSettled).toHaveBeenCalledWith(-0.35, expect.any(Object));
+        subscription.unsubscribe();
+    });
+
+    it('queues a sale refresh behind an in-flight read and ignores its stale open result', async () => {
+        let finishRead: (response: AnyRecord) => void = () => undefined;
+        let reads = 0;
+        installApi(request => {
+            if (request.subscribe) return Promise.resolve({});
+            if (++reads === 1) return new Promise(resolve => { finishRead = resolve; });
+            return Promise.resolve({ proposal_open_contract: { contract_id: 'queued-sale', is_sold: 1, profit: '0.43' } });
+        });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'queued-sale', onSettled, 1500, undefined, undefined, { refreshOnSale: true },
+        );
+        await jest.advanceTimersByTimeAsync(1500);
+        push({ msg_type: 'transaction', transaction: { contract_id: 'queued-sale', action: 'sell' } });
+        expect(reads).toBe(1);
+        finishRead({ proposal_open_contract: { contract_id: 'queued-sale', is_sold: 0, profit: '9.99' } });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(reads).toBe(2);
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        expect(onSettled).toHaveBeenCalledWith(0.43, expect.any(Object));
+        subscription.unsubscribe();
+    });
+
+    it('leaves default hedge behavior unchanged on matching sale notifications', async () => {
+        installApi(async () => ({}));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement('hedge-sale', onSettled, 1500);
+        push({ msg_type: 'transaction', transaction: { contract_id: 'hedge-sale', action: 'sell', amount: '0.78' } });
+        await jest.advanceTimersByTimeAsync(1499);
+        expect(sendMock).toHaveBeenCalledTimes(1);
+        expect(onSettled).not.toHaveBeenCalled();
+        push({ proposal_open_contract: { contract_id: 'hedge-sale', is_sold: 1, profit: '0.43' } });
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        subscription.unsubscribe();
+    });
+
+    it('does not issue a sale-triggered read from a replaced API listener even after rebinding', async () => {
+        installApi(async () => ({}));
+        const subscription = subscribeToContractSettlement(
+            'old-sale-stream', jest.fn(), 1500, undefined, undefined, { refreshOnSale: true },
+        );
+        const oldHandlers = [...pushHandlers];
+        const oldSend = sendMock;
+        swapApi(async () => ({}));
+        oldHandlers.forEach(handler => handler({ data: {
+            msg_type: 'transaction', transaction: { contract_id: 'old-sale-stream', action: 'sell' },
+        } }));
+        await jest.advanceTimersByTimeAsync(0);
+        expect(sendMock).not.toHaveBeenCalled();
+        expect(oldSend).toHaveBeenCalledTimes(1);
+        await jest.advanceTimersByTimeAsync(1500);
+        const newApiRequests = sendMock.mock.calls.length;
+        oldHandlers.forEach(handler => handler({ data: {
+            msg_type: 'transaction', transaction: { contract_id: 'old-sale-stream', action: 'sell' },
+        } }));
+        await jest.advanceTimersByTimeAsync(0);
+        expect(sendMock).toHaveBeenCalledTimes(newApiRequests);
+        subscription.unsubscribe();
+    });
+
+    it.each(['AlreadySubscribed', 'ReadError'])('retains final push delivery after a sale refresh returns %s', async code => {
+        installApi(async request => request.subscribe ? {} : { error: { code } });
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'sale-error', onSettled, 1500, undefined, undefined, { refreshOnSale: true },
+        );
+        push({ msg_type: 'transaction', transaction: { contract_id: 'sale-error', action: 'sell' } });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(onSettled).not.toHaveBeenCalled();
+        expect(initMock).not.toHaveBeenCalled();
+        push({ proposal_open_contract: { contract_id: 'sale-error', is_sold: 1, profit: '-0.35' } });
+        expect(onSettled).toHaveBeenCalledWith(-0.35, expect.any(Object));
+        subscription.unsubscribe();
+    });
+
+    it.each(['final', 'unsubscribe'])('drops a queued sale read after %s', async ending => {
+        let finishRead: (response: AnyRecord) => void = () => undefined;
+        installApi(request => request.subscribe ? Promise.resolve({}) : new Promise(resolve => { finishRead = resolve; }));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'sale-ended', onSettled, 1500, undefined, undefined, { refreshOnSale: true },
+        );
+        await jest.advanceTimersByTimeAsync(1500);
+        push({ msg_type: 'transaction', transaction: { contract_id: 'sale-ended', action: 'sell' } });
+        if (ending === 'final') {
+            push({ proposal_open_contract: { contract_id: 'sale-ended', is_sold: 1, profit: '0.43' } });
+        } else subscription.unsubscribe();
+        finishRead({ proposal_open_contract: { contract_id: 'sale-ended', is_sold: 0, profit: '9.99' } });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(sendMock.mock.calls.filter(([request]) => !request.subscribe)).toHaveLength(1);
+        expect(onSettled).toHaveBeenCalledTimes(ending === 'final' ? 1 : 0);
+        subscription.unsubscribe();
+    });
+
     it('traces expiry and final-result timing without logging sensitive contract data', () => {
         const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
         try {

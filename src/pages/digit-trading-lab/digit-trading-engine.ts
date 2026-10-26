@@ -3471,7 +3471,7 @@ export function subscribeToContractSettlement(
     pollInterval: number = 1500,
     onLiveUpdate?: (contractData: Record<string, unknown>) => void,
     expectedSettleEpoch?: number | null,
-    options: { refreshOnExpiry?: boolean; traceTiming?: boolean } = {},
+    options: { refreshOnExpiry?: boolean; refreshOnSale?: boolean; traceTiming?: boolean } = {},
 ): { unsubscribe: () => void } {
     // Batch purchases keep IDs as strings for UI identity, but Deriv's
     // proposal_open_contract schema requires an INTEGER on the wire.
@@ -3492,6 +3492,7 @@ export function subscribeToContractSettlement(
     let lastContractUpdateAt = Date.now();
     let lastStreamRefreshAt = Date.now();
     let expiryRefreshRequested = false;
+    let saleRefreshRequested = false;
     let expiryRefreshPending = false;
     let requestExpiryRefresh: () => void = () => undefined;
     const timingStartedAt = options.traceTiming ? Date.now() : 0;
@@ -3601,19 +3602,26 @@ export function subscribeToContractSettlement(
     const bindPushListener = () => {
         if (!active || settled) return;
         currentApi = api_base?.api;
+        const listenerApi = currentApi;
         try {
             msgSub?.unsubscribe?.();
         } catch { /* previous stream already gone */ }
         msgSub = currentApi?.onMessage()?.subscribe((msg: any) => {
             if (!active || settled) return;
-            // Observe the existing account stream only; never open another
-            // transaction subscription or infer an outcome from this trace.
-            if (options.traceTiming) {
+            // Reuse the existing account stream. A matching ledger sell is
+            // a prompt to READ the final snapshot, never an inferred P&L.
+            // Only normal callers opt in; hedge subscriptions stay unchanged.
+            if (options.traceTiming || options.refreshOnSale) {
                 const data = msg?.data || msg;
                 const transaction = data?.transaction;
                 if (data?.msg_type === 'transaction' && transaction?.action === 'sell'
                     && String(transaction.contract_id) === String(contractId)) {
                     traceTiming('sale-notified', `amountAvailable:${Number.isFinite(parseFloat(transaction.amount))}`);
+                    if (options.refreshOnSale && listenerApi === api_base?.api && !saleRefreshRequested) {
+                        saleRefreshRequested = true;
+                        expiryRefreshPending = true;
+                        requestExpiryRefresh();
+                    }
                 }
             }
             const contract = extractContract(msg);
