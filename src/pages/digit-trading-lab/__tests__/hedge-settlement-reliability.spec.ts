@@ -303,6 +303,107 @@ describe('settlement reliability (push, poll, revival, no fabrication)', () => {
         } finally { info.mockRestore(); }
     });
 
+    it.each([200, 300, 1500, 5000])('completes opted-in normal trades at reported expiry without waiting for a %i ms poll', async pollInterval => {
+        installApi(async () => ({}));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'normal-completion', onSettled, pollInterval, undefined, undefined, { completeOnExpiry: true },
+        );
+        push({ proposal_open_contract: {
+            contract_id: 'normal-completion', is_expired: 1, is_sold: 0, status: 'expired', profit: '0.43',
+        } });
+        expect(onSettled).toHaveBeenCalledWith(0.43, expect.objectContaining({ is_expired: 1, is_sold: 0 }));
+        push({ proposal_open_contract: { contract_id: 'normal-completion', is_sold: 1, profit: '0.43' } });
+        await jest.advanceTimersByTimeAsync(pollInterval * 2);
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        expect(sendMock).toHaveBeenCalledTimes(1);
+        subscription.unsubscribe();
+    });
+
+    it.each([1, '1', true])('recognizes the explicit expired flag %p for opted-in normal completion', flag => {
+        installApi(async () => ({}));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'normal-expired-flag', onSettled, 1500, undefined, undefined, { completeOnExpiry: true },
+        );
+        push({ proposal_open_contract: { contract_id: 'normal-expired-flag', is_expired: flag, profit: '-0.35' } });
+        expect(onSettled).toHaveBeenCalledWith(-0.35, expect.any(Object));
+        subscription.unsubscribe();
+    });
+
+    it.each([undefined, null, '', 'NaN', 'Infinity'])('never invents normal expiry profit from %p', profit => {
+        installApi(async () => ({}));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'normal-missing-profit', onSettled, 1500, undefined, undefined, { completeOnExpiry: true },
+        );
+        push({ proposal_open_contract: { contract_id: 'normal-missing-profit', is_expired: 1, profit } });
+        expect(onSettled).not.toHaveBeenCalled();
+        push({ proposal_open_contract: { contract_id: 'normal-missing-profit', is_sold: 1, profit: '-0.35' } });
+        expect(onSettled).toHaveBeenCalledWith(-0.35, expect.any(Object));
+        subscription.unsubscribe();
+    });
+
+    it.each(['0', '-0.35', '0.43'])('uses the actual normal expiry profit %s including a legitimate zero', profit => {
+        installApi(async () => ({}));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'normal-reported-profit', onSettled, 1500, undefined, undefined, { completeOnExpiry: true },
+        );
+        push({ proposal_open_contract: { contract_id: 'normal-reported-profit', is_expired: 1, profit } });
+        expect(onSettled).toHaveBeenCalledWith(Number(profit), expect.any(Object));
+        subscription.unsubscribe();
+    });
+
+    it('does not complete a normal open contract or accept another contract expiry', () => {
+        installApi(async () => ({}));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'normal-open', onSettled, 1500, undefined, undefined, { completeOnExpiry: true },
+        );
+        push({ proposal_open_contract: { contract_id: 'normal-open', is_expired: '0', is_sold: 0, profit: '0.43' } });
+        push({ proposal_open_contract: { contract_id: 'other-contract', is_expired: 1, profit: '0.43' } });
+        expect(onSettled).not.toHaveBeenCalled();
+        subscription.unsubscribe();
+    });
+
+    it('completes an expired normal initial subscription snapshot with reported profit', async () => {
+        installApi(async () => ({ proposal_open_contract: {
+            contract_id: 'normal-snapshot', is_expired: 1, is_sold: 0, profit: '0.43',
+        } }));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'normal-snapshot', onSettled, 1500, undefined, undefined, { completeOnExpiry: true },
+        );
+        await jest.advanceTimersByTimeAsync(0);
+        expect(onSettled).toHaveBeenCalledWith(0.43, expect.any(Object));
+        subscription.unsubscribe();
+    });
+
+    it('keeps default hedge accounting on final profit even when expiry already reports a finite value', () => {
+        installApi(async () => ({}));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement('hedge-final-only', onSettled, 1500);
+        push({ proposal_open_contract: { contract_id: 'hedge-final-only', is_expired: 1, is_sold: 0, profit: '0.43' } });
+        expect(onSettled).not.toHaveBeenCalled();
+        push({ proposal_open_contract: { contract_id: 'hedge-final-only', is_sold: 1, profit: '-0.35' } });
+        expect(onSettled).toHaveBeenCalledWith(-0.35, expect.any(Object));
+        subscription.unsubscribe();
+    });
+
+    it('keeps reference normal completion single-shot even if a later ledger result differs', () => {
+        installApi(async () => ({}));
+        const onSettled = jest.fn();
+        const subscription = subscribeToContractSettlement(
+            'normal-single-completion', onSettled, 1500, undefined, undefined, { completeOnExpiry: true },
+        );
+        push({ proposal_open_contract: { contract_id: 'normal-single-completion', is_expired: 1, is_sold: 0, profit: '0.43' } });
+        push({ proposal_open_contract: { contract_id: 'normal-single-completion', is_expired: 1, is_sold: 1, profit: '-0.35' } });
+        expect(onSettled).toHaveBeenCalledTimes(1);
+        expect(onSettled).toHaveBeenCalledWith(0.43, expect.objectContaining({ is_sold: 0 }));
+        subscription.unsubscribe();
+    });
+
     it('reads the final normal snapshot immediately on a matching sale without booking the notification amount', async () => {
         installApi(async request => request.subscribe ? {} : {
             proposal_open_contract: { contract_id: 12345, is_sold: 1, status: 'won', profit: '0.43' },

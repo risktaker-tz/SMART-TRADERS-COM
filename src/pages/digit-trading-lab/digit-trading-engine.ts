@@ -3471,7 +3471,7 @@ export function subscribeToContractSettlement(
     pollInterval: number = 1500,
     onLiveUpdate?: (contractData: Record<string, unknown>) => void,
     expectedSettleEpoch?: number | null,
-    options: { refreshOnExpiry?: boolean; refreshOnSale?: boolean; traceTiming?: boolean } = {},
+    options: { completeOnExpiry?: boolean; refreshOnExpiry?: boolean; refreshOnSale?: boolean; traceTiming?: boolean } = {},
 ): { unsubscribe: () => void } {
     // Batch purchases keep IDs as strings for UI identity, but Deriv's
     // proposal_open_contract schema requires an INTEGER on the wire.
@@ -3563,6 +3563,7 @@ export function subscribeToContractSettlement(
         lastContractUpdateAt = Date.now();
         const isSold = contract.is_sold === true || Number(contract.is_sold) === 1;
         const finalStatus = ['sold', 'lost', 'won'].includes(contract.status);
+        const isExpired = contract.is_expired === true || Number(contract.is_expired) === 1;
         const profit = parseFloat(contract.profit);
         if (options.traceTiming) {
             const state = `expired:${Number(contract.is_expired) === 1};sold:${isSold};final:${finalStatus};profitAvailable:${Number.isFinite(profit)};saleRecorded:${!!contract.transaction_ids?.sell};saleAmountAvailable:${Number.isFinite(parseFloat(contract.sell_price))}`;
@@ -3571,9 +3572,11 @@ export function subscribeToContractSettlement(
                 traceTiming(source, state);
             }
         }
-        // Expiry closes trading, but payout accounting may arrive later.
-        // Wait for a real final outcome with a finite broker-reported P&L.
-        if ((isSold || finalStatus) && Number.isFinite(profit)) {
+        // Normal callers explicitly preserve the reference's expiry-based
+        // local completion, which can precede final ledger confirmation.
+        // Hedges/default callers still require a final broker outcome.
+        // Neither path invents zero when the reported profit is unavailable.
+        if ((isSold || finalStatus || (options.completeOnExpiry && isExpired)) && Number.isFinite(profit)) {
             resolve(profit, contract);
             return true;
         }
@@ -3581,7 +3584,6 @@ export function subscribeToContractSettlement(
         // broker announces expiry, rather than waiting for the next timer.
         // Expiry itself is never an accounting result. Coalesce repeated
         // expiry pushes into one read, behind any read already in flight.
-        const isExpired = contract.is_expired === true || Number(contract.is_expired) === 1;
         if (options.refreshOnExpiry && isExpired && !expiryRefreshRequested) {
             expiryRefreshRequested = true;
             expiryRefreshPending = true;

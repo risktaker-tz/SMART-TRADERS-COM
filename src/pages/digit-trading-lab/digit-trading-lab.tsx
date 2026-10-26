@@ -10251,9 +10251,8 @@ const DigitTradingLabInner = () => {
             },
             undefined,
             {
+                completeOnExpiry: true,
                 refreshOnExpiry: true,
-                // Demo-only measurement gate until an actual timing benefit is verified.
-                refreshOnSale: !!client.is_virtual && new URLSearchParams(window.location.search).get('lab_sale_refresh') === '1',
                 traceTiming: !!client.is_virtual && new URLSearchParams(window.location.search).get('lab_settlement_timing') === '1',
             },
         );
