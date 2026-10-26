@@ -24,15 +24,6 @@ import {
     NewContractFamily,
     NewContractTradeExtras,
 } from './deriv-contract-catalog';
-import {
-    DEFAULT_EVEN_ODD_AUTO_DURATIONS,
-    EvenOddToolScope,
-} from './even-odd-tool-engine';
-import {
-    createDefaultMatchesDiffersAutomationSettings,
-    normalizeMatchesDiffersAutomationSettings,
-    type TMatchesDiffersAutomationSettings,
-} from './matches-differs-automation-engine';
 import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
 import {
     AUTO_MARKET_MONITOR_THRESHOLD_DEFAULT,
@@ -50,15 +41,6 @@ import {
     type TMonitorSoundId,
 } from './auto-market-monitor-sounds';
 import {
-    DEFAULT_OVER_UNDER_AUTO_DURATIONS,
-    DEFAULT_OVER_UNDER_BARRIERS,
-    normalizeOverUnderAutoDurations,
-    normalizeOverUnderBarrierSelection,
-    normalizeOverUnderMarketSelections,
-    OverUnderBarrierSelection,
-    OverUnderToolScope,
-} from './over-under-tool-engine';
-import {
     createDefaultStepIndexHedgingSettings,
     normalizeStepIndexHedgingSettings,
     type TStepIndexHedgingSettings,
@@ -66,8 +48,8 @@ import {
 
 // ───────────── Types ─────────────
 export type DigitContractType =
-    | 'over_under' | 'over_under_tool'
-    | 'even_odd' | 'even_odd_tool' | 'gap_pattern_ranking'
+    | 'over_under'
+    | 'even_odd'
     | 'matches_differs' | 'matches_tool' | 'differs_tool'
     | 'rise_fall' | 'rise_fall_tool' | 'only_ups_downs' | 'strategy_builder'
     | 'advanced_over_under_pro' | 'high_low_tick'
@@ -163,14 +145,6 @@ export interface ContractTypeConfig {
      * execution pipeline only purchases on a fresh qualifying signal from
      * that card's confirmation-histogram monitor. */
     stepIndexHedging: TStepIndexHedgingSettings;
-    /** Matches/Differs Histogram Automation (matches_differs contract
-     * only). Rank-comparison strategy over the live digit distribution —
-     * default example: 1st-highest vs 2nd-highest, exact equal
-     * distribution (0 gap) — plus the optional Auto Market Monitor.
-     * Master toggle disabled by default; when enabled + AUTO EXECUTE, the
-     * existing execution pipeline only purchases the user's own
-     * Matches/Differs prediction on a genuinely qualified market. */
-    matchesDiffersAutomation: TMatchesDiffersAutomationSettings;
     cwrRecoveryMode: CwrRecoveryMode;
     cwrRecoveryMultiplier: number;
     activationTrigger: ActivationTrigger | null;
@@ -281,14 +255,6 @@ export interface ContractTypeConfig {
      * before giving up.
      */
     oupOppositeRecoveryMaxTrades: number;
-    overUnderAutoScan: boolean;
-    overUnderAutoPurchase: boolean;
-    overUnderScannerScope: OverUnderToolScope;
-    overUnderMarketGroups: Record<string, boolean>;
-    overUnderMarkets: Record<string, boolean>;
-    overUnderAutoBarriers: OverUnderBarrierSelection;
-    overUnderAutoDurations: Record<string, number>;
-    overUnderManualBarrier: number;
     /**
      * Over/Under Auto Market Monitor — a MONITOR-ONLY card in the
      * Over/Under contract view (the lab's own movable card directly below
@@ -330,19 +296,6 @@ export interface ContractTypeConfig {
     autoMarketMonitorDisqualifiedSound: TMonitorSoundId;
     autoMarketMonitorVoiceFound: boolean;
     autoMarketMonitorVoiceDisqualified: boolean;
-    evenOddAutoScan: boolean;
-    evenOddAutoPurchase: boolean;
-    evenOddScannerScope: EvenOddToolScope;
-    evenOddMarketGroups: Record<string, boolean>;
-    evenOddMarkets: Record<string, boolean>;
-    evenOddAutoDurations: Record<string, number>;
-    // ─── Gap Pattern Market Ranking Tool ───
-    // Standalone contract type that ranks all monitored markets by their
-    // top-5 digit gap pattern strength (Strong Even / Strong Odd / Weaker …).
-    gapPatternGap1Max: number;
-    gapPatternGap2Max: number;
-    gapPatternGap3Max: number;
-    gapPatternGap4Max: number;
     // ─── Rise and Fall Tool: Purchase Timing ───
     // Controls WHEN the next automated purchase may begin.
     // Independent from Purchase Duration (purchaseDuration / durationUnit).
@@ -658,7 +611,6 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     mmParam: 2,
     stakeList: DEFAULT_STAKE_LIST,
     stepIndexHedging: createDefaultStepIndexHedgingSettings(),
-    matchesDiffersAutomation: createDefaultMatchesDiffersAutomationSettings(),
     cwrRecoveryMode: 'none',
     cwrRecoveryMultiplier: 2,
     activationTrigger: null,
@@ -731,14 +683,6 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     oupOppositeRecoveryOverBarrier: 4,
     oupOppositeRecoveryUnderBarrier: 5,
     oupOppositeRecoveryMaxTrades: 2,
-    overUnderAutoScan: false,
-    overUnderAutoPurchase: false,
-    overUnderScannerScope: 'both',
-    overUnderMarketGroups: normalizeAutoMarketGroups(),
-    overUnderMarkets: {},
-    overUnderAutoBarriers: { ...DEFAULT_OVER_UNDER_BARRIERS },
-    overUnderAutoDurations: { ...DEFAULT_OVER_UNDER_AUTO_DURATIONS },
-    overUnderManualBarrier: 5,
     // Over/Under Auto Market Monitor — opt-in monitor-only card in the
     // Over/Under contract view; every group and market selected by
     // default, strict threshold 9.9%.
@@ -757,16 +701,6 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     autoMarketMonitorDisqualifiedSound: MONITOR_DISQUALIFIED_SOUND_DEFAULT,
     autoMarketMonitorVoiceFound: true,
     autoMarketMonitorVoiceDisqualified: true,
-    evenOddAutoScan: false,
-    evenOddAutoPurchase: false,
-    evenOddScannerScope: 'both',
-    evenOddMarketGroups: normalizeAutoMarketGroups(),
-    evenOddMarkets: {},
-    evenOddAutoDurations: { ...DEFAULT_EVEN_ODD_AUTO_DURATIONS },
-    gapPatternGap1Max: 0.20,
-    gapPatternGap2Max: 0.20,
-    gapPatternGap3Max: 0.30,
-    gapPatternGap4Max: 0.30,
     // Rise and Fall Tool: Purchase Timing defaults
     purchaseTimingMode: 'beginning',
     purchaseTimingValue: 1,
@@ -852,7 +786,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
 
 export const hasExecutionPrediction = (
     contractType: DigitContractType,
-    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute'> & { highLowTickHedging?: boolean; riseFallHedging?: boolean; overUnderHedging?: boolean }
+    config: Pick<ContractTypeConfig, 'prediction' | 'oupScannerAutoExecute'> & { highLowTickHedging?: boolean; riseFallHedging?: boolean; overUnderHedging?: boolean }
 ): boolean =>
     contractType === 'strategy_builder' ||
     Boolean(config.prediction) ||
@@ -871,8 +805,6 @@ export const hasExecutionPrediction = (
     // DIGITODD), so no single Even/Odd prediction is required to start
     // the hedge.
     (contractType === 'even_odd' && (config as { evenOddHedging?: boolean }).evenOddHedging === true) ||
-    (contractType === 'over_under_tool' && config.overUnderAutoPurchase) ||
-    (contractType === 'even_odd_tool' && config.evenOddAutoPurchase) ||
     (contractType === 'advanced_over_under_pro' && config.oupScannerAutoExecute);
 
 export const DEFAULT_SESSION: SessionState = {
@@ -1082,29 +1014,6 @@ export function shouldReplaceScheduledTrade(existingDueAt: number | null, reques
 
 export function shouldConsumeFastTrigger(lastConsumedRevision: number, triggerRevision: number): boolean {
     return triggerRevision > lastConsumedRevision;
-}
-
-/**
- * ZERO-DELAY START — the first execution of a run fires IMMEDIATELY (0 ms)
- * in EVERY speed mode. The speed-mode cadence (normal's 1.2 s post-
- * settlement pause, medium's instant re-entry on settlement, fast's
- * fresh-tick drive)
- * governs only the SUBSEQUENT executions, exactly as each mode's
- * description documents ("...before the NEXT execution"). A trade that a
- * trader deliberately starts must never sit behind an artificial pause —
- * in options trading a start delay is a direct execution-price risk.
- *
- * The two scanner-driven contract tools keep their scanner gating: with
- * auto-purchase armed there is NO timer at start — the purchase fires the
- * moment the scanner locks a valid decision (their documented behavior).
- */
-export function shouldScheduleImmediateFirstTrade(
-    contractType: DigitContractType,
-    config: Pick<ContractTypeConfig, 'overUnderAutoPurchase' | 'evenOddAutoPurchase'>,
-): boolean {
-    if (contractType === 'over_under_tool' && config.overUnderAutoPurchase) return false;
-    if (contractType === 'even_odd_tool' && config.evenOddAutoPurchase) return false;
-    return true;
 }
 
 export function shouldUseChartFastTickDriver(
@@ -3827,8 +3736,6 @@ const mergeStoredConfig = (
         matchesScannerMinimumTolerance,
         finiteStoredNumber(stored?.matchesScannerTolerance, 0.2),
     );
-    const overUnderAutoPurchase = stored?.overUnderAutoPurchase === true;
-
     return {
         ...DEFAULT_CONFIG,
         ...defaults,
@@ -3841,10 +3748,6 @@ const mergeStoredConfig = (
         // the defaults keep the master toggle disabled (opt-in) and unused
         // contract types simply carry the disabled object harmlessly.
         stepIndexHedging: normalizeStepIndexHedgingSettings(stored?.stepIndexHedging),
-        // Matches/Differs Histogram Automation — deep-sanitized nested
-        // settings; the defaults keep both toggles disabled (opt-in) and
-        // the default example strategy is 1st vs 2nd highest at 0 gap.
-        matchesDiffersAutomation: normalizeMatchesDiffersAutomationSettings(stored?.matchesDiffersAutomation),
         entryPoint: { ...DEFAULT_ENTRY_POINT, ...stored?.entryPoint },
         matchesEntryMode: stored?.matchesEntryMode === 'manual' ? 'manual' : 'ranked',
         matchesEntryDigit: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.matchesEntryDigit, 0)))),
@@ -3907,24 +3810,6 @@ const mergeStoredConfig = (
         oupOppositeRecoveryOverBarrier: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryOverBarrier, 4)))),
         oupOppositeRecoveryUnderBarrier: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryUnderBarrier, 5)))),
         oupOppositeRecoveryMaxTrades: Math.max(1, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryMaxTrades, 2))),
-        overUnderAutoScan: overUnderAutoPurchase || stored?.overUnderAutoScan === true,
-        overUnderAutoPurchase,
-        overUnderScannerScope:
-            stored?.overUnderScannerScope === 'over' || stored?.overUnderScannerScope === 'under'
-                ? stored.overUnderScannerScope
-                : 'both',
-        overUnderMarketGroups: normalizeAutoMarketGroups(stored?.overUnderMarketGroups),
-        overUnderMarkets: normalizeOverUnderMarketSelections(stored?.overUnderMarkets),
-        overUnderAutoBarriers: normalizeOverUnderBarrierSelection(stored?.overUnderAutoBarriers),
-        overUnderAutoDurations: normalizeOverUnderAutoDurations(stored?.overUnderAutoDurations),
-        overUnderManualBarrier: Math.min(
-            9,
-            Math.max(0, Math.round(finiteStoredNumber(stored?.overUnderManualBarrier, 5)))
-        ),
-        gapPatternGap1Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap1Max, 0.20)),
-        gapPatternGap2Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap2Max, 0.20)),
-        gapPatternGap3Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap3Max, 0.30)),
-        gapPatternGap4Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap4Max, 0.30)),
         // High/Low Tick — the selected tick is a positive 1-based tick
         // position inside the tick-duration window. Cross-window validity
         // (selectedTick ≤ duration) is enforced by the trade-time check
@@ -4236,28 +4121,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return {
             over_under: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
-            over_under_tool: mergeStoredConfig(undefined, {
-                baseStake: 1,
-                takeProfit: 1,
-                stopLoss: 10,
-                mmType: 'martingale',
-                mmParam: 1.3,
-                activationTrigger: 'loss',
-                activationCount: 1,
-                prediction: 'over',
-            }),
             even_odd: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
-            even_odd_tool: mergeStoredConfig(undefined, {
-                baseStake: 1,
-                takeProfit: 1,
-                stopLoss: 10,
-                mmType: 'martingale',
-                mmParam: 1.3,
-                activationTrigger: 'loss',
-                activationCount: 1,
-                prediction: 'even',
-            }),
-            gap_pattern_ranking: mergeStoredConfig(undefined, { prediction: 'even' }),
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
@@ -4282,28 +4146,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
         const parsed = JSON.parse(raw) as StoredConfig;
         return {
             over_under: mergeStoredConfig(parsed.over_under, { executionMode: 'continuous' }),
-            over_under_tool: mergeStoredConfig(parsed.over_under_tool, {
-                baseStake: 1,
-                takeProfit: 1,
-                stopLoss: 10,
-                mmType: 'martingale',
-                mmParam: 1.3,
-                activationTrigger: 'loss',
-                activationCount: 1,
-                prediction: 'over',
-            }),
             even_odd: mergeStoredConfig(parsed.even_odd, { executionMode: 'continuous' }),
-            even_odd_tool: mergeStoredConfig(parsed.even_odd_tool, {
-                baseStake: 1,
-                takeProfit: 1,
-                stopLoss: 10,
-                mmType: 'martingale',
-                mmParam: 1.3,
-                activationTrigger: 'loss',
-                activationCount: 1,
-                prediction: 'even',
-            }),
-            gap_pattern_ranking: mergeStoredConfig(parsed.gap_pattern_ranking, { prediction: 'even' }),
             matches_differs: mergeStoredConfig(parsed.matches_differs),
             matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(parsed.differs_tool, { prediction: 'differs', executionMode: 'continuous' }),
@@ -4332,28 +4175,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
     } catch {
         return {
             over_under: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
-            over_under_tool: mergeStoredConfig(undefined, {
-                baseStake: 1,
-                takeProfit: 1,
-                stopLoss: 10,
-                mmType: 'martingale',
-                mmParam: 1.3,
-                activationTrigger: 'loss',
-                activationCount: 1,
-                prediction: 'over',
-            }),
             even_odd: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
-            even_odd_tool: mergeStoredConfig(undefined, {
-                baseStake: 1,
-                takeProfit: 1,
-                stopLoss: 10,
-                mmType: 'martingale',
-                mmParam: 1.3,
-                activationTrigger: 'loss',
-                activationCount: 1,
-                prediction: 'even',
-            }),
-            gap_pattern_ranking: mergeStoredConfig(undefined, { prediction: 'even' }),
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),

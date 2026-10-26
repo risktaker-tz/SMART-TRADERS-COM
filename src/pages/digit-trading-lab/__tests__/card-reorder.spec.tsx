@@ -17,9 +17,6 @@ describe('card registry', () => {
     // 'trading_controls' / one outer 'trading' wrapper — the user must be
     // able to drag every foldable card of these tools individually.
     const TOOL_VIEWS = [
-        'over_under_tool',
-        'even_odd_tool',
-        'gap_pattern_ranking',
         'matches_tool',
         'differs_tool',
         'advanced_over_under_pro',
@@ -77,14 +74,11 @@ describe('card registry', () => {
     it('registers the Over/Under Auto Market Monitor below Trade Settings in the contract — and never in the tool', () => {
         // The Auto Market Monitor belongs to the Over/Under CONTRACT view
         // only: its own movable card, directly below Trade Settings by
-        // default (last in the contract's default order). The Over and
-        // Under TOOL view must stay exactly as it was — no monitor entry.
+        // default (last in the contract's default order).
         const { defaults, titles } = CARD_REGISTRY.over_under;
         expect(defaults[defaults.length - 1]).toBe('auto_market_monitor');
         expect(defaults.indexOf('auto_market_monitor')).toBeGreaterThan(defaults.indexOf('trade_settings'));
         expect(titles.auto_market_monitor).toBe('Auto Market Monitor');
-        expect(CARD_REGISTRY.over_under_tool.defaults).not.toContain('auto_market_monitor');
-        expect(CARD_REGISTRY.over_under_tool.titles).not.toHaveProperty('auto_market_monitor');
     });
 
     it('leaves already-granular views untouched', () => {
@@ -143,18 +137,18 @@ describe('card order sanitizer', () => {
         // 'workspace' / 'trading_controls' identities. Those ids no longer
         // exist — the sanitizer drops them and appends every new
         // granular card in its default position (no crash, clean slate).
-        const overUnderToolDefaults = CARD_REGISTRY.over_under_tool.defaults;
-        expect(sanitizeCardOrder(['workspace', 'trading_controls'], overUnderToolDefaults)).toEqual(
-            overUnderToolDefaults
+        const matchesToolDefaults = CARD_REGISTRY.matches_tool.defaults;
+        expect(sanitizeCardOrder(['workspace', 'trading_controls'], matchesToolDefaults)).toEqual(
+            matchesToolDefaults
         );
         // A saved order that knew some granular ids keeps them in order.
-        const evenOddToolDefaults = CARD_REGISTRY.even_odd_tool.defaults;
-        const saved = ['histogram', 'workspace', 'analysis', 'money_management'];
-        expect(sanitizeCardOrder(saved, evenOddToolDefaults)).toEqual([
-            'histogram',
-            'analysis',
-            'money_management',
-            ...evenOddToolDefaults.filter(id => !['histogram', 'analysis', 'money_management'].includes(id)),
+        const differsToolDefaults = CARD_REGISTRY.differs_tool.defaults;
+        const saved = ['auto_scanner', 'workspace', 'markets', 'trading'];
+        expect(sanitizeCardOrder(saved, differsToolDefaults)).toEqual([
+            'auto_scanner',
+            'markets',
+            'trading',
+            ...differsToolDefaults.filter(id => !['auto_scanner', 'markets', 'trading'].includes(id)),
         ]);
     });
 });

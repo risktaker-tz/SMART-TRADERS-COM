@@ -37,7 +37,6 @@ import {
     shouldReplaceScheduledTrade,
     shouldResumeAnalysisAfterCycleReset,
     shouldRetryPurchaseAttempt,
-    shouldScheduleImmediateFirstTrade,
     shouldUseChartFastTickDriver,
     subscribeToContractSettlement,
     waitForPurchaseRetry,
@@ -46,82 +45,6 @@ import {
 const digitsFromCounts = (counts: number[]) => counts.flatMap((count, digit) => Array(count).fill(digit));
 
 describe('Trading Lab entry condition', () => {
-    it('lets scanner-driven Over/Under Auto Purchase start without a stale manual prediction', () => {
-        expect(hasExecutionPrediction('over_under_tool', { prediction: null, overUnderAutoPurchase: true } as never)).toBe(true);
-        expect(hasExecutionPrediction('over_under_tool', { prediction: null, overUnderAutoPurchase: false } as never)).toBe(false);
-        expect(hasExecutionPrediction('over_under', { prediction: null, overUnderAutoPurchase: true } as never)).toBe(false);
-    });
-
-    it('loads isolated Over and Under Tool defaults without changing existing Over/Under defaults', () => {
-        localStorage.removeItem('digit_trading_lab_config');
-        const configs = loadAllConfigs();
-        expect(configs.over_under_tool).toMatchObject({
-            baseStake: 1,
-            takeProfit: 1,
-            stopLoss: 10,
-            mmType: 'martingale',
-            mmParam: 1.3,
-            prediction: 'over',
-            purchaseDuration: 1,
-            overUnderAutoScan: false,
-            overUnderAutoPurchase: false,
-            overUnderScannerScope: 'both',
-            overUnderManualBarrier: 5,
-            overUnderAutoBarriers: {
-                over_2: true,
-                over_3: true,
-                over_4: false,
-                under_7: true,
-                under_6: true,
-                under_5: false,
-            },
-        });
-        expect(configs.over_under.baseStake).toBe(DEFAULT_CONFIG.baseStake);
-        expect(configs.over_under.mmType).toBe(DEFAULT_CONFIG.mmType);
-    });
-
-    it('normalizes persisted Over and Under Tool settings independently', () => {
-        localStorage.setItem(
-            'digit_trading_lab_config',
-            JSON.stringify({
-                over_under_tool: {
-                    overUnderAutoScan: true,
-                    overUnderAutoPurchase: true,
-                    overUnderScannerScope: 'under',
-                    overUnderManualBarrier: 12,
-                    overUnderMarkets: { R_100: false },
-                    overUnderAutoDurations: { continuous_indices: 7, jump_indices: 3 },
-                },
-                over_under: { baseStake: 4 },
-            })
-        );
-        const configs = loadAllConfigs();
-        expect(configs.over_under_tool).toMatchObject({
-            overUnderAutoScan: true,
-            overUnderAutoPurchase: true,
-            overUnderScannerScope: 'under',
-            overUnderManualBarrier: 9,
-            overUnderMarkets: { R_100: false },
-            overUnderAutoDurations: { continuous_indices: 7, jump_indices: 3 },
-        });
-        expect(configs.over_under.baseStake).toBe(4);
-        localStorage.removeItem('digit_trading_lab_config');
-    });
-
-    it('never restores the unsupported Auto Purchase ON and Auto Scan OFF state', () => {
-        localStorage.setItem(
-            'digit_trading_lab_config',
-            JSON.stringify({
-                over_under_tool: { overUnderAutoScan: false, overUnderAutoPurchase: true },
-            })
-        );
-        expect(loadAllConfigs().over_under_tool).toMatchObject({
-            overUnderAutoScan: true,
-            overUnderAutoPurchase: true,
-        });
-        localStorage.removeItem('digit_trading_lab_config');
-    });
-
     it('loads isolated backward-compatible Matches Tool defaults', () => {
         localStorage.removeItem('digit_trading_lab_config');
         const config = loadAllConfigs().matches_tool;
@@ -658,41 +581,6 @@ describe('Trading Lab purchase serialization', () => {
         expect(getTickDelay('normal')).toBe(1200);
         expect(getTickDelay('medium')).toBe(0);
         expect(getTickDelay('fast')).toBe(0);
-    });
-
-    it('schedules the FIRST execution of a run immediately in every speed mode', () => {
-        // The speed cadence owns only the SUBSEQUENT executions — the very
-        // first trade after clicking Start must never sit behind a pause.
-        (['normal', 'medium', 'fast'] as const).forEach(() => {
-            (['over_under', 'even_odd', 'rise_fall', 'high_low_tick', 'matches_tool', 'differs_tool', 'strategy_builder'] as const).forEach(ct => {
-                expect(shouldScheduleImmediateFirstTrade(ct, {
-                    overUnderAutoPurchase: false,
-                    evenOddAutoPurchase: false,
-                })).toBe(true);
-            });
-        });
-    });
-
-    it('keeps the scanner-driven tools scanner-gated when auto-purchase is armed', () => {
-        expect(shouldScheduleImmediateFirstTrade('over_under_tool', {
-            overUnderAutoPurchase: true,
-            evenOddAutoPurchase: false,
-        })).toBe(false);
-        expect(shouldScheduleImmediateFirstTrade('even_odd_tool', {
-            overUnderAutoPurchase: false,
-            evenOddAutoPurchase: true,
-        })).toBe(false);
-    });
-
-    it('schedules the scanner tools immediately in manual mode', () => {
-        expect(shouldScheduleImmediateFirstTrade('over_under_tool', {
-            overUnderAutoPurchase: false,
-            evenOddAutoPurchase: false,
-        })).toBe(true);
-        expect(shouldScheduleImmediateFirstTrade('even_odd_tool', {
-            overUnderAutoPurchase: false,
-            evenOddAutoPurchase: false,
-        })).toBe(true);
     });
 
     it('keeps the earliest scheduled execution instead of flickering between timers', () => {
@@ -1851,11 +1739,11 @@ describe('Trading Lab Differs Tool defaults and lifecycle', () => {
     });
 
     it('hasExecutionPrediction is true for differs_tool with default prediction', () => {
-        expect(hasExecutionPrediction('differs_tool', { prediction: 'differs', overUnderAutoPurchase: false, evenOddAutoPurchase: false } as never)).toBe(true);
+        expect(hasExecutionPrediction('differs_tool', { prediction: 'differs' } as never)).toBe(true);
     });
 
     it('hasExecutionPrediction is false for differs_tool with null prediction', () => {
-        expect(hasExecutionPrediction('differs_tool', { prediction: null, overUnderAutoPurchase: false, evenOddAutoPurchase: false } as never)).toBe(false);
+        expect(hasExecutionPrediction('differs_tool', { prediction: null } as never)).toBe(false);
     });
 
     it('isContinuousExecutionMode is true for differs_tool default executionMode (continuous)', () => {

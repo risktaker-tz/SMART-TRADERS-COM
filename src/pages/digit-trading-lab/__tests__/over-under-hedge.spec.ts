@@ -83,9 +83,6 @@ describe('Trading Lab Over + Under Hedging — scope and opt-in defaults', () =>
         expect(hasExecutionPrediction('matches_differs', { prediction: null, overUnderHedging: true } as never)).toBe(
             false
         );
-        expect(hasExecutionPrediction('over_under_tool', { prediction: null, overUnderHedging: true } as never)).toBe(
-            false
-        );
     });
 
     it('leaves the Rise + Fall hedge and its defaults completely untouched', () => {

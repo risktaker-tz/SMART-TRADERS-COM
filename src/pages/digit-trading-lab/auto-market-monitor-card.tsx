@@ -3,11 +3,11 @@
 //
 // A standalone, MONITOR-ONLY card in the Over/Under CONTRACT view — the
 // lab's own movable card directly below Trade Settings (its own card id
-// in the card-reorder registry; the Over and Under Tool is untouched).
-// It watches every market group and market the Over/Under tool already
-// supports (Continuous Indices, 1s Indices, Daily Reset Indices, Jump
-// Indices — all selected by default) using the EXISTING digit-distribution
-// pipeline (OverUnderDistributionSnapshot via
+// in the card-reorder registry). It watches every market group and
+// market the lab's scanners support (Continuous Indices, 1s Indices,
+// Daily Reset Indices, Jump Indices — all selected by default) using
+// the EXISTING digit-distribution pipeline
+// (OverUnderDistributionSnapshot via
 // createOverUnderDistributionFromCounts + appendOverUnderDigit) and the
 // EXISTING tick subscription logic (one ticks_history seed + one live
 // ticks subscription per market on the shared WebSocket, batched,
@@ -33,12 +33,15 @@ import Text from '@/components/shared_ui/text';
 import ToggleSwitch from '@/components/shared_ui/toggle-switch/toggle-switch';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import {
+    appendOverUnderDigit,
     AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS,
     AUTO_MARKET_MONITOR_SIDE_FILTER_OPTIONS,
     AutoMarketMonitorRow,
     AutoMarketMonitorSettings,
+    createOverUnderDistributionFromCounts,
     describeAutoMarketMonitorSettings,
     evaluateAutoMarketMonitorMarket,
+    getOverUnderMarketGroup,
     normalizeAutoMarketMonitorSideFilter,
     rankAutoMarketMonitorMarkets,
 } from './auto-market-monitor-engine';
@@ -64,11 +67,6 @@ import {
 import CollapsibleCard from './collapsible-card';
 import { DropdownField, HintsBehindQuestion, NumberField, QuestionHint } from './form-fields';
 import { readFreshMatchesLiveTick } from './matches-tool-engine';
-import {
-    appendOverUnderDigit,
-    createOverUnderDistributionFromCounts,
-    getOverUnderMarketGroup,
-} from './over-under-tool-engine';
 
 // Monitoring cadence — the exact conventions of the lab's other scanners.
 const SAMPLE_BATCH_CONCURRENCY = 4; // markets seeded per batch
@@ -135,7 +133,7 @@ export const AutoMarketMonitorCard = ({
     // WITHOUT restarting the subscriptions.
     const recalculateRef = useRef<() => void>(() => {});
 
-    // ── Market grouping (the Over/Under tool's own mapping, reused) ─────
+    // ── Market grouping (the lab's standard mapping, reused) ─────
     // The lab's digitMarkets list is the discovery source; active_symbols
     // supplies the metadata and getOverUnderMarketGroup — the exact group
     // mapping the tool's Market Categories UI renders — buckets every
@@ -636,7 +634,7 @@ export const AutoMarketMonitorCard = ({
                         <div className='dtl__step-hedging-help'>
                             <Text size='xxs' color='general'>
                                 <strong>How it works</strong> — every selected market is monitored live on the shared
-                                connection with the same digit distribution the Over/Under tool already uses (your
+                                connection with the same digit distribution the lab's scanners already use (your
                                 Ticks to Analyse window). No rescan cycles, no duplicate subscriptions.
                             </Text>
                             <Text size='xxs' color='general'>
@@ -878,7 +876,7 @@ export const AutoMarketMonitorCard = ({
                     </div>
 
                     {/* Market categories — every group and market the
-                        Over/Under tool supports, ALL selected by default. */}
+                        lab's scanners support, ALL selected by default. */}
                     <div className='dtl__mm-reset-heading'>
                         <div>
                             <span className='dtl__mm-labelrow'>
@@ -914,7 +912,7 @@ export const AutoMarketMonitorCard = ({
                             </div>
                         )}
                     </div>
-                    <div className='dtl__md-automation-groups'>
+                    <div className='dtl__monitor-market-groups'>
                         {AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS.map(option => {
                             const groupMarkets = marketsByGroup[option.value] || [];
                             return (

@@ -4,11 +4,11 @@
 // Pure qualification + ranking logic for the Over/Under contract's Auto
 // Market Monitor card (the card below Trade Settings in the Over/Under
 // contract view). The card is MONITOR-ONLY: it watches the user-selected
-// markets with the SAME digit-distribution pipeline the Over/Under tool
-// already uses (OverUnderDistributionSnapshot built from the existing
-// createOverUnderDistributionFromCounts / appendOverUnderDigit helpers)
-// and ranks the markets that qualify — it never executes, purchases or
-// initiates anything.
+// markets with the lab's shared digit-distribution pipeline
+// (OverUnderDistributionSnapshot built from the
+// createOverUnderDistributionFromCounts / appendOverUnderDigit helpers
+// defined below) and ranks the markets that qualify — it never executes,
+// purchases or initiates anything.
 //
 // Qualification (strictly below the user's threshold, default 9.9%):
 //   • Strong Over  — digits 0, 1, 2 and 3 must EACH be strictly below the
@@ -42,7 +42,69 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { TMonitorNotificationSettings } from './auto-market-monitor-sounds';
-import type { OverUnderDistributionSnapshot } from './over-under-tool-engine';
+import {
+    getAutoMarketGroup,
+    isOneSecondContinuousIndex,
+} from '@/external/bot-skeleton/services/tradeEngine/utils/auto-market-groups';
+
+// Shared digit-distribution snapshot + helpers — the same pipeline
+// every lab scanner uses (counts → percentages → ready snapshot;
+// sliding-window digit append).
+export type OverUnderDistributionSnapshot = {
+    counts: number[];
+    percentages: number[];
+    sampleSize: number;
+    requiredSampleSize: number;
+    revision: number;
+    updatedAt: number;
+    ready: boolean;
+};
+
+export const getOverUnderMarketGroup = (market: Record<string, unknown>): string => {
+    const group = getAutoMarketGroup(market);
+    return group === 'continuous_indices' && isOneSecondContinuousIndex(market) ? 'include_1s_indices' : group;
+};
+
+export const createOverUnderDistributionFromCounts = (
+    countsInput: number[],
+    sampleSizeInput: number,
+    requiredSampleSizeInput: number,
+    revision = 0,
+    updatedAt = Date.now(),
+    hasFreshLiveTick = false
+): OverUnderDistributionSnapshot => {
+    const counts = Array.from({ length: 10 }, (_, digit) => Math.max(0, Math.round(Number(countsInput[digit]) || 0)));
+    const sampleSize = Math.max(0, Math.round(Number(sampleSizeInput) || 0));
+    const requiredSampleSize = Math.max(1, Math.round(Number(requiredSampleSizeInput) || 1));
+    const percentages = counts.map(count => (sampleSize > 0 ? (count * 100) / sampleSize : 0));
+    return {
+        counts,
+        percentages,
+        sampleSize,
+        requiredSampleSize,
+        revision,
+        updatedAt,
+        ready:
+            hasFreshLiveTick &&
+            sampleSize === requiredSampleSize &&
+            counts.reduce((sum, count) => sum + count, 0) === sampleSize,
+    };
+};
+
+export const appendOverUnderDigit = (
+    digits: number[],
+    counts: number[],
+    digit: number,
+    requiredSampleSize: number
+): void => {
+    if (!Number.isInteger(digit) || digit < 0 || digit > 9) return;
+    digits.push(digit);
+    counts[digit] += 1;
+    while (digits.length > requiredSampleSize) {
+        const removed = digits.shift();
+        if (removed !== undefined) counts[removed] = Math.max(0, counts[removed] - 1);
+    }
+};
 
 export type AutoMarketMonitorSide = 'over' | 'under' | 'both';
 
@@ -50,10 +112,9 @@ export const AUTO_MARKET_MONITOR_THRESHOLD_DEFAULT = 9.9;
 export const AUTO_MARKET_MONITOR_THRESHOLD_MIN = 1;
 export const AUTO_MARKET_MONITOR_THRESHOLD_MAX = 25;
 
-// The exact market groups the Over/Under tool surfaces in its own Market
-// Categories UI (Continuous Indices, 1s Indices, Daily Reset Indices, Jump
-// Indices). Every group and market the tool supports is offered here too —
-// all selected by default.
+// The lab's standard market groups (Continuous Indices, 1s Indices,
+// Daily Reset Indices, Jump Indices). Every group and market is offered
+// here too, all selected by default.
 export const AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS: Array<{ value: string; label: string }> = [
     { value: 'continuous_indices', label: 'Continuous indices' },
     { value: 'include_1s_indices', label: '1-second indices' },

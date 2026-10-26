@@ -11,7 +11,7 @@ import {
     rankAutoMarketMonitorMarkets,
 } from '../auto-market-monitor-engine';
 import { MONITOR_NOTIFICATION_DEFAULTS } from '../auto-market-monitor-sounds';
-import { createOverUnderDistributionFromCounts } from '../over-under-tool-engine';
+import { createOverUnderDistributionFromCounts } from '../auto-market-monitor-engine';
 
 // Fixtures use integer counts on a 10,000-tick sample (0.01% granularity),
 // so every requested two-decimal percentage is EXACT and the strict

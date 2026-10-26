@@ -80,9 +80,6 @@ describe('Trading Lab Even + Odd Hedging — scope and opt-in defaults', () => {
             false
         );
         expect(hasExecutionPrediction('rise_fall', { prediction: null, evenOddHedging: true } as never)).toBe(false);
-        expect(hasExecutionPrediction('even_odd_tool', { prediction: null, evenOddHedging: true } as never)).toBe(
-            false
-        );
     });
 
     it('leaves the Rise + Fall and Over + Under hedges and their defaults completely untouched', () => {
