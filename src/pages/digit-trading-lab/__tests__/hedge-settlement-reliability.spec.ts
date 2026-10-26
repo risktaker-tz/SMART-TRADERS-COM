@@ -342,6 +342,50 @@ describe('settlement reliability (push, poll, revival, no fabrication)', () => {
         } finally { info.mockRestore(); }
     });
 
+    it('observes only matching sell notifications without changing settlement or adding requests', () => {
+        const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+        try {
+            installApi(async () => ({}));
+            const onSettled = jest.fn();
+            const subscription = subscribeToContractSettlement(
+                'private-sale-contract', onSettled, 1500, undefined, undefined, { traceTiming: true },
+            );
+            push({ msg_type: 'transaction', transaction: { action: 'buy', contract_id: 'private-sale-contract', amount: '-0.35' } });
+            push({ msg_type: 'transaction', transaction: { action: 'sell', contract_id: 'other-contract', amount: '0.78' } });
+            expect(info.mock.calls.some(([message]) => String(message).includes('sale-notified'))).toBe(false);
+            jest.setSystemTime(Date.now() + 800);
+            push({ msg_type: 'transaction', transaction: {
+                action: 'sell', contract_id: 'private-sale-contract', amount: '0.78', token: 'private-sale-token',
+            } });
+            const messages = info.mock.calls.map(([message]) => String(message));
+            expect(messages.some(message => message.includes('sale-notified') && message.includes('"elapsedMs":800'))).toBe(true);
+            expect(messages.join(' ')).not.toMatch(/private-sale-contract|private-sale-token|0\.78/);
+            expect(onSettled).not.toHaveBeenCalled();
+            expect(sendMock).toHaveBeenCalledTimes(1);
+            expect(sendMock).toHaveBeenCalledWith({ proposal_open_contract: 1, contract_id: 'private-sale-contract', subscribe: 1 });
+            subscription.unsubscribe();
+        } finally { info.mockRestore(); }
+    });
+
+    it('traces repeated AlreadySubscribed reads once so final timing remains observable', async () => {
+        const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+        try {
+            installApi(async () => ({ error: { code: 'AlreadySubscribed' } }));
+            const onSettled = jest.fn();
+            const subscription = subscribeToContractSettlement(
+                'bounded-trace', onSettled, 1500, undefined, undefined, { traceTiming: true },
+            );
+            await jest.advanceTimersByTimeAsync(20_000);
+            push({ proposal_open_contract: { contract_id: 'bounded-trace', is_sold: 1, profit: '0.43' } });
+            const messages = info.mock.calls.map(([message]) => String(message));
+            expect(messages.filter(message => message.includes('read-already-subscribed'))).toHaveLength(1);
+            expect(messages.some(message => message.includes('consumer-returned'))).toBe(true);
+            expect(onSettled).toHaveBeenCalledTimes(1);
+            expect(initMock).not.toHaveBeenCalled();
+            subscription.unsubscribe();
+        } finally { info.mockRestore(); }
+    });
+
     it('does not fabricate zero profit when expiry precedes the final broker payout', async () => {
         installApi(async () => ({}));
         const onSettled = jest.fn();

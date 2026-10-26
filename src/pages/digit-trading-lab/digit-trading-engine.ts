@@ -3497,6 +3497,7 @@ export function subscribeToContractSettlement(
     const timingStartedAt = options.traceTiming ? Date.now() : 0;
     let timingEvents = 0;
     let lastTimingState = '';
+    let tracedSubscribedRead = false;
     const traceTiming = (event: string, state = '') => {
         if (!options.traceTiming || timingEvents >= 12) return;
         timingEvents += 1;
@@ -3605,6 +3606,16 @@ export function subscribeToContractSettlement(
         } catch { /* previous stream already gone */ }
         msgSub = currentApi?.onMessage()?.subscribe((msg: any) => {
             if (!active || settled) return;
+            // Observe the existing account stream only; never open another
+            // transaction subscription or infer an outcome from this trace.
+            if (options.traceTiming) {
+                const data = msg?.data || msg;
+                const transaction = data?.transaction;
+                if (data?.msg_type === 'transaction' && transaction?.action === 'sell'
+                    && String(transaction.contract_id) === String(contractId)) {
+                    traceTiming('sale-notified', `amountAvailable:${Number.isFinite(parseFloat(transaction.amount))}`);
+                }
+            }
             const contract = extractContract(msg);
             if (!contract) return;
             handleContractUpdate(contract, 'push');
@@ -3686,6 +3697,10 @@ export function subscribeToContractSettlement(
             // connection — and every other stream riding on it — while the
             // actual settlement was waiting on the healthy push channel.
             if (isAlreadySubscribedResponse(resp)) {
+                if (options.traceTiming && !tracedSubscribedRead) {
+                    tracedSubscribedRead = true;
+                    traceTiming('read-already-subscribed');
+                }
                 consecutiveFailures = 0;
                 // A healthy socket does not prove this contract's push
                 // stream is delivering. Refresh ONLY the stream we own
