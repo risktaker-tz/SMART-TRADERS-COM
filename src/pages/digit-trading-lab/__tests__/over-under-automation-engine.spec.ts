@@ -555,6 +555,7 @@ import {
     computeOuaWindowedCounts,
     isOuaLaneExecutionValid,
     isOuaLaneSwitchDeferred,
+    resolveOuaSideMarketTarget,
     normalizeOuaHistogramOption,
     normalizeOuaPanelSettings,
     OUA_HISTOGRAM_DEFAULT_TICKS,
@@ -829,5 +830,134 @@ describe('Lane execution + handoff validation', () => {
                 })
             ).toBe(false);
         });
+    });
+});
+
+// ═══════════ Per-side market binding (subscription follows qualification) ═══════════
+
+describe('resolveOuaSideMarketTarget — qualification-driven binding', () => {
+    const base = {
+        side: 'over' as const,
+        assigned: null,
+        assignedQualified: false,
+        central: null,
+        centralScanned: false,
+        centralQualified: false,
+        topSideQualified: null,
+        topAnyQualified: null,
+        firstScanned: null,
+        switchDeferred: false,
+    };
+
+    it('STICKY — an assigned market that still qualifies is never switched away', () => {
+        expect(
+            resolveOuaSideMarketTarget({
+                ...base,
+                assigned: 'R_100',
+                assignedQualified: true,
+                topSideQualified: 'R_10', // a different market may rank higher — irrelevant.
+            })
+        ).toBeNull();
+    });
+
+    it('an unqualified assigned market is never locked over a qualifying one — idle OR running', () => {
+        // The resolver has no running input by design: subscription follows
+        // qualification in EVERY session state; only execution waits for Start.
+        expect(
+            resolveOuaSideMarketTarget({
+                ...base,
+                assigned: 'R_100',
+                assignedQualified: false,
+                topSideQualified: 'R_25',
+            })
+        ).toBe('R_25');
+    });
+
+    it('drifted with NO qualifying candidate → keep watching the current market', () => {
+        expect(
+            resolveOuaSideMarketTarget({
+                ...base,
+                assigned: 'R_100',
+                assignedQualified: false,
+                topSideQualified: null,
+            })
+        ).toBeNull();
+    });
+
+    it("drifted while THIS lane's own purchase is executing → deferred until settlement", () => {
+        expect(
+            resolveOuaSideMarketTarget({
+                ...base,
+                assigned: 'R_100',
+                assignedQualified: false,
+                topSideQualified: 'R_25',
+                switchDeferred: true,
+            })
+        ).toBeNull();
+    });
+
+    it('drifted and the only candidate IS the assigned market → no churn', () => {
+        expect(
+            resolveOuaSideMarketTarget({
+                ...base,
+                assigned: 'R_25',
+                assignedQualified: false,
+                topSideQualified: 'R_25',
+            })
+        ).toBeNull();
+    });
+
+    it("unassigned + the user's central market QUALIFIES for the side → bind the central market", () => {
+        expect(
+            resolveOuaSideMarketTarget({
+                ...base,
+                central: 'R_100',
+                centralScanned: true,
+                centralQualified: true,
+                topSideQualified: 'R_25', // central wins while it still qualifies.
+            })
+        ).toBe('R_100');
+    });
+
+    it('unassigned + unqualified default market + a qualified one found → bind the QUALIFIED market (the reported lock)', () => {
+        expect(
+            resolveOuaSideMarketTarget({
+                ...base,
+                central: 'R_100',
+                centralScanned: true,
+                centralQualified: false,
+                topSideQualified: 'R_25',
+            })
+        ).toBe('R_25');
+    });
+
+    it('unassigned + nothing qualifies yet + central scanned → central as an honest watch-only placeholder', () => {
+        expect(
+            resolveOuaSideMarketTarget({
+                ...base,
+                central: 'R_100',
+                centralScanned: true,
+                centralQualified: false,
+                topSideQualified: null,
+            })
+        ).toBe('R_100');
+    });
+
+    it('unassigned + central not scanned + an any-side qualified market exists → bind it, else the first scanned market', () => {
+        expect(resolveOuaSideMarketTarget({ ...base, topAnyQualified: 'R_10' })).toBe('R_10');
+        expect(resolveOuaSideMarketTarget({ ...base, firstScanned: 'R_50' })).toBe('R_50');
+        expect(resolveOuaSideMarketTarget({ ...base })).toBeNull();
+    });
+
+    it('Under side resolves against ITS own qualification inputs (per-side independence)', () => {
+        expect(
+            resolveOuaSideMarketTarget({
+                ...base,
+                side: 'under',
+                assigned: 'R_100',
+                assignedQualified: false,
+                topSideQualified: 'R_10',
+            })
+        ).toBe('R_10');
     });
 });

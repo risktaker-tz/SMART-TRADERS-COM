@@ -865,6 +865,73 @@ export const describeOuaStrategy = (params: {
     );
 };
 
+// ───────────── Per-side market binding (subscription follows qualification) ─────────────
+
+/**
+ * Resolve ONE side's desired market binding — the subscription decision
+ * the sticky auto-arm effect applies on every scanner publish (both
+ * enabled sides in Both mode, the monitored side in single-side mode).
+ *
+ * SUBSCRIPTION FOLLOWS QUALIFICATION in EVERY session state; only
+ * EXECUTION waits for Start:
+ *  1. Assigned market still meets THIS side's percentage distribution
+ *     (every losing digit of the purchase prediction strictly below the
+ *     threshold — Over 3 → digits 0–3 with 4 as the quality bonus;
+ *     Under 6 → digits 6–9 with 5 as the quality bonus) → STICKY: keep
+ *     it subscribed. Never switch away merely because another market
+ *     ranks higher.
+ *  2. Assigned market has DRIFTED from those conditions → switch to the
+ *     strongest market qualifying for THIS side the moment one exists
+ *     (scanner order: qualified, then bonus-digit strength, then lower
+ *     worst mandatory percentage) — immediately, whether the session is
+ *     running or not. Only the side whose OWN purchase is executing
+ *     defers its switch (settlement integrity); with no qualifying
+ *     candidate the side keeps WATCHING its current market until one
+ *     appears.
+ *  3. No assignment yet → the user's central market is honored ONLY
+ *     while it qualifies for THIS side; an unqualified default market is
+ *     never locked over a qualifying one. Otherwise the strongest
+ *     side-qualified market; else the central market as an honest
+ *     watch-only placeholder (if scanned); else the best any-side
+ *     qualified market; else the first scanned market.
+ *
+ * Returns the symbol to bind, or null when the current binding must stay
+ * untouched (sticky / deferred / watch-only-with-no-candidate).
+ */
+export const resolveOuaSideMarketTarget = (params: {
+    side: OuaSide;
+    /** The side's currently assigned symbol (null = none yet). */
+    assigned: string | null;
+    /** Whether the assigned market qualifies for THIS side right now. */
+    assignedQualified: boolean;
+    /** The user's central/chart market selection (may be null). */
+    central: string | null;
+    /** Whether the central market is among the scanner's results. */
+    centralScanned: boolean;
+    /** Whether the central market qualifies for THIS side right now. */
+    centralQualified: boolean;
+    /** Best scanner result qualifying for THIS side (sorted, best first). */
+    topSideQualified: string | null;
+    /** Best scanner result qualifying for EITHER side (sorted). */
+    topAnyQualified: string | null;
+    /** First scanned market (last-resort watch-only placeholder). */
+    firstScanned: string | null;
+    /** True while THIS side's own purchase is in flight / settling. */
+    switchDeferred: boolean;
+}): string | null => {
+    const { assigned, assignedQualified, central, centralScanned, centralQualified, topSideQualified, topAnyQualified, firstScanned, switchDeferred } = params;
+    if (assigned) {
+        if (assignedQualified) return null; // STICKY — subscribed while it still qualifies.
+        if (switchDeferred) return null; // this lane's own purchase is executing.
+        // Drifted: the next qualified market (or keep watching).
+        return topSideQualified && topSideQualified !== assigned ? topSideQualified : null;
+    }
+    if (centralQualified && central) return central;
+    if (topSideQualified) return topSideQualified;
+    if (central && centralScanned) return central;
+    return topAnyQualified ?? firstScanned ?? null;
+};
+
 // ───────────── Per-lane execution identity ─────────────
 
 /** The immutable execution-lane identity of an Over & Under Automation

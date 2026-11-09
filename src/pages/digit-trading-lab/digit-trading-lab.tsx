@@ -311,6 +311,7 @@ import {
     OuaSignalStateMachine,
     OuaSignalStatus,
     resolveOuaBothConflict,
+    resolveOuaSideMarketTarget,
     sortOuaScannerResults,
 } from './over-under-automation-engine';
 import { OuaCycleController, ouaMasterAccountingConfig } from './over-under-automation-cycles';
@@ -3459,19 +3460,25 @@ const DigitTradingLabInner = () => {
     ]);
 
     // Over & Under Automation — sticky PER-SIDE auto-arm / switching
-    // (master prompt §6.9/§6.10). Each enabled side's assigned market
-    // stays ACTIVE while THAT side still qualifies on it (never switched
-    // away merely because another market ranks higher — even when the
-    // other side finds a different better market). When a side's market
-    // stops qualifying for that side: while THAT side's own purchase is
-    // in flight or its settlement is pending the switch is deferred
-    // (settlement tracking is contract-id based and never lost) — the
-    // OTHER side is never starved by this lane's execution and keeps
-    // hunting/re-binding continuously; otherwise the top candidate
-    // qualifying for THAT side is armed and only that side's machine
-    // re-arms from a fresh state. With no qualifying candidate the side
-    // stays on its market WATCH-ONLY (the machine's WAIT_DISTRIBUTION
-    // phase blocks every purchase) and the scanner keeps hunting.
+    // (master prompt §6.9/§6.10 + the qualification-binding addendum).
+    // SUBSCRIPTION FOLLOWS QUALIFICATION in EVERY session state; only
+    // EXECUTION waits for Start. Each enabled side's assigned market
+    // stays ACTIVE while THAT side still meets its percentage
+    // distribution (never switched away merely because another market
+    // ranks higher — even when the other side finds a different better
+    // market). When a side's market DRIFTS from those conditions: while
+    // THAT side's own purchase is in flight or its settlement is pending
+    // the switch is deferred (settlement tracking is contract-id based
+    // and never lost) — the OTHER side is never starved by this lane's
+    // execution and keeps hunting/re-binding continuously; otherwise the
+    // strongest candidate qualifying for THAT side is armed IMMEDIATELY
+    // (idle or running — an unqualified default market is never locked
+    // over a qualifying one) and only that side's machine re-arms from a
+    // fresh state. With no qualifying candidate the side stays on its
+    // market WATCH-ONLY (the machine's WAIT_DISTRIBUTION phase blocks
+    // every purchase) and the scanner keeps hunting. The user's central
+    // market is honored as the initial binding ONLY while it qualifies
+    // for that side.
     useEffect(() => {
         if (contractType !== 'over_under_automation') return;
         if (!configs.over_under_automation.ouAutomationScannerEnabled) return;
@@ -3487,42 +3494,29 @@ const DigitTradingLabInner = () => {
             const assignedResult = assigned
                 ? ouaScannerResults.find(result => result.symbol === assigned)
                 : null;
-            const sideQualified = (side === 'over' ? assignedResult?.over?.qualified : assignedResult?.under?.qualified) === true;
-
-            // Initial arming (idle or pre-Start): show the user's own
-            // market selection; fall back to the top candidate qualifying
-            // for THIS side, then the first scanned market (watch-only).
-            if (!assigned) {
-                const central = selectedMarketSymbolRef.current;
-                if (central && ouaScannerResults.some(result => result.symbol === central)) {
-                    selectOuaScannerMarketRef.current(central, side);
-                } else {
-                    const top = ouaScannerResults.find(result => (side === 'over' ? result.over?.qualified : result.under?.qualified))
-                        ?? ouaScannerResults.find(result => result.qualifies)
-                        ?? ouaScannerResults[0];
-                    if (top) selectOuaScannerMarketRef.current(top.symbol, side);
-                }
-                return;
+            const sideQualifiedOf = (result: OuaScannerResult | null | undefined) =>
+                Boolean(result && (side === 'over' ? result.over?.qualified : result.under?.qualified));
+            const central = selectedMarketSymbolRef.current;
+            const centralResult = central
+                ? ouaScannerResults.find(result => result.symbol === central)
+                : null;
+            const target = resolveOuaSideMarketTarget({
+                side,
+                assigned,
+                assignedQualified: sideQualifiedOf(assignedResult),
+                central,
+                centralScanned: Boolean(centralResult),
+                centralQualified: sideQualifiedOf(centralResult),
+                topSideQualified: ouaScannerResults.find(result => sideQualifiedOf(result))?.symbol ?? null,
+                topAnyQualified: ouaScannerResults.find(result => result.qualifies)?.symbol ?? null,
+                firstScanned: ouaScannerResults[0]?.symbol ?? null,
+                switchDeferred: isOuaLaneSwitchDeferred(side, executionBusy, ouaLastPurchasedSideRef.current),
+            });
+            if (target && target !== assigned) {
+                selectOuaScannerMarketRef.current(target, side);
             }
-
-            if (sideQualified) return; // STICKY — stay subscribed and armed.
-            // Defer ONLY the side whose OWN purchase is executing — the
-            // other lane keeps re-binding to qualifying markets while
-            // this lane trades (per-side independence; the tool-wide
-            // deferral starved Both mode's idle side during back-to-back
-            // sequences).
-            if (isOuaLaneSwitchDeferred(side, executionBusy, ouaLastPurchasedSideRef.current)) return;
-
-            // The side's market stopped qualifying for that side. While
-            // idle the user's view choice is honored; while RUNNING the
-            // automated hunt takes over.
-            if (!runningLoopRef.current.over_under_automation) return;
-
-            const top = ouaScannerResults.find(result => (side === 'over' ? result.over?.qualified : result.under?.qualified));
-            if (top && top.symbol !== assigned) {
-                selectOuaScannerMarketRef.current(top.symbol, side);
-            }
-            // No qualifying candidate → the side remains watch-only.
+            // target null → sticky / deferred / watch-only with no
+            // qualifying candidate yet — the side keeps its market.
         });
     }, [
         contractType,
