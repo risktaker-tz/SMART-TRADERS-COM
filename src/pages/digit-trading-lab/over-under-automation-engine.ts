@@ -587,15 +587,22 @@ export class OuaSignalStateMachine {
 
         switch (this.phase) {
             case 'WAIT_DISTRIBUTION': {
-                // Qualified now. Never invent an earlier rise: require an
-                // observed transition (from below into equality/lead) or a
-                // later valid retest before the first purchase.
+                // Qualified now. An observed below→equal/lead crossing or a
+                // later valid retest arms the side — and so does the
+                // equality condition ITSELF: genuine numerical equality on
+                // a fresh, qualified, ready sample IS the §5-A entry
+                // condition ("Primary histogram reaches exact equality →
+                // entry authorization"). A session that starts — or a
+                // machine that re-arms — while the series are already
+                // equal must execute, not wait for a rise that happened
+                // before anyone was watching.
                 if (relation === 'below') {
                     this.phase = 'WAIT_EQUALITY_CROSS';
                     this.reason = 'Qualified — watching the histogram rise toward equality';
                 } else if (relation === 'equal') {
-                    this.phase = 'WAIT_EQUALITY_CROSS';
-                    this.reason = 'Qualified and already equal — a rise from below must be observed first';
+                    this.phase = 'EQUALITY_READY';
+                    this.reason = 'Qualified and at numerical equality — entry eligible';
+                    return this.emitBuy();
                 } else {
                     this.phase = 'LEADING_WAIT_RETEST';
                     this.declines = 0;
@@ -626,9 +633,12 @@ export class OuaSignalStateMachine {
                     this.reason = 'Leading — retest gate enforced before the next entry';
                     return this.decision('none', this.reason);
                 }
-                // Startup equality without an observed rise: no first entry.
-                this.reason = 'At equality — waiting for an observed rise from below';
-                return this.decision('none', this.reason);
+                // Persistent equality (startup or a re-arm after reset):
+                // the equality condition is met on THIS fresh, qualified
+                // sample — authorize the entry (master prompt TEST 5/6).
+                this.phase = 'EQUALITY_READY';
+                this.reason = 'At numerical equality on a fresh qualified sample — entry eligible';
+                return this.emitBuy();
             }
             case 'EQUALITY_READY': {
                 if (relation === 'below') {

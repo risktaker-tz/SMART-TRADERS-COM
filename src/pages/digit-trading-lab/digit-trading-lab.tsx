@@ -3184,7 +3184,13 @@ const DigitTradingLabInner = () => {
                 // signal (the previously dropped handoff was the Both-mode
                 // Under starvation). fireTrade revalidates the lane at
                 // fire time, so a handoff that waited can only ever fire
-                // on a still-qualified, freshly ticking market.
+                // on a still-qualified, freshly ticking market. A later
+                // no-buy observation never CANCELS an armed handoff
+                // (§7: do not leave the bot in a waiting state after a
+                // valid signal has been confirmed) — the machine's newer
+                // BUY overwrites it, and the fire-time lane revalidation
+                // is what retires a signal whose market has turned
+                // invalid.
                 if (
                     decision.action === 'buy'
                     && runningLoopRef.current.over_under_automation
@@ -3196,20 +3202,6 @@ const DigitTradingLabInner = () => {
                         oppositeCount: comparison.oppositeCount,
                         sampleSize: comparison.sampleSize,
                     });
-                } else if (
-                    !purchaseInFlightRef.current.over_under_automation
-                    && !sessionsRef.current.over_under_automation.isWaitingForSettlement
-                    && ouaActionableRef.current[side]
-                    && ouaActionableRef.current[side]!.symbol === state.symbol
-                    && ouaActionableRef.current[side]!.tickId < state.revision
-                ) {
-                    // No actionable decision on this lane's tick AND the
-                    // engine is free — the machine's newer observation
-                    // supersedes the older handoff (a superseding state —
-                    // e.g. the retest gate — is the strategy's latest
-                    // word). While the engine is BUSY the handoff survives
-                    // and fires as soon as the engine frees.
-                    ouaActionableRef.current[side] = null;
                 }
             });
             if (!candidates.length) return;

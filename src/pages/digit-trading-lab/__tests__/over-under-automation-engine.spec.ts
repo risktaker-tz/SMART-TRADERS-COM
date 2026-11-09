@@ -256,16 +256,21 @@ describe('Over & Under Automation — signal state machine (Examples A, C, D, G)
         expect(staleRebound.phase).toBe('LEADING_WAIT_RETEST');
     });
 
-    it('startup already-equal never invents an earlier rise (no first entry without a transition)', () => {
+    it('startup already-equal IS the entry condition — equality authorizes immediately (user report)', () => {
         const machine = new OuaSignalStateMachine('over');
-        let decision = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 1 });
-        expect(decision.action).toBe('none');
-        expect(decision.phase).toBe('WAIT_EQUALITY_CROSS');
-        // Equality persisting without an observed rise-from-below → no buy.
-        decision = observe(machine, { qualified: true, primaryCount: 301, oppositeCount: 300, tickId: 2 });
-        expect(decision.action).toBe('none');
-        // Rising while equal becomes LEADING → retest gate enforced.
-        expect(decision.phase).toBe('LEADING_WAIT_RETEST');
+        // The machine arms while the series are ALREADY numerically equal —
+        // master prompt TEST 5: "reaches exact equality → entry
+        // authorization". No earlier rise needs to be invented: the fresh,
+        // qualified observation IS the evidence.
+        const decision = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 1 });
+        expect(decision.action).toBe('buy');
+        expect(decision.phase).toBe('EQUALITY_READY');
+        // Equality holding on the next fresh tick → follow-on entry eligible.
+        expect(observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 2 }).action).toBe('buy');
+        // Rising while equal becomes LEADING → retest gate enforced (no chase-buy).
+        const leading = observe(machine, { qualified: true, primaryCount: 301, oppositeCount: 300, tickId: 3 });
+        expect(leading.action).toBe('none');
+        expect(leading.phase).toBe('LEADING_WAIT_RETEST');
     });
 
     it('startup already-leading enforces the retest gate (no chase-buy)', () => {
@@ -316,10 +321,12 @@ describe('Over & Under Automation — signal state machine (Examples A, C, D, G)
         const blocked = observe(machine, { qualified: false, primaryCount: 300, oppositeCount: 300, tickId: 3 });
         expect(blocked.action).toBe('none');
         expect(blocked.phase).toBe('WAIT_DISTRIBUTION');
-        // Requalification requires a fresh observed transition.
+        // Requalification while STILL at numerical equality → the equality
+        // condition is met on the fresh qualified sample: authorize (the
+        // pre-fix deadlock waited forever for a rise nobody could see).
         const requalified = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 4 });
-        expect(requalified.action).toBe('none');
-        expect(requalified.phase).toBe('WAIT_EQUALITY_CROSS');
+        expect(requalified.action).toBe('buy');
+        expect(requalified.phase).toBe('EQUALITY_READY');
     });
 
     it('Example G — no-change samples never manufacture a rise or decline', () => {
@@ -348,10 +355,133 @@ describe('Over & Under Automation — signal state machine (Examples A, C, D, G)
         observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 2 });
         machine.reset('Configuration changed');
         expect(machine.status().phase).toBe('WAIT_DISTRIBUTION');
-        // A brand-new setup must form.
-        const decision = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 3 });
+        // After the reset the relation is BELOW (not at equality): no
+        // action until a fresh transition forms.
+        const decision = observe(machine, { qualified: true, primaryCount: 250, oppositeCount: 300, tickId: 3 });
         expect(decision.action).toBe('none');
         expect(decision.phase).toBe('WAIT_EQUALITY_CROSS');
+        // The fresh rise into equality is the new setup → entry.
+        const fresh = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 4 });
+        expect(fresh.action).toBe('buy');
+    });
+
+    it('reset during PERSISTENT equality recovers immediately — the next fresh equality observation buys', () => {
+        const machine = new OuaSignalStateMachine('over');
+        observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 1 });
+        machine.reset('Market switched — a new valid setup must form');
+        // The series are still equal after the reset (persistent equality):
+        // the condition IS met on this fresh qualified sample — never
+        // deadlock waiting for a rise that happened before the reset.
+        const recovered = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 2 });
+        expect(recovered.action).toBe('buy');
+        expect(recovered.phase).toBe('EQUALITY_READY');
+    });
+});
+
+// ───────────── User-reported no-trade scenarios (end-to-end) ─────────────
+// The FULL production pipeline per observation: raw digit counts →
+// snapshot (ready gate) → computeOuaSideComparison (Over 6 vs Under 3
+// defaults) → evaluateOuaSideQualification (Over 3, 9.8%) →
+// OuaSignalStateMachine.observe. Fixtures sum to EXACTLY 1,000 with
+// digits 0–3 strictly below 9.8% so both gates pass.
+
+const e2eWindow = 1000;
+const e2eCountsToDigits = (counts: number[]): number[] => {
+    const digits: number[] = [];
+    counts.forEach((count, digit) => {
+        for (let i = 0; i < count; i++) digits.push(digit);
+    });
+    return digits;
+};
+
+// digits 0–2 share `underEach` (the Under-3 data series), digit 3 ≤ 97
+// (qualification), digits 7–9 sum to `overTotal` (the Over-6 data
+// series), digits 4–6 absorb the remainder (no gate constraint).
+const e2eCounts = (overTotal: number, underEach: number, digit3: number): number[] => {
+    const under = underEach * 3;
+    const filler = Math.round((e2eWindow - under - digit3 - overTotal) / 3);
+    const counts = [underEach, underEach, underEach, digit3, filler, filler, filler];
+    const remainder = overTotal % 3;
+    counts.push((overTotal - remainder) / 3, (overTotal - remainder) / 3, (overTotal - remainder) / 3 + remainder);
+    if (counts.reduce((a, b) => a + b, 0) !== e2eWindow) throw new Error('fixture must sum to 1000');
+    return counts;
+};
+
+describe('Over & Under Automation — user-reported no-trade scenarios (end-to-end)', () => {
+    const observeMarket = (machine: OuaSignalStateMachine, digits: number[], revision: number) => {
+        const snapshot = snapshotFromCounts(
+            new Array(10).fill(0).map((_, digit) => digits.filter(d => d === digit).length),
+            { revision },
+        );
+        const comparison = computeOuaSideComparison('over', snapshot, 6, 3)!;
+        const qualification = evaluateOuaSideQualification('over', 3, snapshot, 9.8);
+        return {
+            decision: machine.observe({
+                tickId: revision,
+                qualified: qualification.qualified,
+                ready: snapshot.ready,
+                primaryCount: comparison.primaryCount,
+                oppositeCount: comparison.oppositeCount,
+                sampleSize: comparison.sampleSize,
+                tolerancePercent: 0,
+            }),
+            qualified: qualification.qualified,
+            overCount: comparison.primaryCount,
+            underCount: comparison.oppositeCount,
+        };
+    };
+
+    it('EQUALITY visible on the Major Histogram → entry fires (equality IS the entry condition)', () => {
+        // over=267 (digits 7,8,9), under=267 (digits 0,1,2), digit 3 = 9.4%.
+        const equal = e2eCountsToDigits(e2eCounts(267, 89, 94));
+        const machine = new OuaSignalStateMachine('over');
+        const first = observeMarket(machine, equal, 1);
+        expect(first.qualified).toBe(true);
+        expect(first.overCount).toBe(first.underCount);
+        expect(first.decision.action).toBe('buy');
+        // Equality holding keeps follow-on entries eligible.
+        expect(observeMarket(machine, equal.slice(), 2).decision.action).toBe('buy');
+    });
+
+    it('SURPASS after one decline + rebound → entry fires; two declines + rebound → entry fires', () => {
+        // over=336 leads under=267 from the first tick (startup-leading).
+        const leading = e2eCountsToDigits(e2eCounts(336, 89, 94));
+        const shift = (digits: number[], out: number, inc: number) => {
+            digits.splice(digits.indexOf(out), 1);
+            digits.push(inc);
+        };
+        // ONE decline then rebound.
+        const machine1 = new OuaSignalStateMachine('over');
+        expect(observeMarket(machine1, leading.slice(), 1).decision.phase).toBe('LEADING_WAIT_RETEST');
+        const declined1 = leading.slice(); shift(declined1, 7, 4);   // 336 → 335
+        expect(observeMarket(machine1, declined1, 2).decision.phase).toBe('RETEST_DECLINE_1');
+        const rebound1 = declined1.slice(); shift(rebound1, 4, 9);   // 335 → 336
+        expect(observeMarket(machine1, rebound1, 3).decision.action).toBe('buy');
+        // TWO declines then rebound.
+        const machine2 = new OuaSignalStateMachine('over');
+        observeMarket(machine2, leading.slice(), 1);
+        const d1 = leading.slice(); shift(d1, 7, 4);
+        observeMarket(machine2, d1, 2);
+        const d2 = d1.slice(); shift(d2, 8, 4);                      // 335 → 334
+        expect(observeMarket(machine2, d2, 3).decision.phase).toBe('RETEST_DECLINE_2');
+        const rebound2 = d2.slice(); shift(rebound2, 4, 9);          // 334 → 335
+        expect(observeMarket(machine2, rebound2, 4).decision.action).toBe('buy');
+    });
+
+    it('SURPASS after retests performed at equality (below → equal → decline → gain) → entry fires', () => {
+        const below = e2eCountsToDigits(e2eCounts(237, 89, 94));     // over=237 < under=267
+        const equal = e2eCountsToDigits(e2eCounts(267, 89, 94));     // rise into equality
+        const machine = new OuaSignalStateMachine('over');
+        expect(observeMarket(machine, below, 1).decision.phase).toBe('WAIT_EQUALITY_CROSS');
+        expect(observeMarket(machine, equal, 2).decision.action).toBe('buy'); // equality entry
+        const shift = (digits: number[], out: number, inc: number) => {
+            digits.splice(digits.indexOf(out), 1);
+            digits.push(inc);
+        };
+        const decline1 = equal.slice(); shift(decline1, 7, 4);       // 267 → 266 (below)
+        expect(observeMarket(machine, decline1, 3).decision.phase).toBe('WAIT_EQUALITY_CROSS');
+        const gain = decline1.slice(); shift(gain, 4, 9);            // 266 → 267 (back to equality)
+        expect(observeMarket(machine, gain, 4).decision.action).toBe('buy');  // observed crossing
     });
 });
 
