@@ -403,6 +403,80 @@ export const computeOuaHistogramSeries = (
     };
 };
 
+// ───────────── Intra-histogram side comparison (addendum) ─────────────
+
+/**
+ * THE AUTHORITATIVE PER-SIDE COMPARISON — "Independent Intra-Histogram
+ * Comparison". BOTH series of a side's signal are computed from ONE
+ * market's snapshot: the side's OWN Major Histogram section.
+ *
+ *   Over side  → primary = the Over data series (digits > Over barrier),
+ *                opposite = the paired Under data series (digits < Under
+ *                barrier), BOTH from the Over side's market sample.
+ *   Under side → primary = the Under data series (digits < Under
+ *                barrier), opposite = the paired Over data series
+ *                (digits > Over barrier), BOTH from the Under side's
+ *                market sample.
+ *
+ * The two series always share one market, one tick window and one
+ * denominator, so equality is exact integer-count equality. The opposite
+ * side's Major Histogram (a different market in Both mode) NEVER
+ * participates, and the Confirmation Histogram is never a comparison
+ * source. Returns null on an empty sample (the caller shows the
+ * stale/insufficient state instead of a fabricated comparison).
+ */
+export type OuaSideComparison = {
+    side: OuaSide;
+    sampleSize: number;
+    /** The side's own data-histogram count (Over data / Under data). */
+    primaryCount: number;
+    /** The paired opposite data-histogram count — SAME market, SAME window. */
+    oppositeCount: number;
+    primaryPercent: number;
+    oppositePercent: number;
+    primaryDirection: OuaSide;
+    oppositeDirection: OuaSide;
+    primaryBarrier: number;
+    oppositeBarrier: number;
+};
+
+export const computeOuaSideComparison = (
+    side: OuaSide,
+    snapshot: OuaDistributionSnapshot,
+    overDataBarrier: number,
+    underDataBarrier: number
+): OuaSideComparison | null => {
+    const series = computeOuaHistogramSeries(snapshot, overDataBarrier, underDataBarrier);
+    if (!series) return null;
+    const overBarrier = clampOuaOverBarrier(overDataBarrier);
+    const underBarrier = clampOuaUnderBarrier(underDataBarrier);
+    return side === 'over'
+        ? {
+              side,
+              sampleSize: series.sampleSize,
+              primaryCount: series.overCount,
+              oppositeCount: series.underCount,
+              primaryPercent: series.overPercent,
+              oppositePercent: series.underPercent,
+              primaryDirection: 'over',
+              oppositeDirection: 'under',
+              primaryBarrier: overBarrier,
+              oppositeBarrier: underBarrier,
+          }
+        : {
+              side,
+              sampleSize: series.sampleSize,
+              primaryCount: series.underCount,
+              oppositeCount: series.overCount,
+              primaryPercent: series.underPercent,
+              oppositePercent: series.overPercent,
+              primaryDirection: 'under',
+              oppositeDirection: 'over',
+              primaryBarrier: underBarrier,
+              oppositeBarrier: overBarrier,
+          };
+};
+
 // ───────────── Signal state machine ─────────────
 
 const relationOf = (primaryCount: number, oppositeCount: number, sampleSize: number, tolerancePercent: number): OuaSignalRelation => {
@@ -856,3 +930,117 @@ export const buildOuaMonitorRows = (
                 : {}),
         };
     });
+
+// ───────────── Histogram panel windows + visual selectors ─────────────
+
+/** One choice of the FULL 18-option catalog (Over 0–8, Under 9–1) —
+ * a visual inspection selector's value on any histogram panel. */
+export type OuaHistogramOption = { direction: OuaSide; barrier: number };
+
+/** Validate a stored/edited catalog choice. Out-of-range or malformed
+ * values resolve to null (the untouched default), never to a silently
+ * normalized different barrier. Over 0–8 and Under 1–9 only. */
+export const normalizeOuaHistogramOption = (value: unknown): OuaHistogramOption | null => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const direction = (value as { direction?: unknown }).direction;
+    const barrier = Number((value as { barrier?: unknown }).barrier);
+    if (direction !== 'over' && direction !== 'under') return null;
+    if (!Number.isInteger(barrier)) return null;
+    if (direction === 'over' && (barrier < 0 || barrier > 8)) return null;
+    if (direction === 'under' && (barrier < 1 || barrier > 9)) return null;
+    return { direction, barrier };
+};
+
+/**
+ * A histogram panel's visual inspection settings. A null field means
+ * "untouched — follow the mode defaults": display prediction follows the
+ * side's actual trade prediction and displayed data follows the side's
+ * analysis series (Confirmation: both follow the trade prediction). Once
+ * the user customizes a field it holds an explicit OuaHistogramOption
+ * and is NEVER overwritten by later trade-prediction edits.
+ */
+export type OuaPanelVisualSettings = {
+    displayPrediction: OuaHistogramOption | null;
+    displayedData: OuaHistogramOption | null;
+};
+
+export type OuaPanelSettingsRecord = {
+    singleMajor: OuaPanelVisualSettings;
+    confirmation: OuaPanelVisualSettings;
+    overMajor: OuaPanelVisualSettings;
+    underMajor: OuaPanelVisualSettings;
+};
+
+export const OUA_PANEL_SETTINGS_DEFAULT: OuaPanelSettingsRecord = {
+    singleMajor: { displayPrediction: null, displayedData: null },
+    confirmation: { displayPrediction: null, displayedData: null },
+    overMajor: { displayPrediction: null, displayedData: null },
+    underMajor: { displayPrediction: null, displayedData: null },
+};
+
+const normalizeOuaPanelVisualSettings = (value: unknown): OuaPanelVisualSettings => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return { displayPrediction: null, displayedData: null };
+    }
+    const source = value as { displayPrediction?: unknown; displayedData?: unknown };
+    return {
+        displayPrediction: normalizeOuaHistogramOption(source.displayPrediction),
+        displayedData: normalizeOuaHistogramOption(source.displayedData),
+    };
+};
+
+export const normalizeOuaPanelSettings = (value: unknown): OuaPanelSettingsRecord => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return OUA_PANEL_SETTINGS_DEFAULT;
+    }
+    const source = value as Record<string, unknown>;
+    return {
+        singleMajor: normalizeOuaPanelVisualSettings(source.singleMajor),
+        confirmation: normalizeOuaPanelVisualSettings(source.confirmation),
+        overMajor: normalizeOuaPanelVisualSettings(source.overMajor),
+        underMajor: normalizeOuaPanelVisualSettings(source.underMajor),
+    };
+};
+
+/** The histogram panels' DEFAULT sampling window — internal constant,
+ * never displayed anywhere in the ordinary UI (the label is the literal
+ * `Default ticks sampled`). Deliberately independent of the Live Digit
+ * Distribution / qualification window (the tool's shared tick sample). */
+export const OUA_HISTOGRAM_DEFAULT_TICKS = 30;
+
+/** Per-market digit-buffer depth of the automation scanner — deep enough
+ * that every supported panel window (DEFAULT 30 / CUSTOM up to the Deriv
+ * ticks_history single-request cap) resolves from real ticks of that
+ * market immediately after bootstrap. The qualification snapshot keeps
+ * its own trailing window (the tool's tick setting) inside the buffer. */
+export const OUA_PANEL_BUFFER_TICKS = 5000;
+
+/** Resolve a panel's effective tick window from its Default/Custom
+ * preference. Default → the hidden 30-tick window; Custom → the user's
+ * validated positive integer. */
+export const resolveOuaPanelWindow = (mode: 'default' | 'custom', customTicks: number | undefined): number => {
+    if (mode !== 'custom' || !Number.isFinite(customTicks)) return OUA_HISTOGRAM_DEFAULT_TICKS;
+    const rounded = Math.round(customTicks as number);
+    return rounded >= 1 ? rounded : OUA_HISTOGRAM_DEFAULT_TICKS;
+};
+
+/** Digit counts over the LAST `windowSize` valid digits of one market's
+ * buffer — the basis of a panel's own-window histogram. The window is
+ * computed from real ticks of THAT market only; a shorter buffer yields
+ * the honest partial sample (the caller reports the warm-up state). */
+export const computeOuaWindowedCounts = (
+    digits: number[],
+    windowSize: number
+): { counts: number[]; sampleSize: number } | null => {
+    if (!Number.isInteger(windowSize) || windowSize <= 0 || !digits.length) return null;
+    const relevant = digits.slice(-windowSize);
+    const counts = new Array(10).fill(0) as number[];
+    let sampleSize = 0;
+    relevant.forEach(digit => {
+        if (Number.isInteger(digit) && digit >= 0 && digit <= 9) {
+            counts[digit] += 1;
+            sampleSize += 1;
+        }
+    });
+    return sampleSize > 0 ? { counts, sampleSize } : null;
+};

@@ -5497,6 +5497,88 @@ body.dtl-card-dragging--active .dtl__sortable {
     font-size: 1rem;
 }
 
+// ── Live Digit Distribution sections — ONE market-specific section in
+// single-side mode, TWO independently updated sections (Over market /
+// Under market) in Both mode. The head strip tags the real market name
+// and a truthful status; the wheel inside is the original digit-cycle.
+.dtl__oua-digit-sections {
+    display: flex;
+    flex-direction: column;
+    gap: 0.8rem;
+
+    &--dual {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 1rem;
+        align-items: start;
+    }
+}
+
+.dtl__oua-digit-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+.dtl__oua-digit-section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.dtl__oua-digit-section-side {
+    font-weight: bold;
+    letter-spacing: 0.02em;
+}
+
+.dtl__oua-digit-status {
+    padding: 0.05rem 0.5rem;
+    border-radius: 999px;
+    font-size: 1rem;
+    font-weight: 600;
+    background: var(--general-section-2, #f4f6f8);
+    color: var(--text-general);
+
+    &--ok {
+        background: var(--status-success-tint, #e6f6ec);
+        color: var(--text-success, #29973e);
+    }
+
+    &--warn {
+        background: var(--brand-coral, #ff444f22);
+        color: var(--text-prominent);
+    }
+
+    &--error {
+        background: var(--status-danger-tint, #fcebea);
+        color: var(--text-loss-danger, #ec3363);
+    }
+}
+
+// Compact truthful identity of the entry signal a Major panel evaluates
+// (the intra-histogram pairing on the panel's own market and analysis
+// window) — visible even when the visual selectors diverge.
+.dtl__oua-signal-identity {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.2rem 0.5rem;
+    border-radius: 6px;
+    background: var(--general-section-2, #f4f6f8);
+    color: var(--text-less-prominent);
+    font-size: 1rem;
+}
+
+// The pairing + market label on the Automation card's signal rows —
+// names the exact two series compared INSIDE the side's own Major.
+.dtl__oua-signal-pairing {
+    color: var(--text-less-prominent);
+    font-size: 1rem;
+}
+
 @media (max-width: 600px) {
     .dtl__oua-histogram-controls,
     .dtl__oua-controls {
@@ -5508,5 +5590,11 @@ body.dtl-card-dragging--active .dtl__sortable {
     // one column here); the market tag keeps its own line.
     .dtl__oua-panel-prediction {
         font-size: 1rem;
+    }
+
+    // Both-mode digit sections stack too — each wheel keeps the
+    // original circle size instead of shrinking in a two-column grid.
+    .dtl__oua-digit-sections--dual {
+        grid-template-columns: 1fr;
     }
 }

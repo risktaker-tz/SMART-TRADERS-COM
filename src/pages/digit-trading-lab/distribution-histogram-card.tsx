@@ -232,7 +232,10 @@ export const useHistogramWindowPreference = (
 // state, clamped commit on every keystroke, display restored on blur).
 // In DEFAULT mode nothing numeric is ever rendered — the confidential
 // default is never disclosed.
-const HistogramWindowControl = ({
+// Exported for the Over & Under Automation tool's per-panel window
+// controls (same markup, additive export — the original sections'
+// behavior is unchanged).
+export const HistogramWindowControl = ({
     mode,
     customTicks,
     min,

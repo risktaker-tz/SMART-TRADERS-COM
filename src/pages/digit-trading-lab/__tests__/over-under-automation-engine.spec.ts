@@ -539,3 +539,173 @@ describe('Over & Under Automation — per-lane identity and monitor rows (repair
         expect(single).toContain('Under side');
     });
 });
+
+// ═══════════════════════════════════════════════════════════════════════
+// ADDENDUM — INDEPENDENT INTRA-HISTOGRAM COMPARISON
+//
+// The signal comparison ALWAYS happens between the internal Over and
+// Under series of the SAME relevant Major Histogram section (same
+// market, same tick window, same valid observations). It NEVER compares
+// the Over Major against the Under Major, Major against Confirmation,
+// different markets, or different tick samples — and equality is exact
+// integer-count equality over the shared denominator.
+// ═══════════════════════════════════════════════════════════════════════
+import {
+    computeOuaSideComparison,
+    computeOuaWindowedCounts,
+    normalizeOuaHistogramOption,
+    normalizeOuaPanelSettings,
+    OUA_HISTOGRAM_DEFAULT_TICKS,
+    OUA_PANEL_BUFFER_TICKS,
+    resolveOuaPanelWindow,
+} from '../over-under-automation-engine';
+
+describe('Addendum — computeOuaSideComparison (intra-histogram, same section)', () => {
+    // Market X: overCount (digits > 6) = 350 · underCount (digits < 3) = 290.
+    const MARKET_X = [100, 95, 95, 100, 100, 30, 130, 120, 130, 100];
+    // Market Y: DIFFERENT distribution — overCount = 160 · underCount = 450.
+    const MARKET_Y = [150, 150, 150, 100, 100, 90, 100, 60, 60, 40];
+
+    it('Over signal compares the Over series against ITS OWN paired Under series from the SAME market snapshot', () => {
+        const comparison = computeOuaSideComparison('over', snapshotFromCounts(MARKET_X), 6, 3);
+        expect(comparison).not.toBeNull();
+        // Over 6 data = digits 7,8,9 = 120+130+100 = 350 of 1000.
+        expect(comparison!.primaryCount).toBe(350);
+        // The paired Under 3 data = digits 0,1,2 = 100+95+95 = 290 — the
+        // SAME snapshot's internal Under series, never another market's.
+        expect(comparison!.oppositeCount).toBe(290);
+        expect(comparison!.sampleSize).toBe(SAMPLE);
+        expect(comparison!.primaryDirection).toBe('over');
+        expect(comparison!.oppositeDirection).toBe('under');
+        expect(comparison!.primaryBarrier).toBe(6);
+        expect(comparison!.oppositeBarrier).toBe(3);
+    });
+
+    it('Under signal compares the Under series against ITS OWN paired Over series from the SAME market snapshot', () => {
+        const comparison = computeOuaSideComparison('under', snapshotFromCounts(MARKET_Y), 6, 3);
+        expect(comparison).not.toBeNull();
+        // Under 3 data = digits 0,1,2 = 450 of 1000 (Market Y's own series).
+        expect(comparison!.primaryCount).toBe(450);
+        // The paired Over 6 data = Market Y's digits 7,8,9 = 160 — SAME
+        // snapshot, never the Over lane's market series.
+        expect(comparison!.oppositeCount).toBe(160);
+        expect(comparison!.primaryDirection).toBe('under');
+        expect(comparison!.oppositeDirection).toBe('over');
+    });
+
+    it('Both mode: different markets NEVER share comparison data — each side resolves against its own snapshot only', () => {
+        const overOnX = computeOuaSideComparison('over', snapshotFromCounts(MARKET_X), 6, 3)!;
+        const underOnY = computeOuaSideComparison('under', snapshotFromCounts(MARKET_Y), 6, 3)!;
+        // The Over lane's opposite is Market X's Under series (290),
+        // NOT Market Y's Under series (450).
+        expect(overOnX.oppositeCount).toBe(290);
+        expect(overOnX.oppositeCount).not.toBe(450);
+        // The Under lane's opposite is Market Y's Over series (160),
+        // NOT Market X's Over series (350).
+        expect(underOnY.oppositeCount).toBe(160);
+        expect(underOnY.oppositeCount).not.toBe(350);
+        // Both sides share the same denominator within their own section.
+        expect(overOnX.sampleSize).toBe(SAMPLE);
+        expect(underOnY.sampleSize).toBe(SAMPLE);
+    });
+
+    it('equality is exact integer-count equality over the shared denominator (no rounded-label equality)', () => {
+        // Same-market counts: primary 350 vs opposite 290 → NOT equal.
+        const unequal = computeOuaSideComparison('over', snapshotFromCounts(MARKET_X), 6, 3)!;
+        expect(unequal.primaryCount).not.toBe(unequal.oppositeCount);
+        expect(unequal.primaryPercent).toBeCloseTo(35, 10);
+        expect(unequal.oppositePercent).toBeCloseTo(29, 10);
+        // A crafted equal-count snapshot: digits > 6 == digits < 3 == 300.
+        const equalCounts = [100, 100, 100, 100, 50, 50, 200, 100, 100, 100];
+        const equal = computeOuaSideComparison('over', snapshotFromCounts(equalCounts), 6, 3)!;
+        expect(equal.primaryCount).toBe(300);
+        expect(equal.oppositeCount).toBe(300);
+        expect(equal.primaryPercent).toBe(equal.oppositePercent);
+    });
+
+    it('rejects comparisons on an empty/incomplete sample instead of fabricating one', () => {
+        const empty = snapshotFromCounts(new Array(10).fill(0), { ready: false });
+        expect(computeOuaSideComparison('over', empty, 6, 3)).toBeNull();
+        expect(computeOuaSideComparison('under', empty, 6, 3)).toBeNull();
+    });
+
+    it('clamps the approved barrier pairing into the valid Over 0–8 / Under 1–9 ranges', () => {
+        const comparison = computeOuaSideComparison('over', snapshotFromCounts(MARKET_X), 99, -4);
+        expect(comparison!.primaryBarrier).toBe(8);
+        expect(comparison!.oppositeBarrier).toBe(1);
+    });
+});
+
+describe('Addendum — histogram panel windows and visual selectors', () => {
+    it('resolves the panel window: hidden 30-tick DEFAULT (never displayed) or validated CUSTOM', () => {
+        expect(OUA_HISTOGRAM_DEFAULT_TICKS).toBe(30);
+        expect(resolveOuaPanelWindow('default', undefined)).toBe(30);
+        expect(resolveOuaPanelWindow('default', 9999)).toBe(30);
+        expect(resolveOuaPanelWindow('custom', undefined)).toBe(30);
+        expect(resolveOuaPanelWindow('custom', 0)).toBe(30);
+        expect(resolveOuaPanelWindow('custom', 12.6)).toBe(13);
+        expect(resolveOuaPanelWindow('custom', 200)).toBe(200);
+    });
+
+    it('exposes a 5000-deep per-market panel buffer (≥ any supported panel window, ≥ the qualification window)', () => {
+        expect(OUA_PANEL_BUFFER_TICKS).toBe(5000);
+        expect(OUA_PANEL_BUFFER_TICKS).toBeGreaterThanOrEqual(OUA_HISTOGRAM_DEFAULT_TICKS);
+    });
+
+    it('computes windowed counts from the LAST N valid digits of ONE market buffer (honest partial sample)', () => {
+        const digits = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4];
+        expect(computeOuaWindowedCounts(digits, 10)).toEqual({
+            counts: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+            sampleSize: 10,
+        });
+        // Partial: fewer digits than the window → the real available count.
+        expect(computeOuaWindowedCounts([7, 7, 8], 1000)).toEqual({
+            counts: [0, 0, 0, 0, 0, 0, 0, 2, 1, 0],
+            sampleSize: 3,
+        });
+        expect(computeOuaWindowedCounts([], 30)).toBeNull();
+        expect(computeOuaWindowedCounts(digits, 0)).toBeNull();
+        expect(computeOuaWindowedCounts(digits, -1)).toBeNull();
+    });
+
+    it('validates visual catalog options without silently normalizing them', () => {
+        expect(normalizeOuaHistogramOption({ direction: 'over', barrier: 0 })).toEqual({
+            direction: 'over',
+            barrier: 0,
+        });
+        expect(normalizeOuaHistogramOption({ direction: 'under', barrier: 9 })).toEqual({
+            direction: 'under',
+            barrier: 9,
+        });
+        // Degenerate/malformed/out-of-range → null (the untouched default),
+        // never a normalized different barrier.
+        expect(normalizeOuaHistogramOption({ direction: 'over', barrier: 9 })).toBeNull();
+        expect(normalizeOuaHistogramOption({ direction: 'under', barrier: 0 })).toBeNull();
+        expect(normalizeOuaHistogramOption({ direction: 'sideways', barrier: 4 })).toBeNull();
+        expect(normalizeOuaHistogramOption({ direction: 'over', barrier: 3.5 })).toBeNull();
+        expect(normalizeOuaHistogramOption(null)).toBeNull();
+        expect(normalizeOuaHistogramOption('over:3')).toBeNull();
+    });
+
+    it('normalizes persisted panel settings — untouched fields stay null (follow the defaults)', () => {
+        expect(normalizeOuaPanelSettings(undefined)).toEqual({
+            singleMajor: { displayPrediction: null, displayedData: null },
+            confirmation: { displayPrediction: null, displayedData: null },
+            overMajor: { displayPrediction: null, displayedData: null },
+            underMajor: { displayPrediction: null, displayedData: null },
+        });
+        const stored = {
+            singleMajor: {
+                displayPrediction: { direction: 'under', barrier: 2 },
+                displayedData: { direction: 'over', barrier: 5 },
+            },
+            confirmation: { displayPrediction: 'bogus', displayedData: { direction: 'over', barrier: 42 } },
+        };
+        const normalized = normalizeOuaPanelSettings(stored);
+        expect(normalized.singleMajor.displayPrediction).toEqual({ direction: 'under', barrier: 2 });
+        expect(normalized.singleMajor.displayedData).toEqual({ direction: 'over', barrier: 5 });
+        // Invalid entries resolve to null — never to a different barrier.
+        expect(normalized.confirmation.displayPrediction).toBeNull();
+        expect(normalized.confirmation.displayedData).toBeNull();
+    });
+});

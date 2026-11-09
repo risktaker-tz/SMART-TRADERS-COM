@@ -43,7 +43,9 @@ import {
 import {
     normalizeOuaEqualityTolerance,
     normalizeOuaMarketSelection,
+    normalizeOuaPanelSettings,
     normalizeOuaThreshold,
+    type OuaPanelSettingsRecord,
 } from './over-under-automation-engine';
 import {
     createDefaultStepIndexHedgingSettings,
@@ -339,6 +341,11 @@ export interface ContractTypeConfig {
     ouAutomationScannerEnabled: boolean;
     ouAutomationMarketGroups: Record<string, boolean>;
     ouAutomationMarkets: Record<string, boolean>;
+    // The histogram panels' VISUAL inspection settings (full 18-option
+    // catalog per selector). A null field is UNTOUCHED and follows the
+    // mode defaults; a customized field is never overwritten by later
+    // trade-prediction edits. Purely visual — never part of the signal.
+    ouAutomationPanelSettings: OuaPanelSettingsRecord;
     // ─── Rise and Fall Tool: Purchase Timing ───
     // Controls WHEN the next automated purchase may begin.
     // Independent from Purchase Duration (purchaseDuration / durationUnit).
@@ -758,6 +765,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     ouAutomationScannerEnabled: true,
     ouAutomationMarketGroups: normalizeAutoMarketGroups(),
     ouAutomationMarkets: {},
+    ouAutomationPanelSettings: normalizeOuaPanelSettings(undefined),
     // Rise and Fall Tool: Purchase Timing defaults
     purchaseTimingMode: 'beginning',
     purchaseTimingValue: 1,
@@ -3942,6 +3950,7 @@ const mergeStoredConfig = (
         ouAutomationScannerEnabled: stored?.ouAutomationScannerEnabled !== false,
         ouAutomationMarketGroups: normalizeAutoMarketGroups(stored?.ouAutomationMarketGroups),
         ouAutomationMarkets: normalizeOuaMarketSelection(stored?.ouAutomationMarkets),
+        ouAutomationPanelSettings: normalizeOuaPanelSettings(stored?.ouAutomationPanelSettings),
         trendScannerEnabled: stored?.trendScannerEnabled === true,
         trendScannerTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerTimeframe as string) ? stored?.trendScannerTimeframe : '1h') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
         trendScannerDirection: (stored?.trendScannerDirection === 'bullish' || stored?.trendScannerDirection === 'bearish') ? stored.trendScannerDirection : 'both',

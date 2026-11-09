@@ -296,11 +296,12 @@ import {
     buildOuaScannerResult,
     clampOuaOverBarrier,
     clampOuaUnderBarrier,
-    computeOuaHistogramSeries,
+    computeOuaSideComparison,
     createOuaDistributionFromCounts,
     evaluateOuaSideQualification,
     getOuaMarketGroup,
     isOuaScannerMarketEnabled,
+    OUA_PANEL_BUFFER_TICKS,
     ouaLaneKey,
     OuaScannerResult,
     OuaSide,
@@ -2975,7 +2976,12 @@ const DigitTradingLabInner = () => {
         type OuaScannerMarketState = {
             symbol: string;
             displayName: string;
+            /** Full digit buffer (up to OUA_PANEL_BUFFER_TICKS) — the
+             * histogram panels' own-window source. Real ticks of THIS
+             * market only. */
             digits: number[];
+            /** Digit counts over the trailing `requiredSampleSize` digits —
+             * the qualification/sample snapshot window (unchanged purpose). */
             counts: number[];
             decimalPlaces: number;
             revision: number;
@@ -2988,6 +2994,10 @@ const DigitTradingLabInner = () => {
         const resultMap = new Map<string, OuaScannerResult>();
         let messageSubscription: { unsubscribe?: () => void } | null = null;
         const requiredSampleSize = Math.max(1, Math.round(tickCount));
+        // Panel buffer depth: always deep enough for the histogram panels'
+        // own windows (DEFAULT 30 / CUSTOM), never smaller than the
+        // qualification window it also carries.
+        const ouaBufferCapacity = Math.max(requiredSampleSize, OUA_PANEL_BUFFER_TICKS);
         ouaScannerTickAtBySymbolRef.current = {};
         setOuaScannerStatus('loading');
 
@@ -3026,7 +3036,9 @@ const DigitTradingLabInner = () => {
 
         const buildSnapshot = (state: OuaScannerMarketState) => createOuaDistributionFromCounts(
             state.counts,
-            state.digits.length,
+            // The qualification window's occupancy — the trailing
+            // requiredSampleSize digits, NOT the deeper panel buffer.
+            state.counts.reduce((sum, count) => sum + count, 0),
             requiredSampleSize,
             state.revision,
             Date.now(),
@@ -3069,6 +3081,10 @@ const DigitTradingLabInner = () => {
                 snapshot,
                 lastDigit: state.digits[state.digits.length - 1] ?? null,
                 recentDigits: state.digits.slice(-10),
+                // The panel-window source: THIS market's real tick digits
+                // (up to OUA_PANEL_BUFFER_TICKS deep) — every histogram
+                // panel computes its own Default/Custom window from it.
+                digits: state.digits.slice(),
             };
             ouaScannerDataRef.current[state.symbol] = selection;
             setOuaSideSelections(previous => {
@@ -3111,23 +3127,32 @@ const DigitTradingLabInner = () => {
             if (!sides.length) return;
             const cfg = config();
             const snapshot = buildSnapshot(state);
-            const series = computeOuaHistogramSeries(
-                snapshot,
-                cfg.ouAutomationOverDataBarrier,
-                cfg.ouAutomationUnderDataBarrier,
-            );
-            if (!series) return;
             const candidates: { side: OuaSide; purchaseBarrier: number; primaryCount: number; oppositeCount: number; sampleSize: number }[] = [];
             sides.forEach(side => {
+                // THE ADDENDUM'S INTRA-HISTOGRAM COMPARISON — both series
+                // of this side's comparison are computed from THIS market's
+                // one snapshot (the side's own Major Histogram section):
+                // Over → its Over-data series vs ITS OWN paired Under-data
+                // series; Under → its Under-data series vs ITS OWN paired
+                // Over-data series. The other side's Major Histogram (a
+                // different market in Both mode) and the Confirmation
+                // Histogram never participate.
+                const comparison = computeOuaSideComparison(
+                    side,
+                    snapshot,
+                    cfg.ouAutomationOverDataBarrier,
+                    cfg.ouAutomationUnderDataBarrier,
+                );
+                if (!comparison) return;
                 const purchaseBarrier = resolvePurchaseBarrier(side);
                 const qualification = evaluateOuaSideQualification(side, purchaseBarrier, snapshot, cfg.ouAutomationThreshold);
                 const decision = machines[side].observe({
                     tickId: state.revision,
                     qualified: qualification.qualified,
                     ready: snapshot.ready,
-                    primaryCount: side === 'over' ? series.overCount : series.underCount,
-                    oppositeCount: side === 'over' ? series.underCount : series.overCount,
-                    sampleSize: series.sampleSize,
+                    primaryCount: comparison.primaryCount,
+                    oppositeCount: comparison.oppositeCount,
+                    sampleSize: comparison.sampleSize,
                     tolerancePercent: cfg.ouAutomationEqualityTolerance,
                 });
                 if (
@@ -3139,9 +3164,9 @@ const DigitTradingLabInner = () => {
                     candidates.push({
                         side,
                         purchaseBarrier,
-                        primaryCount: side === 'over' ? series.overCount : series.underCount,
-                        oppositeCount: side === 'over' ? series.underCount : series.overCount,
-                        sampleSize: series.sampleSize,
+                        primaryCount: comparison.primaryCount,
+                        oppositeCount: comparison.oppositeCount,
+                        sampleSize: comparison.sampleSize,
                     });
                 } else if (
                     ouaActionableRef.current[side]
@@ -3186,12 +3211,19 @@ const DigitTradingLabInner = () => {
             if (digit === null) return;
             if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
             ouaScannerTickAtBySymbolRef.current[state.symbol] = Date.now();
+            // Full panel buffer (OUA_PANEL_BUFFER_TICKS deep) + the
+            // trailing qualification window's counts in one O(1) pass:
+            // the digit leaving the trailing window is decremented exactly
+            // when it exits, so `counts` always mirrors the LAST
+            // requiredSampleSize digits while `digits` keeps the deeper
+            // per-panel history.
             state.digits.push(digit);
-            state.counts[digit] += 1;
             if (state.digits.length > requiredSampleSize) {
-                const removed = state.digits.shift();
-                if (removed !== undefined) state.counts[removed] = Math.max(0, state.counts[removed] - 1);
+                const leaving = state.digits[state.digits.length - 1 - requiredSampleSize];
+                if (leaving !== undefined) state.counts[leaving] = Math.max(0, state.counts[leaving] - 1);
             }
+            state.counts[digit] += 1;
+            if (state.digits.length > ouaBufferCapacity) state.digits.shift();
             state.revision += 1;
             state.hasFreshLiveTick = true;
             updateResult(state);
@@ -3240,7 +3272,12 @@ const DigitTradingLabInner = () => {
                     ticks_history: market.symbol,
                     end: 'latest',
                     style: 'ticks',
-                    count: requiredSampleSize,
+                    // Seed the FULL panel buffer in one request (Deriv's
+                    // single-request cap) so every panel window — the
+                    // hidden 30-tick Default and Custom sizes — resolves
+                    // from real ticks immediately. Larger qualification
+                    // windows keep warming up over live ticks as before.
+                    count: Math.min(ouaBufferCapacity, OUA_PANEL_BUFFER_TICKS),
                     adjust_start_time: 1,
                 });
                 if (!active || history?.error) return;
@@ -3249,12 +3286,14 @@ const DigitTradingLabInner = () => {
                     ?? (api_base?.pip_sizes as Record<string, number>)?.[market.symbol];
                 const parsedPrecision = Number(rawPrecision);
                 const decimalPlaces = Number.isInteger(parsedPrecision) && parsedPrecision >= 0 ? parsedPrecision : 2;
-                const prices: Array<number | string> = (history?.history?.prices || []).slice(-requiredSampleSize);
+                const prices: Array<number | string> = (history?.history?.prices || []).slice(-ouaBufferCapacity);
                 const digits = prices
                     .map(quote => extractRawDigit(quote, decimalPlaces))
                     .filter((digit): digit is number => digit !== null);
+                // Qualification counts cover the trailing requiredSampleSize
+                // digits only — the same window the engine has always used.
                 const counts = new Array(10).fill(0) as number[];
-                digits.forEach(digit => { counts[digit] += 1; });
+                digits.slice(-requiredSampleSize).forEach(digit => { counts[digit] += 1; });
                 const times: number[] = (history?.history?.times || []).map((epoch: unknown) => Number(epoch));
                 const latestEpoch = times[times.length - 1];
                 const state: OuaScannerMarketState = {

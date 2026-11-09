@@ -24,27 +24,52 @@
 //                       "Maintaining Distribution") are omitted. Truthful
 //                       waiting states — never a permanent generic
 //                       "Waiting for data" when the original receives
-//                       ticks.
-//   histogram         — TWO fully functional panels in the original
-//                       histogram design language:
-//                         • Single-side mode: LEFT "Major Histogram"
-//                           (Predicting Over 3 | Analyzing Over 6 data)
-//                           and RIGHT "Confirmation Histogram"
-//                           (Predicting Over 3 | Actual Over 3 data —
-//                           the ACTUAL purchase prediction's
-//                           distribution, never the opposing series).
-//                         • Both mode: LEFT "Over — Major Histogram" and
-//                           RIGHT "Under — Major Histogram", each with
-//                           its OWN market tag and its OWN market's live
-//                           data (the sides may sit on different
-//                           markets).
-//                       Each panel carries the original's full control
-//                       set: purchase prediction, independent
-//                       analysis-data barrier, live percentage, live
-//                       sample/freshness status and tooltips.
+//                       ticks. BOTH mode renders TWO independently
+//                       updated sections — "Over — Live Digit
+//                       Distribution" on the Over-assigned market and
+//                       "Under — Live Digit Distribution" on the
+//                       Under-assigned market — each tagged with its real
+//                       market name and a truthful status.
+//   histogram         — Panels in the original histogram design language,
+//                       each with FOUR separated concerns:
+//                         • Trade prediction — the AUTHORITATIVE purchase
+//                           prediction (one source of truth with the main
+//                           card; majors only).
+//                         • Analysis data (signal) — the AUTHORITATIVE
+//                           data series the entry signal compares (the
+//                           engine's approved Over/Under pairing; majors
+//                           only).
+//                         • Display prediction + Displayed data —
+//                           INDEPENDENT visual inspection selectors
+//                           offering the FULL 18-option catalog (Over
+//                           0–8, Under 9–1). Purely visual: they never
+//                           change the trade target, the analysis series,
+//                           the scanner ranking or the signal math. An
+//                           untouched panel follows the mode defaults;
+//                           a customized one persists until edited back.
+//                         • DEFAULT(30, hidden)/CUSTOM(200 seed) sampling
+//                           window PER PANEL — the panel's bars always
+//                           come from its OWN window over ITS OWN market's
+//                           real tick digits ("Default ticks sampled" —
+//                           never a default count).
+//                       Single-side mode: Major + Confirmation. Both
+//                       mode: "Over — Major Histogram" and "Under —
+//                       Major Histogram", each with its OWN market tag
+//                       and its OWN market's live data.
+//                       THE ENTRY SIGNAL'S COMPARISON IS ALWAYS INTRA-
+//                       HISTOGRAM: the Over signal compares the Over
+//                       Major's internal Over-series against ITS OWN
+//                       paired Under-series (same market, same window);
+//                       the Under signal mirrors it inside the Under
+//                       Major. The Confirmation Histogram is visual
+//                       inspection only and never a comparison source —
+//                       the panels surface the authoritative pairing in
+//                       a compact signal-identity line.
 //   automation        — the strategy control + live debug surface
 //                       (collapsed by default, directly below the
-//                       histogram and above Start/Stop).
+//                       histogram and above Start/Stop), with per-side
+//                       signal rows that name the exact intra-panel
+//                       pairing and market they evaluate.
 //   start_stop / trade_settings / auto_market_monitor are rendered by the
 //   lab around this workspace (TradingPanel 'start-control' fragment and
 //   the reused Auto Market Monitor card fed by the tool's scanner).
@@ -55,28 +80,36 @@ import classNames from 'classnames';
 import Text from '@/components/shared_ui/text';
 import ToggleSwitch from '@/components/shared_ui/toggle-switch/toggle-switch';
 import { buildDigitStats } from '@/utils/digit-stats';
+import { HISTOGRAM_WINDOW_MIN } from '@/utils/trading-lab-histogram-defaults';
 import CollapsibleCard from './collapsible-card';
+import type { ContractTypeConfig } from './digit-trading-engine';
 import {
     BarrierSelect,
     buildOverUnderBars,
     DistributionHistogram,
+    HistogramWindowControl,
+    useHistogramWindowPreference,
 } from './distribution-histogram-card';
 import { HintsBehindQuestion, NumberField, QuestionHint } from './form-fields';
 import {
     clampOuaOverBarrier,
     clampOuaUnderBarrier,
+    computeOuaWindowedCounts,
     describeOuaPhase,
     describeOuaStrategy,
-    OuaDistributionSnapshot,
-    OuaScannerResult,
-    OuaSide,
-    OuaSignalStatus,
+    normalizeOuaHistogramOption,
     OUA_EQUALITY_TOLERANCE_MAX,
     OUA_EQUALITY_TOLERANCE_MIN,
     OUA_THRESHOLD_MAX,
     OUA_THRESHOLD_MIN,
+    OuaDistributionSnapshot,
+    OuaHistogramOption,
+    OuaPanelSettingsRecord,
+    OuaScannerResult,
+    OuaSide,
+    OuaSignalStatus,
+    resolveOuaPanelWindow,
 } from './over-under-automation-engine';
-import type { ContractTypeConfig } from './digit-trading-engine';
 import '../analysis-tool/tabs/tick-analyser/components/last-10-digits.scss';
 
 export type OuaSideRuntime = {
@@ -106,6 +139,10 @@ export type OuaActiveSelection = {
     snapshot: OuaDistributionSnapshot;
     lastDigit: number | null;
     recentDigits: number[];
+    /** THIS market's real tick digits (up to the panel-buffer depth) —
+     * every histogram panel computes its own Default/Custom window from
+     * it. Never another market's digits. */
+    digits: number[];
 } | null;
 
 export type OuaActiveSelections = {
@@ -118,6 +155,12 @@ const OU_UNDER_BAR_COLOR = '#f59e0b';
 const OU_CONFIRMATION_COLOR = '#34d399';
 
 const ouaAccentFor = (side: OuaSide) => (side === 'over' ? OU_OVER_BAR_COLOR : OU_UNDER_BAR_COLOR);
+const ouaSideName = (side: OuaSide) => (side === 'over' ? 'Over' : 'Under');
+
+// A feed is "Stale" when no live tick of the assigned market arrived for
+// this long (the scanner's own watchdog recovers the subscription; this
+// is the truthful display status in the meantime).
+const OUA_STALE_TICK_MS = 30000;
 
 // ───────────── Live Digit Distribution (original digit-cycle parity) ─────────────
 
@@ -141,14 +184,14 @@ const OuaDigitCell = ({
         rankLabel === 'max'
             ? 'digit-cycle__cell--max'
             : rankLabel === 'second'
-            ? 'digit-cycle__cell--second'
-            : rankLabel === 'third'
-            ? 'digit-cycle__cell--third'
-            : rankLabel === 'min'
-            ? 'digit-cycle__cell--min'
-            : rankLabel === 'secondMin'
-            ? 'digit-cycle__cell--second-min'
-            : '';
+              ? 'digit-cycle__cell--second'
+              : rankLabel === 'third'
+                ? 'digit-cycle__cell--third'
+                : rankLabel === 'min'
+                  ? 'digit-cycle__cell--min'
+                  : rankLabel === 'secondMin'
+                    ? 'digit-cycle__cell--second-min'
+                    : '';
     return (
         <div className={`digit-cycle__cell ${rankClass} ${isActive ? 'digit-cycle__cell--active' : ''}`}>
             <span className='digit-cycle__digit'>{digit}</span>
@@ -220,7 +263,9 @@ const OuaDigitCycle = ({
                     </Text>
                 </div>
                 <div className='digit-cycle__loading'>
-                    <Text size='xs' color='less-prominent'>{statusText}</Text>
+                    <Text size='xs' color='less-prominent'>
+                        {statusText}
+                    </Text>
                 </div>
             </div>
         );
@@ -241,83 +286,195 @@ const OuaDigitCycle = ({
     );
 };
 
+// ───────────── Live Digit Distribution sections (mode-dependent) ─────────────
+
+export type OuaDigitSectionStatusTone = 'ok' | 'warn' | 'info' | 'error';
+
+export type OuaDigitSectionData = {
+    side: OuaSide;
+    snapshot: OuaDistributionSnapshot | null;
+    lastDigit: number | null;
+    marketTag: string | null;
+    statusText: string;
+    statusTone: OuaDigitSectionStatusTone;
+    /** Truthful waiting text while the wheel has no sample. */
+    waitingText: string;
+};
+
+/** ONE market-specific Live Digit Distribution section: a head strip
+ * (side, assigned REAL market name, truthful status) above the original
+ * wheel. Both mode renders two of these — never a mixed dataset. */
+const OuaDigitSection = ({ section }: { section: OuaDigitSectionData }) => (
+    <div className='dtl__oua-digit-section'>
+        <div className='dtl__oua-digit-section-head'>
+            <span className='dtl__oua-digit-section-side' style={{ color: ouaAccentFor(section.side) }}>
+                {`${ouaSideName(section.side)} — Live Digit Distribution`}
+            </span>
+            {section.marketTag && (
+                <span className='dtl__oua-market-tag' title={section.marketTag}>
+                    {section.marketTag}
+                </span>
+            )}
+            <span className={classNames('dtl__oua-digit-status', `dtl__oua-digit-status--${section.statusTone}`)}>
+                {section.statusText}
+            </span>
+        </div>
+        <OuaDigitCycle snapshot={section.snapshot} lastDigit={section.lastDigit} statusText={section.waitingText} />
+    </div>
+);
+
+const OuaDigitSections = ({ sections }: { sections: OuaDigitSectionData[] }) => (
+    <div className={classNames('dtl__oua-digit-sections', { 'dtl__oua-digit-sections--dual': sections.length === 2 })}>
+        {sections.map(section => (
+            <OuaDigitSection key={section.side} section={section} />
+        ))}
+    </div>
+);
+
 // ───────────── Histogram panels (original design language) ─────────────
 
-/** One fully functional histogram panel. Carries the original major
- * histogram's full control set — purchase prediction, independent
- * analysis-data barrier (locked to the actual prediction only on the
- * single-side Confirmation panel, which by definition displays the
- * purchased barrier's own distribution), live percentage and live
- * sample/freshness status — rendered in the original section markup. */
+/** One fully functional histogram panel in the original section markup.
+ * The AUTHORITATIVE strategy controls (Trade prediction + Analysis data,
+ * majors only) keep their existing one-source-of-truth bindings; the
+ * Display prediction / Displayed data selectors are INDEPENDENT visual
+ * inspection controls with the full 18-option catalog and never affect
+ * the signal; the DEFAULT/CUSTOM sampling window is per panel and the
+ * bars are always computed from THIS panel's assigned market's digits. */
 const OuaHistogramPanel = ({
     roleLabel,
     roleBadge,
     badgeTone,
     side,
-    purchaseBarrier,
-    dataBarrier,
-    dataLockedToPrediction,
-    onPurchaseBarrierChange,
-    onDataBarrierChange,
+    tradePrediction,
+    onTradePredictionChange,
+    analysisBarrier,
+    onAnalysisBarrierChange,
+    displayPrediction,
+    displayedData,
+    onDisplayPredictionChange,
+    onDisplayedDataChange,
+    windowMode,
+    windowTicks,
+    onWindowModeChange,
+    onWindowTicksChange,
+    effectiveWindow,
     selection,
-    requiredSampleSize,
     marketTag,
     marketStatus,
     editable,
+    signalIdentity,
 }: {
     roleLabel: string;
     roleBadge: string;
     badgeTone: 'major' | 'confirmation';
     side: OuaSide;
-    purchaseBarrier: number;
-    dataBarrier: number;
-    /** Confirmation semantics: the panel's data IS the actual purchase
-     * prediction (no independent data barrier). */
-    dataLockedToPrediction: boolean;
-    onPurchaseBarrierChange: (barrier: number) => void;
-    onDataBarrierChange: (barrier: number) => void;
+    /** The AUTHORITATIVE purchase prediction (majors only — omitted on
+     * the Confirmation panel, whose trade controls live on the Major). */
+    tradePrediction?: number;
+    onTradePredictionChange?: (barrier: number) => void;
+    /** The AUTHORITATIVE analysis series the signal compares (majors
+     * only). Preserved explicit binding — never a visual-only value. */
+    analysisBarrier?: number;
+    onAnalysisBarrierChange?: (barrier: number) => void;
+    /** Visual inspection selectors — full 18-option catalog each. */
+    displayPrediction: OuaHistogramOption;
+    displayedData: OuaHistogramOption;
+    onDisplayPredictionChange: (option: OuaHistogramOption) => void;
+    onDisplayedDataChange: (option: OuaHistogramOption) => void;
+    /** Per-panel DEFAULT(hidden 30)/CUSTOM sampling window. */
+    windowMode: 'default' | 'custom';
+    windowTicks?: number;
+    onWindowModeChange: (mode: 'default' | 'custom') => void;
+    onWindowTicksChange: (ticks: number) => void;
+    effectiveWindow: number;
     selection: OuaActiveSelection;
-    requiredSampleSize: number;
     marketTag: string | null;
     marketStatus: 'live' | 'warming' | 'watch-only' | 'none';
     editable: boolean;
+    /** Compact truthful identity of the entry signal this panel's Major
+     * evaluates (the intra-histogram pairing + the shared analysis
+     * sample) — visible even when the visual selectors diverge. */
+    signalIdentity?: string;
 }) => {
     const accent = ouaAccentFor(side);
-    const counts = selection?.snapshot.counts ?? null;
-    const sampleSize = selection?.snapshot.sampleSize ?? 0;
-    const effectiveDataBarrier = dataLockedToPrediction
-        ? side === 'over'
-            ? clampOuaOverBarrier(purchaseBarrier)
-            : clampOuaUnderBarrier(purchaseBarrier)
-        : side === 'over'
-            ? clampOuaOverBarrier(dataBarrier)
-            : clampOuaUnderBarrier(dataBarrier);
-    const bars = counts && counts.length === 10 ? buildOverUnderBars(counts, effectiveDataBarrier) : null;
-    const liveValue = bars ? (side === 'over' ? bars.bars[0].percentage : bars.bars[1].percentage) : null;
-    const sideName = side === 'over' ? 'Over' : 'Under';
+    // The panel's OWN window over ITS OWN market's real digits — never
+    // the qualification snapshot of another window or market.
+    const windowed = useMemo(
+        () => (selection?.digits?.length ? computeOuaWindowedCounts(selection.digits, effectiveWindow) : null),
+        [selection?.digits, effectiveWindow]
+    );
+    const bars = windowed ? buildOverUnderBars(windowed.counts, displayedData.barrier) : null;
+    const liveValue = bars
+        ? displayedData.direction === 'over'
+            ? bars.bars[0].percentage
+            : bars.bars[1].percentage
+        : null;
+    // The AUTHORITATIVE analysis series' live percentage — computed from
+    // the SAME windowed counts of THIS panel's market (the series the
+    // signal actually compares), regardless of what the visual selectors
+    // display.
+    const analysisPercent = useMemo(() => {
+        if (!windowed) return null;
+        const { counts, sampleSize } = windowed;
+        const barrier = analysisBarrier;
+        if (barrier === undefined) return null;
+        const matching = counts.reduce(
+            (sum, count, digit) =>
+                sum + (side === 'over' ? (digit > barrier ? count : 0) : digit < barrier ? count : 0),
+            0
+        );
+        return (matching / sampleSize) * 100;
+    }, [windowed, analysisBarrier, side]);
+    const sampled = windowed?.sampleSize ?? 0;
+    const sampleText =
+        windowMode === 'default'
+            ? 'Default ticks sampled'
+            : sampled >= effectiveWindow
+              ? `${effectiveWindow} ticks sampled`
+              : `Loading custom sample — ${sampled} of ${effectiveWindow}`;
     const statusText =
         marketStatus === 'live'
             ? 'LIVE'
             : marketStatus === 'warming'
-                ? 'WARMING UP'
-                : marketStatus === 'watch-only'
-                    ? 'WATCH-ONLY'
-                    : 'NO MARKET';
+              ? 'WARMING UP'
+              : marketStatus === 'watch-only'
+                ? 'WATCH-ONLY'
+                : 'NO MARKET';
+    const emptyText = !selection
+        ? 'No market assigned yet — the scanner will arm one.'
+        : windowMode === 'default'
+          ? 'Loading Default sample…'
+          : `Loading custom sample — 0 of ${effectiveWindow}`;
     return (
-        <div className={classNames('dtl__histogram-dual-section', 'dtl__histogram-dual-section--major', 'dtl__oua-panel', {
-            'dtl__oua-panel--confirmation': badgeTone === 'confirmation',
-            'dtl__oua-side--disabled': !editable,
-        })}
-        style={badgeTone === 'major' ? { borderColor: accent, background: `${accent}14` } : undefined}
+        <div
+            className={classNames(
+                'dtl__histogram-dual-section',
+                'dtl__histogram-dual-section--major',
+                'dtl__oua-panel',
+                {
+                    'dtl__oua-panel--confirmation': badgeTone === 'confirmation',
+                    'dtl__oua-side--disabled': !editable,
+                }
+            )}
+            style={badgeTone === 'major' ? { borderColor: accent, background: `${accent}14` } : undefined}
         >
             <div className='dtl__histogram-section-title'>
-                <span className='dtl__oua-panel-role' style={{ color: accent }}>{roleLabel}</span>
+                <span className='dtl__oua-panel-role' style={{ color: accent }}>
+                    {roleLabel}
+                </span>
                 <span
-                    className={classNames('dtl__histogram-role-badge', badgeTone === 'major' ? 'dtl__histogram-role-badge--major' : 'dtl__oua-role-badge--confirmation')}
+                    className={classNames(
+                        'dtl__histogram-role-badge',
+                        badgeTone === 'major' ? 'dtl__histogram-role-badge--major' : 'dtl__oua-role-badge--confirmation'
+                    )}
                     style={
                         badgeTone === 'major'
                             ? { color: accent, borderColor: `${accent}66`, background: `${accent}1a` }
-                            : { color: OU_CONFIRMATION_COLOR, borderColor: `${OU_CONFIRMATION_COLOR}66`, background: `${OU_CONFIRMATION_COLOR}1a` }
+                            : {
+                                  color: OU_CONFIRMATION_COLOR,
+                                  borderColor: `${OU_CONFIRMATION_COLOR}66`,
+                                  background: `${OU_CONFIRMATION_COLOR}1a`,
+                              }
                     }
                 >
                     {roleBadge}
@@ -325,69 +482,133 @@ const OuaHistogramPanel = ({
             </div>
             <div className='dtl__oua-panel-prediction'>
                 <span className='dtl__oua-panel-predicting' style={{ color: accent }}>
-                    {`Predicting ${sideName} ${side === 'over' ? clampOuaOverBarrier(purchaseBarrier) : clampOuaUnderBarrier(purchaseBarrier)}`}
+                    {`Predicting ${displayPrediction.direction === 'over' ? 'Over' : 'Under'} ${displayPrediction.barrier}`}
                 </span>
-                <span className='dtl__oua-panel-sep' aria-hidden='true'>|</span>
+                <span className='dtl__oua-panel-sep' aria-hidden='true'>
+                    |
+                </span>
                 <span className='dtl__oua-panel-dataline'>
-                    {dataLockedToPrediction
-                        ? `Actual ${sideName} ${side === 'over' ? clampOuaOverBarrier(purchaseBarrier) : clampOuaUnderBarrier(purchaseBarrier)} data`
-                        : `Analyzing ${sideName} ${effectiveDataBarrier} data`}
+                    {`Analyzing ${displayedData.direction === 'over' ? 'Over' : 'Under'} ${displayedData.barrier} data`}
                 </span>
                 {marketTag && (
                     <>
-                        <span className='dtl__oua-panel-sep' aria-hidden='true'>|</span>
+                        <span className='dtl__oua-panel-sep' aria-hidden='true'>
+                            |
+                        </span>
                         <span className='dtl__oua-market-tag' title={marketTag}>{`Market: ${marketTag}`}</span>
                     </>
                 )}
             </div>
+            {signalIdentity && (
+                <div
+                    className='dtl__oua-signal-identity'
+                    title='The entry signal this panel evaluates — always inside this Major Histogram section (same market, same analysis window).'
+                >
+                    {signalIdentity}
+                </div>
+            )}
+            {tradePrediction !== undefined &&
+                onTradePredictionChange &&
+                analysisBarrier !== undefined &&
+                onAnalysisBarrierChange && (
+                    <div className='dtl__oua-histogram-controls'>
+                        <span className='dtl__oua-control'>
+                            <span className='dtl__oua-control-label'>Trade prediction</span>
+                            <BarrierSelect
+                                value={{ direction: side, barrier: tradePrediction }}
+                                onChange={selection => onTradePredictionChange(selection.barrier)}
+                                wrapClassName='dtl__histogram-major-select-wrap'
+                                selectClassName='dtl__histogram-major-select'
+                                chevronClassName='dtl__histogram-major-select-chevron'
+                                ariaLabel={`${roleLabel} trade prediction`}
+                                directions={[side]}
+                            />
+                        </span>
+                        <span className='dtl__oua-control'>
+                            <span className='dtl__oua-control-label'>Analysis data (signal)</span>
+                            <BarrierSelect
+                                value={{ direction: side, barrier: analysisBarrier }}
+                                onChange={selection => onAnalysisBarrierChange(selection.barrier)}
+                                wrapClassName='dtl__histogram-major-select-wrap'
+                                selectClassName='dtl__histogram-major-select'
+                                chevronClassName='dtl__histogram-major-select-chevron'
+                                ariaLabel={`${roleLabel} analysis data barrier`}
+                                directions={[side]}
+                            />
+                        </span>
+                        <div className='dtl__oua-live-value'>
+                            <Text
+                                size='xxs'
+                                color='less-prominent'
+                            >{`${ouaSideName(side)} ${analysisBarrier} data`}</Text>
+                            <Text size='s' weight='bold' style={{ color: accent }}>
+                                {analysisPercent === null ? '–' : `${analysisPercent.toFixed(2)}%`}
+                            </Text>
+                        </div>
+                    </div>
+                )}
             <div className='dtl__oua-histogram-controls'>
                 <span className='dtl__oua-control'>
-                    <span className='dtl__oua-control-label'>Purchase prediction</span>
+                    <span className='dtl__oua-control-label'>Display prediction</span>
                     <BarrierSelect
-                        value={{ direction: side, barrier: side === 'over' ? clampOuaOverBarrier(purchaseBarrier) : clampOuaUnderBarrier(purchaseBarrier) }}
-                        onChange={selection => onPurchaseBarrierChange(selection.barrier)}
+                        value={displayPrediction}
+                        onChange={onDisplayPredictionChange}
                         wrapClassName='dtl__histogram-major-select-wrap'
                         selectClassName='dtl__histogram-major-select'
                         chevronClassName='dtl__histogram-major-select-chevron'
-                        ariaLabel={`${roleLabel} purchase prediction`}
-                        directions={[side]}
+                        ariaLabel={`${roleLabel} display prediction (visual inspection only)`}
                     />
                 </span>
                 <span className='dtl__oua-control'>
-                    <span className='dtl__oua-control-label'>{dataLockedToPrediction ? 'Data (follows prediction)' : 'Data barrier'}</span>
+                    <span className='dtl__oua-control-label'>Displayed data</span>
                     <BarrierSelect
-                        value={{ direction: side, barrier: effectiveDataBarrier }}
-                        onChange={selection => onDataBarrierChange(selection.barrier)}
+                        value={displayedData}
+                        onChange={onDisplayedDataChange}
                         wrapClassName='dtl__histogram-major-select-wrap'
                         selectClassName='dtl__histogram-major-select'
                         chevronClassName='dtl__histogram-major-select-chevron'
-                        ariaLabel={`${roleLabel} data barrier`}
-                        directions={[side]}
+                        ariaLabel={`${roleLabel} displayed data series (visual inspection only)`}
                     />
                 </span>
+                <HistogramWindowControl
+                    mode={windowMode}
+                    customTicks={windowTicks}
+                    min={HISTOGRAM_WINDOW_MIN}
+                    onModeChange={onWindowModeChange}
+                    onCustomTicksChange={onWindowTicksChange}
+                    selectAriaLabel={`${roleLabel} sampling window mode`}
+                    inputAriaLabel={`${roleLabel} custom sampling ticks`}
+                />
                 <div className='dtl__oua-live-value'>
-                    <Text size='xxs' color='less-prominent'>{`${sideName} ${effectiveDataBarrier} data`}</Text>
-                    <Text size='s' weight='bold' style={{ color: accent }}>{liveValue === null ? '–' : `${liveValue.toFixed(2)}%`}</Text>
+                    <Text
+                        size='xxs'
+                        color='less-prominent'
+                    >{`${displayedData.direction === 'over' ? 'Over' : 'Under'} ${displayedData.barrier} data`}</Text>
+                    <Text size='s' weight='bold' style={{ color: accent }}>
+                        {liveValue === null ? '–' : `${liveValue.toFixed(2)}%`}
+                    </Text>
                 </div>
             </div>
             {bars ? (
                 <DistributionHistogram
                     bars={bars.bars}
-                    chartLabel={`${roleLabel} ${sideName} ${effectiveDataBarrier} over versus under versus equal distribution histogram`}
+                    chartLabel={`${roleLabel} ${displayedData.direction === 'over' ? 'Over' : 'Under'} ${displayedData.barrier} over versus under versus equal distribution histogram`}
                 />
             ) : (
                 <div className='dtl__empty'>
                     <Text size='xs' color='less-prominent'>
-                        {selection ? `Warming up — ${sampleSize} of ${requiredSampleSize} ticks sampled.` : 'No market assigned yet — the scanner will arm one.'}
+                        {emptyText}
                     </Text>
                 </div>
             )}
             <div className='dtl__oua-panel-meta'>
-                <span>{`${sampleSize} of ${requiredSampleSize} ticks sampled`}</span>
-                <span className={classNames('dtl__oua-panel-status', {
-                    'dtl__oua-panel-status--live': marketStatus === 'live',
-                    'dtl__oua-panel-status--watch': marketStatus === 'watch-only',
-                })}>
+                <span>{sampleText}</span>
+                <span
+                    className={classNames('dtl__oua-panel-status', {
+                        'dtl__oua-panel-status--live': marketStatus === 'live',
+                        'dtl__oua-panel-status--watch': marketStatus === 'watch-only',
+                    })}
+                >
                     {statusText}
                 </span>
             </div>
@@ -395,15 +616,23 @@ const OuaHistogramPanel = ({
     );
 };
 
-/** Per-side signal status row for the Automation card. */
+/** Per-side signal status row for the Automation card — names the EXACT
+ * intra-histogram pairing and market the engine evaluates (the Over
+ * signal compares the Over Major's internal Over-series vs ITS OWN paired
+ * Under-series on the Over market; the Under signal mirrors it inside the
+ * Under Major). */
 const OuaSignalRow = ({
     side,
     status,
     enabled,
+    pairingLabel,
+    marketLabel,
 }: {
     side: OuaSide;
     status: OuaSignalStatus | null;
     enabled: boolean;
+    pairingLabel: string;
+    marketLabel: string | null;
 }) => (
     <div className={classNames('dtl__oua-signal-row', { 'dtl__oua-signal-row--disabled': !enabled })}>
         <span className='dtl__oua-signal-side'>{side === 'under' ? 'Under' : 'Over'}</span>
@@ -417,12 +646,23 @@ const OuaSignalRow = ({
                 ? `${status.oppositePercent.toFixed(2)}%`
                 : '–'}
         </span>
+        <span
+            className='dtl__oua-signal-pairing'
+            title='The two series compared INSIDE this side Major Histogram — same market, same analysis window.'
+        >
+            {`${pairingLabel}${marketLabel ? ` · ${marketLabel}` : ''}`}
+        </span>
         {status && status.declines > 0 && (
             <span className='dtl__oua-signal-declines'>{`Retest declines: ${status.declines}`}</span>
         )}
-        <span className='dtl__oua-signal-reason'>{status?.reason ?? (enabled ? 'Waiting for the scanner' : 'Side disabled — enable Both or select this side')}</span>
+        <span className='dtl__oua-signal-reason'>
+            {status?.reason ??
+                (enabled ? 'Waiting for the scanner' : 'Side disabled — enable Both or select this side')}
+        </span>
     </div>
 );
+
+const OUA_PANEL_STORAGE_PREFIX = 'digit_trading_lab_oua_histogram.';
 
 export const OverUnderAutomationWorkspace = ({
     config,
@@ -478,54 +718,150 @@ export const OverUnderAutomationWorkspace = ({
     const overSelection = activeSelections.over;
     const underSelection = activeSelections.under;
     const activeSideSelection = singleSide === 'over' ? overSelection : underSelection;
-    const distributionSelection = bothEnabled ? overSelection : activeSideSelection;
-    const distributionSnapshot = distributionSelection?.snapshot ?? null;
 
-    const panelMarketStatus = (selection: OuaActiveSelection, watchOnly: boolean): 'live' | 'warming' | 'watch-only' | 'none' => {
+    // ── Per-panel visual inspection settings (untouched → follow the
+    // mode defaults; customized → never overwritten by prediction edits).
+    const panelSettings = config.ouAutomationPanelSettings;
+    const tradeBarrierOf = (side: OuaSide) => (side === 'over' ? overPurchaseBarrier : underPurchaseBarrier);
+    const analysisBarrierOf = (side: OuaSide) => (side === 'over' ? overDataBarrier : underDataBarrier);
+    const resolvePanelVisual = (
+        key: keyof OuaPanelSettingsRecord,
+        side: OuaSide,
+        kind: 'major' | 'confirmation'
+    ): { displayPrediction: OuaHistogramOption; displayedData: OuaHistogramOption } => ({
+        displayPrediction: panelSettings[key]?.displayPrediction ?? { direction: side, barrier: tradeBarrierOf(side) },
+        displayedData: panelSettings[key]?.displayedData ?? {
+            direction: side,
+            barrier: kind === 'major' ? analysisBarrierOf(side) : tradeBarrierOf(side),
+        },
+    });
+    const setPanelOption = (
+        key: keyof OuaPanelSettingsRecord,
+        field: 'displayPrediction' | 'displayedData',
+        option: OuaHistogramOption
+    ) => {
+        const validated = normalizeOuaHistogramOption(option);
+        if (!validated) return;
+        onConfigChange({
+            ouAutomationPanelSettings: {
+                ...panelSettings,
+                [key]: { ...panelSettings[key], [field]: validated },
+            },
+        });
+    };
+
+    // ── Per-panel sampling windows (DEFAULT = the hidden 30-tick panel
+    // window; CUSTOM = the user's own quantity, seeded 200 on first
+    // switch — the original sections' exact preference mechanics,
+    // persisted per panel). Purely display: the entry signal keeps
+    // evaluating the tool's shared analysis sample.
+    const singleMajorWindow = useHistogramWindowPreference(
+        `${OUA_PANEL_STORAGE_PREFIX}single_major.window`,
+        HISTOGRAM_WINDOW_MIN
+    );
+    const confirmationWindow = useHistogramWindowPreference(
+        `${OUA_PANEL_STORAGE_PREFIX}confirmation.window`,
+        HISTOGRAM_WINDOW_MIN
+    );
+    const overMajorWindow = useHistogramWindowPreference(
+        `${OUA_PANEL_STORAGE_PREFIX}over_major.window`,
+        HISTOGRAM_WINDOW_MIN
+    );
+    const underMajorWindow = useHistogramWindowPreference(
+        `${OUA_PANEL_STORAGE_PREFIX}under_major.window`,
+        HISTOGRAM_WINDOW_MIN
+    );
+
+    const panelMarketStatus = (
+        selection: OuaActiveSelection,
+        watchOnly: boolean
+    ): 'live' | 'warming' | 'watch-only' | 'none' => {
         if (!selection) return 'none';
         if (watchOnly) return 'watch-only';
         return selection.snapshot.ready ? 'live' : 'warming';
     };
 
-    const distributionStatusText = disconnected
-        ? 'Disconnected — waiting for the connection to recover…'
-        : scannerStatus === 'idle'
-            ? 'Scanner off — turn on Scan Eligible Markets to stream a market.'
-            : scannerStatus === 'loading'
-                ? 'Loading market histories…'
-                : distributionSelection
-                    ? `Warming up — ${distributionSelection.snapshot.sampleSize} of ${requiredSampleSize} ticks sampled.`
-                    : 'Waiting for the scanner to arm a market…';
-
-    const distributionSubtitle = distributionSelection
-        ? `${distributionSelection.displayName} · ${distributionSelection.snapshot.sampleSize} of ${requiredSampleSize} ticks`
-            + (bothEnabled && underSelection && underSelection.symbol !== distributionSelection.symbol
-                ? ` · Under market: ${underSelection.displayName}`
-                : '')
-        : 'No active market yet';
-
-    const scannerSubtitle = scannerStatus === 'loading'
-        ? 'Loading market histories'
-        : scannerStatus === 'scanning'
-            ? `${scannerResults.filter(result => result.qualifies).length} eligible of ${scannerResults.length} scanned`
-            : 'Scanner off';
-
+    // ── Per-side digit-distribution status (truthful, never decorative).
     const sideResult = (side: OuaSide): OuaScannerResult | null => {
         const symbol = runtime.sides[side].marketSymbol;
-        return symbol ? scannerResults.find(result => result.symbol === symbol) ?? null : null;
+        return symbol ? (scannerResults.find(result => result.symbol === symbol) ?? null) : null;
     };
+    const sideDigitStatus = (side: OuaSide): { statusText: string; statusTone: OuaDigitSectionStatusTone } => {
+        const selection = side === 'over' ? overSelection : underSelection;
+        if (disconnected) return { statusText: 'Disconnected', statusTone: 'error' };
+        if (scannerStatus === 'idle') return { statusText: 'Scanner off', statusTone: 'info' };
+        if (scannerStatus === 'loading') return { statusText: 'Loading', statusTone: 'info' };
+        if (!selection) return { statusText: 'Scanning', statusTone: 'info' };
+        const lastTickAt = runtime.sides[side].lastTickAt;
+        if (lastTickAt !== null && Date.now() - lastTickAt > OUA_STALE_TICK_MS) {
+            return { statusText: 'Stale', statusTone: 'warn' };
+        }
+        const result = sideResult(side);
+        const qualified = (side === 'over' ? result?.over?.qualified : result?.under?.qualified) === true;
+        if (runtime.sides[side].watchOnly) return { statusText: 'Watching', statusTone: 'warn' };
+        if (qualified) return { statusText: 'Qualified', statusTone: 'ok' };
+        if (!selection.snapshot.ready) return { statusText: 'Loading', statusTone: 'info' };
+        return { statusText: 'Watching', statusTone: 'warn' };
+    };
+    const digitSectionOf = (side: OuaSide): OuaDigitSectionData => {
+        const selection = side === 'over' ? overSelection : underSelection;
+        const { statusText, statusTone } = sideDigitStatus(side);
+        return {
+            side,
+            snapshot: selection?.snapshot ?? null,
+            lastDigit: selection?.lastDigit ?? null,
+            marketTag: selection?.displayName ?? null,
+            statusText,
+            statusTone,
+            waitingText: disconnected
+                ? 'Disconnected — waiting for the connection to recover…'
+                : scannerStatus === 'idle'
+                  ? 'Scanner off — turn on Scan Eligible Markets to stream a market.'
+                  : scannerStatus === 'loading'
+                    ? 'Loading market histories…'
+                    : 'Waiting for the scanner to arm a market…',
+        };
+    };
+    const digitSections = bothEnabled
+        ? [digitSectionOf('over'), digitSectionOf('under')]
+        : [digitSectionOf(singleSide)];
+
+    const distributionSubtitle = bothEnabled
+        ? `Over: ${overSelection?.displayName ?? 'no market'} · Under: ${underSelection?.displayName ?? 'no market'}`
+        : activeSideSelection
+          ? `${activeSideSelection.displayName} · ${activeSideSelection.snapshot.sampleSize} of ${requiredSampleSize} ticks`
+          : 'No active market yet';
+
+    const scannerSubtitle =
+        scannerStatus === 'loading'
+            ? 'Loading market histories'
+            : scannerStatus === 'scanning'
+              ? `${scannerResults.filter(result => result.qualifies).length} eligible of ${scannerResults.length} scanned`
+              : 'Scanner off';
+
+    // The authoritative intra-histogram pairing each side's signal
+    // evaluates (inside ITS OWN Major section — same market, same
+    // analysis window; the other side's Major never participates).
+    const overSignalIdentity = `Signal compares Over ${overDataBarrier} vs Under ${underDataBarrier} · analysis sample`;
+    const underSignalIdentity = `Signal compares Under ${underDataBarrier} vs Over ${overDataBarrier} · analysis sample`;
 
     return (
         <HintsBehindQuestion>
             {wrap(
                 <CollapsibleCard
                     title='Over/Under Automation Trading'
-                    subtitle={bothEnabled ? 'Both sides — buy Over & Under independently' : `Single side — hunting ${singleSide === 'over' ? 'Over' : 'Under'} signals`}
+                    subtitle={
+                        bothEnabled
+                            ? 'Both sides — buy Over & Under independently'
+                            : `Single side — hunting ${singleSide === 'over' ? 'Over' : 'Under'} signals`
+                    }
                     className='dtl__oua-primary'
                 >
                     <div className='dtl__config'>
                         <div className='dtl__config-field'>
-                            <Text size='xs' color='less-prominent'>Signal Side</Text>
+                            <Text size='xs' color='less-prominent'>
+                                Signal Side
+                            </Text>
                             <div className='dtl__prediction-group'>
                                 <button
                                     type='button'
@@ -533,10 +869,18 @@ export const OverUnderAutomationWorkspace = ({
                                         'dtl__prediction-btn--active': !bothEnabled && singleSide === 'over',
                                         'dtl__prediction-btn--locked': bothEnabled,
                                     })}
-                                    style={!bothEnabled && singleSide === 'over' ? { borderColor: '#818cf8', backgroundColor: '#818cf822', color: '#818cf8' } : undefined}
+                                    style={
+                                        !bothEnabled && singleSide === 'over'
+                                            ? { borderColor: '#818cf8', backgroundColor: '#818cf822', color: '#818cf8' }
+                                            : undefined
+                                    }
                                     disabled={bothEnabled || isRunning}
                                     aria-disabled={bothEnabled || isRunning}
-                                    title={bothEnabled ? 'Both is ON — each side keeps its own market and signal. Turn Both off to hunt a single side.' : undefined}
+                                    title={
+                                        bothEnabled
+                                            ? 'Both is ON — each side keeps its own market and signal. Turn Both off to hunt a single side.'
+                                            : undefined
+                                    }
                                     onClick={() => onConfigChange({ prediction: 'over' })}
                                 >
                                     Over
@@ -547,26 +891,38 @@ export const OverUnderAutomationWorkspace = ({
                                         'dtl__prediction-btn--active': !bothEnabled && singleSide === 'under',
                                         'dtl__prediction-btn--locked': bothEnabled,
                                     })}
-                                    style={!bothEnabled && singleSide === 'under' ? { borderColor: '#f59e0b', backgroundColor: '#f59e0b22', color: '#f59e0b' } : undefined}
+                                    style={
+                                        !bothEnabled && singleSide === 'under'
+                                            ? { borderColor: '#f59e0b', backgroundColor: '#f59e0b22', color: '#f59e0b' }
+                                            : undefined
+                                    }
                                     disabled={bothEnabled || isRunning}
                                     aria-disabled={bothEnabled || isRunning}
-                                    title={bothEnabled ? 'Both is ON — each side keeps its own market and signal. Turn Both off to hunt a single side.' : undefined}
+                                    title={
+                                        bothEnabled
+                                            ? 'Both is ON — each side keeps its own market and signal. Turn Both off to hunt a single side.'
+                                            : undefined
+                                    }
                                     onClick={() => onConfigChange({ prediction: 'under' })}
                                 >
                                     Under
                                 </button>
                             </div>
                             {bothEnabled && (
-                                <Text size='xxs' color='less-prominent'>Faded while Both is ON — your single-side choice is kept.</Text>
+                                <Text size='xxs' color='less-prominent'>
+                                    Faded while Both is ON — your single-side choice is kept.
+                                </Text>
                             )}
                         </div>
                         <div className='dtl__config-field dtl__config-field--settlement-sounds'>
                             <div className='dtl__settlement-sound-copy'>
                                 <span className='dtl__mm-labelrow'>
-                                    <Text size='xs' color='less-prominent'>Both</Text>
+                                    <Text size='xs' color='less-prominent'>
+                                        Both
+                                    </Text>
                                     <QuestionHint
                                         label='Both'
-                                        text='Monitor Over AND Under independently — each side keeps its OWN market assignment (the same symbol or two different symbols), its own signal and its own stake progression. Both sides may purchase on their own qualifying markets, subject to the shared risk limits; only a shared market&apos;s same tick is resolved to the stronger side. Default OFF.'
+                                        text="Monitor Over AND Under independently — each side keeps its OWN market assignment (the same symbol or two different symbols), its own signal and its own stake progression. Both sides may purchase on their own qualifying markets, subject to the shared risk limits; only a shared market's same tick is resolved to the stronger side. Default OFF."
                                     />
                                 </span>
                             </div>
@@ -584,7 +940,9 @@ export const OverUnderAutomationWorkspace = ({
                                         label='Over Prediction'
                                         hint='The barrier the bot BUYS for the Over side while Both is ON (default 3). The Over panel of the histogram edits the same value — one source of truth.'
                                         value={config.ouAutomationOverPrediction}
-                                        onChange={value => onConfigChange({ ouAutomationOverPrediction: clampOuaOverBarrier(value) })}
+                                        onChange={value =>
+                                            onConfigChange({ ouAutomationOverPrediction: clampOuaOverBarrier(value) })
+                                        }
                                         min={0}
                                         max={8}
                                         step={1}
@@ -595,7 +953,9 @@ export const OverUnderAutomationWorkspace = ({
                                         label='Under Prediction'
                                         hint='The barrier the bot BUYS for the Under side while Both is ON (default 6). The Under panel of the histogram edits the same value — one source of truth.'
                                         value={config.ouAutomationUnderPrediction}
-                                        onChange={value => onConfigChange({ ouAutomationUnderPrediction: clampOuaUnderBarrier(value) })}
+                                        onChange={value =>
+                                            onConfigChange({ ouAutomationUnderPrediction: clampOuaUnderBarrier(value) })
+                                        }
                                         min={1}
                                         max={9}
                                         step={1}
@@ -607,12 +967,18 @@ export const OverUnderAutomationWorkspace = ({
                                 <NumberField
                                     label={`${singleSide === 'over' ? 'Over' : 'Under'} Prediction`}
                                     hint={`The barrier the bot BUYS on the ${singleSide === 'over' ? 'Over' : 'Under'} side (default ${singleSide === 'over' ? '3' : '6'}). The histogram panels edit the same value — one source of truth.`}
-                                    value={singleSide === 'over' ? config.ouAutomationOverPrediction : config.ouAutomationUnderPrediction}
-                                    onChange={value => onConfigChange(
+                                    value={
                                         singleSide === 'over'
-                                            ? { ouAutomationOverPrediction: clampOuaOverBarrier(value) }
-                                            : { ouAutomationUnderPrediction: clampOuaUnderBarrier(value) },
-                                    )}
+                                            ? config.ouAutomationOverPrediction
+                                            : config.ouAutomationUnderPrediction
+                                    }
+                                    onChange={value =>
+                                        onConfigChange(
+                                            singleSide === 'over'
+                                                ? { ouAutomationOverPrediction: clampOuaOverBarrier(value) }
+                                                : { ouAutomationUnderPrediction: clampOuaUnderBarrier(value) }
+                                        )
+                                    }
                                     min={singleSide === 'over' ? 0 : 1}
                                     max={singleSide === 'over' ? 8 : 9}
                                     step={1}
@@ -622,10 +988,12 @@ export const OverUnderAutomationWorkspace = ({
                         <div className='dtl__config-field dtl__config-field--settlement-sounds'>
                             <div className='dtl__settlement-sound-copy'>
                                 <span className='dtl__mm-labelrow'>
-                                    <Text size='xs' color='less-prominent'>Scan Eligible Markets</Text>
+                                    <Text size='xs' color='less-prominent'>
+                                        Scan Eligible Markets
+                                    </Text>
                                     <QuestionHint
                                         label='Scan Eligible Markets'
-                                        text='While ON, the tool continuously samples your selected market categories, ranks eligible markets and arms a qualifying one per side when a side&apos;s market stops qualifying. Each side&apos;s market stays sticky while it qualifies for that side.'
+                                        text="While ON, the tool continuously samples your selected market categories, ranks eligible markets and arms a qualifying one per side when a side's market stops qualifying. Each side's market stays sticky while it qualifies for that side."
                                     />
                                 </span>
                             </div>
@@ -633,22 +1001,26 @@ export const OverUnderAutomationWorkspace = ({
                                 id='dtl-oua-scanner'
                                 name='Scan eligible markets'
                                 is_enabled={config.ouAutomationScannerEnabled}
-                                handleToggle={() => onConfigChange({ ouAutomationScannerEnabled: !config.ouAutomationScannerEnabled })}
+                                handleToggle={() =>
+                                    onConfigChange({ ouAutomationScannerEnabled: !config.ouAutomationScannerEnabled })
+                                }
                             />
                         </div>
                     </div>
                 </CollapsibleCard>,
-                'main')}
+                'main'
+            )}
 
             {wrap(
-                <CollapsibleCard title='Live Digit Distribution' subtitle={distributionSubtitle} bodyClassName='dtl__collapsible-card-body--digit-cycle'>
-                    <OuaDigitCycle
-                        snapshot={distributionSnapshot}
-                        lastDigit={distributionSelection?.lastDigit ?? null}
-                        statusText={distributionStatusText}
-                    />
+                <CollapsibleCard
+                    title='Live Digit Distribution'
+                    subtitle={distributionSubtitle}
+                    bodyClassName='dtl__collapsible-card-body--digit-cycle'
+                >
+                    <OuaDigitSections sections={digitSections} />
                 </CollapsibleCard>,
-                'digit_distribution')}
+                'digit_distribution'
+            )}
 
             {wrap(
                 <CollapsibleCard
@@ -656,7 +1028,7 @@ export const OverUnderAutomationWorkspace = ({
                     subtitle={
                         bothEnabled
                             ? `Over Major: buy Over ${overPurchaseBarrier} on Over ${overDataBarrier} data · Under Major: buy Under ${underPurchaseBarrier} on Under ${underDataBarrier} data`
-                            : `Major: buy ${singleSide === 'over' ? 'Over' : 'Under'} ${singleSide === 'over' ? overPurchaseBarrier : underPurchaseBarrier} on ${singleSide === 'over' ? `Over ${overDataBarrier}` : `Under ${underDataBarrier}`} data · Confirmation: actual ${singleSide === 'over' ? 'Over' : 'Under'} ${singleSide === 'over' ? overPurchaseBarrier : underPurchaseBarrier} data`
+                            : `Major: buy ${singleSide === 'over' ? 'Over' : 'Under'} ${singleSide === 'over' ? overPurchaseBarrier : underPurchaseBarrier} on ${singleSide === 'over' ? `Over ${overDataBarrier}` : `Under ${underDataBarrier}`} data · each panel has its own sampling window`
                     }
                     persistenceKey='digit_trading_lab_histogram_open.over_under_automation'
                 >
@@ -668,32 +1040,74 @@ export const OverUnderAutomationWorkspace = ({
                                     roleBadge='MAJOR'
                                     badgeTone='major'
                                     side='over'
-                                    purchaseBarrier={overPurchaseBarrier}
-                                    dataBarrier={overDataBarrier}
-                                    dataLockedToPrediction={false}
-                                    onPurchaseBarrierChange={value => onConfigChange({ ouAutomationOverPrediction: clampOuaOverBarrier(value) })}
-                                    onDataBarrierChange={value => onConfigChange({ ouAutomationOverDataBarrier: clampOuaOverBarrier(value) })}
+                                    tradePrediction={overPurchaseBarrier}
+                                    onTradePredictionChange={value =>
+                                        onConfigChange({ ouAutomationOverPrediction: clampOuaOverBarrier(value) })
+                                    }
+                                    analysisBarrier={overDataBarrier}
+                                    onAnalysisBarrierChange={value =>
+                                        onConfigChange({ ouAutomationOverDataBarrier: clampOuaOverBarrier(value) })
+                                    }
+                                    displayPrediction={
+                                        resolvePanelVisual('overMajor', 'over', 'major').displayPrediction
+                                    }
+                                    displayedData={resolvePanelVisual('overMajor', 'over', 'major').displayedData}
+                                    onDisplayPredictionChange={option =>
+                                        setPanelOption('overMajor', 'displayPrediction', option)
+                                    }
+                                    onDisplayedDataChange={option =>
+                                        setPanelOption('overMajor', 'displayedData', option)
+                                    }
+                                    windowMode={overMajorWindow.preference.mode}
+                                    windowTicks={overMajorWindow.preference.ticks}
+                                    onWindowModeChange={overMajorWindow.setMode}
+                                    onWindowTicksChange={overMajorWindow.setCustomTicks}
+                                    effectiveWindow={resolveOuaPanelWindow(
+                                        overMajorWindow.preference.mode,
+                                        overMajorWindow.preference.ticks
+                                    )}
                                     selection={overSelection}
-                                    requiredSampleSize={requiredSampleSize}
                                     marketTag={overSelection?.displayName ?? null}
                                     marketStatus={panelMarketStatus(overSelection, runtime.sides.over.watchOnly)}
                                     editable
+                                    signalIdentity={overSignalIdentity}
                                 />
                                 <OuaHistogramPanel
                                     roleLabel='Under — Major Histogram'
                                     roleBadge='MAJOR'
                                     badgeTone='major'
                                     side='under'
-                                    purchaseBarrier={underPurchaseBarrier}
-                                    dataBarrier={underDataBarrier}
-                                    dataLockedToPrediction={false}
-                                    onPurchaseBarrierChange={value => onConfigChange({ ouAutomationUnderPrediction: clampOuaUnderBarrier(value) })}
-                                    onDataBarrierChange={value => onConfigChange({ ouAutomationUnderDataBarrier: clampOuaUnderBarrier(value) })}
+                                    tradePrediction={underPurchaseBarrier}
+                                    onTradePredictionChange={value =>
+                                        onConfigChange({ ouAutomationUnderPrediction: clampOuaUnderBarrier(value) })
+                                    }
+                                    analysisBarrier={underDataBarrier}
+                                    onAnalysisBarrierChange={value =>
+                                        onConfigChange({ ouAutomationUnderDataBarrier: clampOuaUnderBarrier(value) })
+                                    }
+                                    displayPrediction={
+                                        resolvePanelVisual('underMajor', 'under', 'major').displayPrediction
+                                    }
+                                    displayedData={resolvePanelVisual('underMajor', 'under', 'major').displayedData}
+                                    onDisplayPredictionChange={option =>
+                                        setPanelOption('underMajor', 'displayPrediction', option)
+                                    }
+                                    onDisplayedDataChange={option =>
+                                        setPanelOption('underMajor', 'displayedData', option)
+                                    }
+                                    windowMode={underMajorWindow.preference.mode}
+                                    windowTicks={underMajorWindow.preference.ticks}
+                                    onWindowModeChange={underMajorWindow.setMode}
+                                    onWindowTicksChange={underMajorWindow.setCustomTicks}
+                                    effectiveWindow={resolveOuaPanelWindow(
+                                        underMajorWindow.preference.mode,
+                                        underMajorWindow.preference.ticks
+                                    )}
                                     selection={underSelection}
-                                    requiredSampleSize={requiredSampleSize}
                                     marketTag={underSelection?.displayName ?? null}
                                     marketStatus={panelMarketStatus(underSelection, runtime.sides.under.watchOnly)}
                                     editable
+                                    signalIdentity={underSignalIdentity}
                                 />
                             </>
                         ) : singleSide === 'over' ? (
@@ -703,29 +1117,64 @@ export const OverUnderAutomationWorkspace = ({
                                     roleBadge='MAJOR'
                                     badgeTone='major'
                                     side='over'
-                                    purchaseBarrier={overPurchaseBarrier}
-                                    dataBarrier={overDataBarrier}
-                                    dataLockedToPrediction={false}
-                                    onPurchaseBarrierChange={value => onConfigChange({ ouAutomationOverPrediction: clampOuaOverBarrier(value) })}
-                                    onDataBarrierChange={value => onConfigChange({ ouAutomationOverDataBarrier: clampOuaOverBarrier(value) })}
+                                    tradePrediction={overPurchaseBarrier}
+                                    onTradePredictionChange={value =>
+                                        onConfigChange({ ouAutomationOverPrediction: clampOuaOverBarrier(value) })
+                                    }
+                                    analysisBarrier={overDataBarrier}
+                                    onAnalysisBarrierChange={value =>
+                                        onConfigChange({ ouAutomationOverDataBarrier: clampOuaOverBarrier(value) })
+                                    }
+                                    displayPrediction={
+                                        resolvePanelVisual('singleMajor', 'over', 'major').displayPrediction
+                                    }
+                                    displayedData={resolvePanelVisual('singleMajor', 'over', 'major').displayedData}
+                                    onDisplayPredictionChange={option =>
+                                        setPanelOption('singleMajor', 'displayPrediction', option)
+                                    }
+                                    onDisplayedDataChange={option =>
+                                        setPanelOption('singleMajor', 'displayedData', option)
+                                    }
+                                    windowMode={singleMajorWindow.preference.mode}
+                                    windowTicks={singleMajorWindow.preference.ticks}
+                                    onWindowModeChange={singleMajorWindow.setMode}
+                                    onWindowTicksChange={singleMajorWindow.setCustomTicks}
+                                    effectiveWindow={resolveOuaPanelWindow(
+                                        singleMajorWindow.preference.mode,
+                                        singleMajorWindow.preference.ticks
+                                    )}
                                     selection={overSelection}
-                                    requiredSampleSize={requiredSampleSize}
                                     marketTag={overSelection?.displayName ?? null}
                                     marketStatus={panelMarketStatus(overSelection, runtime.sides.over.watchOnly)}
                                     editable
+                                    signalIdentity={overSignalIdentity}
                                 />
                                 <OuaHistogramPanel
                                     roleLabel='Confirmation Histogram'
                                     roleBadge='CONFIRMATION'
                                     badgeTone='confirmation'
                                     side='over'
-                                    purchaseBarrier={overPurchaseBarrier}
-                                    dataBarrier={overPurchaseBarrier}
-                                    dataLockedToPrediction
-                                    onPurchaseBarrierChange={value => onConfigChange({ ouAutomationOverPrediction: clampOuaOverBarrier(value) })}
-                                    onDataBarrierChange={() => undefined}
+                                    displayPrediction={
+                                        resolvePanelVisual('confirmation', 'over', 'confirmation').displayPrediction
+                                    }
+                                    displayedData={
+                                        resolvePanelVisual('confirmation', 'over', 'confirmation').displayedData
+                                    }
+                                    onDisplayPredictionChange={option =>
+                                        setPanelOption('confirmation', 'displayPrediction', option)
+                                    }
+                                    onDisplayedDataChange={option =>
+                                        setPanelOption('confirmation', 'displayedData', option)
+                                    }
+                                    windowMode={confirmationWindow.preference.mode}
+                                    windowTicks={confirmationWindow.preference.ticks}
+                                    onWindowModeChange={confirmationWindow.setMode}
+                                    onWindowTicksChange={confirmationWindow.setCustomTicks}
+                                    effectiveWindow={resolveOuaPanelWindow(
+                                        confirmationWindow.preference.mode,
+                                        confirmationWindow.preference.ticks
+                                    )}
                                     selection={overSelection}
-                                    requiredSampleSize={requiredSampleSize}
                                     marketTag={overSelection?.displayName ?? null}
                                     marketStatus={panelMarketStatus(overSelection, runtime.sides.over.watchOnly)}
                                     editable
@@ -738,29 +1187,64 @@ export const OverUnderAutomationWorkspace = ({
                                     roleBadge='MAJOR'
                                     badgeTone='major'
                                     side='under'
-                                    purchaseBarrier={underPurchaseBarrier}
-                                    dataBarrier={underDataBarrier}
-                                    dataLockedToPrediction={false}
-                                    onPurchaseBarrierChange={value => onConfigChange({ ouAutomationUnderPrediction: clampOuaUnderBarrier(value) })}
-                                    onDataBarrierChange={value => onConfigChange({ ouAutomationUnderDataBarrier: clampOuaUnderBarrier(value) })}
+                                    tradePrediction={underPurchaseBarrier}
+                                    onTradePredictionChange={value =>
+                                        onConfigChange({ ouAutomationUnderPrediction: clampOuaUnderBarrier(value) })
+                                    }
+                                    analysisBarrier={underDataBarrier}
+                                    onAnalysisBarrierChange={value =>
+                                        onConfigChange({ ouAutomationUnderDataBarrier: clampOuaUnderBarrier(value) })
+                                    }
+                                    displayPrediction={
+                                        resolvePanelVisual('singleMajor', 'under', 'major').displayPrediction
+                                    }
+                                    displayedData={resolvePanelVisual('singleMajor', 'under', 'major').displayedData}
+                                    onDisplayPredictionChange={option =>
+                                        setPanelOption('singleMajor', 'displayPrediction', option)
+                                    }
+                                    onDisplayedDataChange={option =>
+                                        setPanelOption('singleMajor', 'displayedData', option)
+                                    }
+                                    windowMode={singleMajorWindow.preference.mode}
+                                    windowTicks={singleMajorWindow.preference.ticks}
+                                    onWindowModeChange={singleMajorWindow.setMode}
+                                    onWindowTicksChange={singleMajorWindow.setCustomTicks}
+                                    effectiveWindow={resolveOuaPanelWindow(
+                                        singleMajorWindow.preference.mode,
+                                        singleMajorWindow.preference.ticks
+                                    )}
                                     selection={underSelection}
-                                    requiredSampleSize={requiredSampleSize}
                                     marketTag={underSelection?.displayName ?? null}
                                     marketStatus={panelMarketStatus(underSelection, runtime.sides.under.watchOnly)}
                                     editable
+                                    signalIdentity={underSignalIdentity}
                                 />
                                 <OuaHistogramPanel
                                     roleLabel='Confirmation Histogram'
                                     roleBadge='CONFIRMATION'
                                     badgeTone='confirmation'
                                     side='under'
-                                    purchaseBarrier={underPurchaseBarrier}
-                                    dataBarrier={underPurchaseBarrier}
-                                    dataLockedToPrediction
-                                    onPurchaseBarrierChange={value => onConfigChange({ ouAutomationUnderPrediction: clampOuaUnderBarrier(value) })}
-                                    onDataBarrierChange={() => undefined}
+                                    displayPrediction={
+                                        resolvePanelVisual('confirmation', 'under', 'confirmation').displayPrediction
+                                    }
+                                    displayedData={
+                                        resolvePanelVisual('confirmation', 'under', 'confirmation').displayedData
+                                    }
+                                    onDisplayPredictionChange={option =>
+                                        setPanelOption('confirmation', 'displayPrediction', option)
+                                    }
+                                    onDisplayedDataChange={option =>
+                                        setPanelOption('confirmation', 'displayedData', option)
+                                    }
+                                    windowMode={confirmationWindow.preference.mode}
+                                    windowTicks={confirmationWindow.preference.ticks}
+                                    onWindowModeChange={confirmationWindow.setMode}
+                                    onWindowTicksChange={confirmationWindow.setCustomTicks}
+                                    effectiveWindow={resolveOuaPanelWindow(
+                                        confirmationWindow.preference.mode,
+                                        confirmationWindow.preference.ticks
+                                    )}
                                     selection={underSelection}
-                                    requiredSampleSize={requiredSampleSize}
                                     marketTag={underSelection?.displayName ?? null}
                                     marketStatus={panelMarketStatus(underSelection, runtime.sides.under.watchOnly)}
                                     editable
@@ -770,11 +1254,12 @@ export const OverUnderAutomationWorkspace = ({
                     </div>
                     <div className='dtl__histogram-mirror-footer'>
                         {bothEnabled
-                            ? 'Both panels are full majors on their OWN markets — the Over and Under assignments may be the same symbol or two different symbols. Predictions and data barriers are editable per side (one source of truth with the trading card).'
-                            : `Single-side mode: the Major panel analyses the ${singleSide === 'over' ? `Over ${overDataBarrier}` : `Under ${underDataBarrier}`} data series (independently editable) while the Confirmation panel always displays the ACTUAL purchase prediction's distribution — visual confirmation, never an extra trade trigger. Enable Both for two independent majors with their own markets.`}
+                            ? "Both panels are full majors on their OWN markets — the Over and Under assignments may be the same symbol or two different symbols. Trade prediction and Analysis data (signal) are the authoritative strategy controls (one source of truth with the trading card); Display prediction / Displayed data and each panel's sampling window are independent visual inspection settings that never change what the bot trades. Each signal compares its OWN Major panel's Over and Under series — same market, same analysis window."
+                            : `Single-side mode: the Major panel's Trade prediction and Analysis data (signal) drive the automation — its signal compares the Major's OWN Over and Under series on the same market and analysis window. The Confirmation panel is fully customizable visual inspection (prediction, data and sampling window are independent) and never participates in the entry signal. Enable Both for two independent majors with their own markets.`}
                     </div>
                 </CollapsibleCard>,
-                'histogram')}
+                'histogram'
+            )}
 
             {wrap(
                 <CollapsibleCard
@@ -786,7 +1271,9 @@ export const OverUnderAutomationWorkspace = ({
                     <div className='dtl__oua-automation'>
                         <div className='dtl__oua-automation-strategy'>
                             <span className='dtl__mm-labelrow'>
-                                <Text size='xs' color='prominent'>Strategy</Text>
+                                <Text size='xs' color='prominent'>
+                                    Strategy
+                                </Text>
                                 <QuestionHint label='Automation strategy' text={strategyHint} />
                             </span>
                         </div>
@@ -795,7 +1282,14 @@ export const OverUnderAutomationWorkspace = ({
                                 label='Distribution Threshold (%)'
                                 hint='A losing digit qualifies only STRICTLY below this value. Default 9.8 — a digit at exactly 9.8 fails. Applies to this tool only.'
                                 value={config.ouAutomationThreshold}
-                                onChange={value => onConfigChange({ ouAutomationThreshold: Math.min(OUA_THRESHOLD_MAX, Math.max(OUA_THRESHOLD_MIN, value)) })}
+                                onChange={value =>
+                                    onConfigChange({
+                                        ouAutomationThreshold: Math.min(
+                                            OUA_THRESHOLD_MAX,
+                                            Math.max(OUA_THRESHOLD_MIN, value)
+                                        ),
+                                    })
+                                }
                                 min={OUA_THRESHOLD_MIN}
                                 max={OUA_THRESHOLD_MAX}
                                 step={0.1}
@@ -805,7 +1299,14 @@ export const OverUnderAutomationWorkspace = ({
                                 label='Equality Tolerance (pp)'
                                 hint='How close the two data histograms must be to count as equal, in percentage points. Default 0 = exact integer-count equality (both series share one sample).'
                                 value={config.ouAutomationEqualityTolerance}
-                                onChange={value => onConfigChange({ ouAutomationEqualityTolerance: Math.min(OUA_EQUALITY_TOLERANCE_MAX, Math.max(OUA_EQUALITY_TOLERANCE_MIN, value)) })}
+                                onChange={value =>
+                                    onConfigChange({
+                                        ouAutomationEqualityTolerance: Math.min(
+                                            OUA_EQUALITY_TOLERANCE_MAX,
+                                            Math.max(OUA_EQUALITY_TOLERANCE_MIN, value)
+                                        ),
+                                    })
+                                }
                                 min={OUA_EQUALITY_TOLERANCE_MIN}
                                 max={OUA_EQUALITY_TOLERANCE_MAX}
                                 step={0.05}
@@ -817,10 +1318,14 @@ export const OverUnderAutomationWorkspace = ({
                                 const sideRuntime = runtime.sides[side];
                                 const enabled = bothEnabled || side === singleSide;
                                 const result = sideResult(side);
-                                const qualification = side === 'over' ? result?.over ?? null : result?.under ?? null;
+                                const qualification =
+                                    side === 'over' ? (result?.over ?? null) : (result?.under ?? null);
                                 const purchaseBarrier = side === 'over' ? overPurchaseBarrier : underPurchaseBarrier;
                                 return (
-                                    <div key={side} className={classNames('dtl__oua-gate', { 'dtl__oua-gate--disabled': !enabled })}>
+                                    <div
+                                        key={side}
+                                        className={classNames('dtl__oua-gate', { 'dtl__oua-gate--disabled': !enabled })}
+                                    >
                                         <span className='dtl__oua-gate-heading' style={{ color: ouaAccentFor(side) }}>
                                             {`${side === 'over' ? 'Over' : 'Under'} gate — buy ${side === 'over' ? `Over ${purchaseBarrier}` : `Under ${purchaseBarrier}`}`}
                                         </span>
@@ -833,25 +1338,40 @@ export const OverUnderAutomationWorkspace = ({
                                             <>
                                                 <span className='dtl__oua-gate-digits'>
                                                     {qualification.digits.map((digit, index) => (
-                                                        <span key={digit} className={classNames('dtl__oua-gate-digit', {
-                                                            'dtl__oua-gate-digit--pass': qualification.digitPercentages[index] < config.ouAutomationThreshold,
-                                                        })}>
+                                                        <span
+                                                            key={digit}
+                                                            className={classNames('dtl__oua-gate-digit', {
+                                                                'dtl__oua-gate-digit--pass':
+                                                                    qualification.digitPercentages[index] <
+                                                                    config.ouAutomationThreshold,
+                                                            })}
+                                                        >
                                                             {`${digit}: ${qualification.digitPercentages[index].toFixed(2)}%`}
                                                         </span>
                                                     ))}
                                                     {qualification.bonusDigit !== null && (
-                                                        <span className={classNames('dtl__oua-gate-digit', 'dtl__oua-gate-digit--bonus', { 'dtl__oua-gate-digit--pass': qualification.bonus })}>
+                                                        <span
+                                                            className={classNames(
+                                                                'dtl__oua-gate-digit',
+                                                                'dtl__oua-gate-digit--bonus',
+                                                                { 'dtl__oua-gate-digit--pass': qualification.bonus }
+                                                            )}
+                                                        >
                                                             {`${qualification.bonusDigit}: ${qualification.bonusPercentage.toFixed(2)}% (bonus)`}
                                                         </span>
                                                     )}
                                                 </span>
                                                 <span className='dtl__oua-gate-verdict'>
-                                                    {qualification.qualified ? 'PASS — each digit strictly below threshold' : 'FAIL — waiting for eligible digits'}
+                                                    {qualification.qualified
+                                                        ? 'PASS — each digit strictly below threshold'
+                                                        : 'FAIL — waiting for eligible digits'}
                                                 </span>
                                             </>
                                         ) : (
                                             <span className='dtl__oua-gate-verdict'>
-                                                {sideRuntime.marketSymbol ? 'Waiting for the market&apos;s sample…' : 'Waiting for the scanner to assign a market…'}
+                                                {sideRuntime.marketSymbol
+                                                    ? 'Waiting for the market&apos;s sample…'
+                                                    : 'Waiting for the scanner to assign a market…'}
                                             </span>
                                         )}
                                     </div>
@@ -859,8 +1379,20 @@ export const OverUnderAutomationWorkspace = ({
                             })}
                         </div>
                         <div className='dtl__oua-signals'>
-                            <OuaSignalRow side='over' status={signalStatus.over} enabled={bothEnabled || singleSide === 'over'} />
-                            <OuaSignalRow side='under' status={signalStatus.under} enabled={bothEnabled || singleSide === 'under'} />
+                            <OuaSignalRow
+                                side='over'
+                                status={signalStatus.over}
+                                enabled={bothEnabled || singleSide === 'over'}
+                                pairingLabel={`Over ${overDataBarrier} vs Under ${underDataBarrier}`}
+                                marketLabel={runtime.sides.over.marketDisplayName}
+                            />
+                            <OuaSignalRow
+                                side='under'
+                                status={signalStatus.under}
+                                enabled={bothEnabled || singleSide === 'under'}
+                                pairingLabel={`Under ${underDataBarrier} vs Over ${overDataBarrier}`}
+                                marketLabel={runtime.sides.under.marketDisplayName}
+                            />
                         </div>
                         <div className='dtl__oua-safeguards'>
                             {(['over', 'under'] as OuaSide[]).map(side => {
@@ -868,24 +1400,58 @@ export const OverUnderAutomationWorkspace = ({
                                 if (!sideRuntime.enabled) return null;
                                 return (
                                     <span key={side}>
-                                        <Text size='xxs' color='less-prominent'>{`${side === 'over' ? 'Over' : 'Under'} market:`}</Text>
-                                        {' '}{sideRuntime.marketDisplayName ?? '—'}
+                                        <Text
+                                            size='xxs'
+                                            color='less-prominent'
+                                        >{`${side === 'over' ? 'Over' : 'Under'} market:`}</Text>{' '}
+                                        {sideRuntime.marketDisplayName ?? '—'}
                                         {sideRuntime.watchOnly ? ' (watch-only — execution blocked)' : ''}
-                                        {sideRuntime.nextStake !== null ? ` · next stake ${sideRuntime.nextStake.toFixed(2)}` : ''}
-                                        {sideRuntime.lastTickAt ? ` · last tick ${new Date(sideRuntime.lastTickAt).toLocaleTimeString()}` : ''}
+                                        {sideRuntime.nextStake !== null
+                                            ? ` · next stake ${sideRuntime.nextStake.toFixed(2)}`
+                                            : ''}
+                                        {sideRuntime.lastTickAt
+                                            ? ` · last tick ${new Date(sideRuntime.lastTickAt).toLocaleTimeString()}`
+                                            : ''}
                                     </span>
                                 );
                             })}
-                            <span><Text size='xxs' color='less-prominent'>Both:</Text> {bothEnabled ? 'ON' : 'OFF'}</span>
-                            <span><Text size='xxs' color='less-prominent'>In-flight:</Text> {runtime.inFlight || runtime.waitingSettlement ? 'Yes' : 'No'}</span>
-                            <span><Text size='xxs' color='less-prominent'>Scanner:</Text> {scannerSubtitle}</span>
-                            {disconnected && <span className='dtl__oua-error'>Disconnected — the scanner resubscribes automatically on reconnect.</span>}
+                            <span>
+                                <Text size='xxs' color='less-prominent'>
+                                    Both:
+                                </Text>{' '}
+                                {bothEnabled ? 'ON' : 'OFF'}
+                            </span>
+                            <span>
+                                <Text size='xxs' color='less-prominent'>
+                                    In-flight:
+                                </Text>{' '}
+                                {runtime.inFlight || runtime.waitingSettlement ? 'Yes' : 'No'}
+                            </span>
+                            <span>
+                                <Text size='xxs' color='less-prominent'>
+                                    Scanner:
+                                </Text>{' '}
+                                {scannerSubtitle}
+                            </span>
+                            {disconnected && (
+                                <span className='dtl__oua-error'>
+                                    Disconnected — the scanner resubscribes automatically on reconnect.
+                                </span>
+                            )}
                             {runtime.configError && <span className='dtl__oua-error'>{runtime.configError}</span>}
-                            {runtime.lastReason && <span className='dtl__oua-lastreason'><Text size='xxs' color='less-prominent'>Last decision:</Text> {runtime.lastReason}</span>}
+                            {runtime.lastReason && (
+                                <span className='dtl__oua-lastreason'>
+                                    <Text size='xxs' color='less-prominent'>
+                                        Last decision:
+                                    </Text>{' '}
+                                    {runtime.lastReason}
+                                </span>
+                            )}
                         </div>
                     </div>
                 </CollapsibleCard>,
-                'automation')}
+                'automation'
+            )}
         </HintsBehindQuestion>
     );
 };
