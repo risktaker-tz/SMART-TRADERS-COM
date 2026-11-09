@@ -1015,6 +1015,12 @@ export const OUA_HISTOGRAM_DEFAULT_TICKS = 30;
  * its own trailing window (the tool's tick setting) inside the buffer. */
 export const OUA_PANEL_BUFFER_TICKS = 5000;
 
+// A live market whose assigned feed has not produced a tick for this long
+// is treated as STALE: the scanner watchdog re-subscribes it, the digit
+// sections show a truthful Stale status and the execution loop never
+// back-to-back-purchases on it (connection-status enforcement).
+export const OUA_LIVE_TICK_MAX_AGE_MS = 30000;
+
 /** Resolve a panel's effective tick window from its Default/Custom
  * preference. Default → the hidden 30-tick window; Custom → the user's
  * validated positive integer. */

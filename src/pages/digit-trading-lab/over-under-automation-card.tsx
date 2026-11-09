@@ -100,6 +100,7 @@ import {
     normalizeOuaHistogramOption,
     OUA_EQUALITY_TOLERANCE_MAX,
     OUA_EQUALITY_TOLERANCE_MIN,
+    OUA_LIVE_TICK_MAX_AGE_MS,
     OUA_THRESHOLD_MAX,
     OUA_THRESHOLD_MIN,
     OuaDistributionSnapshot,
@@ -160,7 +161,7 @@ const ouaSideName = (side: OuaSide) => (side === 'over' ? 'Over' : 'Under');
 // A feed is "Stale" when no live tick of the assigned market arrived for
 // this long (the scanner's own watchdog recovers the subscription; this
 // is the truthful display status in the meantime).
-const OUA_STALE_TICK_MS = 30000;
+const OUA_STALE_TICK_MS = OUA_LIVE_TICK_MAX_AGE_MS;
 
 // ───────────── Live Digit Distribution (original digit-cycle parity) ─────────────
 

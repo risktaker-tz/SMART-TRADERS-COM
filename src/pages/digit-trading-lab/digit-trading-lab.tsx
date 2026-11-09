@@ -301,6 +301,7 @@ import {
     evaluateOuaSideQualification,
     getOuaMarketGroup,
     isOuaScannerMarketEnabled,
+    OUA_LIVE_TICK_MAX_AGE_MS,
     OUA_PANEL_BUFFER_TICKS,
     ouaLaneKey,
     OuaScannerResult,
@@ -310,6 +311,7 @@ import {
     resolveOuaBothConflict,
     sortOuaScannerResults,
 } from './over-under-automation-engine';
+import { OuaCycleController, ouaMasterAccountingConfig } from './over-under-automation-cycles';
 import {
     OverUnderAutomationWorkspace,
     type OuaActiveSelection,
@@ -1443,7 +1445,13 @@ const DigitTradingLabInner = () => {
             if (ct === 'strategy_builder' && hedgeBatchInFlightRef.current) return;
             const isIndependentPortfolio = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode === 'multiple';
             if (!isIndependentPortfolio && !canOpenBeforeSettlement(config.tickSpeed, config.mmType) && session.isWaitingForSettlement) return;
-            if (config.tradeLimit > 0 && session.totalTrades + openContractCountRef.current[ct] >= config.tradeLimit) return;
+            // Over & Under Automation counts the TRADING CYCLE's settled
+            // trades against the limit (the cycle boundary finalizes at
+            // settlement); every other contract keeps the session counter.
+            const ouaCycleTrades = ct === 'over_under_automation'
+                ? (ouaCycleControllerRef.current?.cycleTrades ?? 0)
+                : session.totalTrades;
+            if (config.tradeLimit > 0 && ouaCycleTrades + openContractCountRef.current[ct] >= config.tradeLimit) return;
             scheduleFastTrade(ct, runGenerationRef.current[ct]);
         });
     }, [quotes, scheduleFastTrade]);
@@ -1704,6 +1712,15 @@ const DigitTradingLabInner = () => {
     // — a loss on one market advances ONLY that (side, market) lane's
     // stake; settlements route to the immutable originating lane.
     const ouaLaneSessionsRef = useRef<Record<string, SessionState>>({});
+    // The SHARED trading-cycle controller (execution modes + cycle
+    // boundaries): Take Profit / Stop Loss / Trade Limit end the
+    // current CYCLE — finalize, revoke entry authorizations, return to
+    // analysis — and NEVER stop the automation session (only the
+    // user's manual Stop does). Created on Start, torn down on Stop.
+    const ouaCycleControllerRef = useRef<OuaCycleController | null>(null);
+    // The last side the tool purchased — deterministic back-to-back
+    // alternation when both lanes are authorized.
+    const ouaLastPurchasedSideRef = useRef<OuaSide | null>(null);
     const [ouaScannerResults, setOuaScannerResults] = useState<OuaScannerResult[]>([]);
     const [ouaScannerStatus, setOuaScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
     const [ouaSideSelections, setOuaSideSelections] = useState<OuaActiveSelections>({ over: null, under: null });
@@ -3193,7 +3210,16 @@ const DigitTradingLabInner = () => {
                 const chosenSide = resolveOuaBothConflict(candidates);
                 resolved = candidates.filter(candidate => candidate.side === chosenSide);
             }
+            const continuousMode = isContinuousExecutionMode(config().executionMode);
             resolved.forEach(candidate => {
+                // Execution modes (master prompt §3/§4): in the
+                // continuous modes a machine signal only AUTHORIZES the
+                // side's cycle — while the side stays authorized,
+                // back-to-back execution continues WITHOUT further
+                // histogram signals, so no handoff is created. 'Check
+                // conditions each trade' keeps a handoff for EVERY
+                // machine signal.
+                if (continuousMode && ouaCycleControllerRef.current?.isSideAuthorized(candidate.side)) return;
                 ouaActionableRef.current[candidate.side] = {
                     tickId: state.revision,
                     symbol: state.symbol,
@@ -3261,6 +3287,9 @@ const DigitTradingLabInner = () => {
                 setOuaSideSelections(previous => (previous[side] ? { ...previous, [side]: null } : previous));
                 machines[side].reset('Active market excluded from the scanner selection');
                 ouaActionableRef.current[side] = null;
+                // A new market assignment never inherits stale entry
+                // authorization from an unrelated market (§3.2/§9.2).
+                ouaCycleControllerRef.current?.revokeSide(side);
             }
         });
 
@@ -3959,6 +3988,9 @@ const DigitTradingLabInner = () => {
             ouaResetSideMachineRef.current(target, 'Market switched — a new valid setup must form');
             ouaLastTriggerRevisionRef.current[target] = -1;
             ouaActionableRef.current[target] = null;
+            // A new market assignment never inherits stale entry
+            // authorization from an unrelated market (§3.2/§9.2).
+            ouaCycleControllerRef.current?.revokeSide(target);
         });
         const data = ouaScannerDataRef.current[symbol];
         if (data) {
@@ -5772,21 +5804,86 @@ const DigitTradingLabInner = () => {
                     chosen = { side, symbol: handoff.symbol, purchaseBarrier: handoff.purchaseBarrier, tickId: handoff.tickId, armedAt: handoff.armedAt };
                 }
             }
-            if (!chosen) {
+            // Execution modes (master prompt §3/§4/§9.3): a machine
+            // handoff is a FRESH entry signal. In the continuous modes
+            // it AUTHORIZES the side's trading cycle (the cycle's first
+            // signal); 'Check conditions each trade' consumes one
+            // handoff per purchase.
+            if (chosen && isContinuousExecutionMode(config.executionMode)) {
+                ouaCycleControllerRef.current?.authorizeSide(chosen.side);
+            }
+            // BACK-TO-BACK AFTER FIRST SIGNAL (§3.2): once the FIRST
+            // valid signal authorized the side's cycle, subsequent
+            // trades execute WITHOUT another histogram signal — no new
+            // equality, crossing, retest, movement condition or
+            // first-entry confirmation. Everything else stays enforced:
+            // the run/settlement gates above, stake validation, and the
+            // lane's market validity checked here.
+            let backToBackSide: OuaSide | null = null;
+            if (!chosen && isContinuousExecutionMode(config.executionMode)) {
+                const authorizedSides = ouaEnabledSides.filter(side =>
+                    ouaCycleControllerRef.current?.isSideAuthorized(side)
+                    && ouaActiveMarketRef.current[side]);
+                // Deterministic alternation when both lanes are
+                // authorized (Neither lane starves the other).
+                backToBackSide = authorizedSides.find(side => side !== ouaLastPurchasedSideRef.current)
+                    ?? authorizedSides[0]
+                    ?? null;
+                if (backToBackSide) {
+                    const laneSymbol = ouaActiveMarketRef.current[backToBackSide]!;
+                    const laneData = ouaScannerDataRef.current[laneSymbol];
+                    const backToBackBarrier = backToBackSide === 'over'
+                        ? clampOuaOverBarrier(config.ouAutomationOverPrediction)
+                        : clampOuaUnderBarrier(config.ouAutomationUnderPrediction);
+                    // Market validity on EVERY back-to-back trade (§3.2):
+                    // the lane must still be live AND its rolling
+                    // distribution must still qualify for the side's
+                    // purchase prediction. A market that stopped
+                    // qualifying pauses the lane until it re-qualifies or
+                    // the scanner re-arms it (revoking stale
+                    // authorization).
+                    // Connection status (§3.2): a lane whose feed stopped
+                    // ticking is stale — never back-to-back-purchase on it
+                    // (the scanner watchdog re-subscribes it).
+                    const lastTickAt = ouaScannerTickAtBySymbolRef.current[laneSymbol] ?? 0;
+                    const laneStillValid = Boolean(
+                        laneData
+                        && laneData.snapshot.ready
+                        && Date.now() - lastTickAt <= OUA_LIVE_TICK_MAX_AGE_MS
+                        && evaluateOuaSideQualification(backToBackSide, backToBackBarrier, laneData.snapshot, config.ouAutomationThreshold).qualified,
+                    );
+                    if (!laneStillValid) backToBackSide = null;
+                }
+            }
+            if (!chosen && !backToBackSide) {
                 if (!isFast) scheduleTrade(ct, generation, 100);
                 return;
             }
-            // Consume the chosen lane's handoff — exactly one fire attempt
-            // per machine decision (the machines emit at most one action
-            // per tick).
-            ouaActionableRef.current[chosen.side] = null;
-            ouaLastTriggerRevisionRef.current[chosen.side] = chosen.tickId;
-            tradeSymbol = chosen.symbol;
-            prediction = chosen.side;
-            // The PURCHASE barrier — never the histogram data barrier.
-            currentBarrier = chosen.purchaseBarrier;
-            rankedBarrierResolved = false;
-            ouaExecutionLane = { side: chosen.side, symbol: chosen.symbol };
+            if (chosen) {
+                // Consume the chosen lane's handoff — exactly one fire attempt
+                // per machine decision (the machines emit at most one action
+                // per tick).
+                ouaActionableRef.current[chosen.side] = null;
+                ouaLastTriggerRevisionRef.current[chosen.side] = chosen.tickId;
+                tradeSymbol = chosen.symbol;
+                prediction = chosen.side;
+                // The PURCHASE barrier — never the histogram data barrier.
+                currentBarrier = chosen.purchaseBarrier;
+                rankedBarrierResolved = false;
+                ouaExecutionLane = { side: chosen.side, symbol: chosen.symbol };
+            } else {
+                // Back-to-back continuation on the authorized lane's
+                // currently assigned market.
+                const continuationSymbol = ouaActiveMarketRef.current[backToBackSide!]!;
+                tradeSymbol = continuationSymbol;
+                prediction = backToBackSide!;
+                currentBarrier = backToBackSide === 'over'
+                    ? clampOuaOverBarrier(config.ouAutomationOverPrediction)
+                    : clampOuaUnderBarrier(config.ouAutomationUnderPrediction);
+                rankedBarrierResolved = false;
+                ouaExecutionLane = { side: backToBackSide!, symbol: continuationSymbol };
+            }
+            ouaLastPurchasedSideRef.current = ouaExecutionLane.side;
         }
 
         if (
@@ -6260,8 +6357,20 @@ const DigitTradingLabInner = () => {
             );
         }
 
-        if (config.tradeLimit > 0 && session.totalTrades + openContractCountRef.current[ct] >= config.tradeLimit) {
+        // Trade limit (master prompt §10.3): for the Over & Under
+        // Automation tool the limit is a TRADING-CYCLE boundary — the
+        // cycle's own settled-trade counter (in-flight contracts added,
+        // the established gate shape); it ends the cycle at settlement
+        // and never the session. Every other contract keeps the
+        // session-scoped gate.
+        const ouaCycleTrades = ct === 'over_under_automation'
+            ? (ouaCycleControllerRef.current?.cycleTrades ?? 0)
+            : session.totalTrades;
+        if (config.tradeLimit > 0 && ouaCycleTrades + openContractCountRef.current[ct] >= config.tradeLimit) {
             if (strategyResolutionReserved) releaseStrategyReservation();
+            // The boundary finalizes when the in-flight contract
+            // settles; keep the loop warm so it can never stall.
+            if (!isFast) scheduleTrade(ct, generation, 250);
             return;
         }
 
@@ -8389,11 +8498,7 @@ const DigitTradingLabInner = () => {
                 // immutable originating (side, market) lane's progression —
                 // a Market X loss never increases Market Y's next stake,
                 // and a late settlement still updates the original lane
-                // even after the scanner switched the displayed market. The
-                // tool's MASTER session tracks global PnL / wins / losses
-                // and enforces the SHARED risk stops (take-profit,
-                // stop-loss, trade limit) with MM neutralized — lane
-                // isolation is never permission to exceed total risk.
+                // even after the scanner switched the displayed market.
                 let newSession: SessionState;
                 let shouldStop: boolean;
                 let stopReason: string | null;
@@ -8407,27 +8512,66 @@ const DigitTradingLabInner = () => {
                             currentStake: calculateNextStake(latestConfig, DEFAULT_SESSION, settlementBalance),
                         };
                     // Lane advance: pure money-management (risk stops
-                    // neutralized on the LANE — they are global).
+                    // neutralized on the LANE — they are global). The
+                    // lane's MM-cycle reset is captured for the execution
+                    // modes ('Back to back + analysis after recovery'
+                    // returns that side to analysis after a completed
+                    // recovery).
                     const laneRiskNeutral: ContractTypeConfig = {
                         ...latestConfig,
                         takeProfit: 0,
                         stopLoss: 0,
                         tradeLimit: 0,
                     };
-                    ouaLaneSessionsRef.current[laneKey] = applyIndependentStrategyResult(
-                        profit,
-                        laneRiskNeutral,
-                        previousLane,
-                        settlementBalance,
-                    );
-                    // Master advance: global stats + shared risk stops,
-                    // money-management neutralized.
-                    const masterRiskConfig: ContractTypeConfig = { ...latestConfig, mmType: 'none', activationTrigger: null };
-                    const masterResult = processTradeResult(profit, masterRiskConfig, latestSession);
+                    const laneProcessed = processTradeResult(profit, laneRiskNeutral, previousLane, settlementBalance);
+                    const nextLane = laneProcessed.session;
+                    nextLane.isRunning = true; // lane stops are zeroed — a lane never stops
+                    nextLane.isWaitingForSettlement = false;
+                    nextLane.currentStake = calculateNextStake(laneRiskNeutral, nextLane, settlementBalance);
+                    ouaLaneSessionsRef.current[laneKey] = nextLane;
+                    // SHARED TRADING CYCLE (master prompt §2): the user's
+                    // Take Profit / Stop Loss / Trade Limit are CYCLE
+                    // boundaries — evaluated with the ESTABLISHED formulas
+                    // against the cycle's own accounting. A boundary ends
+                    // the cycle (finalize + fresh authorization later) —
+                    // it never stops the automation session (§2.3/§10.4).
+                    const cycleOutcome = ouaCycleControllerRef.current?.recordSettlement(profit);
+                    // Master advance: cumulative accounting only (stops
+                    // zeroed — the session keeps running across cycles
+                    // until the user clicks Stop).
+                    const masterResult = processTradeResult(profit, ouaMasterAccountingConfig(latestConfig), latestSession);
                     newSession = masterResult.session;
-                    shouldStop = masterResult.shouldStop;
-                    stopReason = masterResult.stopReason;
+                    shouldStop = false;
+                    stopReason = null;
                     mmCycleJustReset = false;
+                    // 'Back to back + analysis after recovery': a
+                    // completed recovery (the lane's MM cycle reset)
+                    // revokes that side's entry authorization — the side
+                    // returns to ANALYSIS and needs a fresh first signal
+                    // (the established resume-after-recovery semantic,
+                    // applied to the lane that runs the money management).
+                    if (cycleOutcome && laneProcessed.mmCycleJustReset && latestConfig.executionMode === 'continuous_recovery_analysis') {
+                        ouaCycleControllerRef.current?.revokeSide(ouaExecutionLane.side);
+                    }
+                    // Cycle boundary — finalize WITHOUT stopping the
+                    // session (§2.3/§9.1): record the boundary, revoke
+                    // BOTH sides' entry authorizations, reset the machines
+                    // so every side needs a FRESH first signal (§9.3), and
+                    // keep the run scheduling. The user never has to click
+                    // Start again after a normal cycle boundary.
+                    if (cycleOutcome?.finalized) {
+                        ouaResetMachinesRef.current(`${cycleOutcome.boundary} — trading cycle ended; a new valid setup must form`);
+                        (['over', 'under'] as OuaSide[]).forEach(side => {
+                            ouaActionableRef.current[side] = null;
+                            const laneSymbol = ouaActiveMarketRef.current[side];
+                            const laneData = laneSymbol ? ouaScannerDataRef.current[laneSymbol] : null;
+                            ouaLastTriggerRevisionRef.current[side] = laneData?.snapshot.revision ?? -1;
+                        });
+                        safeEmit('ui.log.notify', {
+                            message: `Over & Under Automation: ${cycleOutcome.boundary} — trading cycle ended. The session keeps running and waits for a fresh first signal.`,
+                            replace_key: 'oua_cycle_boundary',
+                        });
+                    }
                 } else {
                     ({
                         session: newSession,
@@ -9425,6 +9569,13 @@ const DigitTradingLabInner = () => {
                 ouaActionableRef.current[side] = null;
             });
             ouaLaneSessionsRef.current = {};
+            // Fresh SHARED trading-cycle controller for this automation
+            // session: the execution-mode authorization starts empty (a
+            // new session always begins at analysis) and the cycle
+            // boundaries (TP/SL/limit) will end CYCLES, never the
+            // session.
+            ouaCycleControllerRef.current = new OuaCycleController(() => configsRef.current.over_under_automation);
+            ouaLastPurchasedSideRef.current = null;
         }
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
@@ -9649,6 +9800,11 @@ const DigitTradingLabInner = () => {
             ouaActionableRef.current = { over: null, under: null };
             ouaResetMachinesRef.current('Stopped — a new valid setup must form');
             ouaLaneSessionsRef.current = {};
+            // Manual Stop terminates the automation session (§2.4): the
+            // cycle controller is torn down — no automatic cycle restart;
+            // only an explicit Start creates a new session.
+            ouaCycleControllerRef.current = null;
+            ouaLastPurchasedSideRef.current = null;
         }
         if (ct === 'high_low_tick') {
             // Manual Stop / cycle end: reset the hedge-run counter so
