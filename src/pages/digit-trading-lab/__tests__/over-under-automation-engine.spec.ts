@@ -13,8 +13,8 @@ import {
     normalizeOuaEqualityTolerance,
     normalizeOuaThreshold,
     ouaBonusDigit,
-    ouaLaneKey,
     OuaDistributionSnapshot,
+    ouaLaneKey,
     OuaSignalStateMachine,
     resolveOuaBothConflict,
     sortOuaScannerResults,
@@ -553,6 +553,8 @@ describe('Over & Under Automation — per-lane identity and monitor rows (repair
 import {
     computeOuaSideComparison,
     computeOuaWindowedCounts,
+    isOuaLaneExecutionValid,
+    isOuaLaneSwitchDeferred,
     normalizeOuaHistogramOption,
     normalizeOuaPanelSettings,
     OUA_HISTOGRAM_DEFAULT_TICKS,
@@ -707,5 +709,125 @@ describe('Addendum — histogram panel windows and visual selectors', () => {
         // Invalid entries resolve to null — never to a different barrier.
         expect(normalized.confirmation.displayPrediction).toBeNull();
         expect(normalized.confirmation.displayedData).toBeNull();
+    });
+});
+
+// ═══════════ Lane execution + handoff validation (subscription repair) ═══════════
+
+describe('Lane execution + handoff validation', () => {
+    const qualifiedCounts = OVER_ELIGIBLE; // every Over losing digit (0-3) strictly below 9.8%
+    const unqualifiedCounts = [150, 150, 150, 150, 100, 100, 100, 100, 50, 50]; // digit 0 = 15% — fails
+
+    describe('isOuaLaneSwitchDeferred — per-side switch deferral', () => {
+        it('defers ONLY the side whose own purchase is executing', () => {
+            // Over is purchasing (lastPurchasedSide = 'over') while the
+            // engine is busy: Over defers, Under keeps hunting freely.
+            expect(isOuaLaneSwitchDeferred('over', true, 'over')).toBe(true);
+            expect(isOuaLaneSwitchDeferred('under', true, 'over')).toBe(false);
+            // Mirrored: Under purchasing → Under defers, Over stays free.
+            expect(isOuaLaneSwitchDeferred('under', true, 'under')).toBe(true);
+            expect(isOuaLaneSwitchDeferred('over', true, 'under')).toBe(false);
+        });
+
+        it('defers nothing when the engine is free — regardless of history', () => {
+            expect(isOuaLaneSwitchDeferred('over', false, 'over')).toBe(false);
+            expect(isOuaLaneSwitchDeferred('under', false, 'over')).toBe(false);
+            expect(isOuaLaneSwitchDeferred('over', false, null)).toBe(false);
+        });
+
+        it('defers nothing before the first purchase of the session', () => {
+            expect(isOuaLaneSwitchDeferred('over', true, null)).toBe(false);
+            expect(isOuaLaneSwitchDeferred('under', true, null)).toBe(false);
+        });
+    });
+
+    describe('isOuaLaneExecutionValid — fire-time lane revalidation', () => {
+        const NOW = 1_000_000;
+        const base = {
+            threshold: 9.8,
+            now: NOW,
+            maxTickAgeMs: 30_000,
+        };
+
+        it('accepts a lane that is ready, freshly ticking and still qualified', () => {
+            expect(
+                isOuaLaneExecutionValid({
+                    ...base,
+                    side: 'over',
+                    purchaseBarrier: 3,
+                    snapshot: snapshotFromCounts(qualifiedCounts),
+                    lastTickAt: NOW - 1_000,
+                })
+            ).toBe(true);
+        });
+
+        it('rejects an unqualified lane even with a fresh feed (drifted distribution)', () => {
+            expect(
+                isOuaLaneExecutionValid({
+                    ...base,
+                    side: 'over',
+                    purchaseBarrier: 3,
+                    snapshot: snapshotFromCounts(unqualifiedCounts),
+                    lastTickAt: NOW - 1_000,
+                })
+            ).toBe(false);
+        });
+
+        it('rejects a stale or disconnected feed — staleness never fabricates a purchase', () => {
+            expect(
+                isOuaLaneExecutionValid({
+                    ...base,
+                    side: 'over',
+                    purchaseBarrier: 3,
+                    snapshot: snapshotFromCounts(qualifiedCounts),
+                    lastTickAt: NOW - 30_001,
+                })
+            ).toBe(false);
+            expect(
+                isOuaLaneExecutionValid({
+                    ...base,
+                    side: 'over',
+                    purchaseBarrier: 3,
+                    snapshot: snapshotFromCounts(qualifiedCounts),
+                    lastTickAt: null,
+                })
+            ).toBe(false);
+        });
+
+        it('rejects an incomplete sample (not ready) even when a tick just arrived', () => {
+            expect(
+                isOuaLaneExecutionValid({
+                    ...base,
+                    side: 'under',
+                    purchaseBarrier: 6,
+                    snapshot: snapshotFromCounts(qualifiedCounts, { ready: false }),
+                    lastTickAt: NOW,
+                })
+            ).toBe(false);
+        });
+
+        it('validates the Under side against its own gate (digits 6-9 below threshold)', () => {
+            const UNDER_ELIGIBLE = [134, 96, 97, 95, 96, 97, 96, 97, 95, 97];
+            expect(
+                isOuaLaneExecutionValid({
+                    ...base,
+                    side: 'under',
+                    purchaseBarrier: 6,
+                    snapshot: snapshotFromCounts(UNDER_ELIGIBLE),
+                    lastTickAt: NOW - 500,
+                })
+            ).toBe(true);
+            // Digit 6 at 15% fails the Under gate — an Over-eligible
+            // market is NOT automatically Under-eligible.
+            expect(
+                isOuaLaneExecutionValid({
+                    ...base,
+                    side: 'under',
+                    purchaseBarrier: 6,
+                    snapshot: snapshotFromCounts(unqualifiedCounts),
+                    lastTickAt: NOW - 500,
+                })
+            ).toBe(false);
+        });
     });
 });

@@ -227,13 +227,15 @@ const OuaDigitRow = ({
     </div>
 );
 
-/** The tool's Live Digit Distribution — the ORIGINAL Over/Under Live
- * Digit Distribution's exact wheel (two rows of five circular digit
- * indicators 0–9, live percentages, rank colouring, latest-tick arrow,
- * divider) computed from the side's market snapshot. Only the two
- * auxiliary insight boxes are intentionally absent. `statusText` is the
- * TRUTHFUL reason while no sample exists (loading, scanner off,
- * disconnected, waiting) — never a fabricated dataset. */
+/** One market-specific Live Digit Distribution wheel — the ORIGINAL
+ * Over/Under wheel markup (two rows of five circular digit indicators
+ * 0–9, live percentages, rank colouring, latest-tick arrow, divider)
+ * computed from the side's market snapshot. The section's head strip
+ * (side + market + status) carries the title, so no inner header is
+ * repeated. Only the two auxiliary insight boxes are intentionally
+ * absent. `statusText` is the TRUTHFUL reason while no sample exists
+ * (loading, scanner off, disconnected, waiting) — never a fabricated
+ * dataset. */
 const OuaDigitCycle = ({
     snapshot,
     lastDigit,
@@ -258,11 +260,6 @@ const OuaDigitCycle = ({
     if (!snapshot || snapshot.sampleSize <= 0) {
         return (
             <div className='digit-cycle'>
-                <div className='digit-cycle__header'>
-                    <Text size='m' weight='bold' color='prominent'>
-                        Live Digit Distribution
-                    </Text>
-                </div>
                 <div className='digit-cycle__loading'>
                     <Text size='xs' color='less-prominent'>
                         {statusText}
@@ -273,11 +270,6 @@ const OuaDigitCycle = ({
     }
     return (
         <div className='digit-cycle'>
-            <div className='digit-cycle__header'>
-                <Text size='m' weight='bold' color='prominent'>
-                    Live Digit Distribution
-                </Text>
-            </div>
             <div className='digit-cycle__wheel'>
                 <OuaDigitRow digits={UPPER_DIGITS} statsMap={statsMap} latestDigit={lastDigit} />
                 <div className='digit-cycle__divider' />
@@ -830,7 +822,13 @@ export const OverUnderAutomationWorkspace = ({
     const distributionSubtitle = bothEnabled
         ? `Over: ${overSelection?.displayName ?? 'no market'} · Under: ${underSelection?.displayName ?? 'no market'}`
         : activeSideSelection
-          ? `${activeSideSelection.displayName} · ${activeSideSelection.snapshot.sampleSize} of ${requiredSampleSize} ticks`
+          ? // The qualification window keeps its pre-existing sample
+            // count — a default-mode sample summary never reveals the
+            // literal count (the established "Default ticks sampled"
+            // wording, MD §3.2).
+            activeSideSelection.snapshot.sampleSize >= requiredSampleSize
+              ? `${activeSideSelection.displayName} · Default ticks sampled`
+              : `${activeSideSelection.displayName} · Loading default sample…`
           : 'No active market yet';
 
     const scannerSubtitle =
@@ -1252,11 +1250,6 @@ export const OverUnderAutomationWorkspace = ({
                                 />
                             </>
                         )}
-                    </div>
-                    <div className='dtl__histogram-mirror-footer'>
-                        {bothEnabled
-                            ? "Both panels are full majors on their OWN markets — the Over and Under assignments may be the same symbol or two different symbols. Trade prediction and Analysis data (signal) are the authoritative strategy controls (one source of truth with the trading card); Display prediction / Displayed data and each panel's sampling window are independent visual inspection settings that never change what the bot trades. Each signal compares its OWN Major panel's Over and Under series — same market, same analysis window."
-                            : `Single-side mode: the Major panel's Trade prediction and Analysis data (signal) drive the automation — its signal compares the Major's OWN Over and Under series on the same market and analysis window. The Confirmation panel is fully customizable visual inspection (prediction, data and sampling window are independent) and never participates in the entry signal. Enable Both for two independent majors with their own markets.`}
                     </div>
                 </CollapsibleCard>,
                 'histogram'

@@ -931,6 +931,50 @@ export const buildOuaMonitorRows = (
         };
     });
 
+// ───────────── Lane execution + handoff validation (subscription repair) ─────────────
+
+/**
+ * Whether ONE side's market switch is deferred because THAT side's own
+ * purchase is executing (in flight or awaiting its settlement). The two
+ * lanes are independent: a purchase on one lane must never starve the
+ * other lane's scanner-driven market re-binding — settlement tracking is
+ * contract-id based (the execution lane is captured at purchase time), so
+ * the lane that is NOT executing can always switch to a newly qualified
+ * market without endangering any open contract. `lastPurchasedSide` is
+ * the side fireTrade recorded for the CURRENT in-flight/pending purchase;
+ * when no purchase is executing (`executionBusy` false) nothing defers.
+ */
+export const isOuaLaneSwitchDeferred = (
+    side: OuaSide,
+    executionBusy: boolean,
+    lastPurchasedSide: OuaSide | null,
+): boolean => executionBusy && lastPurchasedSide === side;
+
+/**
+ * Fire-time revalidation of ONE lane (a machine handoff about to be
+ * consumed, or a back-to-back continuation): the assigned market must
+ * still be READY (complete live sample), FRESHLY ticking (within the
+ * live-tick age window — a stale or disconnected feed never fabricates a
+ * purchase) and QUALIFIED for the side's purchase prediction under the
+ * configured threshold. Used identically by both entry paths so a handoff
+ * that waited for the serial engine is held to exactly the same market
+ * validity standard as a back-to-back continuation.
+ */
+export const isOuaLaneExecutionValid = (params: {
+    side: OuaSide;
+    purchaseBarrier: number;
+    snapshot: OuaDistributionSnapshot;
+    threshold: number;
+    lastTickAt: number | null;
+    now: number;
+    maxTickAgeMs: number;
+}): boolean => {
+    const { side, purchaseBarrier, snapshot, threshold, lastTickAt, now, maxTickAgeMs } = params;
+    if (!snapshot.ready) return false;
+    if (lastTickAt === null || now - lastTickAt > maxTickAgeMs) return false;
+    return evaluateOuaSideQualification(side, purchaseBarrier, snapshot, threshold).qualified;
+};
+
 // ───────────── Histogram panel windows + visual selectors ─────────────
 
 /** One choice of the FULL 18-option catalog (Over 0–8, Under 9–1) —

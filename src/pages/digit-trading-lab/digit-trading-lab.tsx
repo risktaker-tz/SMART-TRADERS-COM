@@ -300,6 +300,8 @@ import {
     createOuaDistributionFromCounts,
     evaluateOuaSideQualification,
     getOuaMarketGroup,
+    isOuaLaneExecutionValid,
+    isOuaLaneSwitchDeferred,
     isOuaScannerMarketEnabled,
     OUA_LIVE_TICK_MAX_AGE_MS,
     OUA_PANEL_BUFFER_TICKS,
@@ -3172,11 +3174,17 @@ const DigitTradingLabInner = () => {
                     sampleSize: comparison.sampleSize,
                     tolerancePercent: cfg.ouAutomationEqualityTolerance,
                 });
+                // A machine buy decision ARMS the lane's handoff whenever
+                // the session runs — the serial engine's own busy state
+                // (purchase in flight / settlement pending) only DELAYS
+                // consumption, it must never silently destroy a confirmed
+                // signal (the previously dropped handoff was the Both-mode
+                // Under starvation). fireTrade revalidates the lane at
+                // fire time, so a handoff that waited can only ever fire
+                // on a still-qualified, freshly ticking market.
                 if (
                     decision.action === 'buy'
                     && runningLoopRef.current.over_under_automation
-                    && !purchaseInFlightRef.current.over_under_automation
-                    && !sessionsRef.current.over_under_automation.isWaitingForSettlement
                 ) {
                     candidates.push({
                         side,
@@ -3186,13 +3194,18 @@ const DigitTradingLabInner = () => {
                         sampleSize: comparison.sampleSize,
                     });
                 } else if (
-                    ouaActionableRef.current[side]
+                    !purchaseInFlightRef.current.over_under_automation
+                    && !sessionsRef.current.over_under_automation.isWaitingForSettlement
+                    && ouaActionableRef.current[side]
                     && ouaActionableRef.current[side]!.symbol === state.symbol
                     && ouaActionableRef.current[side]!.tickId < state.revision
                 ) {
-                    // No actionable decision on this lane's tick — clear
-                    // that lane's older handoff so fireTrade can never act
-                    // on a stale signal.
+                    // No actionable decision on this lane's tick AND the
+                    // engine is free — the machine's newer observation
+                    // supersedes the older handoff (a superseding state —
+                    // e.g. the retest gate — is the strategy's latest
+                    // word). While the engine is BUSY the handoff survives
+                    // and fires as soon as the engine frees.
                     ouaActionableRef.current[side] = null;
                 }
             });
@@ -3450,9 +3463,11 @@ const DigitTradingLabInner = () => {
     // stays ACTIVE while THAT side still qualifies on it (never switched
     // away merely because another market ranks higher — even when the
     // other side finds a different better market). When a side's market
-    // stops qualifying for that side: while a purchase is in flight or a
-    // settlement is pending the switch is deferred (settlement tracking
-    // is contract-id based and never lost); otherwise the top candidate
+    // stops qualifying for that side: while THAT side's own purchase is
+    // in flight or its settlement is pending the switch is deferred
+    // (settlement tracking is contract-id based and never lost) — the
+    // OTHER side is never starved by this lane's execution and keeps
+    // hunting/re-binding continuously; otherwise the top candidate
     // qualifying for THAT side is armed and only that side's machine
     // re-arms from a fresh state. With no qualifying candidate the side
     // stays on its market WATCH-ONLY (the machine's WAIT_DISTRIBUTION
@@ -3491,7 +3506,12 @@ const DigitTradingLabInner = () => {
             }
 
             if (sideQualified) return; // STICKY — stay subscribed and armed.
-            if (executionBusy) return; // defer the switch until settlement.
+            // Defer ONLY the side whose OWN purchase is executing — the
+            // other lane keeps re-binding to qualifying markets while
+            // this lane trades (per-side independence; the tool-wide
+            // deferral starved Both mode's idle side during back-to-back
+            // sequences).
+            if (isOuaLaneSwitchDeferred(side, executionBusy, ouaLastPurchasedSideRef.current)) return;
 
             // The side's market stopped qualifying for that side. While
             // idle the user's view choice is honored; while RUNNING the
@@ -5782,6 +5802,24 @@ const DigitTradingLabInner = () => {
             const ouaEnabledSides: OuaSide[] = config.ouAutomationBothEnabled
                 ? ['over', 'under']
                 : [config.prediction === 'under' ? 'under' : 'over'];
+            // Result-serial pacing BEFORE any handoff is consumed: while
+            // this tool's serial engine is busy (a purchase is in flight,
+            // or — on the result-serial speeds — a settlement is pending)
+            // the lanes simply WAIT. Consuming a handoff first and then
+            // returning at the pacing gate silently destroyed fresh
+            // signals; a pending handoff now survives the busy window and
+            // fires the moment the engine frees. Fast Tick overlaps
+            // contracts by design (canOverlapContracts), so only the
+            // in-flight serialization applies there — exactly the gate
+            // the pacing section below already enforced.
+            if (
+                purchaseInFlightRef.current[ct]
+                || (!canOverlapContracts && isPurchaseBlocked(false, config.tickSpeed, session.isWaitingForSettlement))
+                || (!canOverlapContracts && session.isWaitingForSettlement)
+            ) {
+                if (!isFast) scheduleTrade(ct, generation, 100);
+                return;
+            }
             let chosen: { side: OuaSide; symbol: string; purchaseBarrier: number; tickId: number; armedAt: number } | null = null;
             for (const side of ouaEnabledSides) {
                 const handoff = ouaActionableRef.current[side];
@@ -5791,12 +5829,32 @@ const DigitTradingLabInner = () => {
                 // market can never trigger this tool.
                 if (ouaActiveMarketRef.current[side] !== handoff.symbol) continue;
                 const laneData = ouaScannerDataRef.current[handoff.symbol];
-                // Fresh-tick revalidation: a decision older than the
-                // lane's live revision is stale and can never purchase.
-                if (!laneData || handoff.tickId !== laneData.snapshot.revision) continue;
                 // One trade per LANE tick — a revision that already
                 // produced a purchase on this lane is consumed.
-                if (handoff.tickId <= ouaLastTriggerRevisionRef.current[side]) continue;
+                if (!laneData || handoff.tickId <= ouaLastTriggerRevisionRef.current[side]) continue;
+                // Fire-time lane revalidation (the SAME standard as the
+                // back-to-back continuation): the deciding tick may be a
+                // few revisions old while the handoff waited for the
+                // serial engine, but the market must STILL be ready,
+                // freshly ticking and qualified for the side's purchase
+                // prediction — an invalid lane drops its handoff.
+                const lastTickAt = ouaScannerTickAtBySymbolRef.current[handoff.symbol] ?? null;
+                if (
+                    !isOuaLaneExecutionValid({
+                        side,
+                        purchaseBarrier: handoff.purchaseBarrier,
+                        snapshot: laneData.snapshot,
+                        threshold: config.ouAutomationThreshold,
+                        lastTickAt,
+                        now: Date.now(),
+                        maxTickAgeMs: OUA_LIVE_TICK_MAX_AGE_MS,
+                    })
+                ) {
+                    if (ouaActionableRef.current[side]?.tickId === handoff.tickId) {
+                        ouaActionableRef.current[side] = null;
+                    }
+                    continue;
+                }
                 if (
                     !chosen
                     || handoff.armedAt < chosen.armedAt
@@ -5845,12 +5903,18 @@ const DigitTradingLabInner = () => {
                     // Connection status (§3.2): a lane whose feed stopped
                     // ticking is stale — never back-to-back-purchase on it
                     // (the scanner watchdog re-subscribes it).
-                    const lastTickAt = ouaScannerTickAtBySymbolRef.current[laneSymbol] ?? 0;
+                    const lastTickAt = ouaScannerTickAtBySymbolRef.current[laneSymbol] ?? null;
                     const laneStillValid = Boolean(
                         laneData
-                        && laneData.snapshot.ready
-                        && Date.now() - lastTickAt <= OUA_LIVE_TICK_MAX_AGE_MS
-                        && evaluateOuaSideQualification(backToBackSide, backToBackBarrier, laneData.snapshot, config.ouAutomationThreshold).qualified,
+                        && isOuaLaneExecutionValid({
+                            side: backToBackSide,
+                            purchaseBarrier: backToBackBarrier,
+                            snapshot: laneData.snapshot,
+                            threshold: config.ouAutomationThreshold,
+                            lastTickAt,
+                            now: Date.now(),
+                            maxTickAgeMs: OUA_LIVE_TICK_MAX_AGE_MS,
+                        })
                     );
                     if (!laneStillValid) backToBackSide = null;
                 }

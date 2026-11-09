@@ -29,13 +29,13 @@ jest.mock('@/components/shared_ui/icon/icon', () => ({
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { ContractTypeConfig, DEFAULT_CONFIG } from '../digit-trading-engine';
-import { buildOuaScannerResult, createOuaDistributionFromCounts } from '../over-under-automation-engine';
 import {
-    OverUnderAutomationWorkspace,
     type OuaActiveSelection,
     type OuaActiveSelections,
     type OuaAutomationRuntime,
+    OverUnderAutomationWorkspace,
 } from '../over-under-automation-card';
+import { buildOuaScannerResult, createOuaDistributionFromCounts } from '../over-under-automation-engine';
 
 // Integer counts on a 1,000-tick sample — exact percentages.
 // digits 0–4 = 97, 96, 97, 97, 95 · digit 5 = 134 · digits 6–9 = 96, 97, 95, 96
@@ -535,5 +535,62 @@ describe('Over & Under Automation workspace — truthful statuses', () => {
             },
         });
         expect(screen.getByText('Stale')).toBeInTheDocument();
+    });
+});
+
+describe('Over & Under Automation workspace — compact presentation (MD §2.5)', () => {
+    it('the histogram card carries NO verbose explanatory footer paragraph', () => {
+        const { container } = renderWorkspace({ config: { ouAutomationBothEnabled: true } });
+        expect(container.querySelector('.dtl__histogram-mirror-footer')).toBeNull();
+        expect(screen.queryByText(/Both panels are full majors on their OWN markets/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Single-side mode: the Major panel's Trade prediction/)).not.toBeInTheDocument();
+    });
+
+    it('each histogram panel keeps the compact truthful identity + meta rows (no prose inflation)', () => {
+        const { container } = renderWorkspace({ config: { ouAutomationBothEnabled: true } });
+        // Two Major panels — each with exactly ONE signal-identity line.
+        expect(container.querySelectorAll('.dtl__oua-signal-identity').length).toBe(2);
+        // Sample labels stay truthful and compact.
+        expect(screen.getAllByText('Default ticks sampled').length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('single-side distribution subtitle reports the sample WITHOUT revealing the literal default count (§3.2)', () => {
+        renderWorkspace();
+        expect(screen.getByText('Volatility 100 Index · Default ticks sampled')).toBeInTheDocument();
+        expect(screen.queryByText(/1000 of 1000/)).not.toBeInTheDocument();
+    });
+
+    it('Both-mode digit sections render as two visibly separated subpanels', () => {
+        const { container } = renderWorkspace({
+            config: { ouAutomationBothEnabled: true },
+            activeSelections: {
+                over: selectionOf('R_100', 'Volatility 100 Index'),
+                under: selectionOf('R_10', 'Volatility 10 Index'),
+            },
+            runtime: {
+                ...RUNTIME_SINGLE_OVER,
+                sides: {
+                    over: RUNTIME_SINGLE_OVER.sides.over,
+                    under: {
+                        ...RUNTIME_SINGLE_OVER.sides.under,
+                        enabled: true,
+                        marketSymbol: 'R_10',
+                        marketDisplayName: 'Volatility 10 Index',
+                        lastTickAt: Date.now(),
+                    },
+                },
+            },
+        });
+        const sections = container.querySelectorAll('.dtl__oua-digit-section');
+        expect(sections.length).toBe(2);
+        // The dual container wraps BOTH sections — the CSS renders them
+        // as bordered subpanels; single mode never gets the dual class.
+        expect(container.querySelector('.dtl__oua-digit-sections--dual')).not.toBeNull();
+    });
+
+    it('the digit wheel no longer repeats an inner "Live Digit Distribution" header under the section head', () => {
+        const { container } = renderWorkspace();
+        expect(container.querySelector('.digit-cycle__header')).toBeNull();
+        expect(screen.getByText('Over — Live Digit Distribution')).toBeInTheDocument();
     });
 });
