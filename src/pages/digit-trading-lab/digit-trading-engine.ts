@@ -2608,6 +2608,17 @@ export function isUnknownContractProposalError(message: string): boolean {
     return message.replace(/\s+/g, '').toLowerCase().includes('unknowncontractproposal');
 }
 
+/** The Deriv proposal endpoint's rejection for a contract whose current
+ * quote pays out no more than the stake ("This contract offers no
+ * return.") — the digit distribution is skewed far enough that the house
+ * edge consumes the entire expected payout at this instant. A MARKET-ODDS
+ * condition, not an account or request defect: the same contract can
+ * quote normally again as soon as the distribution shifts. Matches the
+ * server message regardless of any wrapper prefix or punctuation. */
+export function isNoReturnProposalError(message: string): boolean {
+    return message.replace(/\s+/g, ' ').toLowerCase().includes('offers no return');
+}
+
 export function shouldRetryPurchaseAttempt(error: string): boolean {
     return error.startsWith('Proposal failed:') ||
         error.startsWith('Proposal rejected:') ||

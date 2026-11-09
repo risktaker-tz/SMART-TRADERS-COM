@@ -555,6 +555,7 @@ import {
     computeOuaWindowedCounts,
     isOuaLaneExecutionValid,
     isOuaLaneSwitchDeferred,
+    resolveOuaManualClickSides,
     resolveOuaSideMarketTarget,
     normalizeOuaHistogramOption,
     normalizeOuaPanelSettings,
@@ -959,5 +960,32 @@ describe('resolveOuaSideMarketTarget — qualification-driven binding', () => {
                 topSideQualified: 'R_10',
             })
         ).toBe('R_10');
+    });
+});
+
+// ═══════════ Manual live-ranking click routing ═══════════
+
+describe('resolveOuaManualClickSides — qualification-routed clicks', () => {
+    it('Both mode: an Over-qualified click feeds ONLY the Over side', () => {
+        expect(resolveOuaManualClickSides({ bothEnabled: true, singleSide: 'over', overQualified: true, underQualified: false })).toEqual(['over']);
+    });
+
+    it('Both mode: an Under-qualified click feeds ONLY the Under side', () => {
+        expect(resolveOuaManualClickSides({ bothEnabled: true, singleSide: 'over', overQualified: false, underQualified: true })).toEqual(['under']);
+    });
+
+    it('Both mode: a market qualifying for both feeds both sides', () => {
+        expect(resolveOuaManualClickSides({ bothEnabled: true, singleSide: 'under', overQualified: true, underQualified: true })).toEqual(['over', 'under']);
+    });
+
+    it('Both mode: a click on a market qualifying for NEITHER side is inspection-only (no side rebind)', () => {
+        expect(resolveOuaManualClickSides({ bothEnabled: true, singleSide: 'over', overQualified: false, underQualified: false })).toEqual([]);
+    });
+
+    it('Single-side mode: the monitored side binds only when the clicked market qualifies for it', () => {
+        expect(resolveOuaManualClickSides({ bothEnabled: false, singleSide: 'over', overQualified: true, underQualified: false })).toEqual(['over']);
+        expect(resolveOuaManualClickSides({ bothEnabled: false, singleSide: 'over', overQualified: false, underQualified: true })).toEqual([]);
+        expect(resolveOuaManualClickSides({ bothEnabled: false, singleSide: 'under', overQualified: false, underQualified: true })).toEqual(['under']);
+        expect(resolveOuaManualClickSides({ bothEnabled: false, singleSide: 'under', overQualified: true, underQualified: false })).toEqual([]);
     });
 });

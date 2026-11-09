@@ -127,6 +127,7 @@ import {
     rotateAutoMarketsAfterSymbol,
     shouldConsumeFastTrigger,
     shouldReplaceScheduledTrade,
+    isNoReturnProposalError,
     shouldRetryPurchaseAttempt,
     shouldResumeAnalysisAfterCycleReset,
     shouldUseChartFastTickDriver,
@@ -311,6 +312,7 @@ import {
     OuaSignalStateMachine,
     OuaSignalStatus,
     resolveOuaBothConflict,
+    resolveOuaManualClickSides,
     resolveOuaSideMarketTarget,
     sortOuaScannerResults,
 } from './over-under-automation-engine';
@@ -1734,7 +1736,7 @@ const DigitTradingLabInner = () => {
     // Ref mirror for the sticky per-side auto-arm effect (avoids stale
     // closures). Assigns ONE side's market (Both mode assigns both sides
     // for a shared manual pick).
-    const selectOuaScannerMarketRef = useRef<(symbol: string, side?: OuaSide | 'both' | boolean) => void>(() => {});
+    const selectOuaScannerMarketRef = useRef<(symbol: string, side?: OuaSide | 'both' | 'route' | boolean) => void>(() => {});
     // ── High/Low Tick + Auto Market Trend Scanner shared state ──
     // `trendScannerResultRef` mirrors the AutoMarketTrendScanner's
     // `selectedResult` state. The scanner component keeps it in sync
@@ -3973,20 +3975,93 @@ const DigitTradingLabInner = () => {
     // switches with it), resets the signal machines (a new valid setup
     // must form on the new market) and clears every pending trigger so a
     // stale callback from the previous market can never purchase. The
-    // `force` flag is used ONLY by the tool's sticky auto-switch effect;
-    // manual selections (the monitor card's ranked rows) are ignored
-    // while the tool is running so the user cannot interrupt execution.
-    const selectOuaScannerMarket = useCallback((symbol: string, side: OuaSide | 'both' | boolean = false) => {
+    // per-side shape is used by the tool's sticky auto-switch effect; the
+    // manual 'route' shape (the live ranking's rows) binds the clicked
+    // market to the side(s) it qualifies for — also while the session
+    // runs, with the same reset-and-revoke safety on every rebound side.
+    const selectOuaScannerMarket = useCallback((symbol: string, side: OuaSide | 'both' | 'route' | boolean = false) => {
         // `side` semantics:
         //   'over' | 'under' — targeted PER-SIDE assignment (the sticky
         //                     auto-switch path; always allowed).
-        //   'both'           — a manual monitor-row click in Both mode
-        //                     (assigns both sides; ignored while running
-        //                     so the user cannot interrupt execution).
+        //   'route'          — a MANUAL live-ranking row click: the clicked
+        //                     market's data goes ONLY to the side(s) it
+        //                     currently qualifies for (Both mode:
+        //                     Over-qualified → Over panels, Under-qualified
+        //                     → Under panels, both → both; single-side: the
+        //                     monitored side when it qualifies). Works while
+        //                     the session runs — each rebound side resets
+        //                     its machine and loses stale entry
+        //                     authorization, so a fresh valid setup must
+        //                     form before that side trades again. When the
+        //                     clicked market qualifies for NO enabled side
+        //                     the click is inspection-only: the central
+        //                     chart follows it and NO side assignment
+        //                     changes, so the automatic
+        //                     subscribe/unsubscribe behavior stays intact
+        //                     (the qualification-driven binding resolver
+        //                     keeps owning every side's market — a manually
+        //                     bound market still goes watch-only and is
+        //                     abandoned for the next qualified market when
+        //                     it drifts beyond the threshold).
+        //   'both'           — legacy assign-both-shapes path (ignored
+        //                     while running so a legacy caller cannot
+        //                     interrupt execution).
         //   true / false     — the legacy boolean `force` shape (assigns
         //                     every enabled side).
         if (!symbol) return;
         const forced = side === true || side === 'over' || side === 'under';
+        if (side === 'route') {
+            const cfg = configsRef.current.over_under_automation;
+            const both = cfg.ouAutomationBothEnabled;
+            const single: OuaSide = cfg.prediction === 'under' ? 'under' : 'over';
+            const data = ouaScannerDataRef.current[symbol];
+            const overQualified = Boolean(data && evaluateOuaSideQualification(
+                'over',
+                clampOuaOverBarrier(cfg.ouAutomationOverPrediction),
+                data.snapshot,
+                cfg.ouAutomationThreshold,
+            ).qualified);
+            const underQualified = Boolean(data && evaluateOuaSideQualification(
+                'under',
+                clampOuaUnderBarrier(cfg.ouAutomationUnderPrediction),
+                data.snapshot,
+                cfg.ouAutomationThreshold,
+            ).qualified);
+            const routes = resolveOuaManualClickSides({ bothEnabled: both, singleSide: single, overQualified, underQualified });
+            if (!routes.length) {
+                // Inspection-only click — no side assignment changes.
+                if (selectedMarketSymbolRef.current !== symbol) {
+                    manualSymbolRef.current = symbol;
+                    selectedMarketSymbolRef.current = symbol;
+                    setSelectedMarketSymbol(symbol);
+                    chart_store?.onSymbolChange(symbol);
+                }
+                return;
+            }
+            routes.forEach(target => {
+                if (ouaActiveMarketRef.current[target] === symbol) return;
+                ouaActiveMarketRef.current[target] = symbol;
+                ouaResetSideMachineRef.current(target, 'Market switched — a new valid setup must form');
+                ouaLastTriggerRevisionRef.current[target] = -1;
+                ouaActionableRef.current[target] = null;
+                // A new market assignment never inherits stale entry
+                // authorization from an unrelated market (§3.2/§9.2).
+                ouaCycleControllerRef.current?.revokeSide(target);
+                const targetData = ouaScannerDataRef.current[symbol];
+                if (targetData) {
+                    setOuaSideSelections(previous => (
+                        previous[target]?.symbol === targetData.symbol && previous[target]!.snapshot.revision === targetData.snapshot.revision
+                            ? previous
+                            : { ...previous, [target]: targetData }
+                    ));
+                }
+            });
+            manualSymbolRef.current = symbol;
+            selectedMarketSymbolRef.current = symbol;
+            setSelectedMarketSymbol(symbol);
+            chart_store?.onSymbolChange(symbol);
+            return;
+        }
         const targetSides: OuaSide[] = side === 'over' || side === 'under'
             ? [side]
             : side === 'both'
@@ -8189,7 +8264,11 @@ const DigitTradingLabInner = () => {
                 lastError.includes('InvalidContractProposal') ||
                 lastError.includes('Insufficient funds') ||
                 lastError.includes('MinMax') ||
-                lastError.includes('Authorization required');
+                lastError.includes('Authorization required') ||
+                // Over & Under Automation: a no-return quote is a market-odds
+                // condition that will not recover within a retry burst — the
+                // session-level skip below handles it instead.
+                (ct === 'over_under_automation' && isNoReturnProposalError(lastError));
             if (isDefinitive || !shouldRetryPurchaseAttempt(lastError) || attempt === maxRetries) break;
             // Exponential backoff: 1s, 2s, 4s, 8s
             const mayRetry = await waitForPurchaseRetry(1000 * Math.pow(2, attempt - 1), {
@@ -8208,6 +8287,31 @@ const DigitTradingLabInner = () => {
 
         if (!result || result.error) {
             if (pathActionInFlightKey) pathActionInFlightRef.current.delete(pathActionInFlightKey);
+            // Over & Under Automation — a proposal the broker refuses
+            // because the current odds pay no return ("This contract
+            // offers no return.") is a MARKET-ODDS skip, not a session
+            // failure (§8 safety distinction: a rejected order must not
+            // stop the automation session). Keep the session RUNNING,
+            // revoke the executed lane's entry authorization so the
+            // back-to-back cadence cannot hammer a doomed quote — a fresh
+            // authorized signal re-attempts the moment the odds recover —
+            // and surface a clear status instead of a fatal error. Every
+            // other failure keeps the established stop-and-report
+            // behavior.
+            const ouaNoReturnSkip = ct === 'over_under_automation'
+                && Boolean(result?.error)
+                && isNoReturnProposalError(result?.error ?? '');
+            if (ouaNoReturnSkip) {
+                if (ouaExecutionLane) {
+                    ouaActionableRef.current[ouaExecutionLane.side] = null;
+                    ouaCycleControllerRef.current?.revokeSide(ouaExecutionLane.side);
+                }
+                safeEmit('ui.log.notify', {
+                    message: `Over & Under Automation: entry skipped — the broker quotes no return for ${tradeSymbol} at the current odds (${result?.error}). The session keeps running; the next valid signal re-attempts.`,
+                    replace_key: 'oua_no_return_skip',
+                });
+                return;
+            }
             runningLoopRef.current[ct] = false;
             // Update sessionsRef immediately so guards work
             sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
@@ -11211,7 +11315,7 @@ const DigitTradingLabInner = () => {
                             markets={digitMarkets}
                             tickCount={tickCount}
                             selectedMarketSymbol={ouaActiveMarketRef.current.over ?? selectedMarketSymbol}
-                            onSelectMarket={symbol => selectOuaScannerMarket(symbol, ouaBoth ? 'both' : ouaSingleSide)}
+                            onSelectMarket={symbol => selectOuaScannerMarket(symbol, 'route')}
                             externalRanking={{
                                 rows: ouaMonitorRows,
                                 statusText: ouaMonitorStatus,

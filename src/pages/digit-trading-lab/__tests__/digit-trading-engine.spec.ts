@@ -24,6 +24,7 @@ import {
     hasExecutionPrediction,
     isContinuousExecutionMode,
     isPurchaseBlocked,
+    isNoReturnProposalError,
     isUnknownContractProposalError,
     loadAllConfigs,
     parseStakeList,
@@ -670,6 +671,14 @@ describe('Trading Lab purchase serialization', () => {
         expect(isUnknownContractProposalError('Unknown contract proposal.')).toBe(true);
         expect(isUnknownContractProposalError('Buy rejected: UnknownContractProposal')).toBe(true);
         expect(isUnknownContractProposalError('Insufficient balance')).toBe(false);
+        // The no-return proposal rejection — a market-odds skip, not a
+        // session failure. Whitespace/case tolerant, prefix tolerant.
+        expect(isNoReturnProposalError('Proposal rejected: This contract offers no return.')).toBe(true);
+        expect(isNoReturnProposalError('This contract offers no return')).toBe(true);
+        expect(isNoReturnProposalError('Proposal rejected:  This  contract  OFFERS  NO  RETURN.')).toBe(true);
+        expect(isNoReturnProposalError('Proposal rejected: InputValidationFailed')).toBe(false);
+        expect(isNoReturnProposalError('Insufficient funds')).toBe(false);
+        expect(isNoReturnProposalError('')).toBe(false);
     });
 });
 

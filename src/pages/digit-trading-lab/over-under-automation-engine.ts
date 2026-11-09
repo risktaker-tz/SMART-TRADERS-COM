@@ -932,6 +932,35 @@ export const resolveOuaSideMarketTarget = (params: {
     return topAnyQualified ?? firstScanned ?? null;
 };
 
+/**
+ * Route a MANUAL live-ranking row click to the side(s) whose data the
+ * clicked market should drive (Both mode: an Over-qualified market feeds
+ * the Over panels only, an Under-qualified market the Under panels only;
+ * a market qualifying for both feeds both). Single-side mode: only the
+ * monitored side, and only when the clicked market qualifies for it.
+ *
+ * Returns the sides to rebind. An EMPTY array means the clicked market
+ * qualifies for NO enabled side — an inspection-only click: the central
+ * chart may follow it, but NO side assignment changes, so the automatic
+ * subscribe/unsubscribe behavior remains intact (the auto-binding
+ * resolver keeps owning every side's market).
+ */
+export const resolveOuaManualClickSides = (params: {
+    bothEnabled: boolean;
+    singleSide: OuaSide;
+    overQualified: boolean;
+    underQualified: boolean;
+}): OuaSide[] => {
+    const { bothEnabled, singleSide, overQualified, underQualified } = params;
+    if (bothEnabled) {
+        const routes: OuaSide[] = [];
+        if (overQualified) routes.push('over');
+        if (underQualified) routes.push('under');
+        return routes;
+    }
+    return (singleSide === 'over' ? overQualified : underQualified) ? [singleSide] : [];
+};
+
 // ───────────── Per-lane execution identity ─────────────
 
 /** The immutable execution-lane identity of an Over & Under Automation
