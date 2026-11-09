@@ -356,7 +356,9 @@ const HistogramSectionTitle = ({
 const CONFIRMATION_FOOTNOTE =
     'Primary and Confirmation analyse independent tick windows — DEFAULT follows each section\'s configured source (Ticks to Analyse / the admin-configured default) and CUSTOM analyses your own tick quantity. Changing either never changes the other, and neither ever changes Ticks to Analyse.';
 
-const DistributionHistogram = ({ bars, chartLabel }: { bars: HistogramBar[]; chartLabel: string }) => {
+// Exported for the Over & Under Automation tool's dual-side histogram —
+// the exact same vertical bar chart every other histogram card renders.
+export const DistributionHistogram = ({ bars, chartLabel }: { bars: HistogramBar[]; chartLabel: string }) => {
     const ariaSummary = `${chartLabel}. ${bars
         .map(bar => `${bar.label}: ${bar.percentage.toFixed(1)} percent`)
         .join(', ')}.`;

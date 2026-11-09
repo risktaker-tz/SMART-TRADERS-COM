@@ -41,6 +41,11 @@ import {
     type TMonitorSoundId,
 } from './auto-market-monitor-sounds';
 import {
+    normalizeOuaEqualityTolerance,
+    normalizeOuaMarketSelection,
+    normalizeOuaThreshold,
+} from './over-under-automation-engine';
+import {
     createDefaultStepIndexHedgingSettings,
     normalizeStepIndexHedgingSettings,
     type TStepIndexHedgingSettings,
@@ -49,6 +54,10 @@ import {
 // ───────────── Types ─────────────
 export type DigitContractType =
     | 'over_under'
+    // Over & Under Automation — the lab-side automation tool directly
+    // below the original Over/Under contract. Purchases the EXISTING
+    // DIGITOVER / DIGITUNDER contracts through the shared engine.
+    | 'over_under_automation'
     | 'even_odd'
     | 'matches_differs' | 'matches_tool' | 'differs_tool'
     | 'rise_fall' | 'rise_fall_tool' | 'only_ups_downs' | 'strategy_builder'
@@ -296,6 +305,40 @@ export interface ContractTypeConfig {
     autoMarketMonitorDisqualifiedSound: TMonitorSoundId;
     autoMarketMonitorVoiceFound: boolean;
     autoMarketMonitorVoiceDisqualified: boolean;
+    // ─── Over & Under Automation ───
+    // The Over & Under Automation tool's own strategy state — namespaced
+    // under `ouAutomation*` so nothing is shared with the original
+    // Over/Under contract (which keeps its own record and behavior).
+    //   bothEnabled          — Both mode (default OFF): monitor Over AND
+    //                          Under independently on the eligible market
+    //                          and execute only the qualifying side.
+    //   overPrediction /
+    //   underPrediction      — the barriers the bot BUYS while Both is ON
+    //                          (defaults Over 3 / Under 6). They override
+    //                          the single-side barrier for purchase
+    //                          prediction without erasing it.
+    //   overDataBarrier /
+    //   underDataBarrier     — the DATA series barriers that qualify the
+    //                          histogram signals (defaults Over 6 /
+    //                          Under 3) — independent of the purchases.
+    //   threshold            — distribution gate: a losing digit counts
+    //                          only STRICTLY below it (default 9.8%).
+    //   equalityTolerance    — equality tolerance in percentage points
+    //                          (default 0 = exact integer-count equality).
+    //   scannerEnabled       — the tool's market scanner master toggle
+    //                          (default ON — the tool's core).
+    //   marketGroups/markets — the scanner's selection, shared with the
+    //                          tool's Auto Market Monitor card instance.
+    ouAutomationBothEnabled: boolean;
+    ouAutomationOverPrediction: number;
+    ouAutomationUnderPrediction: number;
+    ouAutomationOverDataBarrier: number;
+    ouAutomationUnderDataBarrier: number;
+    ouAutomationThreshold: number;
+    ouAutomationEqualityTolerance: number;
+    ouAutomationScannerEnabled: boolean;
+    ouAutomationMarketGroups: Record<string, boolean>;
+    ouAutomationMarkets: Record<string, boolean>;
     // ─── Rise and Fall Tool: Purchase Timing ───
     // Controls WHEN the next automated purchase may begin.
     // Independent from Purchase Duration (purchaseDuration / durationUnit).
@@ -701,6 +744,20 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     autoMarketMonitorDisqualifiedSound: MONITOR_DISQUALIFIED_SOUND_DEFAULT,
     autoMarketMonitorVoiceFound: true,
     autoMarketMonitorVoiceDisqualified: true,
+    // Over & Under Automation defaults — the user's strategy identity:
+    // BUY OVER 3 using OVER 6 histogram data; BUY UNDER 6 using UNDER 3
+    // histogram data; strict < 9.8% distribution gate first. Both stays
+    // OFF; the scanner is the tool's core so it defaults ON.
+    ouAutomationBothEnabled: false,
+    ouAutomationOverPrediction: 3,
+    ouAutomationUnderPrediction: 6,
+    ouAutomationOverDataBarrier: 6,
+    ouAutomationUnderDataBarrier: 3,
+    ouAutomationThreshold: 9.8,
+    ouAutomationEqualityTolerance: 0,
+    ouAutomationScannerEnabled: true,
+    ouAutomationMarketGroups: normalizeAutoMarketGroups(),
+    ouAutomationMarkets: {},
     // Rise and Fall Tool: Purchase Timing defaults
     purchaseTimingMode: 'beginning',
     purchaseTimingValue: 1,
@@ -801,6 +858,10 @@ export const hasExecutionPrediction = (
     // DIGITUNDER) with its own two barriers, so no single Over/Under
     // prediction is required to start the hedge.
     (contractType === 'over_under' && config.overUnderHedging === true) ||
+    // Over & Under Automation always has a signal side — the single-side
+    // selector defaults to Over, and Both mode monitors both sides
+    // independently on the eligible market.
+    contractType === 'over_under_automation' ||
     // Even + Odd hedging likewise takes BOTH parity sides (DIGITEVEN +
     // DIGITODD), so no single Even/Odd prediction is required to start
     // the hedge.
@@ -3866,6 +3927,21 @@ const mergeStoredConfig = (
         ),
         autoMarketMonitorVoiceFound: stored?.autoMarketMonitorVoiceFound !== false,
         autoMarketMonitorVoiceDisqualified: stored?.autoMarketMonitorVoiceDisqualified !== false,
+        // Over & Under Automation — persistence isolated under the
+        // `ouAutomation*` keys (nothing shared with the original
+        // Over/Under contract's record). Barriers clamp to the
+        // DIGITOVER 0–8 / DIGITUNDER 1–9 ranges; the threshold keeps two
+        // decimals; the scanner defaults ON (explicit false disables).
+        ouAutomationBothEnabled: stored?.ouAutomationBothEnabled === true,
+        ouAutomationOverPrediction: Math.min(8, Math.max(0, Math.round(finiteStoredNumber(stored?.ouAutomationOverPrediction, 3)))),
+        ouAutomationUnderPrediction: Math.min(9, Math.max(1, Math.round(finiteStoredNumber(stored?.ouAutomationUnderPrediction, 6)))),
+        ouAutomationOverDataBarrier: Math.min(8, Math.max(0, Math.round(finiteStoredNumber(stored?.ouAutomationOverDataBarrier, 6)))),
+        ouAutomationUnderDataBarrier: Math.min(9, Math.max(1, Math.round(finiteStoredNumber(stored?.ouAutomationUnderDataBarrier, 3)))),
+        ouAutomationThreshold: normalizeOuaThreshold(stored?.ouAutomationThreshold),
+        ouAutomationEqualityTolerance: normalizeOuaEqualityTolerance(stored?.ouAutomationEqualityTolerance),
+        ouAutomationScannerEnabled: stored?.ouAutomationScannerEnabled !== false,
+        ouAutomationMarketGroups: normalizeAutoMarketGroups(stored?.ouAutomationMarketGroups),
+        ouAutomationMarkets: normalizeOuaMarketSelection(stored?.ouAutomationMarkets),
         trendScannerEnabled: stored?.trendScannerEnabled === true,
         trendScannerTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerTimeframe as string) ? stored?.trendScannerTimeframe : '1h') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
         trendScannerDirection: (stored?.trendScannerDirection === 'bullish' || stored?.trendScannerDirection === 'bearish') ? stored.trendScannerDirection : 'both',
@@ -4121,6 +4197,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return {
             over_under: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
+            over_under_automation: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
             even_odd: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
@@ -4146,6 +4223,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
         const parsed = JSON.parse(raw) as StoredConfig;
         return {
             over_under: mergeStoredConfig(parsed.over_under, { executionMode: 'continuous' }),
+            over_under_automation: mergeStoredConfig(parsed.over_under_automation, { prediction: 'over', executionMode: 'continuous' }),
             even_odd: mergeStoredConfig(parsed.even_odd, { executionMode: 'continuous' }),
             matches_differs: mergeStoredConfig(parsed.matches_differs),
             matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches', executionMode: 'continuous' }),
@@ -4175,6 +4253,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
     } catch {
         return {
             over_under: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
+            over_under_automation: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
             even_odd: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),

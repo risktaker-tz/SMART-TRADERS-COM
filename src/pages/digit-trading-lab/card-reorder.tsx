@@ -79,6 +79,33 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             auto_market_monitor: 'Auto Market Monitor',
         },
     },
+    over_under_automation: {
+        // The Over & Under Automation tool's card sequence: trading card
+        // (signal side + Both) → Live Digit Distribution → Over/Under
+        // Histogram → Automation (collapsed by default, below the
+        // histogram, above Start/Stop) → Start/Stop Control → Trade
+        // Settings → the reused Auto Market Monitor card. The Start/Stop
+        // and Trade Settings cards arrive as the TradingPanel
+        // 'start-control' fragment wrapped by the lab.
+        defaults: [
+            'main',
+            'digit_distribution',
+            'histogram',
+            'automation',
+            'start_stop',
+            'trade_settings',
+            'auto_market_monitor',
+        ],
+        titles: {
+            main: 'Over/Under Automation Trading',
+            digit_distribution: 'Live Digit Distribution',
+            histogram: 'Over/Under Histogram',
+            automation: 'Automation',
+            start_stop: 'Start/Stop Control',
+            trade_settings: 'Trade Settings',
+            auto_market_monitor: 'Auto Market Monitor',
+        },
+    },
     even_odd: {
         defaults: [
             'trading',

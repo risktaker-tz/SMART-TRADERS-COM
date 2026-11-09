@@ -51,6 +51,10 @@ export type FreshMatchesLiveTick = {
 
 export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     { value: 'over_under', label: 'Over/Under' },
+    // Over & Under Automation — directly below the original Over/Under
+    // entry. A lab-side automation over the existing DIGITOVER /
+    // DIGITUNDER purchase paths (never a new broker contract code).
+    { value: 'over_under_automation', label: 'Over & Under Automation' },
     { value: 'even_odd', label: 'Even/Odd' },
     { value: 'matches_differs', label: 'Matches/Differs' },
     { value: 'matches_tool', label: 'Matches Tool' },

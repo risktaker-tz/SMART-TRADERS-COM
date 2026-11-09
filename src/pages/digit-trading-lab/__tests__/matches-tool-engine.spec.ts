@@ -27,6 +27,10 @@ describe('Trading Lab Matches Tool', () => {
     it('keeps the exact Trading Lab tool order', () => {
         expect(TRADING_LAB_CONTRACT_TYPE_OPTIONS.map(option => option.value)).toEqual([
             'over_under',
+            // Over & Under Automation — directly below the original
+            // Over/Under entry (a lab-side automation over the existing
+            // DIGITOVER / DIGITUNDER purchase paths).
+            'over_under_automation',
             'even_odd',
             'matches_differs',
             'matches_tool',

@@ -5203,3 +5203,200 @@ body.dtl-card-dragging--active .dtl__sortable {
         row-gap: 0.2rem;
     }
 }
+
+// ═══════════════════════════════════════════════════════════════
+// OVER & UNDER AUTOMATION — the tool directly below the original
+// Over/Under contract. Only NEW classes live here; every shared
+// surface (config grid, prediction buttons, digit circles, histogram
+// dual columns, mm fields, empty states) reuses the lab's existing
+// classes unchanged.
+// ═══════════════════════════════════════════════════════════════
+
+.dtl__oua-primary {
+    border-left: 3px solid #818cf8;
+}
+
+// ── Histogram side controls ──
+.dtl__oua-histogram-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.8rem;
+    margin-bottom: 0.6rem;
+}
+
+.dtl__oua-live-value {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 7.5rem;
+    padding: 0.35rem 0.6rem;
+    border-radius: 6px;
+    background: var(--general-section-2, #f4f6f8);
+}
+
+.dtl__oua-side--disabled {
+    opacity: 0.55;
+}
+
+// ── Automation card ──
+.dtl__oua-automation {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.dtl__oua-automation-strategy {
+    .dtl__mm-labelrow {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+    }
+}
+
+.dtl__oua-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+}
+
+.dtl__oua-gates {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 0.8rem;
+}
+
+.dtl__oua-gate {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.6rem 0.8rem;
+    border: 1px solid var(--border-normal, #e6e9ee);
+    border-radius: 8px;
+
+    &--disabled {
+        opacity: 0.55;
+    }
+}
+
+.dtl__oua-gate-heading {
+    font-weight: bold;
+    font-size: 1.1rem;
+}
+
+.dtl__oua-gate-digits {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.dtl__oua-gate-digit {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.15rem 0.45rem;
+    border-radius: 999px;
+    font-size: 1rem;
+    background: var(--status-danger-tint, #fcebea);
+    color: var(--text-loss-danger, #ec3363);
+
+    &--pass {
+        background: var(--status-success-tint, #e6f6ec);
+        color: var(--text-success, #29973e);
+    }
+
+    &--bonus {
+        border: 1px dashed var(--border-normal, #e6e9ee);
+    }
+}
+
+.dtl__oua-gate-verdict {
+    font-size: 1rem;
+    color: var(--text-less-prominent);
+}
+
+// ── Per-side signal rows ──
+.dtl__oua-signals {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.dtl__oua-signal-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.6rem;
+    padding: 0.4rem 0.6rem;
+    border-radius: 6px;
+    background: var(--general-section-2, #f4f6f8);
+    font-size: 1.05rem;
+
+    &--disabled {
+        opacity: 0.55;
+    }
+}
+
+.dtl__oua-signal-side {
+    font-weight: bold;
+    min-width: 4.5rem;
+}
+
+.dtl__oua-signal-phase {
+    font-weight: bold;
+    color: var(--text-prominent);
+}
+
+.dtl__oua-signal-values {
+    font-variant-numeric: tabular-nums;
+    color: var(--text-less-prominent);
+}
+
+.dtl__oua-signal-declines {
+    padding: 0.05rem 0.4rem;
+    border-radius: 4px;
+    background: var(--brand-coral, #ff444f22);
+    color: var(--text-prominent);
+}
+
+.dtl__oua-signal-reason {
+    flex-basis: 100%;
+    color: var(--text-less-prominent);
+    font-size: 1rem;
+}
+
+// ── Safeguards / status footer ──
+.dtl__oua-safeguards {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.2rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border-normal, #e6e9ee);
+    font-size: 1rem;
+    color: var(--text-prominent);
+}
+
+.dtl__oua-watchonly {
+    padding: 0.1rem 0.5rem;
+    border-radius: 4px;
+    background: var(--brand-coral, #ff444f22);
+    color: var(--text-prominent);
+    font-weight: bold;
+}
+
+.dtl__oua-error {
+    color: var(--text-loss-danger, #ec3363);
+    font-weight: bold;
+}
+
+.dtl__oua-lastreason {
+    flex-basis: 100%;
+    color: var(--text-less-prominent);
+}
+
+@media (max-width: 600px) {
+    .dtl__oua-histogram-controls,
+    .dtl__oua-controls {
+        flex-direction: column;
+        align-items: stretch;
+    }
+}

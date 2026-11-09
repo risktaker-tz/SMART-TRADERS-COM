@@ -1,0 +1,778 @@
+// ═══════════════════════════════════════════════════════════════════════
+// TRADING LAB — OVER & UNDER AUTOMATION ENGINE
+//
+// Pure, deterministic strategy logic for the "Over & Under Automation"
+// Trading Lab tool. It is a lab-side automation over the EXISTING
+// DIGITOVER / DIGITUNDER purchase paths — no new broker contract code.
+//
+// Strategy identity (user's defaults, all four fields editable):
+//   • BUY OVER 3  — qualified by the OVER 6 histogram data series.
+//   • BUY UNDER 6 — qualified by the UNDER 3 histogram data series.
+//
+// Pipeline (all percentages come from ONE rolling sample so the two
+// histogram series share the same denominator and are comparable):
+//   1. DISTRIBUTION GATE — a market only becomes eligible for a side when
+//      every losing digit of that side's PURCHASE prediction is strictly
+//      below the threshold (default 9.8%, strictly "<", never "<=").
+//        - Over B purchase: losing digits are 0 … B (default Over 3 → 0,1,2,3).
+//        - Under B purchase: losing digits are B … 9 (default Under 6 → 6,7,8,9).
+//        - Optional quality bonus digit (never a gate): Over → B+1 (4),
+//          Under → B−1 (5). Prefer bonus-passing markets when CHOOSING a
+//          candidate; never interrupt an already-eligible active market.
+//   2. HISTOGRAM SERIES — Over data % = share of digits STRICTLY greater
+//      than the Over data barrier (repo's established "Over X" semantics,
+//      identical to buildOverUnderBars); Under data % = share of digits
+//      STRICTLY less than the Under data barrier. Defaults: Over 6 data
+//      (digits 7,8,9) and Under 3 data (digits 0,1,2).
+//   3. SIGNAL STATE MACHINE (per side, mirrored) —
+//        first entry   : primary rises from below into equality with the
+//                        opposite series (a real crossing observed on a
+//                        fresh tick) → ONE purchase of the side's BUY
+//                        prediction (never the data barrier).
+//        follow-on     : while equality holds, fresh ticks may purchase
+//                        again, subject to the lab's existing concurrency
+//                        policy, in-flight lock, limits and one-action-
+//                        per-tick anti-duplication.
+//        retest        : once the primary LEADS the opposite series, no
+//                        chase-buy. Count 1–2 declines of the primary
+//                        (while it never drops below the opposite), then
+//                        require a renewed rise; only that rebound may
+//                        purchase. A THIRD decline before the rebound
+//                        invalidates the retest attempt and requires a
+//                        brand-new setup (a future rise into equality).
+//        dominance loss: primary drops below the opposite → no trade for
+//                        that side; re-arm from a future valid crossing.
+//
+// Determinism details:
+//   • Direction (rising/decline) is detected on INTEGER DIGIT COUNTS of
+//     the same rolling sample — exact, immune to floating-point noise.
+//   • Equality tolerance epsilon is expressed in percentage points over
+//     the shared sample; the default 0 means exact count equality
+//     (|overCount − underCount| must be 0 when the denominators match).
+//   • One action per tick: a decision emitted for tick T cannot repeat
+//     for tick T (the lab additionally enforces revision gating).
+//   • Both-mode conflict (both sides actionable on the same tick): the
+//     side whose data histogram leads its opposite series by the larger
+//     margin (percentage points) wins — the "strongest normalized
+//     eligible signal". Exact tie → the Over side (left) wins. Stable
+//     and documented; at most ONE purchase per market tick.
+// ═══════════════════════════════════════════════════════════════════════
+
+import {
+    getAutoMarketGroup,
+    isOneSecondContinuousIndex,
+} from '@/external/bot-skeleton/services/tradeEngine/utils/auto-market-groups';
+
+// ───────────── Types ─────────────
+
+export type OuaSide = 'over' | 'under';
+
+/** Rolling digit distribution of ONE market over the lab's shared
+ * "Ticks to Analyse" window. Same shape conventions as the other lab
+ * scanners (counts → percentages → ready snapshot). */
+export type OuaDistributionSnapshot = {
+    counts: number[];
+    percentages: number[];
+    sampleSize: number;
+    requiredSampleSize: number;
+    revision: number;
+    updatedAt: number;
+    /** True only on a complete, live sample (never on partial history). */
+    ready: boolean;
+};
+
+/** Per-side distribution-gate evaluation. */
+export type OuaSideQualification = {
+    side: OuaSide;
+    /** The purchase barrier whose losing digits are gated. */
+    purchaseBarrier: number;
+    /** Losing digits derived from the purchase barrier (Over: 0…B, Under: B…9). */
+    digits: number[];
+    /** Mandatory gate: every losing digit strictly below the threshold. */
+    qualified: boolean;
+    /** Optional quality bonus (Over: digit B+1, Under: digit B−1). */
+    bonusDigit: number | null;
+    bonus: boolean;
+    /** Live percentages of the mandatory digits, in digit order. */
+    digitPercentages: number[];
+    bonusPercentage: number;
+    /** Ranking basis — lower is stronger. */
+    worstPercentage: number;
+    averagePercentage: number;
+};
+
+/** The two comparable histogram series from ONE snapshot. */
+export type OuaHistogramSeries = {
+    sampleSize: number;
+    /** Share of digits strictly greater than the Over data barrier (percent). */
+    overPercent: number;
+    /** Share of digits strictly less than the Under data barrier (percent). */
+    underPercent: number;
+    /** Exact integer counts — used for direction + equality detection. */
+    overCount: number;
+    underCount: number;
+};
+
+export type OuaSignalPhase =
+    | 'WAIT_DISTRIBUTION'
+    | 'WAIT_EQUALITY_CROSS'
+    | 'EQUALITY_READY'
+    | 'LEADING_WAIT_RETEST'
+    | 'RETEST_DECLINE_1'
+    | 'RETEST_DECLINE_2';
+
+export type OuaSignalRelation = 'below' | 'equal' | 'leading';
+
+export type OuaSignalDecision = {
+    /** Phase AFTER this observation. */
+    phase: OuaSignalPhase;
+    /** 'buy' = the side is eligible for exactly ONE purchase on this tick. */
+    action: 'none' | 'buy';
+    /** Human-readable reason — surfaced verbatim in the Automation card. */
+    reason: string;
+    /** Retest declines counted in the current attempt (0–2). */
+    declines: number;
+    /** The tick this decision was made for. */
+    tickId: number;
+};
+
+export type OuaSignalStatus = {
+    side: OuaSide;
+    phase: OuaSignalPhase;
+    relation: OuaSignalRelation;
+    declines: number;
+    reason: string;
+    primaryPercent: number | null;
+    oppositePercent: number | null;
+    lastActionTickId: number | null;
+    updatedAt: number;
+};
+
+export type OuaSignalObservation = {
+    /** Monotonic unique tick identity (the snapshot revision). */
+    tickId: number;
+    /** This side's distribution gate on the CURRENT complete sample. */
+    qualified: boolean;
+    /** Sample completeness — an incomplete/stale sample never trades. */
+    ready: boolean;
+    /** This side's own data-histogram count (Over data / Under data). */
+    primaryCount: number;
+    /** The opposite side's data-histogram count (same sample). */
+    oppositeCount: number;
+    sampleSize: number;
+    /** Equality tolerance in percentage points (0 = exact counts). */
+    tolerancePercent: number;
+};
+
+/** One market's scanner row — qualification for the enabled side(s). */
+export type OuaScannerResult = {
+    symbol: string;
+    displayName: string;
+    /** True when at least one ENABLED side's mandatory gate passes. */
+    qualifies: boolean;
+    over: OuaSideQualification | null;
+    under: OuaSideQualification | null;
+    /** The qualifying side's ranking basis (stronger side when both). */
+    rankBasisWorst: number;
+    rankBasisAverage: number;
+    /** True when the ranking side also passes its bonus digit. */
+    rankBasisBonus: boolean;
+    sampleSize: number;
+    requiredSampleSize: number;
+    ready: boolean;
+    revision: number;
+    updatedAt: number;
+};
+
+// ───────────── Constants + normalizers ─────────────
+
+export const OUA_THRESHOLD_DEFAULT = 9.8;
+export const OUA_THRESHOLD_MIN = 1;
+export const OUA_THRESHOLD_MAX = 25;
+
+/** Equality tolerance in percentage points. Default 0 = exact integer
+ * count comparison (both series share one sample/denominator). */
+export const OUA_EQUALITY_TOLERANCE_DEFAULT = 0;
+export const OUA_EQUALITY_TOLERANCE_MIN = 0;
+export const OUA_EQUALITY_TOLERANCE_MAX = 5;
+
+/** Maximum retest declines before the attempt is invalidated. */
+export const OUA_MAX_RETEST_DECLINES = 2;
+
+// Purchase/data barrier defaults — the user's strategy identity.
+export const OUA_OVER_PREDICTION_DEFAULT = 3;
+export const OUA_UNDER_PREDICTION_DEFAULT = 6;
+export const OUA_OVER_DATA_BARRIER_DEFAULT = 6;
+export const OUA_UNDER_DATA_BARRIER_DEFAULT = 3;
+
+// Deriv DIGITOVER / DIGITUNDER accepted barrier ranges (the same clamps
+// the lab's Over + Under hedging uses: DIGITOVER 0–8, DIGITUNDER 1–9).
+export const clampOuaOverBarrier = (value: number): number =>
+    Math.min(8, Math.max(0, Math.round(value)));
+export const clampOuaUnderBarrier = (value: number): number =>
+    Math.min(9, Math.max(1, Math.round(value)));
+
+export const normalizeOuaThreshold = (value: unknown): number => {
+    const numeric = Number(value);
+    const source = Number.isFinite(numeric) ? numeric : OUA_THRESHOLD_DEFAULT;
+    const clamped = Math.min(OUA_THRESHOLD_MAX, Math.max(OUA_THRESHOLD_MIN, source));
+    return Math.round(clamped * 100) / 100;
+};
+
+export const normalizeOuaEqualityTolerance = (value: unknown): number => {
+    const numeric = Number(value);
+    const source = Number.isFinite(numeric) ? numeric : OUA_EQUALITY_TOLERANCE_DEFAULT;
+    const clamped = Math.min(OUA_EQUALITY_TOLERANCE_MAX, Math.max(OUA_EQUALITY_TOLERANCE_MIN, source));
+    return Math.round(clamped * 100) / 100;
+};
+
+export const normalizeOuaMarketSelection = (value: unknown): Record<string, boolean> => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>)
+            .filter(([symbol]) => /^[A-Za-z0-9_.:-]{1,64}$/.test(symbol))
+            .map(([symbol, enabled]) => [symbol, enabled !== false]),
+    );
+};
+
+export const getOuaMarketGroup = (market: Record<string, unknown>): string => {
+    const group = getAutoMarketGroup(market);
+    return group === 'continuous_indices' && isOneSecondContinuousIndex(market)
+        ? 'include_1s_indices'
+        : group;
+};
+
+/** A market enters the automation scanner only when its group AND its
+ * symbol are both selected in the tool's monitor settings. */
+export const isOuaScannerMarketEnabled = (
+    market: Record<string, unknown>,
+    marketGroups: Record<string, boolean>,
+    marketSelections: Record<string, boolean>,
+): boolean => {
+    const group = getOuaMarketGroup(market);
+    const symbol = String(market.underlying_symbol || market.symbol || market.symbol_code || '');
+    return Boolean(group && marketGroups[group] !== false && symbol && marketSelections[symbol] !== false);
+};
+
+// ───────────── Distribution snapshot helpers ─────────────
+
+export const createOuaDistributionFromCounts = (
+    countsInput: number[],
+    sampleSizeInput: number,
+    requiredSampleSizeInput: number,
+    revision = 0,
+    updatedAt = Date.now(),
+    hasFreshLiveTick = false,
+): OuaDistributionSnapshot => {
+    const counts = Array.from({ length: 10 }, (_, digit) => Math.max(0, Math.round(Number(countsInput[digit]) || 0)));
+    const sampleSize = Math.max(0, Math.round(Number(sampleSizeInput) || 0));
+    const requiredSampleSize = Math.max(1, Math.round(Number(requiredSampleSizeInput) || 1));
+    const percentages = counts.map(count => (sampleSize > 0 ? (count * 100) / sampleSize : 0));
+    return {
+        counts,
+        percentages,
+        sampleSize,
+        requiredSampleSize,
+        revision,
+        updatedAt,
+        ready:
+            hasFreshLiveTick &&
+            sampleSize === requiredSampleSize &&
+            counts.reduce((sum, count) => sum + count, 0) === sampleSize,
+    };
+};
+
+/** Sliding-window digit append — O(1) per tick, bounded memory. */
+export const appendOuaDigit = (
+    digits: number[],
+    counts: number[],
+    digit: number,
+    requiredSampleSize: number,
+): void => {
+    if (!Number.isInteger(digit) || digit < 0 || digit > 9) return;
+    digits.push(digit);
+    counts[digit] += 1;
+    while (digits.length > requiredSampleSize) {
+        const removed = digits.shift();
+        if (removed !== undefined) counts[removed] = Math.max(0, counts[removed] - 1);
+    }
+};
+
+// ───────────── Distribution gate ─────────────
+
+/** Losing digits of a purchase prediction — Over B: 0…B, Under B: B…9. */
+export const deriveOuaLosingDigits = (side: OuaSide, purchaseBarrier: number): number[] => {
+    const barrier = Math.min(9, Math.max(0, Math.round(purchaseBarrier)));
+    if (side === 'over') {
+        const digits: number[] = [];
+        for (let digit = 0; digit <= barrier; digit += 1) digits.push(digit);
+        return digits;
+    }
+    const digits: number[] = [];
+    for (let digit = barrier; digit <= 9; digit += 1) digits.push(digit);
+    return digits;
+};
+
+/** Optional quality-bonus digit — Over → B+1, Under → B−1 (null outside 0–9). */
+export const ouaBonusDigit = (side: OuaSide, purchaseBarrier: number): number | null => {
+    const bonus = side === 'over' ? purchaseBarrier + 1 : purchaseBarrier - 1;
+    return Number.isInteger(bonus) && bonus >= 0 && bonus <= 9 ? bonus : null;
+};
+
+/**
+ * Evaluate ONE side's mandatory distribution gate on a snapshot.
+ * Strictly-below semantics: a digit at exactly the threshold FAILS
+ * (9.8 with threshold 9.8 is NOT below 9.8). Incomplete/stale samples
+ * never qualify.
+ */
+export const evaluateOuaSideQualification = (
+    side: OuaSide,
+    purchaseBarrier: number,
+    snapshot: OuaDistributionSnapshot,
+    thresholdInput: number,
+): OuaSideQualification => {
+    const threshold = normalizeOuaThreshold(thresholdInput);
+    const barrier = side === 'over' ? clampOuaOverBarrier(purchaseBarrier) : clampOuaUnderBarrier(purchaseBarrier);
+    const digits = deriveOuaLosingDigits(side, barrier);
+    const percentages = snapshot.percentages.length === 10 ? snapshot.percentages : new Array(10).fill(0);
+    const digitPercentages = digits.map(digit => percentages[digit]);
+    const bonusDigit = ouaBonusDigit(side, barrier);
+    const bonusPercentage = bonusDigit === null ? Number.POSITIVE_INFINITY : percentages[bonusDigit];
+    // Mandatory gate: ready sample AND every losing digit strictly below.
+    const qualified = snapshot.ready && digitPercentages.every(percentage => percentage < threshold);
+    const bonus = qualified && bonusDigit !== null && bonusPercentage < threshold;
+    return {
+        side,
+        purchaseBarrier: barrier,
+        digits,
+        qualified,
+        bonusDigit,
+        bonus,
+        digitPercentages,
+        bonusPercentage: Number.isFinite(bonusPercentage) ? bonusPercentage : 0,
+        worstPercentage: digitPercentages.length ? Math.max(...digitPercentages) : 0,
+        averagePercentage: digitPercentages.length
+            ? digitPercentages.reduce((sum, percentage) => sum + percentage, 0) / digitPercentages.length
+            : 0,
+    };
+};
+
+// ───────────── Histogram series ─────────────
+
+/**
+ * The two comparable data series from ONE rolling sample:
+ *   overPercent  — share of digits STRICTLY greater than the Over data
+ *                  barrier (repo "Over X" semantics; Over 6 → digits 7,8,9).
+ *   underPercent — share of digits STRICTLY less than the Under data
+ *                  barrier (Under 3 → digits 0,1,2).
+ * Same market, same window, same denominator — null when the sample is
+ * empty (the caller shows the stale/insufficient-data state instead of a
+ * misleading percentage).
+ */
+export const computeOuaHistogramSeries = (
+    snapshot: OuaDistributionSnapshot,
+    overDataBarrier: number,
+    underDataBarrier: number,
+): OuaHistogramSeries | null => {
+    const sampleSize = snapshot.counts.reduce((sum, count) => sum + count, 0);
+    if (!sampleSize) return null;
+    const overBarrier = clampOuaOverBarrier(overDataBarrier);
+    const underBarrier = clampOuaUnderBarrier(underDataBarrier);
+    let overCount = 0;
+    let underCount = 0;
+    snapshot.counts.forEach((count, digit) => {
+        if (digit > overBarrier) overCount += count;
+        if (digit < underBarrier) underCount += count;
+    });
+    return {
+        sampleSize,
+        overPercent: (overCount * 100) / sampleSize,
+        underPercent: (underCount * 100) / sampleSize,
+        overCount,
+        underCount,
+    };
+};
+
+// ───────────── Signal state machine ─────────────
+
+const relationOf = (primaryCount: number, oppositeCount: number, sampleSize: number, tolerancePercent: number): OuaSignalRelation => {
+    if (sampleSize <= 0) return 'below';
+    const differencePercent = ((primaryCount - oppositeCount) * 100) / sampleSize;
+    if (Math.abs(differencePercent) <= tolerancePercent + 1e-9) return 'equal';
+    return differencePercent > 0 ? 'leading' : 'below';
+};
+
+const phaseLabel = (phase: OuaSignalPhase): string => {
+    switch (phase) {
+        case 'WAIT_DISTRIBUTION': return 'Waiting for eligible distribution';
+        case 'WAIT_EQUALITY_CROSS': return 'Waiting for rising equality';
+        case 'EQUALITY_READY': return 'Equal — entry ready';
+        case 'LEADING_WAIT_RETEST': return 'Leading — waiting for retest';
+        case 'RETEST_DECLINE_1': return 'Retest decline 1';
+        case 'RETEST_DECLINE_2': return 'Retest decline 2';
+    }
+};
+
+export const describeOuaPhase = (phase: OuaSignalPhase): string => phaseLabel(phase);
+
+/**
+ * Deterministic per-side signal machine. Pure transition logic — every
+ * observe() call processes exactly one FRESH, ordered tick of the active
+ * market and returns the decision for that tick. All numeric direction
+ * detection works on integer counts of the shared sample, so no
+ * floating-point noise can manufacture a rise/decline.
+ */
+export class OuaSignalStateMachine {
+    readonly side: OuaSide;
+    private phase: OuaSignalPhase = 'WAIT_DISTRIBUTION';
+    private declines = 0;
+    private reason = 'Waiting for eligible distribution';
+    private prevPrimaryCount: number | null = null;
+    private lastActionTickId: number | null = null;
+    private lastTickId = Number.NEGATIVE_INFINITY;
+    private lastRelation: OuaSignalRelation | null = null;
+    private lastPrimaryPercent: number | null = null;
+    private lastOppositePercent: number | null = null;
+    private updatedAt = 0;
+
+    constructor(side: OuaSide) {
+        this.side = side;
+    }
+
+    reset(reason = 'Reset — a new valid setup must form'): void {
+        this.phase = 'WAIT_DISTRIBUTION';
+        this.declines = 0;
+        this.reason = reason;
+        this.prevPrimaryCount = null;
+        this.lastRelation = null;
+        // Keep lastActionTickId — a reset must never re-arm the SAME tick
+        // that already produced an action (one action per tick).
+    }
+
+    status(): OuaSignalStatus {
+        return {
+            side: this.side,
+            phase: this.phase,
+            relation: this.lastRelation ?? 'below',
+            declines: this.declines,
+            reason: this.reason,
+            primaryPercent: this.lastPrimaryPercent,
+            oppositePercent: this.lastOppositePercent,
+            lastActionTickId: this.lastActionTickId,
+            updatedAt: this.updatedAt,
+        };
+    }
+
+    observe(observation: OuaSignalObservation): OuaSignalDecision {
+        const {
+            tickId,
+            qualified,
+            ready,
+            primaryCount,
+            oppositeCount,
+            sampleSize,
+            tolerancePercent,
+        } = observation;
+        const primaryPercent = sampleSize > 0 ? (primaryCount * 100) / sampleSize : 0;
+        const oppositePercent = sampleSize > 0 ? (oppositeCount * 100) / sampleSize : 0;
+        this.lastPrimaryPercent = primaryPercent;
+        this.lastOppositePercent = oppositePercent;
+        this.updatedAt = Date.now();
+        // Duplicate tick (same id) — never reprocess, never re-act.
+        if (Number.isFinite(tickId) && tickId <= this.lastTickId) {
+            return this.decision('none', 'Duplicate tick ignored');
+        }
+        this.lastTickId = tickId;
+        const relation = relationOf(primaryCount, oppositeCount, sampleSize, tolerancePercent);
+        const previousRelation = this.lastRelation;
+        this.lastRelation = relation;
+        const primaryDeclined = this.prevPrimaryCount !== null && primaryCount < this.prevPrimaryCount;
+        const primaryRose = this.prevPrimaryCount !== null && primaryCount > this.prevPrimaryCount;
+        this.prevPrimaryCount = primaryCount;
+
+        // Gate first — an ineligible or incomplete sample blocks everything
+        // and fully re-arms the side (fresh setup when it requalifies).
+        if (!ready || !qualified) {
+            this.phase = 'WAIT_DISTRIBUTION';
+            this.declines = 0;
+            this.reason = !ready
+                ? 'Warming up — sample incomplete or stale'
+                : 'Distribution gate failed — waiting for eligible digits';
+            return this.decision('none', this.reason);
+        }
+
+        switch (this.phase) {
+            case 'WAIT_DISTRIBUTION': {
+                // Qualified now. Never invent an earlier rise: require an
+                // observed transition (from below into equality/lead) or a
+                // later valid retest before the first purchase.
+                if (relation === 'below') {
+                    this.phase = 'WAIT_EQUALITY_CROSS';
+                    this.reason = 'Qualified — watching the histogram rise toward equality';
+                } else if (relation === 'equal') {
+                    this.phase = 'WAIT_EQUALITY_CROSS';
+                    this.reason = 'Qualified and already equal — a rise from below must be observed first';
+                } else {
+                    this.phase = 'LEADING_WAIT_RETEST';
+                    this.declines = 0;
+                    this.reason = 'Qualified but already leading — retest gate enforced';
+                }
+                return this.decision('none', this.reason);
+            }
+            case 'WAIT_EQUALITY_CROSS': {
+                if (relation === 'below') {
+                    this.reason = 'Below the opposite series — waiting for the rise into equality';
+                    return this.decision('none', this.reason);
+                }
+                // relation is equal or leading.
+                if (previousRelation === 'below') {
+                    // A REAL crossing observed on a fresh tick — first entry
+                    // (a jump straight past equality counts as the cross).
+                    this.phase = 'EQUALITY_READY';
+                    this.reason = relation === 'equal'
+                        ? 'Rose into equality — first entry eligible'
+                        : 'Crossed above the opposite series — first entry eligible';
+                    return this.emitBuy();
+                }
+                if (relation === 'leading') {
+                    // Leading without an observed rise from below (startup
+                    // or a rise from equality) — the retest gate applies.
+                    this.phase = 'LEADING_WAIT_RETEST';
+                    this.declines = 0;
+                    this.reason = 'Leading — retest gate enforced before the next entry';
+                    return this.decision('none', this.reason);
+                }
+                // Startup equality without an observed rise: no first entry.
+                this.reason = 'At equality — waiting for an observed rise from below';
+                return this.decision('none', this.reason);
+            }
+            case 'EQUALITY_READY': {
+                if (relation === 'below') {
+                    this.phase = 'WAIT_EQUALITY_CROSS';
+                    this.declines = 0;
+                    this.reason = 'Dropped below the opposite series — re-armed for a new crossing';
+                    return this.decision('none', this.reason);
+                }
+                if (relation === 'leading') {
+                    this.phase = 'LEADING_WAIT_RETEST';
+                    this.declines = 0;
+                    this.reason = 'Now leading — waiting for 1–2 declines and a rebound';
+                    return this.decision('none', this.reason);
+                }
+                // Equality holding on a fresh tick — follow-on entry,
+                // subject to the lab's in-flight lock and trade settings.
+                this.reason = 'Equality holding — follow-on entry eligible';
+                return this.emitBuy();
+            }
+            case 'LEADING_WAIT_RETEST': {
+                if (relation === 'below') {
+                    this.phase = 'WAIT_EQUALITY_CROSS';
+                    this.declines = 0;
+                    this.reason = 'Lost dominance — re-armed for a new crossing';
+                    return this.decision('none', this.reason);
+                }
+                if (primaryDeclined) {
+                    this.phase = 'RETEST_DECLINE_1';
+                    this.declines = 1;
+                    this.reason = 'Retest decline 1 — waiting for the rebound';
+                    return this.decision('none', this.reason);
+                }
+                this.reason = 'Leading — waiting for the first decline of the retest';
+                return this.decision('none', this.reason);
+            }
+            case 'RETEST_DECLINE_1': {
+                if (relation === 'below') {
+                    this.phase = 'WAIT_EQUALITY_CROSS';
+                    this.declines = 0;
+                    this.reason = 'Lost dominance during retest — re-armed';
+                    return this.decision('none', this.reason);
+                }
+                if (primaryDeclined) {
+                    this.phase = 'RETEST_DECLINE_2';
+                    this.declines = 2;
+                    this.reason = 'Retest decline 2 — one rebound may qualify';
+                    return this.decision('none', this.reason);
+                }
+                if (primaryRose) {
+                    this.phase = 'EQUALITY_READY';
+                    this.reason = 'Rebound confirmed after 1 decline — entry eligible';
+                    return this.emitBuy();
+                }
+                this.reason = 'Retest decline 1 held — waiting for the rebound';
+                return this.decision('none', this.reason);
+            }
+            case 'RETEST_DECLINE_2': {
+                if (relation === 'below') {
+                    this.phase = 'WAIT_EQUALITY_CROSS';
+                    this.declines = 0;
+                    this.reason = 'Lost dominance during retest — re-armed';
+                    return this.decision('none', this.reason);
+                }
+                if (primaryDeclined) {
+                    // THIRD decline — the retest attempt is invalidated; a
+                    // brand-new setup (future rise into equality) is needed.
+                    this.phase = 'WAIT_EQUALITY_CROSS';
+                    this.declines = 0;
+                    this.reason = 'Third decline — retest invalidated, waiting for a new setup';
+                    return this.decision('none', this.reason);
+                }
+                if (primaryRose) {
+                    this.phase = 'EQUALITY_READY';
+                    this.reason = 'Rebound confirmed after 2 declines — entry eligible';
+                    return this.emitBuy();
+                }
+                this.reason = 'Retest decline 2 held — waiting for the rebound';
+                return this.decision('none', this.reason);
+            }
+        }
+    }
+
+    private emitBuy(): OuaSignalDecision {
+        // One action per tick — the lab re-checks freshness, the in-flight
+        // lock and every trade-setting gate before purchasing.
+        if (this.lastActionTickId === this.lastTickId) {
+            return this.decision('none', 'Already acted on this tick');
+        }
+        this.lastActionTickId = this.lastTickId;
+        return this.decision('buy', this.reason);
+    }
+
+    private decision(action: 'none' | 'buy', reason: string): OuaSignalDecision {
+        return {
+            phase: this.phase,
+            action,
+            reason,
+            declines: this.declines,
+            tickId: this.lastTickId,
+        };
+    }
+}
+
+// ───────────── Both-mode conflict resolution ─────────────
+
+export type OuaConflictCandidate = {
+    side: OuaSide;
+    /** The side's own data-histogram count on the deciding tick. */
+    primaryCount: number;
+    /** The opposite side's data-histogram count on the deciding tick. */
+    oppositeCount: number;
+    sampleSize: number;
+};
+
+/**
+ * Deterministic Both-mode conflict resolution: the side whose data
+ * histogram leads its opposite series by the larger margin (percentage
+ * points — the strongest normalized eligible signal) wins. An exact tie
+ * resolves to the Over side (the left histogram). Returns exactly ONE
+ * side — Both never submits two opposing orders on one tick.
+ */
+export const resolveOuaBothConflict = (candidates: OuaConflictCandidate[]): OuaSide | null => {
+    if (!candidates.length) return null;
+    if (candidates.length === 1) return candidates[0].side;
+    const marginPercent = (candidate: OuaConflictCandidate): number =>
+        candidate.sampleSize > 0
+            ? ((candidate.primaryCount - candidate.oppositeCount) * 100) / candidate.sampleSize
+            : 0;
+    const ranked = [...candidates].sort((left, right) => {
+        const difference = marginPercent(right) - marginPercent(left);
+        if (Math.abs(difference) > 1e-9) return difference;
+        // Stable documented tie-break — the Over (left) side wins.
+        return left.side === 'over' ? -1 : 1;
+    });
+    return ranked[0].side;
+};
+
+// ───────────── Scanner ranking ─────────────
+
+/**
+ * Build one market's scanner row from its live snapshot. `enabledSides`
+ * restricts qualification to the tool's active side(s) — single-side
+ * mode evaluates only the selected side; Both mode qualifies a market
+ * when AT LEAST ONE side passes (the bot then trades only the side whose
+ * complete signal is valid).
+ */
+export const buildOuaScannerResult = (
+    symbol: string,
+    displayName: string,
+    snapshot: OuaDistributionSnapshot,
+    overPurchaseBarrier: number,
+    underPurchaseBarrier: number,
+    threshold: number,
+    enabledSides: OuaSide[],
+    revision = snapshot.revision,
+    updatedAt = snapshot.updatedAt,
+): OuaScannerResult => {
+    const sides: OuaSide[] = enabledSides.includes('over') || enabledSides.includes('under')
+        ? enabledSides
+        : ['over'];
+    const over = sides.includes('over')
+        ? evaluateOuaSideQualification('over', overPurchaseBarrier, snapshot, threshold)
+        : null;
+    const under = sides.includes('under')
+        ? evaluateOuaSideQualification('under', underPurchaseBarrier, snapshot, threshold)
+        : null;
+    const qualifying = [over, under].filter((side): side is OuaSideQualification => Boolean(side?.qualified));
+    // Ranking basis: the qualifying side's own metrics; when both sides
+    // qualify, the STRONGER side (lower worst mandatory percentage).
+    const basis = qualifying.length
+        ? qualifying.reduce((best, current) => (current.worstPercentage < best.worstPercentage ? current : best))
+        : over ?? under ?? evaluateOuaSideQualification('over', overPurchaseBarrier, snapshot, threshold);
+    return {
+        symbol,
+        displayName,
+        qualifies: qualifying.length > 0,
+        over,
+        under,
+        rankBasisWorst: basis.worstPercentage,
+        rankBasisAverage: basis.averagePercentage,
+        rankBasisBonus: basis.bonus,
+        sampleSize: snapshot.sampleSize,
+        requiredSampleSize: snapshot.requiredSampleSize,
+        ready: snapshot.ready,
+        revision,
+        updatedAt,
+    };
+};
+
+/**
+ * Deterministic candidate ranking:
+ *   1. Qualified markets first (mandatory gate).
+ *   2. Bonus-digit gate next (quality preference — never a gate).
+ *   3. Strength: lower worst mandatory percentage, then lower average.
+ *   4. Freshness (higher revision), then alphabetical symbol.
+ * The ACTIVE market is sticky while it still qualifies — this ranking
+ * only chooses a NEW candidate.
+ */
+export const sortOuaScannerResults = (results: OuaScannerResult[]): OuaScannerResult[] =>
+    [...results].sort(
+        (left, right) =>
+            Number(right.qualifies) - Number(left.qualifies) ||
+            Number(right.rankBasisBonus) - Number(left.rankBasisBonus) ||
+            left.rankBasisWorst - right.rankBasisWorst ||
+            left.rankBasisAverage - right.rankBasisAverage ||
+            right.revision - left.revision ||
+            left.symbol.localeCompare(right.symbol),
+    );
+
+/** Human summary of the tool's strategy identity (Automation card hint). */
+export const describeOuaStrategy = (params: {
+    bothEnabled: boolean;
+    overPrediction: number;
+    underPrediction: number;
+    overDataBarrier: number;
+    underDataBarrier: number;
+    threshold: number;
+    tolerancePercent: number;
+    singleSide: OuaSide;
+}): string => {
+    const { bothEnabled, overPrediction, underPrediction, overDataBarrier, underDataBarrier, threshold, tolerancePercent, singleSide } = params;
+    const sideText = bothEnabled
+        ? `Both sides monitored independently: buy Over ${overPrediction} (qualified by Over ${overDataBarrier} data) and buy Under ${underPrediction} (qualified by Under ${underDataBarrier} data). Only the side whose complete signal qualifies executes — never both together.`
+        : `Single-side mode: only the ${singleSide === 'over' ? 'Over' : 'Under'} side is hunted.`;
+    return (
+        `Mandatory digit gate first — every losing digit of the purchase prediction must sit strictly below ${threshold.toFixed(2)}% ` +
+        `(Over ${overPrediction}: digits 0–${overPrediction}; Under ${underPrediction}: digits ${underPrediction}–9). ` +
+        `The bot then waits for the data histogram to rise into equality${tolerancePercent > 0 ? ` (±${tolerancePercent.toFixed(2)} pp)` : ' (exact counts)'} ` +
+        `and re-arms behind 1–2 declines plus a rebound while leading. ${sideText}`
+    );
+};

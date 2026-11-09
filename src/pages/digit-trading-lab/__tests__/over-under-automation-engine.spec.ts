@@ -1,0 +1,440 @@
+import {
+    appendOuaDigit,
+    buildOuaScannerResult,
+    clampOuaOverBarrier,
+    clampOuaUnderBarrier,
+    computeOuaHistogramSeries,
+    createOuaDistributionFromCounts,
+    deriveOuaLosingDigits,
+    describeOuaPhase,
+    evaluateOuaSideQualification,
+    normalizeOuaEqualityTolerance,
+    normalizeOuaThreshold,
+    ouaBonusDigit,
+    OuaDistributionSnapshot,
+    OuaSignalStateMachine,
+    resolveOuaBothConflict,
+    sortOuaScannerResults,
+} from '../over-under-automation-engine';
+
+// ───────────── Fixtures ─────────────
+// Integer counts on a 1,000-tick sample (0.1% granularity): every
+// requested percentage is exact, so the strict < 9.8% threshold and the
+// integer-count equality comparisons are exact too. Every fixture sums
+// to exactly 1,000 so the samples are complete (ready).
+const SAMPLE = 1000;
+
+const snapshotFromCounts = (
+    countsByDigit: number[],
+    opts: { ready?: boolean; revision?: number } = {},
+): OuaDistributionSnapshot => {
+    const counts = Array.from({ length: 10 }, (_, digit) => Math.max(0, Math.round(countsByDigit[digit] || 0)));
+    return createOuaDistributionFromCounts(
+        counts,
+        counts.reduce((sum, count) => sum + count, 0),
+        SAMPLE,
+        opts.revision ?? 1,
+        Date.now(),
+        opts.ready ?? true,
+    );
+};
+
+// Over gate passes WITH its bonus digit 4 (0-4 all below 9.8%); the
+// Under gate passes without its bonus (digit 5 absorbs the remainder —
+// all ten digits cannot sit below 9.8% on a complete sample).
+//   digits 0–4 = 97, 96, 97, 97, 95 · digit 5 = 134 · digits 6–9 = 96, 97, 95, 96
+const OVER_ELIGIBLE = [97, 96, 97, 97, 95, 134, 96, 97, 95, 96];
+
+// Mirror fixture — Under gate passes WITH its bonus digit 5.
+const UNDER_ELIGIBLE = [97, 96, 97, 97, 134, 95, 96, 97, 95, 96];
+
+// A failing-Over variant: digit 0 at exactly 9.8% (98/1000).
+const OVER_FAIL_AT_THRESHOLD = [98, 96, 97, 97, 95, 133, 96, 97, 95, 96];
+
+// Observation helper — counts of the Over/Under DATA series.
+const observe = (
+    machine: OuaSignalStateMachine,
+    params: {
+        qualified: boolean;
+        ready?: boolean;
+        primaryCount: number;
+        oppositeCount: number;
+        tickId: number;
+        tolerance?: number;
+    },
+) => machine.observe({
+    tickId: params.tickId,
+    qualified: params.qualified,
+    ready: params.ready ?? true,
+    primaryCount: params.primaryCount,
+    oppositeCount: params.oppositeCount,
+    sampleSize: SAMPLE,
+    tolerancePercent: params.tolerance ?? 0,
+});
+
+describe('Over & Under Automation — barriers and gates', () => {
+    it('clamps purchase/data barriers to the DIGITOVER 0–8 / DIGITUNDER 1–9 ranges', () => {
+        expect(clampOuaOverBarrier(-3)).toBe(0);
+        expect(clampOuaOverBarrier(11)).toBe(8);
+        expect(clampOuaUnderBarrier(0)).toBe(1);
+        expect(clampOuaUnderBarrier(14)).toBe(9);
+    });
+
+    it('derives losing digits from the purchased prediction (Over B: 0…B, Under B: B…9)', () => {
+        expect(deriveOuaLosingDigits('over', 3)).toEqual([0, 1, 2, 3]);
+        expect(deriveOuaLosingDigits('under', 6)).toEqual([6, 7, 8, 9]);
+        expect(deriveOuaLosingDigits('over', 5)).toEqual([0, 1, 2, 3, 4, 5]);
+        expect(deriveOuaLosingDigits('under', 2)).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
+        expect(ouaBonusDigit('over', 3)).toBe(4);
+        expect(ouaBonusDigit('under', 6)).toBe(5);
+        expect(ouaBonusDigit('under', 0)).toBeNull();
+    });
+
+    it('normalizes the threshold and equality tolerance with safe bounds', () => {
+        expect(normalizeOuaThreshold(undefined)).toBe(9.8);
+        expect(normalizeOuaThreshold(0)).toBe(1);
+        expect(normalizeOuaThreshold(99)).toBe(25);
+        expect(normalizeOuaThreshold('9.85')).toBe(9.85);
+        expect(normalizeOuaEqualityTolerance(undefined)).toBe(0);
+        expect(normalizeOuaEqualityTolerance(-2)).toBe(0);
+        expect(normalizeOuaEqualityTolerance(12)).toBe(5);
+    });
+
+    it('Example A — Over 3 gate passes when each of 0,1,2,3 is strictly below 9.8%', () => {
+        const snapshot = snapshotFromCounts(OVER_ELIGIBLE);
+        const qualification = evaluateOuaSideQualification('over', 3, snapshot, 9.8);
+        expect(qualification.qualified).toBe(true);
+        expect(qualification.digits).toEqual([0, 1, 2, 3]);
+        // Digit 4 also below threshold → optional bonus active.
+        expect(qualification.bonusDigit).toBe(4);
+        expect(qualification.bonus).toBe(true);
+    });
+
+    it('Example B — a digit at exactly 9.8% FAILS the strict threshold (never <=)', () => {
+        const snapshot = snapshotFromCounts(OVER_FAIL_AT_THRESHOLD);
+        const qualification = evaluateOuaSideQualification('over', 3, snapshot, 9.8);
+        expect(qualification.qualified).toBe(false);
+        // The Under side still passes on the same sample.
+        expect(evaluateOuaSideQualification('under', 6, snapshot, 9.8).qualified).toBe(true);
+    });
+
+    it('Example D — Under 6 gate passes when each of 6,7,8,9 is strictly below 9.8%', () => {
+        const snapshot = snapshotFromCounts(UNDER_ELIGIBLE);
+        const qualification = evaluateOuaSideQualification('under', 6, snapshot, 9.8);
+        expect(qualification.qualified).toBe(true);
+        expect(qualification.digits).toEqual([6, 7, 8, 9]);
+        expect(qualification.bonusDigit).toBe(5);
+        expect(qualification.bonus).toBe(true);
+    });
+
+    it('never qualifies on an incomplete or stale sample', () => {
+        const snapshot = snapshotFromCounts(OVER_ELIGIBLE, { ready: false });
+        expect(evaluateOuaSideQualification('over', 3, snapshot, 9.8).qualified).toBe(false);
+        expect(evaluateOuaSideQualification('under', 6, snapshot, 9.8).qualified).toBe(false);
+    });
+
+    it('changed predictions derive their own losing-digit sets (never silently 0–3 / 6–9)', () => {
+        const snapshot = snapshotFromCounts(OVER_ELIGIBLE);
+        // Over 5 requires digits 0..5 < threshold; digit 5 (13.4%) fails.
+        expect(evaluateOuaSideQualification('over', 5, snapshot, 9.8).qualified).toBe(false);
+        // Under 3 requires digits 3..9 < threshold; digits 4,5 fail.
+        expect(evaluateOuaSideQualification('under', 3, snapshot, 9.8).qualified).toBe(false);
+    });
+});
+
+describe('Over & Under Automation — histogram series', () => {
+    it('maps defaults exactly: Over 6 data = share of digits 7,8,9; Under 3 data = share of digits 0,1,2', () => {
+        const snapshot = snapshotFromCounts(OVER_ELIGIBLE);
+        const series = computeOuaHistogramSeries(snapshot, 6, 3);
+        expect(series).not.toBeNull();
+        // digits 7,8,9 = 97 + 95 + 96 = 288 → 28.8%
+        expect(series!.overCount).toBe(288);
+        expect(series!.overPercent).toBeCloseTo(28.8, 10);
+        // digits 0,1,2 = 97 + 96 + 97 = 290 → 29.0%
+        expect(series!.underCount).toBe(290);
+        expect(series!.underPercent).toBeCloseTo(29.0, 10);
+        // Same sample, same denominator.
+        expect(series!.sampleSize).toBe(SAMPLE);
+    });
+
+    it('returns null for an empty sample (no misleading percentages)', () => {
+        const empty = createOuaDistributionFromCounts(new Array(10).fill(0), 0, SAMPLE);
+        expect(computeOuaHistogramSeries(empty, 6, 3)).toBeNull();
+    });
+
+    it('maintains the rolling window with O(1) appends', () => {
+        const digits: number[] = [];
+        const counts = new Array(10).fill(0) as number[];
+        for (let index = 0; index < SAMPLE + 25; index += 1) {
+            appendOuaDigit(digits, counts, index % 10, SAMPLE);
+        }
+        expect(digits.length).toBe(SAMPLE);
+        expect(counts.reduce((sum, count) => sum + count, 0)).toBe(SAMPLE);
+    });
+});
+
+describe('Over & Under Automation — signal state machine (Examples A, C, D, G)', () => {
+    it('Example A — first entry: a rise from below into equality buys exactly once', () => {
+        const machine = new OuaSignalStateMachine('over');
+        // Qualified but below: no action.
+        expect(observe(machine, { qualified: true, primaryCount: 250, oppositeCount: 300, tickId: 1 }).action).toBe('none');
+        // Rises into equality (previous relation was below) → FIRST ENTRY.
+        const decision = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 2 });
+        expect(decision.action).toBe('buy');
+        expect(decision.phase).toBe('EQUALITY_READY');
+        // Equality holds on the next fresh tick → follow-on entry eligible.
+        const followOn = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 3 });
+        expect(followOn.action).toBe('buy');
+        // Duplicate tick never re-acts.
+        const duplicate = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 3 });
+        expect(duplicate.action).toBe('none');
+        expect(duplicate.reason).toBe('Duplicate tick ignored');
+    });
+
+    it('Example C — leading does not chase; one decline + rebound buys; two declines + rebound buys', () => {
+        const machine = new OuaSignalStateMachine('over');
+        // From below into equality (first entry consumed).
+        observe(machine, { qualified: true, primaryCount: 250, oppositeCount: 300, tickId: 1 });
+        observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 2 });
+        // Now leading — no purchase on the higher reading.
+        let decision = observe(machine, { qualified: true, primaryCount: 330, oppositeCount: 300, tickId: 3 });
+        expect(decision.action).toBe('none');
+        expect(decision.phase).toBe('LEADING_WAIT_RETEST');
+        // One decline while still >= opposite → RETEST_DECLINE_1.
+        decision = observe(machine, { qualified: true, primaryCount: 325, oppositeCount: 300, tickId: 4 });
+        expect(decision.action).toBe('none');
+        expect(decision.phase).toBe('RETEST_DECLINE_1');
+        // Renewed rise → exactly ONE eligible purchase.
+        decision = observe(machine, { qualified: true, primaryCount: 328, oppositeCount: 300, tickId: 5 });
+        expect(decision.action).toBe('buy');
+        // Same path with TWO declines also qualifies.
+        const second = new OuaSignalStateMachine('over');
+        observe(second, { qualified: true, primaryCount: 250, oppositeCount: 300, tickId: 1 });
+        observe(second, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 2 });
+        observe(second, { qualified: true, primaryCount: 340, oppositeCount: 300, tickId: 3 });
+        observe(second, { qualified: true, primaryCount: 335, oppositeCount: 300, tickId: 4 });
+        let next = observe(second, { qualified: true, primaryCount: 330, oppositeCount: 300, tickId: 5 });
+        expect(next.phase).toBe('RETEST_DECLINE_2');
+        next = observe(second, { qualified: true, primaryCount: 333, oppositeCount: 300, tickId: 6 });
+        expect(next.action).toBe('buy');
+    });
+
+    it('Example C — dropping below the opposite resets with zero orders', () => {
+        const machine = new OuaSignalStateMachine('over');
+        observe(machine, { qualified: true, primaryCount: 250, oppositeCount: 300, tickId: 1 });
+        observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 2 });
+        observe(machine, { qualified: true, primaryCount: 340, oppositeCount: 300, tickId: 3 });
+        // Declines BELOW the opposite series → reset, no purchase.
+        const decision = observe(machine, { qualified: true, primaryCount: 280, oppositeCount: 300, tickId: 4 });
+        expect(decision.action).toBe('none');
+        expect(decision.phase).toBe('WAIT_EQUALITY_CROSS');
+        // A later rebound alone is not a trade while below.
+        const rebound = observe(machine, { qualified: true, primaryCount: 295, oppositeCount: 300, tickId: 5 });
+        expect(rebound.action).toBe('none');
+        // A NEW rise into equality is required before the next purchase.
+        const freshCross = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 6 });
+        expect(freshCross.action).toBe('buy');
+    });
+
+    it('a THIRD decline before the rebound invalidates the retest attempt', () => {
+        const machine = new OuaSignalStateMachine('over');
+        observe(machine, { qualified: true, primaryCount: 250, oppositeCount: 300, tickId: 1 });
+        observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 2 });
+        observe(machine, { qualified: true, primaryCount: 340, oppositeCount: 300, tickId: 3 });
+        observe(machine, { qualified: true, primaryCount: 335, oppositeCount: 300, tickId: 4 });
+        observe(machine, { qualified: true, primaryCount: 330, oppositeCount: 300, tickId: 5 });
+        // Third decline → invalidated, waiting for a brand-new setup.
+        const decision = observe(machine, { qualified: true, primaryCount: 325, oppositeCount: 300, tickId: 6 });
+        expect(decision.action).toBe('none');
+        expect(decision.phase).toBe('WAIT_EQUALITY_CROSS');
+        // A rebound from the stale retest state is NOT a trade.
+        const staleRebound = observe(machine, { qualified: true, primaryCount: 340, oppositeCount: 300, tickId: 7 });
+        expect(staleRebound.action).toBe('none');
+        expect(staleRebound.phase).toBe('LEADING_WAIT_RETEST');
+    });
+
+    it('startup already-equal never invents an earlier rise (no first entry without a transition)', () => {
+        const machine = new OuaSignalStateMachine('over');
+        let decision = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 1 });
+        expect(decision.action).toBe('none');
+        expect(decision.phase).toBe('WAIT_EQUALITY_CROSS');
+        // Equality persisting without an observed rise-from-below → no buy.
+        decision = observe(machine, { qualified: true, primaryCount: 301, oppositeCount: 300, tickId: 2 });
+        expect(decision.action).toBe('none');
+        // Rising while equal becomes LEADING → retest gate enforced.
+        expect(decision.phase).toBe('LEADING_WAIT_RETEST');
+    });
+
+    it('startup already-leading enforces the retest gate (no chase-buy)', () => {
+        const machine = new OuaSignalStateMachine('over');
+        const decision = observe(machine, { qualified: true, primaryCount: 340, oppositeCount: 300, tickId: 1 });
+        expect(decision.action).toBe('none');
+        expect(decision.phase).toBe('LEADING_WAIT_RETEST');
+        // Decline + rebound while still leading → valid entry.
+        observe(machine, { qualified: true, primaryCount: 330, oppositeCount: 300, tickId: 2 });
+        const rebound = observe(machine, { qualified: true, primaryCount: 335, oppositeCount: 300, tickId: 3 });
+        expect(rebound.action).toBe('buy');
+    });
+
+    it('a jump from below straight past equality counts as the observed crossing (first entry only)', () => {
+        const machine = new OuaSignalStateMachine('over');
+        observe(machine, { qualified: true, primaryCount: 250, oppositeCount: 300, tickId: 1 });
+        const decision = observe(machine, { qualified: true, primaryCount: 360, oppositeCount: 300, tickId: 2 });
+        expect(decision.action).toBe('buy');
+        // Subsequent leading ticks require retests.
+        const next = observe(machine, { qualified: true, primaryCount: 370, oppositeCount: 300, tickId: 3 });
+        expect(next.action).toBe('none');
+        expect(next.phase).toBe('LEADING_WAIT_RETEST');
+    });
+
+    it('Example D — the Under side mirrors every Over rule', () => {
+        const machine = new OuaSignalStateMachine('under');
+        observe(machine, { qualified: true, primaryCount: 260, oppositeCount: 300, tickId: 1 });
+        const entry = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 2 });
+        expect(entry.action).toBe('buy');
+        observe(machine, { qualified: true, primaryCount: 350, oppositeCount: 300, tickId: 3 });
+        let decision = observe(machine, { qualified: true, primaryCount: 340, oppositeCount: 300, tickId: 4 });
+        expect(decision.phase).toBe('RETEST_DECLINE_1');
+        decision = observe(machine, { qualified: true, primaryCount: 330, oppositeCount: 300, tickId: 5 });
+        expect(decision.phase).toBe('RETEST_DECLINE_2');
+        decision = observe(machine, { qualified: true, primaryCount: 322, oppositeCount: 300, tickId: 6 });
+        expect(decision.phase).toBe('WAIT_EQUALITY_CROSS'); // third decline invalidated
+        decision = observe(machine, { qualified: true, primaryCount: 280, oppositeCount: 300, tickId: 7 });
+        expect(decision.action).toBe('none'); // lost dominance
+        decision = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 8 });
+        expect(decision.action).toBe('buy');  // new valid crossing
+    });
+
+    it('distribution-gate loss blocks everything and fully re-arms the side', () => {
+        const machine = new OuaSignalStateMachine('over');
+        observe(machine, { qualified: true, primaryCount: 250, oppositeCount: 300, tickId: 1 });
+        observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 2 });
+        // Gate fails → WAIT_DISTRIBUTION, no stale setup survives.
+        const blocked = observe(machine, { qualified: false, primaryCount: 300, oppositeCount: 300, tickId: 3 });
+        expect(blocked.action).toBe('none');
+        expect(blocked.phase).toBe('WAIT_DISTRIBUTION');
+        // Requalification requires a fresh observed transition.
+        const requalified = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 4 });
+        expect(requalified.action).toBe('none');
+        expect(requalified.phase).toBe('WAIT_EQUALITY_CROSS');
+    });
+
+    it('Example G — no-change samples never manufacture a rise or decline', () => {
+        const machine = new OuaSignalStateMachine('over');
+        observe(machine, { qualified: true, primaryCount: 250, oppositeCount: 300, tickId: 1 });
+        observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 2 });
+        observe(machine, { qualified: true, primaryCount: 340, oppositeCount: 300, tickId: 3 });
+        // No change in count while leading → still LEADING_WAIT_RETEST.
+        const decision = observe(machine, { qualified: true, primaryCount: 340, oppositeCount: 300, tickId: 4 });
+        expect(decision.phase).toBe('LEADING_WAIT_RETEST');
+        expect(decision.declines).toBe(0);
+    });
+
+    it('equality tolerance widens the equal band (configurable epsilon)', () => {
+        const machine = new OuaSignalStateMachine('over');
+        observe(machine, { qualified: true, primaryCount: 250, oppositeCount: 300, tickId: 1 });
+        // 5 counts apart on 1000 = 0.5pp > 0.05 tolerance → still below.
+        expect(observe(machine, { qualified: true, primaryCount: 295, oppositeCount: 300, tickId: 2, tolerance: 0.05 }).action).toBe('none');
+        // Within tolerance → equality crossing → buy.
+        expect(observe(machine, { qualified: true, primaryCount: 298, oppositeCount: 300, tickId: 3, tolerance: 0.25 }).action).toBe('buy');
+    });
+
+    it('reset forces a new valid setup and keeps the one-action-per-tick guard', () => {
+        const machine = new OuaSignalStateMachine('over');
+        observe(machine, { qualified: true, primaryCount: 250, oppositeCount: 300, tickId: 1 });
+        observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 2 });
+        machine.reset('Configuration changed');
+        expect(machine.status().phase).toBe('WAIT_DISTRIBUTION');
+        // A brand-new setup must form.
+        const decision = observe(machine, { qualified: true, primaryCount: 300, oppositeCount: 300, tickId: 3 });
+        expect(decision.action).toBe('none');
+        expect(decision.phase).toBe('WAIT_EQUALITY_CROSS');
+    });
+});
+
+describe('Over & Under Automation — Both-mode conflict resolution (Example E)', () => {
+    it('returns the single side with the strongest normalized lead', () => {
+        expect(resolveOuaBothConflict([
+            { side: 'over', primaryCount: 330, oppositeCount: 300, sampleSize: SAMPLE },
+            { side: 'under', primaryCount: 310, oppositeCount: 300, sampleSize: SAMPLE },
+        ])).toBe('over');
+        expect(resolveOuaBothConflict([
+            { side: 'over', primaryCount: 305, oppositeCount: 300, sampleSize: SAMPLE },
+            { side: 'under', primaryCount: 350, oppositeCount: 300, sampleSize: SAMPLE },
+        ])).toBe('under');
+    });
+
+    it('resolves an exact tie to the Over side (documented stable tie-break)', () => {
+        expect(resolveOuaBothConflict([
+            { side: 'over', primaryCount: 330, oppositeCount: 300, sampleSize: SAMPLE },
+            { side: 'under', primaryCount: 330, oppositeCount: 300, sampleSize: SAMPLE },
+        ])).toBe('over');
+    });
+
+    it('returns null for no candidates and the only candidate otherwise', () => {
+        expect(resolveOuaBothConflict([])).toBeNull();
+        expect(resolveOuaBothConflict([
+            { side: 'under', primaryCount: 300, oppositeCount: 300, sampleSize: SAMPLE },
+        ])).toBe('under');
+    });
+});
+
+describe('Over & Under Automation — scanner ranking (Example F)', () => {
+    it('ranks qualified markets first, then bonus, then strength, then symbol', () => {
+        // Strong Over: digits 0-3 at 9.0-9.3% (worst 9.3%).
+        const strongCounts = [90, 91, 92, 93, 111, 110, 103, 104, 103, 103];
+        // Weak Over: digits 0-3 at 9.6-9.7% (worst 9.7%).
+        const weakCounts = [97, 96, 97, 97, 100, 100, 103, 104, 103, 103];
+        const strong = buildOuaScannerResult('RDBEAR', 'Strong', snapshotFromCounts(strongCounts), 3, 6, 9.8, ['over', 'under']);
+        const weak = buildOuaScannerResult('RDBULL', 'Weak', snapshotFromCounts(weakCounts), 3, 6, 9.8, ['over', 'under']);
+        // Fails BOTH sides: digit 0 at exactly 9.8% (Over) and digit 6 at
+        // exactly 9.8% (Under).
+        const failing = buildOuaScannerResult('AAAFAIL', 'Failing', snapshotFromCounts([98, 96, 97, 97, 95, 134, 98, 96, 95, 94]), 3, 6, 9.8, ['over', 'under']);
+        const ranked = sortOuaScannerResults([failing, weak, strong]);
+        expect(ranked[0].symbol).toBe('RDBEAR');
+        expect(ranked[1].symbol).toBe('RDBULL');
+        expect(ranked[2].qualifies).toBe(false);
+    });
+
+    it('single-side mode evaluates only the selected side; Both qualifies on at least one', () => {
+        // Over passes (digits 0-3 below 9.8%), Under fails (digits 6-9 far above).
+        const overOnlyCounts = [97, 96, 97, 97, 100, 100, 103, 104, 103, 103];
+        const snapshot = snapshotFromCounts(overOnlyCounts);
+        const overOnly = buildOuaScannerResult('SYMA', 'A', snapshot, 3, 6, 9.8, ['over']);
+        expect(overOnly.qualifies).toBe(true);
+        expect(overOnly.under).toBeNull();
+        const both = buildOuaScannerResult('SYMB', 'B', snapshot, 3, 6, 9.8, ['over', 'under']);
+        expect(both.qualifies).toBe(true); // at least one side passes
+    });
+
+    it('carries the purchase barriers it gated on', () => {
+        const snapshot = snapshotFromCounts(OVER_ELIGIBLE);
+        const result = buildOuaScannerResult('SYM', 'Sym', snapshot, 3, 6, 9.8, ['over', 'under']);
+        expect(result.over?.purchaseBarrier).toBe(3);
+        expect(result.under?.purchaseBarrier).toBe(6);
+        expect(result.over?.digits).toEqual([0, 1, 2, 3]);
+        expect(result.under?.digits).toEqual([6, 7, 8, 9]);
+    });
+});
+
+describe('Over & Under Automation — presentation helpers', () => {
+    it('describes every phase in human words', () => {
+        expect(describeOuaPhase('WAIT_DISTRIBUTION')).toBe('Waiting for eligible distribution');
+        expect(describeOuaPhase('WAIT_EQUALITY_CROSS')).toBe('Waiting for rising equality');
+        expect(describeOuaPhase('EQUALITY_READY')).toBe('Equal — entry ready');
+        expect(describeOuaPhase('LEADING_WAIT_RETEST')).toBe('Leading — waiting for retest');
+        expect(describeOuaPhase('RETEST_DECLINE_1')).toBe('Retest decline 1');
+        expect(describeOuaPhase('RETEST_DECLINE_2')).toBe('Retest decline 2');
+    });
+
+    it('exposes a serializable status for the Automation card', () => {
+        const machine = new OuaSignalStateMachine('under');
+        observe(machine, { qualified: true, primaryCount: 250, oppositeCount: 300, tickId: 7 });
+        const status = machine.status();
+        expect(status.side).toBe('under');
+        expect(status.phase).toBe('WAIT_EQUALITY_CROSS');
+        expect(status.primaryPercent).toBeCloseTo(25, 10);
+        expect(status.oppositePercent).toBeCloseTo(30, 10);
+        expect(status.lastActionTickId).toBeNull();
+    });
+});
