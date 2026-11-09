@@ -51,17 +51,25 @@
 //     (|overCount − underCount| must be 0 when the denominators match).
 //   • One action per tick: a decision emitted for tick T cannot repeat
 //     for tick T (the lab additionally enforces revision gating).
-//   • Both-mode conflict (both sides actionable on the same tick): the
-//     side whose data histogram leads its opposite series by the larger
-//     margin (percentage points) wins — the "strongest normalized
-//     eligible signal". Exact tie → the Over side (left) wins. Stable
-//     and documented; at most ONE purchase per market tick.
+//   • PER-LANE independence (Both mode): the Over and Under sides each
+//     hold their OWN market assignment (they may be the same symbol or
+//     two different symbols), their OWN signal machine and their OWN
+//     actionable handoff. Lanes on DIFFERENT markets never block each
+//     other — each market's tick stream drives only the lane assigned
+//     to it, and each lane's revision counter is per-market.
+//   • Same-market Both conflict (both sides actionable on the SAME
+//     market's tick): the side whose data histogram leads its opposite
+//     series by the larger margin (percentage points) wins — the
+//     "strongest normalized eligible signal". Exact tie → the Over side
+//     (left) wins. Stable and documented; at most ONE purchase per
+//     market tick on a shared market.
 // ═══════════════════════════════════════════════════════════════════════
 
 import {
     getAutoMarketGroup,
     isOneSecondContinuousIndex,
 } from '@/external/bot-skeleton/services/tradeEngine/utils/auto-market-groups';
+import type { AutoMarketMonitorRow, AutoMarketMonitorSide } from './auto-market-monitor-engine';
 
 // ───────────── Types ─────────────
 
@@ -177,6 +185,8 @@ export type OuaScannerResult = {
     rankBasisAverage: number;
     /** True when the ranking side also passes its bonus digit. */
     rankBasisBonus: boolean;
+    /** The ranking side's bonus-digit percentage (monitor row basis). */
+    rankBasisBonusPercentage: number;
     sampleSize: number;
     requiredSampleSize: number;
     ready: boolean;
@@ -660,11 +670,14 @@ export type OuaConflictCandidate = {
 };
 
 /**
- * Deterministic Both-mode conflict resolution: the side whose data
- * histogram leads its opposite series by the larger margin (percentage
- * points — the strongest normalized eligible signal) wins. An exact tie
- * resolves to the Over side (the left histogram). Returns exactly ONE
- * side — Both never submits two opposing orders on one tick.
+ * Deterministic Both-mode conflict resolution — applies ONLY when both
+ * sides are actionable on the SAME market's SAME tick (one shared
+ * stream): the side whose data histogram leads its opposite series by
+ * the larger margin (percentage points — the strongest normalized
+ * eligible signal) wins. An exact tie resolves to the Over side (the
+ * left histogram). Returns exactly ONE side — a shared market never
+ * submits two opposing orders on one tick. Lanes on DIFFERENT markets
+ * are fully independent and NEVER pass through this function.
  */
 export const resolveOuaBothConflict = (candidates: OuaConflictCandidate[]): OuaSide | null => {
     if (!candidates.length) return null;
@@ -726,6 +739,7 @@ export const buildOuaScannerResult = (
         rankBasisWorst: basis.worstPercentage,
         rankBasisAverage: basis.averagePercentage,
         rankBasisBonus: basis.bonus,
+        rankBasisBonusPercentage: basis.bonusPercentage,
         sampleSize: snapshot.sampleSize,
         requiredSampleSize: snapshot.requiredSampleSize,
         ready: snapshot.ready,
@@ -767,7 +781,7 @@ export const describeOuaStrategy = (params: {
 }): string => {
     const { bothEnabled, overPrediction, underPrediction, overDataBarrier, underDataBarrier, threshold, tolerancePercent, singleSide } = params;
     const sideText = bothEnabled
-        ? `Both sides monitored independently: buy Over ${overPrediction} (qualified by Over ${overDataBarrier} data) and buy Under ${underPrediction} (qualified by Under ${underDataBarrier} data). Only the side whose complete signal qualifies executes — never both together.`
+        ? `Both sides are hunted independently: buy Over ${overPrediction} (qualified by Over ${overDataBarrier} data) and buy Under ${underPrediction} (qualified by Under ${underDataBarrier} data). Each side keeps its own market assignment — the same symbol or two different symbols — and each side's signal, stake progression and settlement are evaluated independently, subject to the tool's shared risk limits. Both sides may purchase on their own qualifying markets; only a shared market's same tick is resolved to the stronger side.`
         : `Single-side mode: only the ${singleSide === 'over' ? 'Over' : 'Under'} side is hunted.`;
     return (
         `Mandatory digit gate first — every losing digit of the purchase prediction must sit strictly below ${threshold.toFixed(2)}% ` +
@@ -776,3 +790,69 @@ export const describeOuaStrategy = (params: {
         `and re-arms behind 1–2 declines plus a rebound while leading. ${sideText}`
     );
 };
+
+// ───────────── Per-lane execution identity ─────────────
+
+/** The immutable execution-lane identity of an Over & Under Automation
+ * purchase: `(side, symbol)`. Money-management progression is keyed by
+ * this lane — a loss on one market advances ONLY that (side, market)
+ * lane's stake; the other side and every other market keep their own
+ * progression. A late settlement always updates the lane the contract
+ * was purchased on, even after the scanner switched the displayed
+ * active market. */
+export const ouaLaneKey = (side: OuaSide, symbol: string): string => `${side}:${symbol}`;
+
+/** Map the automation scanner's live results into the Auto Market
+ * Monitor's ranking-row shape so the tool's monitor renders the REAL
+ * eligibility the automation trades on (derived losing digits — not the
+ * fixed Strong Over/Under digit sets). `assignments` marks the symbol
+ * currently assigned to each side; `groupNamesBySymbol` supplies the
+ * monitor's group labels. Rows keep the scanner's deterministic order —
+ * rank is the position in that order. */
+export const buildOuaMonitorRows = (
+    results: OuaScannerResult[],
+    assignments: { over: string | null; under: string | null },
+    groupNamesBySymbol: Record<string, { group: string; groupName: string }>,
+): AutoMarketMonitorRow[] =>
+    results.map((result, index) => {
+        const info = groupNamesBySymbol[result.symbol];
+        const overQualified = result.over?.qualified === true;
+        const underQualified = result.under?.qualified === true;
+        const assignedOver = assignments.over === result.symbol;
+        const assignedUnder = assignments.under === result.symbol;
+        return {
+            symbol: result.symbol,
+            displayName: result.displayName,
+            group: info?.group || '',
+            groupName: info?.groupName || '',
+            qualifies: result.qualifies,
+            side: overQualified && underQualified ? 'both' : overQualified ? 'over' : underQualified ? 'under' : null,
+            additionalSide: result.over?.bonus && result.under?.bonus
+                ? 'both'
+                : result.over?.bonus
+                    ? 'over'
+                    : result.under?.bonus
+                        ? 'under'
+                        : null,
+            overPercentages: result.over?.digitPercentages ?? [],
+            underPercentages: result.under?.digitPercentages ?? [],
+            over4Percentage: result.over?.bonusPercentage ?? 0,
+            under5Percentage: result.under?.bonusPercentage ?? 0,
+            overAdditional: result.over?.bonus === true,
+            underAdditional: result.under?.bonus === true,
+            rankBasisWorst: result.rankBasisWorst,
+            rankBasisAverage: result.rankBasisAverage,
+            rankBasisAdditional: result.rankBasisBonusPercentage,
+            rank: index + 1,
+            sampleSize: result.sampleSize,
+            requiredSampleSize: result.requiredSampleSize,
+            revision: result.revision,
+            updatedAt: result.updatedAt,
+            subscribed: result.ready,
+            // The automation-scanner extension of the row: which side(s)
+            // this market is currently ASSIGNED to (over / under / both).
+            ...(assignedOver || assignedUnder
+                ? { automationAssignment: (assignedOver && assignedUnder ? 'both' : assignedOver ? 'over' : 'under') as AutoMarketMonitorSide }
+                : {}),
+        };
+    });

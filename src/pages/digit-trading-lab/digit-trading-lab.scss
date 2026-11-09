@@ -5393,10 +5393,120 @@ body.dtl-card-dragging--active .dtl__sortable {
     color: var(--text-less-prominent);
 }
 
+// ── Histogram panels (the mode-dependent Major / Confirmation / Both
+// layout of the Over & Under Automation tool). The section shell
+// (dtl__histogram-dual-section--major) supplies the boxed border and
+// the accent tint (colours applied inline from the component: indigo
+// Over, amber Under, green Confirmation); this block styles the
+// prediction header line, the per-panel control pair and the meta row. ──
+.dtl__oua-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+
+    // Confirmation tone: the original mirror section's dashed, subdued
+    // frame (the accent colour still comes inline from the component).
+    &--confirmation {
+        border-style: dashed;
+        background: transparent;
+    }
+}
+
+.dtl__oua-panel-prediction {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: center;
+    gap: 0.4rem;
+    text-align: center;
+    font-size: 1.05rem;
+}
+
+.dtl__oua-panel-predicting {
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+
+.dtl__oua-panel-sep {
+    color: var(--text-less-prominent);
+}
+
+.dtl__oua-panel-dataline {
+    color: var(--text-general);
+}
+
+// Both mode's per-side market tag — truncated to the panel width so a
+// long display name never breaks the two-column grid.
+.dtl__oua-market-tag {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0.05rem 0.5rem;
+    border-radius: 4px;
+    background: var(--general-section-2, #f4f6f8);
+    color: var(--text-prominent);
+    font-weight: 600;
+}
+
+// One labelled barrier dropdown inside a panel's control row.
+.dtl__oua-control {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+}
+
+.dtl__oua-control-label {
+    color: var(--text-less-prominent);
+    font-size: 1rem;
+}
+
+// Sample / freshness footer of each panel.
+.dtl__oua-panel-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    color: var(--text-less-prominent);
+    font-size: 1rem;
+}
+
+.dtl__oua-panel-status {
+    padding: 0.05rem 0.5rem;
+    border-radius: 4px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+
+    &--live {
+        color: var(--text-success, #29973e);
+        background: var(--status-success-tint, #e6f6ec);
+    }
+
+    &--watch {
+        color: var(--text-general);
+        background: var(--general-section-2, #f4f6f8);
+    }
+}
+
+// The gate card's assigned-market line (below the heading, above the
+// per-digit pills).
+.dtl__oua-gate-market {
+    color: var(--text-general);
+    font-size: 1rem;
+}
+
 @media (max-width: 600px) {
     .dtl__oua-histogram-controls,
     .dtl__oua-controls {
         flex-direction: column;
         align-items: stretch;
+    }
+
+    // Both-mode panels stack (dtl__histogram-dual already collapses to
+    // one column here); the market tag keeps its own line.
+    .dtl__oua-panel-prediction {
+        font-size: 1rem;
     }
 }

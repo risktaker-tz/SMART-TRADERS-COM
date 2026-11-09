@@ -292,6 +292,7 @@ import {
 // Over & Under Automation — the tool directly below the original
 // Over/Under contract. Pure strategy logic + the tool's card workspace.
 import {
+    buildOuaMonitorRows,
     buildOuaScannerResult,
     clampOuaOverBarrier,
     clampOuaUnderBarrier,
@@ -300,6 +301,7 @@ import {
     evaluateOuaSideQualification,
     getOuaMarketGroup,
     isOuaScannerMarketEnabled,
+    ouaLaneKey,
     OuaScannerResult,
     OuaSide,
     OuaSignalStateMachine,
@@ -310,6 +312,7 @@ import {
 import {
     OverUnderAutomationWorkspace,
     type OuaActiveSelection,
+    type OuaActiveSelections,
     type OuaAutomationRuntime,
 } from './over-under-automation-card';
 import {
@@ -334,8 +337,10 @@ import {
 // Over/Under Auto Market Monitor — the Over/Under CONTRACT view's own
 // standalone MONITOR-ONLY card (rendered below Trade Settings; no
 // execution path of any kind; selection goes through the lab's existing
-// market-selection mechanism).
+// market-selection mechanism). The group options feed the automation
+// tool's monitor-row group labels.
 import AutoMarketMonitorCard from './auto-market-monitor-card';
+import { AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS } from './auto-market-monitor-engine';
 import {
     familyHasBarrierCard,
     formatGrowthRateLabel,
@@ -1670,32 +1675,45 @@ const DigitTradingLabInner = () => {
     // required sample size) so the machines, the gate and the UI read ONE
     // source of truth per market.
     const ouaScannerDataRef = useRef<Record<string, NonNullable<OuaActiveSelection>>>({});
-    const ouaScannerSelectedSymbolRef = useRef<string | null>(null);
+    // PER-SIDE market assignments (master prompt §3C/§6.9): the Over and
+    // Under sides each keep their OWN active market — the same symbol or
+    // two different symbols — with fully independent signal machines,
+    // handoffs, revision gates and stake progressions.
+    const ouaActiveMarketRef = useRef<{ over: string | null; under: string | null }>({ over: null, under: null });
     const ouaScannerTickAtBySymbolRef = useRef<Record<string, number>>({});
-    // Per-side signal machines for the ACTIVE market only — recreated by
-    // the scanner effect on market/config changes (fresh setup required).
+    // Per-side signal machines — recreated by the scanner effect on
+    // market/config changes (fresh setup required). Each side's machine
+    // observes ONLY that side's assigned market's fresh ticks.
     const ouaSignalMachinesRef = useRef<{ over: OuaSignalStateMachine; under: OuaSignalStateMachine } | null>(null);
     const ouaResetMachinesRef = useRef<(reason?: string) => void>(() => {});
-    // One action per tick: the snapshot revision that last produced a
-    // purchase handoff. A decision older than the live revision is stale
-    // and can never purchase.
-    const ouaLastTriggerRevisionRef = useRef(-1);
+    const ouaResetSideMachineRef = useRef<(side: OuaSide, reason?: string) => void>(() => {});
+    // One action per LANE tick: per-side snapshot revisions that last
+    // produced a purchase handoff. Each market has its own revision
+    // counter — lanes on different markets never share this gate.
+    const ouaLastTriggerRevisionRef = useRef<{ over: number; under: number }>({ over: -1, under: -1 });
     // The freshest actionable per-side decision (tickId === live revision)
-    // published by the machines for fireTrade to consume.
+    // published by each side's machine for fireTrade to consume. The two
+    // lanes hold INDEPENDENT handoffs — a handoff on one lane never
+    // blocks or consumes the other lane's signal.
     const ouaActionableRef = useRef<{
-        tickId: number;
-        symbol: string;
-        candidates: { side: OuaSide; purchaseBarrier: number }[];
-    } | null>(null);
+        over: { tickId: number; symbol: string; purchaseBarrier: number; armedAt: number } | null;
+        under: { tickId: number; symbol: string; purchaseBarrier: number; armedAt: number } | null;
+    }>({ over: null, under: null });
+    // Per-lane money-management sessions keyed by ouaLaneKey(side, symbol)
+    // — a loss on one market advances ONLY that (side, market) lane's
+    // stake; settlements route to the immutable originating lane.
+    const ouaLaneSessionsRef = useRef<Record<string, SessionState>>({});
     const [ouaScannerResults, setOuaScannerResults] = useState<OuaScannerResult[]>([]);
     const [ouaScannerStatus, setOuaScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
-    const [ouaScannerSelection, setOuaScannerSelection] = useState<OuaActiveSelection>(null);
+    const [ouaSideSelections, setOuaSideSelections] = useState<OuaActiveSelections>({ over: null, under: null });
     const [ouaSignalStatus, setOuaSignalStatus] = useState<{ over: OuaSignalStatus | null; under: OuaSignalStatus | null }>({ over: null, under: null });
     const [ouaDisconnected, setOuaDisconnected] = useState(false);
     const [ouaScannerConnectionRevision, setOuaScannerConnectionRevision] = useState(0);
-    const [ouaLastTickAt, setOuaLastTickAt] = useState<number | null>(null);
-    // Ref mirror for the sticky auto-arm effect (avoids stale closures).
-    const selectOuaScannerMarketRef = useRef<(symbol: string) => void>(() => {});
+    const [ouaLastTickAtBySide, setOuaLastTickAtBySide] = useState<{ over: number | null; under: number | null }>({ over: null, under: null });
+    // Ref mirror for the sticky per-side auto-arm effect (avoids stale
+    // closures). Assigns ONE side's market (Both mode assigns both sides
+    // for a shared manual pick).
+    const selectOuaScannerMarketRef = useRef<(symbol: string, side?: OuaSide | 'both' | boolean) => void>(() => {});
     // ── High/Low Tick + Auto Market Trend Scanner shared state ──
     // `trendScannerResultRef` mirrors the AutoMarketTrendScanner's
     // `selectedResult` state. The scanner component keeps it in sync
@@ -2925,27 +2943,29 @@ const DigitTradingLabInner = () => {
         ouaScannerCleanupRef.current();
         ouaScannerCleanupRef.current = () => {};
         ouaScannerDataRef.current = {};
-        ouaActionableRef.current = null;
+        ouaActionableRef.current = { over: null, under: null };
         setOuaScannerResults([]);
 
         if (contractType !== 'over_under_automation') {
-            ouaScannerSelectedSymbolRef.current = null;
-            setOuaScannerSelection(null);
+            ouaActiveMarketRef.current = { over: null, under: null };
+            setOuaSideSelections({ over: null, under: null });
             setOuaSignalStatus({ over: null, under: null });
             setOuaScannerStatus('idle');
             ouaSignalMachinesRef.current = null;
             ouaResetMachinesRef.current = () => {};
+            ouaResetSideMachineRef.current = () => {};
             ouaScannerRecalculateRef.current = () => {};
             return;
         }
 
         if (!ouaScannerEnabled || !api_base?.api) {
-            ouaScannerSelectedSymbolRef.current = null;
-            setOuaScannerSelection(null);
+            ouaActiveMarketRef.current = { over: null, under: null };
+            setOuaSideSelections({ over: null, under: null });
             setOuaSignalStatus({ over: null, under: null });
             setOuaScannerStatus('idle');
             ouaSignalMachinesRef.current = null;
             ouaResetMachinesRef.current = () => {};
+            ouaResetSideMachineRef.current = () => {};
             ouaScannerRecalculateRef.current = () => {};
             return;
         }
@@ -2983,6 +3003,9 @@ const DigitTradingLabInner = () => {
             machines.under.reset(reason);
         };
         ouaResetMachinesRef.current = resetMachines;
+        ouaResetSideMachineRef.current = (side, reason) => {
+            machines[side].reset(reason);
+        };
 
         const config = () => configsRef.current.over_under_automation;
         const enabledSides = (): OuaSide[] =>
@@ -2990,36 +3013,15 @@ const DigitTradingLabInner = () => {
                 ? ['over', 'under']
                 : [config().prediction === 'under' ? 'under' : 'over'];
 
-        // Single-side purchase barrier: the pinned first card's barrier
-        // (manual) or its rank digit resolved over THIS market's own
-        // window (ranked). Both mode uses the two configured predictions.
-        const resolvePurchaseBarrier = (side: OuaSide, state: OuaScannerMarketState): number => {
+        // Per-side purchase barriers — the tool's OWN prediction fields
+        // (defaults Over 3 / Under 6, always editable on the tool's cards).
+        // The lab-level Barrier Mode / Barrier Digit controls are the
+        // ORIGINAL Over/Under tool's inputs and never drive this tool.
+        const resolvePurchaseBarrier = (side: OuaSide): number => {
             const cfg = config();
-            if (cfg.ouAutomationBothEnabled) {
-                return side === 'over'
-                    ? clampOuaOverBarrier(cfg.ouAutomationOverPrediction)
-                    : clampOuaUnderBarrier(cfg.ouAutomationUnderPrediction);
-            }
-            if (side === 'over') {
-                if (barrierModeRef.current === 'ranked') {
-                    try {
-                        const ranked = getRankedDigitsFromDigits(state.digits, requiredSampleSize, barrierRankRef.current);
-                        if (ranked && ranked.length > 0 && typeof ranked[0] === 'number') {
-                            return clampOuaOverBarrier(ranked[0]);
-                        }
-                    } catch { /* fall through to the manual barrier */ }
-                }
-                return clampOuaOverBarrier(barrierRef.current);
-            }
-            if (barrierModeRef.current === 'ranked') {
-                try {
-                    const ranked = getRankedDigitsFromDigits(state.digits, requiredSampleSize, barrierRankRef.current);
-                    if (ranked && ranked.length > 0 && typeof ranked[0] === 'number') {
-                        return clampOuaUnderBarrier(ranked[0]);
-                    }
-                } catch { /* fall through to the manual barrier */ }
-            }
-            return clampOuaUnderBarrier(barrierRef.current);
+            return side === 'over'
+                ? clampOuaOverBarrier(cfg.ouAutomationOverPrediction)
+                : clampOuaUnderBarrier(cfg.ouAutomationUnderPrediction);
         };
 
         const buildSnapshot = (state: OuaScannerMarketState) => createOuaDistributionFromCounts(
@@ -3037,14 +3039,24 @@ const DigitTradingLabInner = () => {
                 publishTimer = null;
                 if (!active) return;
                 setOuaScannerResults(sortOuaScannerResults(Array.from(resultMap.values())));
-                const selectedSymbol = ouaScannerSelectedSymbolRef.current;
-                const selectedData = selectedSymbol ? ouaScannerDataRef.current[selectedSymbol] : null;
-                if (selectedData) {
-                    setOuaScannerSelection(previous => previous?.symbol === selectedData.symbol
-                        && previous.snapshot.revision === selectedData.snapshot.revision
-                        ? previous
-                        : selectedData);
-                }
+                // Per-side display selections — each side's panel reads its
+                // OWN assigned market's live data.
+                setOuaSideSelections(previous => {
+                    const next: OuaActiveSelections = { over: previous.over, under: previous.under };
+                    (['over', 'under'] as OuaSide[]).forEach(side => {
+                        const symbol = ouaActiveMarketRef.current[side];
+                        const data = symbol ? ouaScannerDataRef.current[symbol] : null;
+                        if (data) {
+                            next[side] = previous[side]?.symbol === data.symbol
+                                && previous[side]!.snapshot.revision === data.snapshot.revision
+                                ? previous[side]
+                                : data;
+                        } else if (previous[side]) {
+                            next[side] = null;
+                        }
+                    });
+                    return next;
+                });
                 setOuaSignalStatus({ over: machines.over.status(), under: machines.under.status() });
             }, 150);
         };
@@ -3059,19 +3071,27 @@ const DigitTradingLabInner = () => {
                 recentDigits: state.digits.slice(-10),
             };
             ouaScannerDataRef.current[state.symbol] = selection;
-            if (ouaScannerSelectedSymbolRef.current === state.symbol) {
-                setOuaScannerSelection(previous => previous?.symbol === selection.symbol
-                    && previous.snapshot.revision === selection.snapshot.revision
-                    ? previous
-                    : selection);
-            }
+            setOuaSideSelections(previous => {
+                let changed = false;
+                const next: OuaActiveSelections = { over: previous.over, under: previous.under };
+                (['over', 'under'] as OuaSide[]).forEach(side => {
+                    if (ouaActiveMarketRef.current[side] === state.symbol) {
+                        if (previous[side]?.symbol !== selection.symbol
+                            || previous[side]!.snapshot.revision !== selection.snapshot.revision) {
+                            next[side] = selection;
+                            changed = true;
+                        }
+                    }
+                });
+                return changed ? next : previous;
+            });
             const sides = enabledSides();
             const result = buildOuaScannerResult(
                 state.symbol,
                 state.displayName,
                 snapshot,
-                resolvePurchaseBarrier('over', state),
-                resolvePurchaseBarrier('under', state),
+                resolvePurchaseBarrier('over'),
+                resolvePurchaseBarrier('under'),
                 config().ouAutomationThreshold,
                 sides,
             );
@@ -3080,12 +3100,15 @@ const DigitTradingLabInner = () => {
             publish();
         };
 
-        // The single observation point of the per-side machines — called
-        // ONLY on a fresh, ordered, deduplicated live tick of the ARMED
-        // market. History backfill never reaches the machines (no
-        // invented pre-start rises).
-        const observeArmed = (state: OuaScannerMarketState) => {
-            if (ouaScannerSelectedSymbolRef.current !== state.symbol) return;
+        // The observation points of the per-side machines — called ONLY
+        // on a fresh, ordered, deduplicated live tick. Each side's machine
+        // observes ONLY the market assigned to THAT side (history backfill
+        // never reaches the machines — no invented pre-start rises). Lanes
+        // on different markets run fully independently; a same-market
+        // same-tick Both conflict is resolved deterministically.
+        const observeMarket = (state: OuaScannerMarketState) => {
+            const sides = enabledSides().filter(side => ouaActiveMarketRef.current[side] === state.symbol);
+            if (!sides.length) return;
             const cfg = config();
             const snapshot = buildSnapshot(state);
             const series = computeOuaHistogramSeries(
@@ -3094,10 +3117,9 @@ const DigitTradingLabInner = () => {
                 cfg.ouAutomationUnderDataBarrier,
             );
             if (!series) return;
-            const sides = enabledSides();
             const candidates: { side: OuaSide; purchaseBarrier: number; primaryCount: number; oppositeCount: number; sampleSize: number }[] = [];
             sides.forEach(side => {
-                const purchaseBarrier = resolvePurchaseBarrier(side, state);
+                const purchaseBarrier = resolvePurchaseBarrier(side);
                 const qualification = evaluateOuaSideQualification(side, purchaseBarrier, snapshot, cfg.ouAutomationThreshold);
                 const decision = machines[side].observe({
                     tickId: state.revision,
@@ -3121,25 +3143,40 @@ const DigitTradingLabInner = () => {
                         oppositeCount: side === 'over' ? series.underCount : series.overCount,
                         sampleSize: series.sampleSize,
                     });
+                } else if (
+                    ouaActionableRef.current[side]
+                    && ouaActionableRef.current[side]!.symbol === state.symbol
+                    && ouaActionableRef.current[side]!.tickId < state.revision
+                ) {
+                    // No actionable decision on this lane's tick — clear
+                    // that lane's older handoff so fireTrade can never act
+                    // on a stale signal.
+                    ouaActionableRef.current[side] = null;
                 }
             });
-            // Both-mode conflict resolution — at most ONE side per tick.
-            if (candidates.length) {
+            if (!candidates.length) return;
+            // Same-market Both conflict (BOTH sides assigned to THIS market
+            // and both actionable on the SAME tick) — the documented
+            // deterministic resolution keeps at most ONE purchase per
+            // shared-market tick. Different-market lanes never interact.
+            let resolved = candidates;
+            if (
+                candidates.length === 2
+                && ouaActiveMarketRef.current.over === state.symbol
+                && ouaActiveMarketRef.current.under === state.symbol
+            ) {
                 const chosenSide = resolveOuaBothConflict(candidates);
-                const chosen = candidates.find(candidate => candidate.side === chosenSide);
-                if (chosen) {
-                    ouaActionableRef.current = {
-                        tickId: state.revision,
-                        symbol: state.symbol,
-                        candidates: [{ side: chosen.side, purchaseBarrier: chosen.purchaseBarrier }],
-                    };
-                    scheduleFastTrade('over_under_automation', runGenerationRef.current.over_under_automation);
-                }
-            } else if (ouaActionableRef.current && ouaActionableRef.current.tickId < state.revision) {
-                // No actionable decision on this tick — clear any older
-                // handoff so fireTrade can never act on a stale signal.
-                ouaActionableRef.current = null;
+                resolved = candidates.filter(candidate => candidate.side === chosenSide);
             }
+            resolved.forEach(candidate => {
+                ouaActionableRef.current[candidate.side] = {
+                    tickId: state.revision,
+                    symbol: state.symbol,
+                    purchaseBarrier: candidate.purchaseBarrier,
+                    armedAt: Date.now(),
+                };
+            });
+            scheduleFastTrade('over_under_automation', runGenerationRef.current.over_under_automation);
         };
 
         const acceptTick = (state: OuaScannerMarketState, tick: { quote?: number | string; epoch?: string | number }) => {
@@ -3158,8 +3195,13 @@ const DigitTradingLabInner = () => {
             state.revision += 1;
             state.hasFreshLiveTick = true;
             updateResult(state);
-            observeArmed(state);
-            if (ouaScannerSelectedSymbolRef.current === state.symbol) setOuaLastTickAt(Date.now());
+            observeMarket(state);
+            const now = Date.now();
+            (['over', 'under'] as OuaSide[]).forEach(side => {
+                if (ouaActiveMarketRef.current[side] === state.symbol) {
+                    setOuaLastTickAtBySide(previous => (previous[side] === now ? previous : { ...previous, [side]: now }));
+                }
+            });
         };
 
         const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
@@ -3180,14 +3222,15 @@ const DigitTradingLabInner = () => {
             return isOuaScannerMarketEnabled(metadata, ouaScannerMarketGroups, ouaScannerMarkets);
         });
         const eligibleSymbols = new Set(eligibleMarkets.map(market => market.symbol));
-        if (
-            ouaScannerSelectedSymbolRef.current
-            && !eligibleSymbols.has(ouaScannerSelectedSymbolRef.current)
-        ) {
-            ouaScannerSelectedSymbolRef.current = null;
-            setOuaScannerSelection(null);
-            resetMachines('Active market excluded from the scanner selection');
-        }
+        (['over', 'under'] as OuaSide[]).forEach(side => {
+            const assigned = ouaActiveMarketRef.current[side];
+            if (assigned && !eligibleSymbols.has(assigned)) {
+                ouaActiveMarketRef.current[side] = null;
+                setOuaSideSelections(previous => (previous[side] ? { ...previous, [side]: null } : previous));
+                machines[side].reset('Active market excluded from the scanner selection');
+                ouaActionableRef.current[side] = null;
+            }
+        });
 
         const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
             if (!active || !api_base?.api) return;
@@ -3290,9 +3333,10 @@ const DigitTradingLabInner = () => {
             resultMap.clear();
             ouaScannerTickAtBySymbolRef.current = {};
             ouaScannerDataRef.current = {};
-            ouaActionableRef.current = null;
+            ouaActionableRef.current = { over: null, under: null };
             ouaSignalMachinesRef.current = null;
             ouaResetMachinesRef.current = () => {};
+            ouaResetSideMachineRef.current = () => {};
             ouaScannerRecalculateRef.current = () => {};
         };
 
@@ -3313,12 +3357,14 @@ const DigitTradingLabInner = () => {
 
     // Over & Under Automation — config edits invalidate every pending
     // signal (mode, predictions, data barriers, threshold, tolerance,
-    // single-side barrier/mode/rank) and re-rank the scanner WITHOUT
-    // restarting any subscription. A full reset forces the machines to
-    // form a new valid setup before the next purchase.
+    // side selection) and re-rank the scanner WITHOUT restarting any
+    // subscription. A full reset forces the machines to form a new valid
+    // setup before the next purchase. (The lab-level Barrier Mode /
+    // Barrier Digit controls never appear here — this tool's predictions
+    // live in its OWN ouAutomation* namespace.)
     useEffect(() => {
         ouaResetMachinesRef.current('Configuration changed — pending signals invalidated');
-        ouaActionableRef.current = null;
+        ouaActionableRef.current = { over: null, under: null };
         ouaScannerRecalculateRef.current();
     }, [
         configs.over_under_automation.ouAutomationBothEnabled,
@@ -3329,64 +3375,72 @@ const DigitTradingLabInner = () => {
         configs.over_under_automation.ouAutomationThreshold,
         configs.over_under_automation.ouAutomationEqualityTolerance,
         configs.over_under_automation.prediction,
-        barrier,
-        barrierMode,
-        barrierRank,
     ]);
 
-    // Over & Under Automation — sticky auto-arm / switching. The armed
-    // market stays ACTIVE while any enabled side still qualifies (never
-    // switched away merely because another market ranks higher). When it
-    // stops qualifying: while a purchase is in flight or a settlement is
-    // pending the switch is deferred (settlement tracking is
-    // contract-id based and never lost); otherwise the top qualifying
-    // candidate is armed through the lab's existing market-selection
-    // mechanism and the machines re-arm from a fresh state. With no
-    // qualifying candidate the armed market stays subscribed WATCH-ONLY
-    // (the machines' WAIT_DISTRIBUTION phase blocks every purchase).
+    // Over & Under Automation — sticky PER-SIDE auto-arm / switching
+    // (master prompt §6.9/§6.10). Each enabled side's assigned market
+    // stays ACTIVE while THAT side still qualifies on it (never switched
+    // away merely because another market ranks higher — even when the
+    // other side finds a different better market). When a side's market
+    // stops qualifying for that side: while a purchase is in flight or a
+    // settlement is pending the switch is deferred (settlement tracking
+    // is contract-id based and never lost); otherwise the top candidate
+    // qualifying for THAT side is armed and only that side's machine
+    // re-arms from a fresh state. With no qualifying candidate the side
+    // stays on its market WATCH-ONLY (the machine's WAIT_DISTRIBUTION
+    // phase blocks every purchase) and the scanner keeps hunting.
     useEffect(() => {
         if (contractType !== 'over_under_automation') return;
         if (!configs.over_under_automation.ouAutomationScannerEnabled) return;
 
-        const armedSymbol = ouaScannerSelectedSymbolRef.current;
-        const armedResult = armedSymbol
-            ? ouaScannerResults.find(result => result.symbol === armedSymbol)
-            : null;
-        const armedQualified = armedResult?.qualifies === true;
-
-        // Initial arming (idle or pre-Start): show the user's own market
-        // selection; fall back to the top qualifying candidate, then the
-        // first scanned market (watch-only display).
-        if (!armedSymbol) {
-            const central = selectedMarketSymbolRef.current;
-            if (central && ouaScannerResults.some(result => result.symbol === central)) {
-                selectOuaScannerMarketRef.current(central);
-            } else {
-                const top = ouaScannerResults.find(result => result.qualifies)
-                    ?? ouaScannerResults[0];
-                if (top) selectOuaScannerMarketRef.current(top.symbol);
-            }
-            return;
-        }
-
-        if (armedQualified) return; // STICKY — stay subscribed and armed.
-
+        const both = configs.over_under_automation.ouAutomationBothEnabled;
+        const singleSide: OuaSide = configs.over_under_automation.prediction === 'under' ? 'under' : 'over';
+        const sides: OuaSide[] = both ? ['over', 'under'] : [singleSide];
         const executionBusy = purchaseInFlightRef.current.over_under_automation
             || sessionsRef.current.over_under_automation.isWaitingForSettlement;
-        if (executionBusy) return; // defer the switch until settlement.
 
-        // The armed market stopped qualifying. While idle the user's view
-        // choice is honored; while RUNNING the automated hunt takes over.
-        if (!runningLoopRef.current.over_under_automation) return;
+        sides.forEach(side => {
+            const assigned = ouaActiveMarketRef.current[side];
+            const assignedResult = assigned
+                ? ouaScannerResults.find(result => result.symbol === assigned)
+                : null;
+            const sideQualified = (side === 'over' ? assignedResult?.over?.qualified : assignedResult?.under?.qualified) === true;
 
-        const top = ouaScannerResults.find(result => result.qualifies);
-        if (top && top.symbol !== armedSymbol) {
-            selectOuaScannerMarketRef.current(top.symbol);
-        }
-        // No qualifying candidate → remain on the armed market watch-only.
+            // Initial arming (idle or pre-Start): show the user's own
+            // market selection; fall back to the top candidate qualifying
+            // for THIS side, then the first scanned market (watch-only).
+            if (!assigned) {
+                const central = selectedMarketSymbolRef.current;
+                if (central && ouaScannerResults.some(result => result.symbol === central)) {
+                    selectOuaScannerMarketRef.current(central, side);
+                } else {
+                    const top = ouaScannerResults.find(result => (side === 'over' ? result.over?.qualified : result.under?.qualified))
+                        ?? ouaScannerResults.find(result => result.qualifies)
+                        ?? ouaScannerResults[0];
+                    if (top) selectOuaScannerMarketRef.current(top.symbol, side);
+                }
+                return;
+            }
+
+            if (sideQualified) return; // STICKY — stay subscribed and armed.
+            if (executionBusy) return; // defer the switch until settlement.
+
+            // The side's market stopped qualifying for that side. While
+            // idle the user's view choice is honored; while RUNNING the
+            // automated hunt takes over.
+            if (!runningLoopRef.current.over_under_automation) return;
+
+            const top = ouaScannerResults.find(result => (side === 'over' ? result.over?.qualified : result.under?.qualified));
+            if (top && top.symbol !== assigned) {
+                selectOuaScannerMarketRef.current(top.symbol, side);
+            }
+            // No qualifying candidate → the side remains watch-only.
+        });
     }, [
         contractType,
         configs.over_under_automation.ouAutomationScannerEnabled,
+        configs.over_under_automation.ouAutomationBothEnabled,
+        configs.over_under_automation.prediction,
         ouaScannerResults,
     ]);
 
@@ -3400,9 +3454,9 @@ const DigitTradingLabInner = () => {
                 ouaScannerCleanupRef.current();
                 ouaScannerCleanupRef.current = () => {};
                 ouaScannerDataRef.current = {};
-                ouaActionableRef.current = null;
+                ouaActionableRef.current = { over: null, under: null };
                 setOuaScannerResults([]);
-                setOuaScannerSelection(null);
+                setOuaSideSelections({ over: null, under: null });
                 setOuaScannerStatus(
                     contractTypeRef.current === 'over_under_automation'
                         && configsRef.current.over_under_automation.ouAutomationScannerEnabled
@@ -3840,16 +3894,47 @@ const DigitTradingLabInner = () => {
     // `force` flag is used ONLY by the tool's sticky auto-switch effect;
     // manual selections (the monitor card's ranked rows) are ignored
     // while the tool is running so the user cannot interrupt execution.
-    const selectOuaScannerMarket = useCallback((symbol: string, force = false) => {
+    const selectOuaScannerMarket = useCallback((symbol: string, side: OuaSide | 'both' | boolean = false) => {
+        // `side` semantics:
+        //   'over' | 'under' — targeted PER-SIDE assignment (the sticky
+        //                     auto-switch path; always allowed).
+        //   'both'           — a manual monitor-row click in Both mode
+        //                     (assigns both sides; ignored while running
+        //                     so the user cannot interrupt execution).
+        //   true / false     — the legacy boolean `force` shape (assigns
+        //                     every enabled side).
         if (!symbol) return;
-        if (!force && runningLoopRef.current.over_under_automation) return;
-        if (symbol === ouaScannerSelectedSymbolRef.current) return;
-        ouaScannerSelectedSymbolRef.current = symbol;
+        const forced = side === true || side === 'over' || side === 'under';
+        const targetSides: OuaSide[] = side === 'over' || side === 'under'
+            ? [side]
+            : side === 'both'
+                ? ['over', 'under']
+                : (configsRef.current.over_under_automation.ouAutomationBothEnabled
+                    ? ['over', 'under']
+                    : [configsRef.current.over_under_automation.prediction === 'under' ? 'under' : 'over']);
+        if (!forced && runningLoopRef.current.over_under_automation) return;
+        if (!targetSides.some(target => ouaActiveMarketRef.current[target] !== symbol)) return;
+        targetSides.forEach(target => {
+            if (ouaActiveMarketRef.current[target] === symbol) return;
+            ouaActiveMarketRef.current[target] = symbol;
+            ouaResetSideMachineRef.current(target, 'Market switched — a new valid setup must form');
+            ouaLastTriggerRevisionRef.current[target] = -1;
+            ouaActionableRef.current[target] = null;
+        });
         const data = ouaScannerDataRef.current[symbol];
-        if (data) setOuaScannerSelection(data);
-        ouaResetMachinesRef.current('Market switched — a new valid setup must form');
-        ouaLastTriggerRevisionRef.current = -1;
-        ouaActionableRef.current = null;
+        if (data) {
+            setOuaSideSelections(previous => {
+                let changed = false;
+                const next: OuaActiveSelections = { over: previous.over, under: previous.under };
+                targetSides.forEach(target => {
+                    if (next[target]?.symbol !== data.symbol || next[target]!.snapshot.revision !== data.snapshot.revision) {
+                        next[target] = data;
+                        changed = true;
+                    }
+                });
+                return changed ? next : previous;
+            });
+        }
         manualSymbolRef.current = symbol;
         selectedMarketSymbolRef.current = symbol;
         setSelectedMarketSymbol(symbol);
@@ -5214,6 +5299,11 @@ const DigitTradingLabInner = () => {
         let triggeredStrategySignalKey = '';
         let triggeredGroupId = '';
         let triggeredActionIndex = 0;
+        // Over & Under Automation — the immutable execution-lane identity
+        // of THIS purchase (side + market), captured at decision time and
+        // closed over by the settlement callback so money management
+        // always routes to the originating lane.
+        let ouaExecutionLane: { side: OuaSide; symbol: string } | null = null;
         const isFast = config.tickSpeed === 'fast';
         const isContinuous = isContinuousExecutionMode(config.executionMode);
         const isRecoveryAnalysis = config.executionMode === 'continuous_recovery_analysis';
@@ -5604,48 +5694,60 @@ const DigitTradingLabInner = () => {
             }
         }
 
-        // Over & Under Automation — the machines observe the ARMED
-        // market's fresh ticks inside the scanner effect and publish the
-        // single freshest actionable decision; fireTrade consumes it here
-        // and purchases through the exact existing DIGITOVER / DIGITUNDER
-        // path (stake, duration, MM, settlement, journaling unchanged).
+        // Over & Under Automation — the per-side machines observe their
+        // OWN market's fresh ticks inside the scanner effect and publish
+        // per-lane actionable handoffs; fireTrade consumes ONE lane here
+        // and purchases through the exact existing DIGITOVER /
+        // DIGITUNDER path (stake, duration, MM, settlement, journaling
+        // unchanged). The two lanes are INDEPENDENT: a handoff on one
+        // lane never blocks or consumes the other lane's signal, and
+        // when both lanes hold fresh handoffs the deterministic priority
+        // (the lane that armed FIRST — i.e. waited longest; tie → Over)
+        // fires now while the other lane's fresh handoff stays armed for
+        // the next loop pass (fast mode re-loops immediately; the
+        // tool's result-serial cadence is the user-configured
+        // concurrency limit, exactly like every other lab tool).
         if (ct === 'over_under_automation') {
-            const armedSymbol = ouaScannerSelectedSymbolRef.current;
-            const armedData = armedSymbol ? ouaScannerDataRef.current[armedSymbol] : null;
-            // Stale chart-stream protection: only the currently armed
-            // candidate may purchase — a tick from any other market can
-            // never trigger this tool.
-            if (!armedData || armedSymbol !== tradeSymbol) {
-                if (!isFast) scheduleTrade(ct, generation, 250);
-                return;
+            const ouaEnabledSides: OuaSide[] = config.ouAutomationBothEnabled
+                ? ['over', 'under']
+                : [config.prediction === 'under' ? 'under' : 'over'];
+            let chosen: { side: OuaSide; symbol: string; purchaseBarrier: number; tickId: number; armedAt: number } | null = null;
+            for (const side of ouaEnabledSides) {
+                const handoff = ouaActionableRef.current[side];
+                if (!handoff) continue;
+                // Stale assignment protection: only the lane's CURRENTLY
+                // assigned market may purchase — a handoff from any other
+                // market can never trigger this tool.
+                if (ouaActiveMarketRef.current[side] !== handoff.symbol) continue;
+                const laneData = ouaScannerDataRef.current[handoff.symbol];
+                // Fresh-tick revalidation: a decision older than the
+                // lane's live revision is stale and can never purchase.
+                if (!laneData || handoff.tickId !== laneData.snapshot.revision) continue;
+                // One trade per LANE tick — a revision that already
+                // produced a purchase on this lane is consumed.
+                if (handoff.tickId <= ouaLastTriggerRevisionRef.current[side]) continue;
+                if (
+                    !chosen
+                    || handoff.armedAt < chosen.armedAt
+                ) {
+                    chosen = { side, symbol: handoff.symbol, purchaseBarrier: handoff.purchaseBarrier, tickId: handoff.tickId, armedAt: handoff.armedAt };
+                }
             }
-            const actionable = ouaActionableRef.current;
-            // Consume the handoff — exactly one fire attempt per machine
-            // decision (the machines themselves emit at most one action
-            // per tick).
-            ouaActionableRef.current = null;
-            const revision = armedData.snapshot.revision;
-            const candidate = actionable?.candidates[0];
-            if (
-                !actionable
-                || !candidate
-                || actionable.symbol !== armedSymbol
-                // A decision older than the live revision is stale and can
-                // never purchase (fresh-tick revalidation).
-                || actionable.tickId !== revision
-                // One trade per tick — a revision that already produced a
-                // purchase handoff is consumed.
-                || revision <= ouaLastTriggerRevisionRef.current
-            ) {
+            if (!chosen) {
                 if (!isFast) scheduleTrade(ct, generation, 100);
                 return;
             }
-            ouaLastTriggerRevisionRef.current = revision;
-            tradeSymbol = armedSymbol;
-            prediction = candidate.side;
+            // Consume the chosen lane's handoff — exactly one fire attempt
+            // per machine decision (the machines emit at most one action
+            // per tick).
+            ouaActionableRef.current[chosen.side] = null;
+            ouaLastTriggerRevisionRef.current[chosen.side] = chosen.tickId;
+            tradeSymbol = chosen.symbol;
+            prediction = chosen.side;
             // The PURCHASE barrier — never the histogram data barrier.
-            currentBarrier = candidate.purchaseBarrier;
+            currentBarrier = chosen.purchaseBarrier;
             rankedBarrierResolved = false;
+            ouaExecutionLane = { side: chosen.side, symbol: chosen.symbol };
         }
 
         if (
@@ -6089,7 +6191,18 @@ const DigitTradingLabInner = () => {
         const liveBalance = parseFloat(client.balance) || 0;
         const stakeSession = isMultipleStrategies && triggeredStrategy
             ? strategyLegSessionsRef.current[triggeredStrategy.id] || DEFAULT_SESSION
-            : session;
+            : ct === 'over_under_automation' && ouaExecutionLane
+                ? // Per-lane money management (master prompt §7): this
+                  // purchase's stake comes from ITS (side, market) lane's
+                  // session — a loss on one market advances only that
+                  // lane, never the other side or another market.
+                  ouaLaneSessionsRef.current[ouaLaneKey(ouaExecutionLane.side, ouaExecutionLane.symbol)]
+                    ?? {
+                        ...DEFAULT_SESSION,
+                        isRunning: true,
+                        currentStake: calculateNextStake(config, DEFAULT_SESSION, liveBalance),
+                    }
+                : session;
         let stakeForTrade = config.stakeMode === 'percentage' && config.mmType === 'none'
             ? calculateNextStake(config, stakeSession, liveBalance)
             : stakeSession.currentStake;
@@ -8232,12 +8345,58 @@ const DigitTradingLabInner = () => {
 
                 // Process the settled result before changing continuous state or scheduling.
                 const settlementBalance = parseFloat(client.balance) || 0;
-                const {
-                    session: newSession,
-                    shouldStop,
-                    stopReason,
-                    mmCycleJustReset,
-                } = processTradeResult(profit, latestConfig, latestSession, settlementBalance);
+                // ── Over & Under Automation — PER-LANE money management ──
+                // (master prompt §7): the settled profit advances ONLY its
+                // immutable originating (side, market) lane's progression —
+                // a Market X loss never increases Market Y's next stake,
+                // and a late settlement still updates the original lane
+                // even after the scanner switched the displayed market. The
+                // tool's MASTER session tracks global PnL / wins / losses
+                // and enforces the SHARED risk stops (take-profit,
+                // stop-loss, trade limit) with MM neutralized — lane
+                // isolation is never permission to exceed total risk.
+                let newSession: SessionState;
+                let shouldStop: boolean;
+                let stopReason: string | null;
+                let mmCycleJustReset: boolean;
+                if (ct === 'over_under_automation' && ouaExecutionLane) {
+                    const laneKey = ouaLaneKey(ouaExecutionLane.side, ouaExecutionLane.symbol);
+                    const previousLane = ouaLaneSessionsRef.current[laneKey]
+                        ?? {
+                            ...DEFAULT_SESSION,
+                            isRunning: true,
+                            currentStake: calculateNextStake(latestConfig, DEFAULT_SESSION, settlementBalance),
+                        };
+                    // Lane advance: pure money-management (risk stops
+                    // neutralized on the LANE — they are global).
+                    const laneRiskNeutral: ContractTypeConfig = {
+                        ...latestConfig,
+                        takeProfit: 0,
+                        stopLoss: 0,
+                        tradeLimit: 0,
+                    };
+                    ouaLaneSessionsRef.current[laneKey] = applyIndependentStrategyResult(
+                        profit,
+                        laneRiskNeutral,
+                        previousLane,
+                        settlementBalance,
+                    );
+                    // Master advance: global stats + shared risk stops,
+                    // money-management neutralized.
+                    const masterRiskConfig: ContractTypeConfig = { ...latestConfig, mmType: 'none', activationTrigger: null };
+                    const masterResult = processTradeResult(profit, masterRiskConfig, latestSession);
+                    newSession = masterResult.session;
+                    shouldStop = masterResult.shouldStop;
+                    stopReason = masterResult.stopReason;
+                    mmCycleJustReset = false;
+                } else {
+                    ({
+                        session: newSession,
+                        shouldStop,
+                        stopReason,
+                        mmCycleJustReset,
+                    } = processTradeResult(profit, latestConfig, latestSession, settlementBalance));
+                }
                 const resumeAnalysisAfterCycleReset = shouldResumeAnalysisAfterCycleReset(
                     latestConfig.executionMode,
                     mmCycleJustReset,
@@ -8502,6 +8661,20 @@ const DigitTradingLabInner = () => {
                             latestConfig, newSession, bal,
                             oupRiskFullRecoveryTradeCountRef.current,
                         );
+                    } else if (ct === 'over_under_automation') {
+                        // Per-lane MM: the master session's displayed
+                        // stake is the SUM of the enabled lanes' next
+                        // stakes (each lane's own progression supplies
+                        // its purchases — the master never advances MM).
+                        const ouaBoth = latestConfig.ouAutomationBothEnabled;
+                        const ouaSingle: OuaSide = latestConfig.prediction === 'under' ? 'under' : 'over';
+                        const ouaLaneSides: OuaSide[] = ouaBoth ? ['over', 'under'] : [ouaSingle];
+                        newSession.currentStake = ouaLaneSides.reduce((total, side) => {
+                            const laneSymbol = ouaActiveMarketRef.current[side];
+                            if (!laneSymbol) return total;
+                            const lane = ouaLaneSessionsRef.current[ouaLaneKey(side, laneSymbol)];
+                            return total + (lane?.currentStake ?? latestConfig.baseStake);
+                        }, 0) || latestConfig.baseStake;
                     } else {
                         const actualNext = calculateNextStake(latestConfig, newSession, bal);
                         newSession.currentStake = actualNext;
@@ -9202,13 +9375,17 @@ const DigitTradingLabInner = () => {
         if (ct === 'over_under_automation') {
             // Clean session: fresh machines (a new valid setup must form
             // after Start — no invented pre-start rises), no pending
-            // trigger, no stale handoff.
+            // trigger, no stale handoff, fresh per-lane money-management
+            // state (a new run starts every lane at the basis stake —
+            // exactly the lab's existing restart semantics).
             ouaResetMachinesRef.current('Started — a new valid setup must form');
-            const selectedScannerData = ouaScannerSelectedSymbolRef.current
-                ? ouaScannerDataRef.current[ouaScannerSelectedSymbolRef.current]
-                : null;
-            ouaLastTriggerRevisionRef.current = selectedScannerData?.snapshot.revision ?? quoteRevisionRef.current;
-            ouaActionableRef.current = null;
+            (['over', 'under'] as OuaSide[]).forEach(side => {
+                const laneSymbol = ouaActiveMarketRef.current[side];
+                const laneData = laneSymbol ? ouaScannerDataRef.current[laneSymbol] : null;
+                ouaLastTriggerRevisionRef.current[side] = laneData?.snapshot.revision ?? -1;
+                ouaActionableRef.current[side] = null;
+            });
+            ouaLaneSessionsRef.current = {};
         }
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
@@ -9423,14 +9600,16 @@ const DigitTradingLabInner = () => {
             // pending trigger and handoff so no delayed callback can fire a
             // purchase afterward, and re-arm the machines from scratch (a
             // new valid setup must form before the next purchase if the
-            // user starts again). The scanner ranking and the armed
-            // market's live display intentionally keep running (the same
-            // convention as the other scanner tools) — only execution is
-            // stopped. Settlement tracking of already-open contracts is
-            // contract-id based and continues undisturbed.
-            ouaLastTriggerRevisionRef.current = -1;
-            ouaActionableRef.current = null;
+            // user starts again). The scanner ranking and the sides' live
+            // displays intentionally keep running (the same convention as
+            // the other scanner tools) — only execution is stopped. Lane
+            // money-management state is cleared with the run (a restart
+            // begins fresh); settlement tracking of already-open contracts
+            // is contract-id/closure based and continues undisturbed.
+            ouaLastTriggerRevisionRef.current = { over: -1, under: -1 };
+            ouaActionableRef.current = { over: null, under: null };
             ouaResetMachinesRef.current('Stopped — a new valid setup must form');
+            ouaLaneSessionsRef.current = {};
         }
         if (ct === 'high_low_tick') {
             // Manual Stop / cycle end: reset the hedge-run counter so
@@ -10598,46 +10777,101 @@ const DigitTradingLabInner = () => {
                 {contractType === 'over_under_automation' && (() => {
                     // Over & Under Automation — derived view state (no
                     // hooks: plain computations over the scanner state).
-                    const ouaArmedSymbol = ouaScannerSelection?.symbol ?? null;
-                    const ouaArmedResult = ouaScannerResults.find(result => result.symbol === ouaArmedSymbol) ?? null;
                     const ouaRunning = sessions.over_under_automation.isRunning;
                     const ouaBoth = configs.over_under_automation.ouAutomationBothEnabled;
-                    const ouaSingleSide = configs.over_under_automation.prediction === 'under' ? 'under' : 'over';
-                    const ouaSingleBarrier = ouaBoth
-                        ? barrier
-                        : ouaSingleSide === 'under'
-                            ? ouaArmedResult?.under?.purchaseBarrier ?? clampOuaUnderBarrier(barrier)
-                            : ouaArmedResult?.over?.purchaseBarrier ?? clampOuaOverBarrier(barrier);
+                    const ouaSingleSide: OuaSide = configs.over_under_automation.prediction === 'under' ? 'under' : 'over';
+                    const ouaEnabledSides: OuaSide[] = ouaBoth ? ['over', 'under'] : [ouaSingleSide];
+                    const ouaSideResult = (side: OuaSide) => {
+                        const symbol = ouaActiveMarketRef.current[side];
+                        return symbol ? ouaScannerResults.find(result => result.symbol === symbol) ?? null : null;
+                    };
+                    const ouaSideWatchOnly = (side: OuaSide): boolean => {
+                        if (!ouaRunning) return false;
+                        const result = ouaSideResult(side);
+                        if (!result) return false;
+                        return (side === 'over' ? result.over?.qualified : result.under?.qualified) !== true;
+                    };
+                    const ouaSideSelectionOf = (side: OuaSide) =>
+                        ouaSideSelections[side] ?? null;
                     const ouaRuntime: OuaAutomationRuntime = {
                         running: ouaRunning,
-                        watchOnly: ouaRunning && ouaArmedResult !== null && !ouaArmedResult.qualifies,
                         switching: false,
-                        scannerStatus: ouaScannerStatus,
-                        lastTickAt: ouaLastTickAt,
                         inFlight: purchaseInFlightRef.current.over_under_automation,
                         waitingSettlement: sessions.over_under_automation.isWaitingForSettlement,
                         lastReason: ouaSignalStatus.over?.reason ?? ouaSignalStatus.under?.reason ?? null,
-                        armedSymbol: ouaArmedSymbol,
-                        armedDisplayName: ouaScannerSelection?.displayName ?? null,
                         configError: null,
+                        sides: {
+                            over: {
+                                enabled: ouaEnabledSides.includes('over'),
+                                marketSymbol: ouaActiveMarketRef.current.over,
+                                marketDisplayName: ouaSideSelections.over?.displayName ?? null,
+                                watchOnly: ouaSideWatchOnly('over'),
+                                lastTickAt: ouaLastTickAtBySide.over,
+                                nextStake: ouaActiveMarketRef.current.over
+                                    ? (ouaLaneSessionsRef.current[ouaLaneKey('over', ouaActiveMarketRef.current.over)]?.currentStake
+                                        ?? configs.over_under_automation.baseStake)
+                                    : null,
+                            },
+                            under: {
+                                enabled: ouaEnabledSides.includes('under'),
+                                marketSymbol: ouaActiveMarketRef.current.under,
+                                marketDisplayName: ouaSideSelections.under?.displayName ?? null,
+                                watchOnly: ouaSideWatchOnly('under'),
+                                lastTickAt: ouaLastTickAtBySide.under,
+                                nextStake: ouaActiveMarketRef.current.under
+                                    ? (ouaLaneSessionsRef.current[ouaLaneKey('under', ouaActiveMarketRef.current.under)]?.currentStake
+                                        ?? configs.over_under_automation.baseStake)
+                                    : null,
+                            },
+                        },
                     };
+                    // The monitor's external ranking — the tool's REAL
+                    // scanner results (derived losing digits, live
+                    // per-market samples) mapped into the monitor row
+                    // shape, with each side's assignment marked.
+                    const ouaMonitorGroupNames: Record<string, { group: string; groupName: string }> = {};
+                    {
+                        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+                        AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS.forEach(option => {
+                            digitMarkets.forEach(market => {
+                                const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol) || (market as Record<string, unknown>);
+                                if (getOuaMarketGroup(metadata) === option.value) {
+                                    ouaMonitorGroupNames[market.symbol] = { group: option.value, groupName: option.label };
+                                }
+                            });
+                        });
+                    }
+                    const ouaMonitorRows = buildOuaMonitorRows(
+                        ouaScannerResults,
+                        { over: ouaActiveMarketRef.current.over, under: ouaActiveMarketRef.current.under },
+                        ouaMonitorGroupNames,
+                    );
+                    const ouaMonitorStatus = ouaScannerStatus === 'loading'
+                        ? 'LOADING MARKET HISTORIES…'
+                        : ouaScannerStatus === 'scanning'
+                            ? `SCANNING · ${ouaScannerResults.filter(result => result.qualifies).length} eligible of ${ouaScannerResults.length} scanned · Over: ${ouaRuntime.sides.over.marketDisplayName ?? 'arming…'}${ouaBoth ? ` · Under: ${ouaRuntime.sides.under.marketDisplayName ?? 'arming…'}` : ''}`
+                            : 'SCANNER OFF';
                     return (
                     <>
                         {/* The tool's own cards — trading (signal side +
-                            Both), Live Digit Distribution (circles only),
-                            the dual-sided Over/Under Histogram and the
-                            collapsed Automation card — each its own
-                            movable card via the tool wrapper. */}
+                            Both + per-side predictions), Live Digit
+                            Distribution (the original digit-cycle wheel),
+                            the mode-dependent Over/Under Histogram panels
+                            and the collapsed Automation card — each its
+                            own movable card via the tool wrapper. */}
                         <OverUnderAutomationWorkspace
                             config={configs.over_under_automation}
                             onConfigChange={patch => updateConfig('over_under_automation', patch)}
                             tickCount={tickCount}
-                            barrier={ouaSingleBarrier}
-                            barrierMode={barrierMode}
-                            activeSelection={ouaScannerSelection}
+                            activeSelections={{
+                                over: ouaSideSelectionOf('over'),
+                                under: ouaSideSelectionOf('under'),
+                            }}
                             signalStatus={ouaSignalStatus}
                             runtime={ouaRuntime}
                             scannerResults={ouaScannerResults}
+                            scannerStatus={ouaScannerStatus}
+                            disconnected={ouaDisconnected}
                             isRunning={ouaRunning}
                             wrapCard={toolCardWrapper}
                         />
@@ -10664,12 +10898,17 @@ const DigitTradingLabInner = () => {
                             renderSection='start-control'
                             wrapCard={tradingPanelCardWrapper}
                         />
-                        {/* Auto Market Monitor — the reused monitor card.
-                            Its category/market filters and notification
-                            settings ARE the automation scanner's
-                            selection; its threshold is unified with the
-                            tool's distribution gate. Clicking a ranked
-                            market only selects it (never trades). */}
+                        {/* Auto Market Monitor — the reused monitor card,
+                            EXTENDED to drive the automation: its ranking
+                            list renders the tool's OWN scanner results
+                            (the derived-digit eligibility the automation
+                            actually trades on) with each side's assignment
+                            marked, instead of running a duplicate internal
+                            scan. Its category/market filters and
+                            notification settings ARE the automation
+                            scanner's selection; its threshold is unified
+                            with the tool's distribution gate. Clicking a
+                            ranked market only assigns it (never trades). */}
                         <SortableCard id='auto_market_monitor' title='Auto Market Monitor'>
                         <AutoMarketMonitorCard
                             settings={{
@@ -10718,8 +10957,17 @@ const DigitTradingLabInner = () => {
                             }
                             markets={digitMarkets}
                             tickCount={tickCount}
-                            selectedMarketSymbol={selectedMarketSymbol}
-                            onSelectMarket={symbol => selectOuaScannerMarket(symbol)}
+                            selectedMarketSymbol={ouaActiveMarketRef.current.over ?? selectedMarketSymbol}
+                            onSelectMarket={symbol => selectOuaScannerMarket(symbol, ouaBoth ? 'both' : ouaSingleSide)}
+                            externalRanking={{
+                                rows: ouaMonitorRows,
+                                statusText: ouaMonitorStatus,
+                                emptyMessage: ouaScannerStatus === 'loading'
+                                    ? 'Loading market histories…'
+                                    : ouaScannerStatus === 'scanning'
+                                        ? 'Scanning the selected markets…'
+                                        : 'Scanner off — turn on Scan Eligible Markets.',
+                            }}
                         />
                         </SortableCard>
                     </>
@@ -11570,10 +11818,12 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
     useOnClickOutside(ref, () => setOpen(false));
 
     const selected = CONTRACT_TYPES.find(t => t.value === contractType)?.label;
-    // The Over & Under Automation tool inherits the original Over/Under
-    // first-card barrier controls (Barrier Mode + single-side Barrier
-    // Digit / Ranked Barrier) — its single-side purchase prediction.
-    const showBarrier = (contractType === 'over_under' || contractType === 'over_under_automation' || contractType === 'matches_differs') && !(contractType === 'matches_differs' && mdEntryCondition !== 'none');
+    // Barrier Mode + Barrier Digit / Ranked Barrier are the ORIGINAL
+    // Over/Under tool's purchase inputs. The Over & Under Automation
+    // tool's predictions live in its OWN ouAutomation* namespace (the
+    // tool's trading card and histogram panels) and never read these
+    // controls, so they are hidden on that view.
+    const showBarrier = (contractType === 'over_under' || contractType === 'matches_differs') && !(contractType === 'matches_differs' && mdEntryCondition !== 'none');
 
     return (
         <CollapsibleCard title='Trading Lab'>

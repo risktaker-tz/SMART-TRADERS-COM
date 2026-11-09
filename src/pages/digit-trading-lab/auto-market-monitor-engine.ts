@@ -189,6 +189,11 @@ export type AutoMarketMonitorRow = {
     revision: number;
     updatedAt: number;
     subscribed: boolean;
+    /** Automation-scanner extension (Over & Under Automation tool only):
+     * the side(s) this market is currently ASSIGNED to — 'over', 'under'
+     * or 'both'. Absent when the market is assigned to neither side (or
+     * when the rows come from the monitor's own internal scanner). */
+    automationAssignment?: AutoMarketMonitorSide;
 };
 
 export const normalizeAutoMarketMonitorThreshold = (value: unknown): number => {

@@ -107,6 +107,21 @@ type TAutoMarketMonitorCardProps = {
     /** Existing market-selection mechanism — selects the market for the
      * user's own Over/Under contract operations. NEVER trades. */
     onSelectMarket: (symbol: string) => void;
+    /** Automation extension (Over & Under Automation tool only): an
+     * EXTERNAL ranking source. When provided, the card renders these
+     * rows (the automation scanner's REAL eligibility — the derived
+     * losing digits it actually trades on) instead of running its own
+     * internal scan, with `statusText` as the live status line and
+     * `emptyMessage` while no rows exist yet. All controls (category
+     * filters, market toggles, notifications, sounds) keep driving the
+     * caller's settings; the `enabled` toggle then governs only the
+     * sound/voice alerts — the ranking itself is always live because
+     * the automation scanner owns the subscriptions. */
+    externalRanking?: {
+        rows: AutoMarketMonitorRow[];
+        statusText: string;
+        emptyMessage: string;
+    };
 };
 
 export const AutoMarketMonitorCard = ({
@@ -116,10 +131,14 @@ export const AutoMarketMonitorCard = ({
     tickCount,
     selectedMarketSymbol,
     onSelectMarket,
+    externalRanking,
 }: TAutoMarketMonitorCardProps) => {
     const [helpOpen, setHelpOpen] = useState(false);
-    const [rows, setRows] = useState<AutoMarketMonitorRow[]>([]);
+    const [internalRows, setInternalRows] = useState<AutoMarketMonitorRow[]>([]);
     const [statusText, setStatusText] = useState('OFF');
+    // The ranked rows this render displays: the EXTERNAL automation
+    // ranking when provided, otherwise the card's own internal scanner.
+    const rows = externalRanking ? externalRanking.rows : internalRows;
 
     // Latest values for per-tick reads (threshold edits must not restart
     // the monitor — no resubscription, just an immediate re-rank).
@@ -191,11 +210,19 @@ export const AutoMarketMonitorCard = ({
     // onMessage tick listener, per-market ticks_history seed + one live
     // `ticks` subscription, rolling digit window, batched seeding, 250 ms
     // throttled publish, forget-everything cleanup. No rescan cycles.
+    // (SKIPPED entirely when an externalRanking is provided — the
+    // automation scanner already owns the subscriptions; a duplicate
+    // internal scan would double the stream load and could disagree with
+    // the eligibility the automation actually trades on.)
     useEffect(() => {
+        if (externalRanking) {
+            setInternalRows([]);
+            return;
+        }
         const enabled = settingsRef.current.enabled;
         const requiredSampleSize = windowRef.current;
         if (!enabled || !selectedSymbolsKey) {
-            setRows([]);
+            setInternalRows([]);
             setStatusText(
                 enabled
                     ? !marketsKey
@@ -238,7 +265,7 @@ export const AutoMarketMonitorCard = ({
             publishTimer = setTimeout(() => {
                 publishTimer = null;
                 if (!active) return;
-                setRows(rankAutoMarketMonitorMarkets(Array.from(states.values()).map(buildRow)));
+                setInternalRows(rankAutoMarketMonitorMarkets(Array.from(states.values()).map(buildRow)));
             }, PUBLISH_THROTTLE_MS);
         };
 
@@ -246,7 +273,7 @@ export const AutoMarketMonitorCard = ({
         // monitor is never restarted for a threshold change.
         recalculateRef.current = () => {
             if (!active) return;
-            setRows(rankAutoMarketMonitorMarkets(Array.from(states.values()).map(buildRow)));
+            setInternalRows(rankAutoMarketMonitorMarkets(Array.from(states.values()).map(buildRow)));
         };
 
         const appendDigit = (state: TMonitorMarketState, digit: number) => {

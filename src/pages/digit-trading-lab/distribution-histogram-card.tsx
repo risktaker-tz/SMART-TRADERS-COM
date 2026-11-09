@@ -682,6 +682,7 @@ const BarrierSelect = ({
     selectClassName,
     chevronClassName,
     ariaLabel,
+    directions,
 }: {
     value: MirrorBarrierSelection;
     onChange: (selection: MirrorBarrierSelection) => void;
@@ -689,8 +690,15 @@ const BarrierSelect = ({
     selectClassName: string;
     chevronClassName: string;
     ariaLabel: string;
+    /** Optional scope filter (additive): render ONLY the listed
+     * directions' optgroups — e.g. the Over & Under Automation panels
+     * scope each panel's selects to that panel's side. Undefined (the
+     * original behavior) renders both Over and Under optgroups. */
+    directions?: Array<'over' | 'under'>;
 }) => {
     const selectId = useId();
+    const showOver = !directions || directions.includes('over');
+    const showUnder = !directions || directions.includes('under');
     const overBarriers =
         value.direction === 'over' && value.barrier === 9 ? [...MIRROR_OVER_BARRIERS, 9] : MIRROR_OVER_BARRIERS;
     const underBarriers =
@@ -707,25 +715,34 @@ const BarrierSelect = ({
                     if (parsed) onChange(parsed);
                 }}
             >
-                <optgroup label='Over'>
-                    {overBarriers.map(barrier => (
-                        <option key={mirrorOptionKey('over', barrier)} value={mirrorOptionKey('over', barrier)}>
-                            {`Over ${barrier}`}
-                        </option>
-                    ))}
-                </optgroup>
-                <optgroup label='Under'>
-                    {underBarriers.map(barrier => (
-                        <option key={mirrorOptionKey('under', barrier)} value={mirrorOptionKey('under', barrier)}>
-                            {`Under ${barrier}`}
-                        </option>
-                    ))}
-                </optgroup>
+                {showOver && (
+                    <optgroup label='Over'>
+                        {overBarriers.map(barrier => (
+                            <option key={mirrorOptionKey('over', barrier)} value={mirrorOptionKey('over', barrier)}>
+                                {`Over ${barrier}`}
+                            </option>
+                        ))}
+                    </optgroup>
+                )}
+                {showUnder && (
+                    <optgroup label='Under'>
+                        {underBarriers.map(barrier => (
+                            <option key={mirrorOptionKey('under', barrier)} value={mirrorOptionKey('under', barrier)}>
+                                {`Under ${barrier}`}
+                            </option>
+                        ))}
+                    </optgroup>
+                )}
             </select>
             <Icon icon='IcChevronDown' className={chevronClassName} />
         </span>
     );
 };
+
+// Exported for the Over & Under Automation panels — the exact original
+// histogram barrier dropdown (identical classes and option list), with
+// the optional side-scope filter for side-fixed panels.
+export { BarrierSelect };
 
 // The MAJOR section's live control — the actual prediction, then the
 // data barrier. The prediction line ("PREDICTING OVER 3" + MAJOR badge)

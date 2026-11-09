@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import {
+    BarrierSelect,
     EvenOddHistogramCard,
     MatchDiffersHistogramCard,
     OverUnderHistogramCard,
@@ -767,5 +768,44 @@ describe('Trading Lab histogram cards — Match/Differs rank comparison', () => 
         expandCard('Match/Differs Histogram');
 
         expect(screen.getByText('Loading...')).toBeInTheDocument();
+    });
+});
+
+describe('BarrierSelect — side-scoped optgroups (Over & Under Automation panels)', () => {
+    const renderSelect = (directions?: Array<'over' | 'under'>) => render(
+        <BarrierSelect
+            value={{ direction: 'over', barrier: 6 }}
+            onChange={() => undefined}
+            wrapClassName='test-wrap'
+            selectClassName='test-select'
+            chevronClassName='test-chevron'
+            ariaLabel='data barrier'
+            directions={directions}
+        />,
+    );
+
+    it('renders both Over and Under optgroups by default (the original behavior)', () => {
+        renderSelect();
+        const select = screen.getByRole('combobox', { name: 'data barrier' });
+        expect(within(select).getByRole('group', { name: 'Over' })).toBeInTheDocument();
+        expect(within(select).getByRole('group', { name: 'Under' })).toBeInTheDocument();
+        // The full original option lists survive untouched.
+        expect(within(select).getAllByRole('option').length).toBe(18);
+    });
+
+    it('scopes an Over panel’s select to the Over optgroup only', () => {
+        renderSelect(['over']);
+        const select = screen.getByRole('combobox', { name: 'data barrier' });
+        expect(within(select).getByRole('group', { name: 'Over' })).toBeInTheDocument();
+        expect(within(select).queryByRole('group', { name: 'Under' })).not.toBeInTheDocument();
+        expect(within(select).getAllByRole('option').length).toBe(9);
+    });
+
+    it('scopes an Under panel’s select to the Under optgroup only', () => {
+        renderSelect(['under']);
+        const select = screen.getByRole('combobox', { name: 'data barrier' });
+        expect(within(select).queryByRole('group', { name: 'Over' })).not.toBeInTheDocument();
+        expect(within(select).getByRole('group', { name: 'Under' })).toBeInTheDocument();
+        expect(within(select).getAllByRole('option').length).toBe(9);
     });
 });

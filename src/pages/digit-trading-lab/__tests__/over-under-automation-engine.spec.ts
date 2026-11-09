@@ -1,5 +1,6 @@
 import {
     appendOuaDigit,
+    buildOuaMonitorRows,
     buildOuaScannerResult,
     clampOuaOverBarrier,
     clampOuaUnderBarrier,
@@ -7,10 +8,12 @@ import {
     createOuaDistributionFromCounts,
     deriveOuaLosingDigits,
     describeOuaPhase,
+    describeOuaStrategy,
     evaluateOuaSideQualification,
     normalizeOuaEqualityTolerance,
     normalizeOuaThreshold,
     ouaBonusDigit,
+    ouaLaneKey,
     OuaDistributionSnapshot,
     OuaSignalStateMachine,
     resolveOuaBothConflict,
@@ -436,5 +439,103 @@ describe('Over & Under Automation — presentation helpers', () => {
         expect(status.primaryPercent).toBeCloseTo(25, 10);
         expect(status.oppositePercent).toBeCloseTo(30, 10);
         expect(status.lastActionTickId).toBeNull();
+    });
+});
+
+describe('Over & Under Automation — per-lane identity and monitor rows (repair round)', () => {
+    it('keys an execution lane by side and symbol', () => {
+        expect(ouaLaneKey('over', 'R_100')).toBe('over:R_100');
+        expect(ouaLaneKey('under', '1HZ100V')).toBe('under:1HZ100V');
+        // Different sides/markets never collide — the lane identity is
+        // the immutable (side, symbol) pair money management routes to.
+        expect(ouaLaneKey('over', 'R_100')).not.toBe(ouaLaneKey('under', 'R_100'));
+        expect(ouaLaneKey('over', 'R_100')).not.toBe(ouaLaneKey('over', 'R_50'));
+    });
+
+    it('exposes the ranking side’s bonus percentage on every scanner result', () => {
+        // OVER_ELIGIBLE: digits 0–4 all below 9.8% — the Over side also
+        // passes its bonus digit 4 (9.5%).
+        const result = buildOuaScannerResult('R_100', 'Volatility 100 Index', snapshotFromCounts(OVER_ELIGIBLE), 3, 6, 9.8, ['over', 'under']);
+        expect(result.rankBasisBonus).toBe(true);
+        expect(result.rankBasisBonusPercentage).toBeCloseTo(9.5, 10);
+    });
+
+    it('maps scanner results into the monitor row shape with the DERIVED digit sides', () => {
+        // Over passes (0–3 below threshold), Under fails (6–9 above).
+        const overOnlyCounts = [97, 96, 97, 97, 100, 100, 103, 104, 103, 103];
+        const snapshot = snapshotFromCounts(overOnlyCounts);
+        const result = buildOuaScannerResult('R_100', 'Volatility 100 Index', snapshot, 3, 6, 9.8, ['over', 'under']);
+        const [row] = buildOuaMonitorRows([result], { over: null, under: null }, {
+            R_100: { group: 'continuous_indices', groupName: 'Continuous Indices' },
+        });
+        expect(row.symbol).toBe('R_100');
+        expect(row.displayName).toBe('Volatility 100 Index');
+        expect(row.group).toBe('continuous_indices');
+        expect(row.groupName).toBe('Continuous Indices');
+        expect(row.qualifies).toBe(true);
+        expect(row.side).toBe('over'); // the derived losing-digit side, not the monitor’s fixed 0-3/6-9 sets
+        expect(row.rank).toBe(1);
+        expect(row.sampleSize).toBe(SAMPLE);
+        expect(row.requiredSampleSize).toBe(SAMPLE);
+        expect(row.automationAssignment).toBeUndefined(); // assigned to neither side
+    });
+
+    it('marks each side’s assignment — over, under, both and none', () => {
+        const overRow = buildOuaScannerResult('SYM_O', 'Over Market', snapshotFromCounts(OVER_ELIGIBLE), 3, 6, 9.8, ['over', 'under']);
+        const underRow = buildOuaScannerResult('SYM_U', 'Under Market', snapshotFromCounts(UNDER_ELIGIBLE), 3, 6, 9.8, ['over', 'under']);
+        const sharedRow = buildOuaScannerResult('SYM_S', 'Shared Market', snapshotFromCounts(UNDER_ELIGIBLE), 3, 6, 9.8, ['over', 'under']);
+        const rows = buildOuaMonitorRows(
+            [overRow, underRow, sharedRow],
+            { over: 'SYM_O', under: 'SYM_U' },
+            {},
+        );
+        expect(rows[0].automationAssignment).toBe('over');
+        expect(rows[1].automationAssignment).toBe('under');
+        // A market assigned to BOTH sides carries the shared assignment.
+        const shared = buildOuaMonitorRows([sharedRow], { over: 'SYM_S', under: 'SYM_S' }, {});
+        expect(shared[0].automationAssignment).toBe('both');
+    });
+
+    it('keeps the scanner’s deterministic order as the monitor rank', () => {
+        const strongCounts = [90, 91, 92, 93, 111, 110, 103, 104, 103, 103];
+        const weakCounts = [97, 96, 97, 97, 100, 100, 103, 104, 103, 103];
+        const strong = buildOuaScannerResult('RDBEAR', 'Strong', snapshotFromCounts(strongCounts), 3, 6, 9.8, ['over', 'under']);
+        const weak = buildOuaScannerResult('RDBULL', 'Weak', snapshotFromCounts(weakCounts), 3, 6, 9.8, ['over', 'under']);
+        const rows = buildOuaMonitorRows(sortOuaScannerResults([weak, strong]), { over: null, under: null }, {});
+        expect(rows.map(row => row.symbol)).toEqual(['RDBEAR', 'RDBULL']);
+        expect(rows.map(row => row.rank)).toEqual([1, 2]);
+        // The numeric ranking basis travels with the row (rankBasisAdditional
+        // is the ranking side’s bonus-digit percentage — a number).
+        expect(typeof rows[0].rankBasisAdditional).toBe('number');
+    });
+
+    it('describes Both mode as independent per-side market lanes with a shared-market tiebreak', () => {
+        const both = describeOuaStrategy({
+            bothEnabled: true,
+            overPrediction: 3,
+            underPrediction: 6,
+            overDataBarrier: 6,
+            underDataBarrier: 3,
+            threshold: 9.8,
+            tolerancePercent: 0,
+            singleSide: 'over',
+        });
+        expect(both).toContain('own market assignment');
+        expect(both).toContain('stake progression');
+        expect(both).toContain('own qualifying markets');
+        expect(both).toContain('shared market');
+
+        const single = describeOuaStrategy({
+            bothEnabled: false,
+            overPrediction: 3,
+            underPrediction: 6,
+            overDataBarrier: 6,
+            underDataBarrier: 3,
+            threshold: 9.8,
+            tolerancePercent: 0,
+            singleSide: 'under',
+        });
+        expect(single).toContain('Single-side mode');
+        expect(single).toContain('Under side');
     });
 });
