@@ -342,7 +342,6 @@ const OuaHistogramPanel = ({
     tradePrediction,
     onTradePredictionChange,
     analysisBarrier,
-    oppositeSignalBarrier,
     onAnalysisBarrierChange,
     displayPrediction,
     displayedData,
@@ -370,7 +369,6 @@ const OuaHistogramPanel = ({
     /** The AUTHORITATIVE analysis series the signal compares (majors
      * only). Preserved explicit binding — never a visual-only value. */
     analysisBarrier?: number;
-    oppositeSignalBarrier?: number;
     onAnalysisBarrierChange?: (barrier: number) => void;
     /** Visual inspection selectors — full 18-option catalog each. */
     displayPrediction: OuaHistogramOption;
@@ -421,11 +419,6 @@ const OuaHistogramPanel = ({
         );
         return (matching / sampleSize) * 100;
     }, [windowed, analysisBarrier, side, effectiveWindow, marketStatus]);
-    const oppositePercent = analysisPercent === null || !windowed || oppositeSignalBarrier === undefined
-        ? null
-        : 100 * windowed.counts.reduce((sum, count, digit) =>
-            sum + ((side === 'over' ? digit < oppositeSignalBarrier : digit > oppositeSignalBarrier) ? count : 0), 0)
-            / windowed.sampleSize;
     const sampled = windowed?.sampleSize ?? 0;
     const sampleText =
         windowMode === 'default'
@@ -546,7 +539,6 @@ const OuaHistogramPanel = ({
                             >{`${ouaSideName(side)} ${analysisBarrier} data`}</Text>
                             <Text size='s' weight='bold' style={{ color: accent }}>
                                 {analysisPercent === null ? '–' : `${analysisPercent.toFixed(2)}%`}
-                                {oppositePercent === null ? '' : ` vs ${oppositePercent.toFixed(2)}%`}
                             </Text>
                         </div>
                     </div>
@@ -1068,7 +1060,6 @@ export const OverUnderAutomationWorkspace = ({
                                         onConfigChange({ ouAutomationOverPrediction: clampOuaOverBarrier(value) })
                                     }
                                     analysisBarrier={overDataBarrier}
-                                    oppositeSignalBarrier={underDataBarrier}
                                     onAnalysisBarrierChange={value =>
                                         onConfigChange({ ouAutomationOverDataBarrier: clampOuaOverBarrier(value) })
                                     }
@@ -1106,7 +1097,6 @@ export const OverUnderAutomationWorkspace = ({
                                         onConfigChange({ ouAutomationUnderPrediction: clampOuaUnderBarrier(value) })
                                     }
                                     analysisBarrier={underDataBarrier}
-                                    oppositeSignalBarrier={overDataBarrier}
                                     onAnalysisBarrierChange={value =>
                                         onConfigChange({ ouAutomationUnderDataBarrier: clampOuaUnderBarrier(value) })
                                     }
@@ -1147,7 +1137,6 @@ export const OverUnderAutomationWorkspace = ({
                                         onConfigChange({ ouAutomationOverPrediction: clampOuaOverBarrier(value) })
                                     }
                                     analysisBarrier={overDataBarrier}
-                                    oppositeSignalBarrier={underDataBarrier}
                                     onAnalysisBarrierChange={value =>
                                         onConfigChange({ ouAutomationOverDataBarrier: clampOuaOverBarrier(value) })
                                     }
@@ -1218,7 +1207,6 @@ export const OverUnderAutomationWorkspace = ({
                                         onConfigChange({ ouAutomationUnderPrediction: clampOuaUnderBarrier(value) })
                                     }
                                     analysisBarrier={underDataBarrier}
-                                    oppositeSignalBarrier={overDataBarrier}
                                     onAnalysisBarrierChange={value =>
                                         onConfigChange({ ouAutomationUnderDataBarrier: clampOuaUnderBarrier(value) })
                                     }
