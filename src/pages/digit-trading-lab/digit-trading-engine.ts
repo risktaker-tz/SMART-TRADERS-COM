@@ -338,6 +338,7 @@ export interface ContractTypeConfig {
     ouAutomationUnderDataBarrier: number;
     ouAutomationThreshold: number;
     ouAutomationEqualityTolerance: number;
+    ouAutomationPullbacks: 1 | 2;
     ouAutomationScannerEnabled: boolean;
     ouAutomationMarketGroups: Record<string, boolean>;
     ouAutomationMarkets: Record<string, boolean>;
@@ -762,6 +763,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     ouAutomationUnderDataBarrier: 3,
     ouAutomationThreshold: 9.8,
     ouAutomationEqualityTolerance: 0,
+    ouAutomationPullbacks: 1,
     ouAutomationScannerEnabled: true,
     ouAutomationMarketGroups: normalizeAutoMarketGroups(),
     ouAutomationMarkets: {},
@@ -3958,6 +3960,7 @@ const mergeStoredConfig = (
         ouAutomationUnderDataBarrier: Math.min(9, Math.max(1, Math.round(finiteStoredNumber(stored?.ouAutomationUnderDataBarrier, 3)))),
         ouAutomationThreshold: normalizeOuaThreshold(stored?.ouAutomationThreshold),
         ouAutomationEqualityTolerance: normalizeOuaEqualityTolerance(stored?.ouAutomationEqualityTolerance),
+        ouAutomationPullbacks: stored?.ouAutomationPullbacks === 2 ? 2 : 1,
         ouAutomationScannerEnabled: stored?.ouAutomationScannerEnabled !== false,
         ouAutomationMarketGroups: normalizeAutoMarketGroups(stored?.ouAutomationMarketGroups),
         ouAutomationMarkets: normalizeOuaMarketSelection(stored?.ouAutomationMarkets),

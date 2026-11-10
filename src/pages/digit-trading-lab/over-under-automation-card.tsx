@@ -75,7 +75,7 @@
 //   the reused Auto Market Monitor card fed by the tool's scanner).
 // ═══════════════════════════════════════════════════════════════════════
 
-import React, { useMemo } from 'react';
+import React, { useLayoutEffect, useMemo } from 'react';
 import classNames from 'classnames';
 import Text from '@/components/shared_ui/text';
 import ToggleSwitch from '@/components/shared_ui/toggle-switch/toggle-switch';
@@ -138,6 +138,7 @@ export type OuaActiveSelection = {
     symbol: string;
     displayName: string;
     snapshot: OuaDistributionSnapshot;
+    stale?: boolean;
     lastDigit: number | null;
     recentDigits: number[];
     /** THIS market's real tick digits (up to the panel-buffer depth) —
@@ -341,6 +342,7 @@ const OuaHistogramPanel = ({
     tradePrediction,
     onTradePredictionChange,
     analysisBarrier,
+    oppositeSignalBarrier,
     onAnalysisBarrierChange,
     displayPrediction,
     displayedData,
@@ -368,6 +370,7 @@ const OuaHistogramPanel = ({
     /** The AUTHORITATIVE analysis series the signal compares (majors
      * only). Preserved explicit binding — never a visual-only value. */
     analysisBarrier?: number;
+    oppositeSignalBarrier?: number;
     onAnalysisBarrierChange?: (barrier: number) => void;
     /** Visual inspection selectors — full 18-option catalog each. */
     displayPrediction: OuaHistogramOption;
@@ -382,7 +385,7 @@ const OuaHistogramPanel = ({
     effectiveWindow: number;
     selection: OuaActiveSelection;
     marketTag: string | null;
-    marketStatus: 'live' | 'warming' | 'watch-only' | 'none';
+    marketStatus: 'live' | 'warming' | 'watch-only' | 'stale' | 'none';
     editable: boolean;
     /** Compact truthful identity of the entry signal this panel's Major
      * evaluates (the intra-histogram pairing + the shared analysis
@@ -407,7 +410,7 @@ const OuaHistogramPanel = ({
     // signal actually compares), regardless of what the visual selectors
     // display.
     const analysisPercent = useMemo(() => {
-        if (!windowed) return null;
+        if (!windowed || windowed.sampleSize < effectiveWindow || marketStatus !== 'live') return null;
         const { counts, sampleSize } = windowed;
         const barrier = analysisBarrier;
         if (barrier === undefined) return null;
@@ -417,11 +420,16 @@ const OuaHistogramPanel = ({
             0
         );
         return (matching / sampleSize) * 100;
-    }, [windowed, analysisBarrier, side]);
+    }, [windowed, analysisBarrier, side, effectiveWindow, marketStatus]);
+    const oppositePercent = analysisPercent === null || !windowed || oppositeSignalBarrier === undefined
+        ? null
+        : 100 * windowed.counts.reduce((sum, count, digit) =>
+            sum + ((side === 'over' ? digit < oppositeSignalBarrier : digit > oppositeSignalBarrier) ? count : 0), 0)
+            / windowed.sampleSize;
     const sampled = windowed?.sampleSize ?? 0;
     const sampleText =
         windowMode === 'default'
-            ? 'Default ticks sampled'
+            ? sampled >= effectiveWindow ? 'Default ticks sampled' : 'Loading Default sample'
             : sampled >= effectiveWindow
               ? `${effectiveWindow} ticks sampled`
               : `Loading custom sample — ${sampled} of ${effectiveWindow}`;
@@ -430,7 +438,9 @@ const OuaHistogramPanel = ({
             ? 'LIVE'
             : marketStatus === 'warming'
               ? 'WARMING UP'
-              : marketStatus === 'watch-only'
+                : marketStatus === 'stale'
+                  ? 'STALE'
+                  : marketStatus === 'watch-only'
                 ? 'WATCH-ONLY'
                 : 'NO MARKET';
     const emptyText = !selection
@@ -536,6 +546,7 @@ const OuaHistogramPanel = ({
                             >{`${ouaSideName(side)} ${analysisBarrier} data`}</Text>
                             <Text size='s' weight='bold' style={{ color: accent }}>
                                 {analysisPercent === null ? '–' : `${analysisPercent.toFixed(2)}%`}
+                                {oppositePercent === null ? '' : ` vs ${oppositePercent.toFixed(2)}%`}
                             </Text>
                         </div>
                     </div>
@@ -620,16 +631,23 @@ const OuaSignalRow = ({
     enabled,
     pairingLabel,
     marketLabel,
+    nearTolerance,
 }: {
     side: OuaSide;
     status: OuaSignalStatus | null;
     enabled: boolean;
     pairingLabel: string;
     marketLabel: string | null;
+    nearTolerance: number;
 }) => (
     <div className={classNames('dtl__oua-signal-row', { 'dtl__oua-signal-row--disabled': !enabled })}>
         <span className='dtl__oua-signal-side'>{side === 'under' ? 'Under' : 'Over'}</span>
-        <span className='dtl__oua-signal-phase'>{status ? describeOuaPhase(status.phase) : 'Not monitored'}</span>
+        <span className='dtl__oua-signal-phase'>
+            {status?.relation === 'below' && status.primaryPercent !== null && status.oppositePercent !== null
+                && status.oppositePercent - status.primaryPercent <= nearTolerance
+                ? 'Near equality'
+                : status ? describeOuaPhase(status.phase) : 'Not monitored'}
+        </span>
         <span className='dtl__oua-signal-values'>
             {status?.primaryPercent !== null && status?.primaryPercent !== undefined
                 ? `${status.primaryPercent.toFixed(2)}%`
@@ -660,6 +678,7 @@ const OUA_PANEL_STORAGE_PREFIX = 'digit_trading_lab_oua_histogram.';
 export const OverUnderAutomationWorkspace = ({
     config,
     onConfigChange,
+    onMajorWindowsChange,
     tickCount,
     activeSelections,
     signalStatus,
@@ -672,6 +691,7 @@ export const OverUnderAutomationWorkspace = ({
 }: {
     config: ContractTypeConfig;
     onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
+    onMajorWindowsChange?: (windows: Record<OuaSide, number>) => void;
     tickCount: number;
     activeSelections: OuaActiveSelections;
     signalStatus: { over: OuaSignalStatus | null; under: OuaSignalStatus | null };
@@ -746,8 +766,8 @@ export const OverUnderAutomationWorkspace = ({
     // ── Per-panel sampling windows (DEFAULT = the hidden 30-tick panel
     // window; CUSTOM = the user's own quantity, seeded 200 on first
     // switch — the original sections' exact preference mechanics,
-    // persisted per panel). Purely display: the entry signal keeps
-    // evaluating the tool's shared analysis sample.
+    // persisted per panel). Major sampling drives that side's signal;
+    // Confirmation sampling is inspection-only.
     const singleMajorWindow = useHistogramWindowPreference(
         `${OUA_PANEL_STORAGE_PREFIX}single_major.window`,
         HISTOGRAM_WINDOW_MIN
@@ -764,12 +784,20 @@ export const OverUnderAutomationWorkspace = ({
         `${OUA_PANEL_STORAGE_PREFIX}under_major.window`,
         HISTOGRAM_WINDOW_MIN
     );
+    const signalOverWindow = bothEnabled ? overMajorWindow.preference : singleMajorWindow.preference;
+    const signalUnderWindow = bothEnabled ? underMajorWindow.preference : singleMajorWindow.preference;
+    const overSignalTicks = resolveOuaPanelWindow(signalOverWindow.mode, signalOverWindow.ticks);
+    const underSignalTicks = resolveOuaPanelWindow(signalUnderWindow.mode, signalUnderWindow.ticks);
+    useLayoutEffect(() => {
+        onMajorWindowsChange?.({ over: overSignalTicks, under: underSignalTicks });
+    }, [onMajorWindowsChange, overSignalTicks, underSignalTicks]);
 
     const panelMarketStatus = (
         selection: OuaActiveSelection,
         watchOnly: boolean
-    ): 'live' | 'warming' | 'watch-only' | 'none' => {
+    ): 'live' | 'warming' | 'watch-only' | 'stale' | 'none' => {
         if (!selection) return 'none';
+        if (selection.stale || disconnected) return 'stale';
         if (watchOnly) return 'watch-only';
         return selection.snapshot.ready ? 'live' : 'warming';
     };
@@ -783,18 +811,14 @@ export const OverUnderAutomationWorkspace = ({
         const selection = side === 'over' ? overSelection : underSelection;
         if (disconnected) return { statusText: 'Disconnected', statusTone: 'error' };
         if (scannerStatus === 'idle') return { statusText: 'Scanner off', statusTone: 'info' };
-        if (scannerStatus === 'loading') return { statusText: 'Loading', statusTone: 'info' };
-        if (!selection) return { statusText: 'Scanning', statusTone: 'info' };
+        if (!selection) return { statusText: scannerStatus === 'loading' ? 'Loading' : 'Scanning', statusTone: 'info' };
         const lastTickAt = runtime.sides[side].lastTickAt;
-        if (lastTickAt !== null && Date.now() - lastTickAt > OUA_STALE_TICK_MS) {
+        if (selection.stale || (lastTickAt !== null && Date.now() - lastTickAt > OUA_STALE_TICK_MS)) {
             return { statusText: 'Stale', statusTone: 'warn' };
         }
-        const result = sideResult(side);
-        const qualified = (side === 'over' ? result?.over?.qualified : result?.under?.qualified) === true;
         if (runtime.sides[side].watchOnly) return { statusText: 'Watching', statusTone: 'warn' };
-        if (qualified) return { statusText: 'Qualified', statusTone: 'ok' };
         if (!selection.snapshot.ready) return { statusText: 'Loading', statusTone: 'info' };
-        return { statusText: 'Watching', statusTone: 'warn' };
+        return { statusText: 'Qualified', statusTone: 'ok' };
     };
     const digitSectionOf = (side: OuaSide): OuaDigitSectionData => {
         const selection = side === 'over' ? overSelection : underSelection;
@@ -1044,6 +1068,7 @@ export const OverUnderAutomationWorkspace = ({
                                         onConfigChange({ ouAutomationOverPrediction: clampOuaOverBarrier(value) })
                                     }
                                     analysisBarrier={overDataBarrier}
+                                    oppositeSignalBarrier={underDataBarrier}
                                     onAnalysisBarrierChange={value =>
                                         onConfigChange({ ouAutomationOverDataBarrier: clampOuaOverBarrier(value) })
                                     }
@@ -1081,6 +1106,7 @@ export const OverUnderAutomationWorkspace = ({
                                         onConfigChange({ ouAutomationUnderPrediction: clampOuaUnderBarrier(value) })
                                     }
                                     analysisBarrier={underDataBarrier}
+                                    oppositeSignalBarrier={overDataBarrier}
                                     onAnalysisBarrierChange={value =>
                                         onConfigChange({ ouAutomationUnderDataBarrier: clampOuaUnderBarrier(value) })
                                     }
@@ -1121,6 +1147,7 @@ export const OverUnderAutomationWorkspace = ({
                                         onConfigChange({ ouAutomationOverPrediction: clampOuaOverBarrier(value) })
                                     }
                                     analysisBarrier={overDataBarrier}
+                                    oppositeSignalBarrier={underDataBarrier}
                                     onAnalysisBarrierChange={value =>
                                         onConfigChange({ ouAutomationOverDataBarrier: clampOuaOverBarrier(value) })
                                     }
@@ -1191,6 +1218,7 @@ export const OverUnderAutomationWorkspace = ({
                                         onConfigChange({ ouAutomationUnderPrediction: clampOuaUnderBarrier(value) })
                                     }
                                     analysisBarrier={underDataBarrier}
+                                    oppositeSignalBarrier={overDataBarrier}
                                     onAnalysisBarrierChange={value =>
                                         onConfigChange({ ouAutomationUnderDataBarrier: clampOuaUnderBarrier(value) })
                                     }
@@ -1272,6 +1300,19 @@ export const OverUnderAutomationWorkspace = ({
                             </span>
                         </div>
                         <div className='dtl__oua-controls'>
+                            <label className='dtl__oua-control'>
+                                <span className='dtl__oua-control-label'>Pullbacks before rebound</span>
+                                <select
+                                    className='dtl__histogram-major-select'
+                                    value={config.ouAutomationPullbacks}
+                                    onChange={event =>
+                                        onConfigChange({ ouAutomationPullbacks: event.target.value === '2' ? 2 : 1 })
+                                    }
+                                >
+                                    <option value='1'>One pullback</option>
+                                    <option value='2'>Two pullbacks</option>
+                                </select>
+                            </label>
                             <NumberField
                                 label='Distribution Threshold (%)'
                                 hint='A losing digit qualifies only STRICTLY below this value. Default 9.8 — a digit at exactly 9.8 fails. Applies to this tool only.'
@@ -1291,7 +1332,7 @@ export const OverUnderAutomationWorkspace = ({
                             />
                             <NumberField
                                 label='Equality Tolerance (pp)'
-                                hint='How close the two data histograms must be to count as equal, in percentage points. Default 0 = exact integer-count equality (both series share one sample).'
+                                hint='Inspection only: marks near equality within this many percentage points. Trade entry always requires exact equality.'
                                 value={config.ouAutomationEqualityTolerance}
                                 onChange={value =>
                                     onConfigChange({
@@ -1376,6 +1417,7 @@ export const OverUnderAutomationWorkspace = ({
                             <OuaSignalRow
                                 side='over'
                                 status={signalStatus.over}
+                                nearTolerance={config.ouAutomationEqualityTolerance}
                                 enabled={bothEnabled || singleSide === 'over'}
                                 pairingLabel={`Over ${overDataBarrier} vs Under ${underDataBarrier}`}
                                 marketLabel={runtime.sides.over.marketDisplayName}
@@ -1383,6 +1425,7 @@ export const OverUnderAutomationWorkspace = ({
                             <OuaSignalRow
                                 side='under'
                                 status={signalStatus.under}
+                                nearTolerance={config.ouAutomationEqualityTolerance}
                                 enabled={bothEnabled || singleSide === 'under'}
                                 pairingLabel={`Under ${underDataBarrier} vs Over ${overDataBarrier}`}
                                 marketLabel={runtime.sides.under.marketDisplayName}

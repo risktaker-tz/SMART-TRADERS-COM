@@ -547,11 +547,22 @@ describe('Over & Under Automation workspace — compact presentation (MD §2.5)'
     });
 
     it('each histogram panel keeps the compact truthful identity + meta rows (no prose inflation)', () => {
-        const { container } = renderWorkspace({ config: { ouAutomationBothEnabled: true } });
+        const { container } = renderWorkspace({
+            config: { ouAutomationBothEnabled: true },
+            activeSelections: {
+                over: selectionOf('R_100', 'Volatility 100 Index'),
+                under: selectionOf('R_10', 'Volatility 10 Index'),
+            },
+        });
         // Two Major panels — each with exactly ONE signal-identity line.
         expect(container.querySelectorAll('.dtl__oua-signal-identity').length).toBe(2);
         // Sample labels stay truthful and compact.
         expect(screen.getAllByText('Default ticks sampled').length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('does not claim the unassigned panel has sampled its default window', () => {
+        renderWorkspace({ config: { ouAutomationBothEnabled: true } });
+        expect(screen.getByText('Loading Default sample')).toBeInTheDocument();
     });
 
     it('single-side distribution subtitle reports the sample WITHOUT revealing the literal default count (§3.2)', () => {
