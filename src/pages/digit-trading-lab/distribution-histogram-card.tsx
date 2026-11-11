@@ -364,7 +364,7 @@ const CONFIRMATION_FOOTNOTE =
 export const DistributionHistogram = ({ bars, chartLabel, shadow }: {
     bars: HistogramBar[];
     chartLabel: string;
-    shadow?: { afterColumn: number; percentage: number; label: string };
+    shadow?: { column: number; percentage: number; label: string };
 }) => {
     const ariaSummary = `${chartLabel}. ${bars
         .map(bar => `${bar.label}: ${bar.percentage.toFixed(1)} percent`)
@@ -394,7 +394,7 @@ export const DistributionHistogram = ({ bars, chartLabel, shadow }: {
                         style={{ bottom: `${(value / SCALE_MAX) * 100}%` }}
                     />
                 ))}
-                <div className={classNames('dtl__histogram-bars', { 'dtl__histogram-bars--with-shadow': shadow })}>
+                <div className='dtl__histogram-bars'>
                     {bars.map((bar, index) => {
                         // 1:1 mapping on the fixed 0–100% scale — height always
                         // equals the bar's percentage, so it can only grow when
@@ -413,14 +413,12 @@ export const DistributionHistogram = ({ bars, chartLabel, shadow }: {
                                 >
                                     {bar.percentage.toFixed(1)}%
                                 </span>
-                                {shadow?.afterColumn === index && (
+                                {shadow?.column === index && (
                                     <div
                                         aria-hidden='true'
                                         className='dtl__histogram-shadow'
                                         style={{ height: `${shadow.percentage}%`, color: bar.color }}
-                                    >
-                                        <span className='dtl__histogram-shadow-value'>{shadow.percentage.toFixed(1)}%</span>
-                                    </div>
+                                    />
                                 )}
                                 <div
                                     className={classNames('dtl__histogram-bar', {

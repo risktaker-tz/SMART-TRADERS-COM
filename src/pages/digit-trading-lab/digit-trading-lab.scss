@@ -2924,12 +2924,7 @@
         inset: 0;
         display: flex;
         align-items: stretch;
-        --histogram-bar-gap: 0.6rem;
-        gap: var(--histogram-bar-gap);
-
-        &--with-shadow {
-            isolation: isolate;
-        }
+        gap: 0.6rem;
     }
 
     &__histogram-col {
@@ -2944,31 +2939,16 @@
 
     &__histogram-shadow {
         position: absolute;
-        z-index: -1;
         bottom: 0;
-        left: calc(100% + var(--histogram-bar-gap) / 2);
-        transform: translateX(-50%);
-        width: min(80%, 3.6rem);
-        border-radius: 3px 3px 0 0;
-        background: linear-gradient(to bottom, color-mix(in srgb, currentColor 32%, transparent),
-            color-mix(in srgb, currentColor 14%, transparent));
-        pointer-events: none;
-        transition: height 0.3s ease;
-    }
-
-    &__histogram-shadow-value {
-        position: absolute;
-        bottom: max(0px, calc(100% - 1.55rem));
         left: 50%;
         transform: translateX(-50%);
-        padding: 0.15rem 0.25rem;
-        border-radius: 3px;
-        background: var(--general-section-2);
-        color: var(--text-prominent);
-        font-size: 0.85rem;
-        font-weight: 600;
-        line-height: 1.15;
-        white-space: nowrap;
+        width: 100%;
+        max-width: 5.4rem;
+        border-radius: 3px 3px 0 0;
+        background: currentColor;
+        opacity: 0.28;
+        pointer-events: none;
+        transition: height 0.3s ease;
     }
 
     &__histogram-bar {
@@ -3701,10 +3681,7 @@
             height: 1.6rem;
         }
 
-        &__histogram-bars {
-            --histogram-bar-gap: 0.3rem;
-        }
-
+        &__histogram-bars,
         &__histogram-labels {
             gap: 0.3rem;
         }
