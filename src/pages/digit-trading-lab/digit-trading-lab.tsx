@@ -5995,6 +5995,7 @@ const DigitTradingLabInner = () => {
             : undefined;
         const ouaMachine = ouaSignal?.machine;
         const ouaMachineGeneration = ouaMachine?.generation;
+        const ouaMajorWindow = ouaExecutionLane ? ouaMajorWindowsRef.current?.[ouaExecutionLane.side] : undefined;
         const ouaCycle = ouaExecutionLane ? ouaCycleControllerRef.current : null;
         const ouaCycleId = ouaCycle?.snapshot().completedCycles;
         const rearmOuaAfterCycle = (boundary: string | null) => {
@@ -8208,7 +8209,9 @@ const DigitTradingLabInner = () => {
 
         // Re-check this exact authorization immediately before the buy.
         // An A→B→A rebind is still a different authorization.
-        const hasCurrentPurchaseAuthorization = () => {
+        // The first buy needs its originating signal at dispatch. Once accepted,
+        // Back-to-Back owns the cycle independently of histogram machine resets.
+        const hasCurrentPurchaseAuthorization = (brokerAccepted = false) => {
             if (!isRunActive(ct, generation, runId)) return false;
             if (!ouaExecutionLane) return true;
             const { side, symbol } = ouaExecutionLane;
@@ -8224,7 +8227,12 @@ const DigitTradingLabInner = () => {
                 && (side === 'over' ? latest.ouAutomationOverPrediction : latest.ouAutomationUnderPrediction) === currentBarrier
                 && ouaActiveMarketRef.current[side] === symbol
                 && !!ouaMachine && ouaMarketSignalsRef.current[side].get(symbol) === ouaSignal
-                && ouaMachine.generation === ouaMachineGeneration
+                && (config.executionMode === 'continuous'
+                    ? ouaMajorWindowsRef.current?.[side] === ouaMajorWindow
+                        && latest.ouAutomationThreshold === config.ouAutomationThreshold
+                        && latest.ouAutomationEqualityTolerance === config.ouAutomationEqualityTolerance
+                        && (brokerAccepted || !ouaExecutionLane.entry || ouaMachine.generation === ouaMachineGeneration)
+                    : ouaMachine.generation === ouaMachineGeneration)
                 && !!ouaCycle && !ouaCycle.isClosing && ouaCycleControllerRef.current === ouaCycle
                 && ouaCycle.snapshot().completedCycles === ouaCycleId;
         };
@@ -8344,7 +8352,7 @@ const DigitTradingLabInner = () => {
             }
         }
 
-        if (ouaExecutionLane && result && !result.error && isContinuous && hasCurrentPurchaseAuthorization()) {
+        if (ouaExecutionLane && result && !result.error && isContinuous && hasCurrentPurchaseAuthorization(true)) {
             ouaCycle?.authorizeSide(ouaExecutionLane.side);
             if (ouaSignal) ouaSignal.pending = null;
         }

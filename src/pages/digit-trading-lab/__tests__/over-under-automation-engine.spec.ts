@@ -693,6 +693,43 @@ describe('Mounted Automation with a mock broker', () => {
         view.unmount();
     });
 
+    it('retains an accepted first buy through a qualification reset before acknowledgement', async () => {
+        let acknowledge: (message: Message) => void = () => undefined;
+        let firstBuy = true;
+        const view = await setup({
+            executionMode: 'continuous', ouAutomationBothEnabled: false,
+            tickSpeed: 'normal', tradeLimit: 3,
+        }, request => {
+            if (!request.buy || !firstBuy) return undefined;
+            firstBuy = false;
+            return new Promise(resolve => { acknowledge = resolve; });
+        }, ['R_10']);
+        const buys = () => view.send.mock.calls.filter(([req]) => req.buy);
+        await prepareFirstEntry(view);
+        expect(buys()).toHaveLength(1);
+        for (let epoch = 44; epoch <= 47; epoch += 1) await emitTick(view, 'R_10', epoch, 0);
+        await act(async () => {
+            acknowledge({ buy: { contract_id: 987653, buy_price: 0.35, payout: 0.78 } });
+        });
+        await advance();
+        await finalize(view, 987653);
+        expect(buys()).toHaveLength(1);
+
+        for (let epoch = 48; epoch <= 88 && buys().length === 1; epoch += 1) {
+            await emitTick(view, 'R_10', epoch, 5);
+        }
+        expect(buys()).toHaveLength(2);
+        await finalize(view);
+        expect(buys()).toHaveLength(3);
+        await finalize(view, 987655);
+        await emitTick(view, 'R_10', 89, 5);
+        expect(buys()).toHaveLength(3);
+        fireEvent.click(screen.getByRole('button', { name: /^stop$/i }));
+        await emitTick(view, 'R_10', 90, 8);
+        expect(buys()).toHaveLength(3);
+        view.unmount();
+    });
+
     it('keeps a continuation quote valid when an incidental fresh entry signal is invalidated', async () => {
         let quote: ((message: Message) => void) | undefined;
         let quoteCount = 0;
