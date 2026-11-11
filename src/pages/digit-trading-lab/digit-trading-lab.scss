@@ -2963,8 +2963,8 @@
         transform: translateX(-50%);
         padding: 0.15rem 0.25rem;
         border-radius: 3px;
-        background: var(--general-section-2);
-        color: var(--text-prominent);
+        background: color-mix(in srgb, var(--general-section-2) 78%, transparent);
+        color: var(--text-less-prominent);
         font-size: 0.85rem;
         font-weight: 600;
         line-height: 1.15;

@@ -31,15 +31,9 @@
 //                       Under-assigned market — each tagged with its real
 //                       market name and a truthful status.
 //   histogram         — Panels in the original histogram design language,
-//                       with visual inspection and sampling controls:
-//                         • Display prediction + Displayed data —
-//                           INDEPENDENT visual inspection selectors
-//                           offering the FULL 18-option catalog (Over
-//                           0–8, Under 9–1). Purely visual: they never
-//                           change the trade target, the analysis series,
-//                           the scanner ranking or the signal math. An
-//                           untouched panel follows the mode defaults;
-//                           a customized one persists until edited back.
+//                       with prediction, signal data, and sampling controls:
+//                         • Major selectors update the actual trade and signal barriers.
+//                         • Confirmation selectors are for visual inspection.
 //                         • DEFAULT(30, hidden)/CUSTOM(200 seed) sampling
 //                           window PER PANEL — the panel's bars always
 //                           come from its OWN window over ITS OWN market's
@@ -99,7 +93,6 @@ import {
     OUA_THRESHOLD_MIN,
     OuaDistributionSnapshot,
     OuaHistogramOption,
-    OuaPanelSettingsRecord,
     OuaScannerResult,
     OuaSide,
     OuaSignalStatus,
@@ -383,8 +376,7 @@ const OuaHistogramPanel = ({
         () => (selection?.digits?.length ? computeOuaWindowedCounts(selection.digits, effectiveWindow) : null),
         [selection?.digits, effectiveWindow]
     );
-    const tradePredictionPercent = showTradePredictionShadow && tradePrediction !== undefined
-        && windowed?.sampleSize === effectiveWindow && (marketStatus === 'live' || marketStatus === 'preview')
+    const tradePredictionPercent = showTradePredictionShadow && tradePrediction !== undefined && windowed
         ? getOuaTradePredictionPercent(side, tradePrediction, windowed.counts, windowed.sampleSize)
         : null;
     const tradePredictionLabel = `Trade prediction ${ouaSideName(side)} ${tradePrediction}`;
@@ -484,7 +476,8 @@ const OuaHistogramPanel = ({
                         wrapClassName='dtl__histogram-major-select-wrap'
                         selectClassName='dtl__histogram-major-select'
                         chevronClassName='dtl__histogram-major-select-chevron'
-                        ariaLabel={`${roleLabel} display prediction (visual inspection only)`}
+                        ariaLabel={`${roleLabel} display prediction${badgeTone === 'confirmation' ? ' (visual inspection only)' : ''}`}
+                        directions={badgeTone === 'major' ? [side] : undefined}
                     />
                 </span>
                 <span className='dtl__oua-control'>
@@ -495,7 +488,8 @@ const OuaHistogramPanel = ({
                         wrapClassName='dtl__histogram-major-select-wrap'
                         selectClassName='dtl__histogram-major-select'
                         chevronClassName='dtl__histogram-major-select-chevron'
-                        ariaLabel={`${roleLabel} displayed data series (visual inspection only)`}
+                        ariaLabel={`${roleLabel} displayed data series${badgeTone === 'confirmation' ? ' (visual inspection only)' : ''}`}
+                        directions={badgeTone === 'major' ? [side] : undefined}
                     />
                 </span>
                 <HistogramWindowControl
@@ -661,30 +655,37 @@ export const OverUnderAutomationWorkspace = ({
     const panelSettings = config.ouAutomationPanelSettings;
     const tradeBarrierOf = (side: OuaSide) => (side === 'over' ? overPurchaseBarrier : underPurchaseBarrier);
     const analysisBarrierOf = (side: OuaSide) => (side === 'over' ? overDataBarrier : underDataBarrier);
-    const resolvePanelVisual = (
-        key: keyof OuaPanelSettingsRecord,
-        side: OuaSide,
-        kind: 'major' | 'confirmation'
-    ): { displayPrediction: OuaHistogramOption; displayedData: OuaHistogramOption } => ({
-        displayPrediction: panelSettings[key]?.displayPrediction ?? { direction: side, barrier: tradeBarrierOf(side) },
-        displayedData: panelSettings[key]?.displayedData ?? {
-            direction: side,
-            barrier: kind === 'major' ? analysisBarrierOf(side) : tradeBarrierOf(side),
-        },
+    const majorPanelControls = (side: OuaSide) => ({
+        displayPrediction: { direction: side, barrier: tradeBarrierOf(side) },
+        displayedData: { direction: side, barrier: analysisBarrierOf(side) },
+        onDisplayPredictionChange: ({ barrier }: OuaHistogramOption) =>
+            onConfigChange(side === 'over'
+                ? { ouAutomationOverPrediction: clampOuaOverBarrier(barrier) }
+                : { ouAutomationUnderPrediction: clampOuaUnderBarrier(barrier) }),
+        onDisplayedDataChange: ({ barrier }: OuaHistogramOption) =>
+            onConfigChange(side === 'over'
+                ? { ouAutomationOverDataBarrier: clampOuaOverBarrier(barrier) }
+                : { ouAutomationUnderDataBarrier: clampOuaUnderBarrier(barrier) }),
     });
-    const setPanelOption = (
-        key: keyof OuaPanelSettingsRecord,
-        field: 'displayPrediction' | 'displayedData',
-        option: OuaHistogramOption
-    ) => {
-        const validated = normalizeOuaHistogramOption(option);
-        if (!validated) return;
-        onConfigChange({
-            ouAutomationPanelSettings: {
-                ...panelSettings,
-                [key]: { ...panelSettings[key], [field]: validated },
-            },
-        });
+    const confirmationControls = (side: OuaSide) => {
+        const settings = panelSettings.confirmation;
+        const defaultOption = { direction: side, barrier: tradeBarrierOf(side) };
+        const setOption = (field: 'displayPrediction' | 'displayedData', option: OuaHistogramOption) => {
+            const validated = normalizeOuaHistogramOption(option);
+            if (!validated) return;
+            onConfigChange({
+                ouAutomationPanelSettings: {
+                    ...panelSettings,
+                    confirmation: { ...settings, [field]: validated },
+                },
+            });
+        };
+        return {
+            displayPrediction: settings.displayPrediction ?? defaultOption,
+            displayedData: settings.displayedData ?? defaultOption,
+            onDisplayPredictionChange: (option: OuaHistogramOption) => setOption('displayPrediction', option),
+            onDisplayedDataChange: (option: OuaHistogramOption) => setOption('displayedData', option),
+        };
     };
 
     // ── Per-panel sampling windows (DEFAULT = the hidden 30-tick panel
@@ -991,16 +992,7 @@ export const OverUnderAutomationWorkspace = ({
                                     badgeTone='major'
                                     side='over'
                                     tradePrediction={overPurchaseBarrier}
-                                    displayPrediction={
-                                        resolvePanelVisual('overMajor', 'over', 'major').displayPrediction
-                                    }
-                                    displayedData={resolvePanelVisual('overMajor', 'over', 'major').displayedData}
-                                    onDisplayPredictionChange={option =>
-                                        setPanelOption('overMajor', 'displayPrediction', option)
-                                    }
-                                    onDisplayedDataChange={option =>
-                                        setPanelOption('overMajor', 'displayedData', option)
-                                    }
+                                    {...majorPanelControls('over')}
                                     windowMode={overMajorWindow.preference.mode}
                                     windowTicks={overMajorWindow.preference.ticks}
                                     onWindowModeChange={overMajorWindow.setMode}
@@ -1022,16 +1014,7 @@ export const OverUnderAutomationWorkspace = ({
                                     badgeTone='major'
                                     side='under'
                                     tradePrediction={underPurchaseBarrier}
-                                    displayPrediction={
-                                        resolvePanelVisual('underMajor', 'under', 'major').displayPrediction
-                                    }
-                                    displayedData={resolvePanelVisual('underMajor', 'under', 'major').displayedData}
-                                    onDisplayPredictionChange={option =>
-                                        setPanelOption('underMajor', 'displayPrediction', option)
-                                    }
-                                    onDisplayedDataChange={option =>
-                                        setPanelOption('underMajor', 'displayedData', option)
-                                    }
+                                    {...majorPanelControls('under')}
                                     windowMode={underMajorWindow.preference.mode}
                                     windowTicks={underMajorWindow.preference.ticks}
                                     onWindowModeChange={underMajorWindow.setMode}
@@ -1055,16 +1038,7 @@ export const OverUnderAutomationWorkspace = ({
                                     badgeTone='major'
                                     side='over'
                                     tradePrediction={overPurchaseBarrier}
-                                    displayPrediction={
-                                        resolvePanelVisual('singleMajor', 'over', 'major').displayPrediction
-                                    }
-                                    displayedData={resolvePanelVisual('singleMajor', 'over', 'major').displayedData}
-                                    onDisplayPredictionChange={option =>
-                                        setPanelOption('singleMajor', 'displayPrediction', option)
-                                    }
-                                    onDisplayedDataChange={option =>
-                                        setPanelOption('singleMajor', 'displayedData', option)
-                                    }
+                                    {...majorPanelControls('over')}
                                     windowMode={singleMajorWindow.preference.mode}
                                     windowTicks={singleMajorWindow.preference.ticks}
                                     onWindowModeChange={singleMajorWindow.setMode}
@@ -1084,18 +1058,7 @@ export const OverUnderAutomationWorkspace = ({
                                     roleBadge='CONFIRMATION'
                                     badgeTone='confirmation'
                                     side='over'
-                                    displayPrediction={
-                                        resolvePanelVisual('confirmation', 'over', 'confirmation').displayPrediction
-                                    }
-                                    displayedData={
-                                        resolvePanelVisual('confirmation', 'over', 'confirmation').displayedData
-                                    }
-                                    onDisplayPredictionChange={option =>
-                                        setPanelOption('confirmation', 'displayPrediction', option)
-                                    }
-                                    onDisplayedDataChange={option =>
-                                        setPanelOption('confirmation', 'displayedData', option)
-                                    }
+                                    {...confirmationControls('over')}
                                     windowMode={confirmationWindow.preference.mode}
                                     windowTicks={confirmationWindow.preference.ticks}
                                     onWindowModeChange={confirmationWindow.setMode}
@@ -1118,16 +1081,7 @@ export const OverUnderAutomationWorkspace = ({
                                     badgeTone='major'
                                     side='under'
                                     tradePrediction={underPurchaseBarrier}
-                                    displayPrediction={
-                                        resolvePanelVisual('singleMajor', 'under', 'major').displayPrediction
-                                    }
-                                    displayedData={resolvePanelVisual('singleMajor', 'under', 'major').displayedData}
-                                    onDisplayPredictionChange={option =>
-                                        setPanelOption('singleMajor', 'displayPrediction', option)
-                                    }
-                                    onDisplayedDataChange={option =>
-                                        setPanelOption('singleMajor', 'displayedData', option)
-                                    }
+                                    {...majorPanelControls('under')}
                                     windowMode={singleMajorWindow.preference.mode}
                                     windowTicks={singleMajorWindow.preference.ticks}
                                     onWindowModeChange={singleMajorWindow.setMode}
@@ -1147,18 +1101,7 @@ export const OverUnderAutomationWorkspace = ({
                                     roleBadge='CONFIRMATION'
                                     badgeTone='confirmation'
                                     side='under'
-                                    displayPrediction={
-                                        resolvePanelVisual('confirmation', 'under', 'confirmation').displayPrediction
-                                    }
-                                    displayedData={
-                                        resolvePanelVisual('confirmation', 'under', 'confirmation').displayedData
-                                    }
-                                    onDisplayPredictionChange={option =>
-                                        setPanelOption('confirmation', 'displayPrediction', option)
-                                    }
-                                    onDisplayedDataChange={option =>
-                                        setPanelOption('confirmation', 'displayedData', option)
-                                    }
+                                    {...confirmationControls('under')}
                                     windowMode={confirmationWindow.preference.mode}
                                     windowTicks={confirmationWindow.preference.ticks}
                                     onWindowModeChange={confirmationWindow.setMode}

@@ -297,6 +297,7 @@ describe('Over & Under Automation workspace — histogram mapping table (§3D)',
                         ...RUNTIME_SINGLE_OVER.sides.under,
                         enabled: true,
                         marketSymbol: 'R_10',
+                        watchOnly: true,
                         marketDisplayName: 'Volatility 10 Index',
                         lastTickAt: Date.now(),
                     },
@@ -324,12 +325,12 @@ describe('Over & Under Automation workspace — histogram mapping table (§3D)',
 });
 
 describe('Over & Under Automation workspace — independent visual selectors (full catalog)', () => {
-    it('every panel offers Display prediction and Displayed data with the FULL 18-option catalog', () => {
+    it('Major selectors use their lane’s barrier range and Confirmation offers all 18 options', () => {
         renderWorkspace();
-        const displayPrediction = selectByAriaLabel('Major Histogram display prediction (visual inspection only)');
-        const displayedData = selectByAriaLabel('Major Histogram displayed data series (visual inspection only)');
-        expect(displayPrediction.options.length).toBe(18);
-        expect(displayedData.options.length).toBe(18);
+        const displayPrediction = selectByAriaLabel('Major Histogram display prediction');
+        const displayedData = selectByAriaLabel('Major Histogram displayed data series');
+        expect(displayPrediction.options.length).toBe(9);
+        expect(displayedData.options.length).toBe(9);
         const confirmationPrediction = selectByAriaLabel(
             'Confirmation Histogram display prediction (visual inspection only)'
         );
@@ -349,31 +350,18 @@ describe('Over & Under Automation workspace — independent visual selectors (fu
         expect(screen.queryByLabelText('Major Histogram analysis data barrier')).not.toBeInTheDocument();
     });
 
-    it('changing a visual selector patches ONLY the panel settings — never the trade prediction or analysis series', () => {
+    it('changes the actual prediction and signal barrier from the Major selectors', () => {
         const { onConfigChange } = renderWorkspace();
-        fireEvent.change(selectByAriaLabel('Major Histogram display prediction (visual inspection only)'), {
-            target: { value: 'under:5' },
+        fireEvent.change(selectByAriaLabel('Major Histogram display prediction'), {
+            target: { value: 'over:4' },
         });
-        expect(onConfigChange).toHaveBeenCalledTimes(1);
-        const patch = onConfigChange.mock.calls[0][0] as Partial<ContractTypeConfig>;
-        expect(patch.ouAutomationPanelSettings).toBeDefined();
-        expect(patch.ouAutomationPanelSettings!.singleMajor.displayPrediction).toEqual({
-            direction: 'under',
-            barrier: 5,
+        fireEvent.change(selectByAriaLabel('Major Histogram displayed data series'), {
+            target: { value: 'over:7' },
         });
-        expect(patch.ouAutomationOverPrediction).toBeUndefined();
-        expect(patch.ouAutomationOverDataBarrier).toBeUndefined();
-
-        onConfigChange.mockClear();
-        fireEvent.change(selectByAriaLabel('Major Histogram displayed data series (visual inspection only)'), {
-            target: { value: 'over:2' },
-        });
-        const dataPatch = onConfigChange.mock.calls[0][0] as Partial<ContractTypeConfig>;
-        expect(dataPatch.ouAutomationPanelSettings!.singleMajor.displayedData).toEqual({
-            direction: 'over',
-            barrier: 2,
-        });
-        expect(dataPatch.ouAutomationOverDataBarrier).toBeUndefined();
+        expect(onConfigChange.mock.calls).toEqual([
+            [{ ouAutomationOverPrediction: 4 }],
+            [{ ouAutomationOverDataBarrier: 7 }],
+        ]);
     });
 
     it('changing the AUTHORITATIVE controls keeps their existing bindings (trade prediction / analysis series)', () => {
@@ -387,7 +375,7 @@ describe('Over & Under Automation workspace — independent visual selectors (fu
         expect(onConfigChange).toHaveBeenCalledWith({ ouAutomationOverDataBarrier: 7 });
     });
 
-    it('a customized visual selection persists and never overwrites the authoritative signal labels', () => {
+    it('old Major display preferences cannot silently change trade settings', () => {
         renderWorkspace({
             config: {
                 ouAutomationPanelSettings: {
@@ -401,10 +389,8 @@ describe('Over & Under Automation workspace — independent visual selectors (fu
                 },
             },
         });
-        // The Major displays the custom visuals…
-        expect(screen.getByText('Predicting Under 5')).toBeInTheDocument();
-        expect(screen.getByText('Analyzing Over 2 data')).toBeInTheDocument();
-        // …while the authoritative signal identity stays visible and unchanged.
+        expect(selectByAriaLabel('Major Histogram display prediction')).toHaveValue('over:3');
+        expect(selectByAriaLabel('Major Histogram displayed data series')).toHaveValue('over:6');
         expect(screen.getByText('Signal compares Over 6 vs Under 3 · analysis sample')).toBeInTheDocument();
         expect(screen.getByLabelText('Over Prediction')).toHaveValue(3);
     });

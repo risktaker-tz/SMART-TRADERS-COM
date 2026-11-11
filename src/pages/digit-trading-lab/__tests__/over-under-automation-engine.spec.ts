@@ -413,9 +413,9 @@ describe('Mounted Automation with a mock broker', () => {
         view.unmount();
     });
 
-    it('uses the authoritative Over 7 series but preserves Over 3 after visual-only selector edits', async () => {
+    it('uses edited Major selectors to enter on the Over 7 signal and purchase Over 4', async () => {
         const view = await setup({
-            executionMode: 'conditions', ouAutomationOverDataBarrier: 7,
+            executionMode: 'conditions',
         }, request => request.ticks_history === 'R_10' ? Promise.resolve({
             pip_size: 2,
             history: {
@@ -425,16 +425,16 @@ describe('Mounted Automation with a mock broker', () => {
                 times: Array.from({ length: 40 }, (_, i) => i + 1),
             },
         }) : undefined);
-        fireEvent.change(screen.getByLabelText('Over — Major Histogram display prediction (visual inspection only)'), {
-            target: { value: 'under:5' },
+        fireEvent.change(screen.getByLabelText('Over — Major Histogram display prediction'), {
+            target: { value: 'over:4' },
         });
-        fireEvent.change(screen.getByLabelText('Over — Major Histogram displayed data series (visual inspection only)'), {
-            target: { value: 'over:2' },
+        fireEvent.change(screen.getByLabelText('Over — Major Histogram displayed data series'), {
+            target: { value: 'over:7' },
         });
         await prepareFirstEntry(view);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
         expect(view.send.mock.calls.find(([req]) => req.proposal)?.[0]).toMatchObject({
-            symbol: 'R_10', contract_type: 'DIGITOVER', barrier: '3',
+            symbol: 'R_10', contract_type: 'DIGITOVER', barrier: '4',
         });
         await finalize(view);
         view.unmount();
@@ -459,6 +459,8 @@ describe('Mounted Automation with a mock broker', () => {
         fireEvent.change(screen.getByLabelText('Under Prediction'), { target: { value: '5' } });
         fireEvent.change(screen.getByLabelText('Over signal data barrier'), { target: { value: '7' } });
         fireEvent.change(screen.getByLabelText('Under signal data barrier'), { target: { value: '2' } });
+        expect(screen.getByLabelText('Under — Major Histogram display prediction')).toHaveValue('under:5');
+        expect(screen.getByLabelText('Under — Major Histogram displayed data series')).toHaveValue('under:2');
         const saved = JSON.parse(localStorage.getItem('digit_trading_lab_config')!).over_under_automation;
         expect(saved).toMatchObject({
             ouAutomationOverPrediction: 4, ouAutomationUnderPrediction: 5,
