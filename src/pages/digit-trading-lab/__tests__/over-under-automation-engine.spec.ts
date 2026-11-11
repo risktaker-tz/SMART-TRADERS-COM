@@ -506,7 +506,7 @@ describe('Mounted Automation with a mock broker', () => {
         view.unmount();
     });
 
-    it.each(['stop', 'disqualification', 'major window', 'trade prediction', 'analysis barrier', 'Shadow minimum'] as const)(
+    it.each(['stop', 'disqualification', 'major window', 'trade prediction', 'analysis barrier', 'Shadow minimum', 'lost histogram setup', 'expired entry'] as const)(
         'rejects a pending proposal after %s without submitting a buy',
         async invalidation => {
             let quote: (message: Message) => void = () => undefined;
@@ -521,6 +521,10 @@ describe('Mounted Automation with a mock broker', () => {
                 for (let i = 44; i <= 47; i += 1) act(() => view.push(tick('R_10', i, 0)));
             } else if (invalidation === 'Shadow minimum') {
                 await emitTick(view, 'R_10', 44, 2);
+            } else if (invalidation === 'lost histogram setup') {
+                await emitTick(view, 'R_10', 44, 2); // Break equality while digits and Shadow still pass.
+            } else if (invalidation === 'expired entry') {
+                await advance(31_000);
             } else if (invalidation === 'major window') {
                 fireEvent.change(screen.getByLabelText('Over — Major Histogram sampling window mode'), {
                     target: { value: 'custom' },

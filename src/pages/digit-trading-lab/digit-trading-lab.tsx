@@ -1727,6 +1727,7 @@ const DigitTradingLabInner = () => {
     // One action per LANE tick: per-side snapshot revisions that last
     // produced a purchase handoff. Each market has its own revision
     // counter — lanes on different markets never share this gate.
+    const ouaInvalidatedEntryRevisionRef = useRef<Record<OuaSide, number>>({ over: -1, under: -1 });
     const ouaLastTriggerRevisionRef = useRef<{ over: number; under: number }>({ over: -1, under: -1 });
     // The freshest actionable per-side decision (tickId === live revision)
     // published by each side's machine for fireTrade to consume. The two
@@ -2998,6 +2999,7 @@ const DigitTradingLabInner = () => {
         ouaScannerDataRef.current = {};
         ouaActionableRef.current = { over: null, under: null };
         ouaLastTriggerRevisionRef.current = { over: -1, under: -1 };
+        ouaInvalidatedEntryRevisionRef.current = { over: -1, under: -1 };
         ouaCycleControllerRef.current?.revokeAll();
         setOuaSideSelections({ over: null, under: null });
         setOuaScannerResults([]);
@@ -3215,30 +3217,24 @@ const DigitTradingLabInner = () => {
                     tolerancePercent: cfg.ouAutomationEqualityTolerance,
                     pullbacks: cfg.ouAutomationPullbacks,
                 });
-                // A machine buy decision ARMS the lane's handoff whenever
-                // the session runs — the serial engine's own busy state
-                // (purchase in flight / settlement pending) only DELAYS
-                // consumption, it must never silently destroy a confirmed
-                // signal (the previously dropped handoff was the Both-mode
-                // Under starvation). fireTrade revalidates the lane at
-                // fire time, so a handoff that waited can only ever fire
-                // on a still-qualified, freshly ticking market. A later
-                // no-buy observation never CANCELS an armed handoff
-                // (§7: do not leave the bot in a waiting state after a
-                // valid signal has been confirmed) — the machine's newer
-                // BUY overwrites it, and the fire-time lane revalidation
-                // is what retires a signal whose market has turned
-                // invalid.
-                if (decision.action === 'buy' && runningLoopRef.current.over_under_automation) {
-                    const predictionPercent = getOuaTradePredictionPercent(side, purchaseBarrier, windowed.counts, windowed.sampleSize);
-                    if (predictionPercent < cfg.ouAutomationPredictionMinimum) {
-                        ouaActionableRef.current[side] = null;
+                // Retire queued entries and entries waiting for a quote when the
+                // originating setup becomes invalid. An authorized continuous
+                // cycle still follows its own continuation rules.
+                const predictionPercent = getOuaTradePredictionPercent(side, purchaseBarrier, windowed.counts, windowed.sampleSize);
+                const shadowPasses = predictionPercent >= cfg.ouAutomationPredictionMinimum;
+                if (!shadowPasses || comparison.primaryCount < comparison.oppositeCount || decision.phase === 'RETEST_INVALIDATED') {
+                    ouaInvalidatedEntryRevisionRef.current[side] = state.revision;
+                    ouaActionableRef.current[side] = null;
+                    if (!shadowPasses && decision.action === 'buy' && runningLoopRef.current.over_under_automation) {
                         safeEmit('ui.log.notify', {
                             message: `Over & Under Automation: ${side} ${purchaseBarrier} entry skipped on ${state.symbol}. Prediction ${predictionPercent.toFixed(2)}% is below ${cfg.ouAutomationPredictionMinimum}%.`,
                             replace_key: `oua_prediction_minimum_${side}`,
                         });
                         return;
                     }
+                    return;
+                }
+                if (decision.action === 'buy' && runningLoopRef.current.over_under_automation) {
                     candidates.push({
                         side,
                         purchaseBarrier,
@@ -5531,7 +5527,7 @@ const DigitTradingLabInner = () => {
         // of THIS purchase (side + market), captured at decision time and
         // closed over by the settlement callback so money management
         // always routes to the originating lane.
-        let ouaExecutionLane: { side: OuaSide; symbol: string; armedAt?: number } | null = null;
+        let ouaExecutionLane: { side: OuaSide; symbol: string; entry?: { tickId: number; armedAt: number } } | null = null;
         const isFast = config.tickSpeed === 'fast';
         const isContinuous = isContinuousExecutionMode(config.executionMode);
         const isRecoveryAnalysis = config.executionMode === 'continuous_recovery_analysis';
@@ -6055,7 +6051,7 @@ const DigitTradingLabInner = () => {
                 // The PURCHASE barrier — never the histogram data barrier.
                 currentBarrier = chosen.purchaseBarrier;
                 rankedBarrierResolved = false;
-                ouaExecutionLane = { side: chosen.side, symbol: chosen.symbol, armedAt: chosen.armedAt };
+                ouaExecutionLane = { side: chosen.side, symbol: chosen.symbol, entry: chosen };
             } else {
                 // Back-to-back continuation on the authorized lane's
                 // currently assigned market.
@@ -8296,7 +8292,7 @@ const DigitTradingLabInner = () => {
             if (!ouaExecutionLane) return true;
             const { side, symbol } = ouaExecutionLane;
             const latest = configsRef.current.over_under_automation;
-            return contractTypeRef.current === ct && latest.ouAutomationScannerEnabled
+            return contractTypeRef.current === ct && latest.ouAutomationScannerEnabled && !ouaDisconnectedRef.current
                 && api_base.api === ouaPurchaseApi && client.loginid === ouaAccount
                 && purchaseInFlightRunIdRef.current[ct] === runId
                 && (latest.ouAutomationBothEnabled || (latest.prediction === 'under' ? 'under' : 'over') === side)
@@ -8314,11 +8310,14 @@ const DigitTradingLabInner = () => {
         const canDispatchPurchase = () => {
             if (!hasCurrentPurchaseAuthorization()) return false;
             if (!ouaExecutionLane) return true;
-            const { side, symbol, armedAt } = ouaExecutionLane;
+            const { side, symbol, entry } = ouaExecutionLane;
             const latest = configsRef.current.over_under_automation;
             const data = ouaScannerDataRef.current[symbol];
             return !!data
-                && (armedAt === undefined ? ouaCycle?.isSideAuthorized(side) === true : Date.now() - armedAt <= OUA_LIVE_TICK_MAX_AGE_MS)
+                && (entry
+                    ? entry.tickId > ouaInvalidatedEntryRevisionRef.current[side]
+                        && Date.now() - entry.armedAt <= OUA_LIVE_TICK_MAX_AGE_MS
+                    : isContinuousExecutionMode(latest.executionMode) && ouaCycle?.isSideAuthorized(side) === true)
                 && (latest.tradeLimit <= 0 || (!!ouaCycle
                     && ouaCycle.cycleTrades + openContractCountRef.current[ct] < latest.tradeLimit))
                 && isOuaLaneExecutionValid({
