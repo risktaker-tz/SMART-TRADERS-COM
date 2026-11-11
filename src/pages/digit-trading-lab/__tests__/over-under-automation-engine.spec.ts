@@ -582,6 +582,92 @@ describe('Mounted Automation with a mock broker', () => {
         view.unmount();
     });
 
+    const sameOverMarkets = (request: Message) => {
+        if (request.ticks_history !== 'R_25' && request.ticks !== 'R_25') return undefined;
+        if (request.ticks) return Promise.resolve(tick('R_25', 41, 6));
+        return Promise.resolve({ pip_size: 2, history: {
+            prices: Array.from({ length: 40 }, (_, index) =>
+                [11, 12, 20, 21].includes(index) ? '100.08' : [25, 26, 27].includes(index) ? '100.01' : '100.06'),
+            times: Array.from({ length: 40 }, (_, index) => index + 1),
+        } });
+    };
+
+    it('routes the first complete signal to a later-armed market and pins it until a fresh next-cycle entry', async () => {
+        const view = await setup({ executionMode: 'continuous', ouAutomationBothEnabled: false, tickSpeed: 'normal', tradeLimit: 2 }, request => {
+            if (request.ticks === 'R_25') return Promise.resolve({ subscription: { id: 'feed-R_25' } });
+            return sameOverMarkets(request);
+        });
+        const symbolsBought = () => view.send.mock.calls
+            .filter(([req]) => req.proposal && !req.subscribe).map(([req]) => req.symbol);
+        await emitTick(view, 'R_10', 42, 8);
+        await emitTick(view, 'R_25', 41, 6);
+        await emitTick(view, 'R_25', 42, 8);
+        expect(view.container.querySelector('.dtl__oua-digit-section')?.textContent).toContain('Fixture R_10');
+        fireEvent.click(screen.getByRole('button', { name: /^start$/i }));
+        await advance();
+        expect(symbolsBought()).toEqual([]);
+        await emitTick(view, 'R_25', 43, 6);
+        expect(symbolsBought()).toEqual(['R_25']);
+        expect(view.container.querySelector('.dtl__oua-digit-section')?.textContent).toContain('Fixture R_25');
+        await emitTick(view, 'R_10', 43, 6); // A competing signal while R_25 is authorized.
+        await finalize(view);
+        await advance(1500);
+        expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(2);
+        expect(view.container.querySelector('.dtl__oua-digit-section')?.textContent).toContain('Fixture R_25');
+        await finalize(view, 987655);
+        await emitTick(view, 'R_10', 43, 6); // Replay and persistent equality cannot reauthorize.
+        await emitTick(view, 'R_10', 44, 6);
+        await advance(1500);
+        expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(2);
+        await emitTick(view, 'R_10', 45, 8);
+        await emitTick(view, 'R_10', 46, 2);
+        expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(3);
+        expect(symbolsBought().slice(-1)[0]).toBe('R_10');
+        view.unmount();
+    });
+
+    it('resolves simultaneous market signals by accepted tick order and dispatches only one serial buy', async () => {
+        const view = await setup({ executionMode: 'conditions', ouAutomationBothEnabled: false, tickSpeed: 'normal' }, sameOverMarkets);
+        await emitTick(view, 'R_10', 42, 8);
+        await emitTick(view, 'R_25', 42, 8);
+        fireEvent.click(screen.getByRole('button', { name: /^start$/i }));
+        await advance();
+        act(() => {
+            view.push(tick('R_25', 43, 6));
+            view.push(tick('R_10', 43, 6));
+            view.push(tick('R_25', 43, 6));
+        });
+        await advance();
+        expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
+        expect(view.send.mock.calls.find(([req]) => req.proposal && !req.subscribe)?.[0].symbol).toBe('R_25');
+        await finalize(view);
+        await advance(1500);
+        expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(2);
+        expect(view.container.querySelector('.dtl__oua-digit-section')?.textContent).toContain('Fixture R_10');
+        view.unmount();
+    });
+
+    it('drops a queued market after disqualification and rejects delayed replays before the next fresh entry', async () => {
+        const view = await setup({ executionMode: 'conditions', ouAutomationBothEnabled: false, tickSpeed: 'normal' }, sameOverMarkets);
+        const buys = () => view.send.mock.calls.filter(([req]) => req.buy);
+        await emitTick(view, 'R_25', 42, 8);
+        await prepareFirstEntry(view);
+        expect(buys()).toHaveLength(1);
+        await emitTick(view, 'R_25', 43, 6); // Queued behind R_10 settlement.
+        for (let epoch = 44; epoch <= 47; epoch += 1) await emitTick(view, 'R_25', epoch, 0);
+        await emitTick(view, 'R_25', 43, 6); // Same-stream replay.
+        await emitTick(view, 'R_25', 42, 8); // Out-of-order delivery.
+        await finalize(view);
+        await advance(1500);
+        expect(buys()).toHaveLength(1);
+        await emitTick(view, 'R_10', 44, 6);
+        await emitTick(view, 'R_10', 45, 8);
+        await emitTick(view, 'R_10', 46, 2);
+        expect(buys()).toHaveLength(2);
+        expect(view.container.querySelector('.dtl__oua-digit-section')?.textContent).toContain('Fixture R_10');
+        view.unmount();
+    });
+
     it('honors Back-to-Back without a new signal and waits for a fresh entry after its trade-limit cycle', async () => {
         const view = await setup({ executionMode: 'continuous', tradeLimit: 2, tickSpeed: 'normal' });
         await prepareFirstEntry(view);
