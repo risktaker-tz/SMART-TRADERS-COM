@@ -599,7 +599,7 @@ const OuaHistogramPanel = ({
                 <DistributionHistogram
                     bars={bars.bars}
                     shadow={tradePredictionPercent === null ? undefined : {
-                        column: side === 'over' ? 0 : 1,
+                        afterColumn: side === 'over' ? 0 : 1,
                         percentage: tradePredictionPercent,
                         label: `${tradePredictionLabel}: ${tradePredictionPercent.toFixed(1)} percent`,
                     }}
@@ -614,9 +614,6 @@ const OuaHistogramPanel = ({
             )}
             <div className='dtl__oua-panel-meta'>
                 <span>{sampleText}</span>
-                {tradePredictionPercent !== null && (
-                    <span>{tradePredictionLabel} (shadow): {tradePredictionPercent.toFixed(1)}%</span>
-                )}
                 <span
                     className={classNames('dtl__oua-panel-status', {
                         'dtl__oua-panel-status--live': marketStatus === 'live',
