@@ -5262,16 +5262,6 @@ body.dtl-card-dragging--active .dtl__sortable {
     margin-bottom: 0.6rem;
 }
 
-.dtl__oua-live-value {
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
-    min-width: 7.5rem;
-    padding: 0.35rem 0.6rem;
-    border-radius: 6px;
-    background: var(--general-section-2, #f4f6f8);
-}
-
 .dtl__oua-side--disabled {
     opacity: 0.55;
 }

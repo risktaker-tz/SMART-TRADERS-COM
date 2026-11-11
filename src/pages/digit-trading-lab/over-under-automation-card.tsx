@@ -31,14 +31,7 @@
 //                       Under-assigned market — each tagged with its real
 //                       market name and a truthful status.
 //   histogram         — Panels in the original histogram design language,
-//                       each with FOUR separated concerns:
-//                         • Trade prediction — the AUTHORITATIVE purchase
-//                           prediction (one source of truth with the main
-//                           card; majors only).
-//                         • Analysis data (signal) — the AUTHORITATIVE
-//                           data series the entry signal compares (the
-//                           engine's approved Over/Under pairing; majors
-//                           only).
+//                       with visual inspection and sampling controls:
 //                         • Display prediction + Displayed data —
 //                           INDEPENDENT visual inspection selectors
 //                           offering the FULL 18-option catalog (Over
@@ -342,9 +335,6 @@ const OuaHistogramPanel = ({
     side,
     tradePrediction,
     showTradePredictionShadow = false,
-    onTradePredictionChange,
-    analysisBarrier,
-    onAnalysisBarrierChange,
     displayPrediction,
     displayedData,
     onDisplayPredictionChange,
@@ -364,15 +354,8 @@ const OuaHistogramPanel = ({
     roleBadge: string;
     badgeTone: 'major' | 'confirmation';
     side: OuaSide;
-    /** The AUTHORITATIVE purchase prediction (majors only — omitted on
-     * the Confirmation panel, whose trade controls live on the Major). */
     tradePrediction?: number;
     showTradePredictionShadow?: boolean;
-    onTradePredictionChange?: (barrier: number) => void;
-    /** The AUTHORITATIVE analysis series the signal compares (majors
-     * only). Preserved explicit binding — never a visual-only value. */
-    analysisBarrier?: number;
-    onAnalysisBarrierChange?: (barrier: number) => void;
     /** Visual inspection selectors — full 18-option catalog each. */
     displayPrediction: OuaHistogramOption;
     displayedData: OuaHistogramOption;
@@ -406,27 +389,6 @@ const OuaHistogramPanel = ({
         : null;
     const tradePredictionLabel = `Trade prediction ${ouaSideName(side)} ${tradePrediction}`;
     const bars = windowed ? buildOverUnderBars(windowed.counts, displayedData.barrier) : null;
-    const liveValue = bars
-        ? displayedData.direction === 'over'
-            ? bars.bars[0].percentage
-            : bars.bars[1].percentage
-        : null;
-    // The AUTHORITATIVE analysis series' live percentage — computed from
-    // the SAME windowed counts of THIS panel's market (the series the
-    // signal actually compares), regardless of what the visual selectors
-    // display.
-    const analysisPercent = useMemo(() => {
-        if (!windowed || windowed.sampleSize < effectiveWindow || marketStatus !== 'live') return null;
-        const { counts, sampleSize } = windowed;
-        const barrier = analysisBarrier;
-        if (barrier === undefined) return null;
-        const matching = counts.reduce(
-            (sum, count, digit) =>
-                sum + (side === 'over' ? (digit > barrier ? count : 0) : digit < barrier ? count : 0),
-            0
-        );
-        return (matching / sampleSize) * 100;
-    }, [windowed, analysisBarrier, side, effectiveWindow, marketStatus]);
     const sampled = windowed?.sampleSize ?? 0;
     const sampleText =
         windowMode === 'default'
@@ -513,46 +475,6 @@ const OuaHistogramPanel = ({
                     {signalIdentity}
                 </div>
             )}
-            {tradePrediction !== undefined &&
-                onTradePredictionChange &&
-                analysisBarrier !== undefined &&
-                onAnalysisBarrierChange && (
-                    <div className='dtl__oua-histogram-controls'>
-                        <span className='dtl__oua-control'>
-                            <span className='dtl__oua-control-label'>Trade prediction</span>
-                            <BarrierSelect
-                                value={{ direction: side, barrier: tradePrediction }}
-                                onChange={selection => onTradePredictionChange(selection.barrier)}
-                                wrapClassName='dtl__histogram-major-select-wrap'
-                                selectClassName='dtl__histogram-major-select'
-                                chevronClassName='dtl__histogram-major-select-chevron'
-                                ariaLabel={`${roleLabel} trade prediction`}
-                                directions={[side]}
-                            />
-                        </span>
-                        <span className='dtl__oua-control'>
-                            <span className='dtl__oua-control-label'>Analysis data (signal)</span>
-                            <BarrierSelect
-                                value={{ direction: side, barrier: analysisBarrier }}
-                                onChange={selection => onAnalysisBarrierChange(selection.barrier)}
-                                wrapClassName='dtl__histogram-major-select-wrap'
-                                selectClassName='dtl__histogram-major-select'
-                                chevronClassName='dtl__histogram-major-select-chevron'
-                                ariaLabel={`${roleLabel} analysis data barrier`}
-                                directions={[side]}
-                            />
-                        </span>
-                        <div className='dtl__oua-live-value'>
-                            <Text
-                                size='xxs'
-                                color='less-prominent'
-                            >{`${ouaSideName(side)} ${analysisBarrier} data`}</Text>
-                            <Text size='s' weight='bold' style={{ color: accent }}>
-                                {analysisPercent === null ? '–' : `${analysisPercent.toFixed(2)}%`}
-                            </Text>
-                        </div>
-                    </div>
-                )}
             <div className='dtl__oua-histogram-controls'>
                 <span className='dtl__oua-control'>
                     <span className='dtl__oua-control-label'>Display prediction</span>
@@ -585,15 +507,6 @@ const OuaHistogramPanel = ({
                     selectAriaLabel={`${roleLabel} sampling window mode`}
                     inputAriaLabel={`${roleLabel} custom sampling ticks`}
                 />
-                <div className='dtl__oua-live-value'>
-                    <Text
-                        size='xxs'
-                        color='less-prominent'
-                    >{`${displayedData.direction === 'over' ? 'Over' : 'Under'} ${displayedData.barrier} data`}</Text>
-                    <Text size='s' weight='bold' style={{ color: accent }}>
-                        {liveValue === null ? '–' : `${liveValue.toFixed(2)}%`}
-                    </Text>
-                </div>
             </div>
             {bars ? (
                 <DistributionHistogram
@@ -1078,13 +991,6 @@ export const OverUnderAutomationWorkspace = ({
                                     badgeTone='major'
                                     side='over'
                                     tradePrediction={overPurchaseBarrier}
-                                    onTradePredictionChange={value =>
-                                        onConfigChange({ ouAutomationOverPrediction: clampOuaOverBarrier(value) })
-                                    }
-                                    analysisBarrier={overDataBarrier}
-                                    onAnalysisBarrierChange={value =>
-                                        onConfigChange({ ouAutomationOverDataBarrier: clampOuaOverBarrier(value) })
-                                    }
                                     displayPrediction={
                                         resolvePanelVisual('overMajor', 'over', 'major').displayPrediction
                                     }
@@ -1116,13 +1022,6 @@ export const OverUnderAutomationWorkspace = ({
                                     badgeTone='major'
                                     side='under'
                                     tradePrediction={underPurchaseBarrier}
-                                    onTradePredictionChange={value =>
-                                        onConfigChange({ ouAutomationUnderPrediction: clampOuaUnderBarrier(value) })
-                                    }
-                                    analysisBarrier={underDataBarrier}
-                                    onAnalysisBarrierChange={value =>
-                                        onConfigChange({ ouAutomationUnderDataBarrier: clampOuaUnderBarrier(value) })
-                                    }
                                     displayPrediction={
                                         resolvePanelVisual('underMajor', 'under', 'major').displayPrediction
                                     }
@@ -1156,13 +1055,6 @@ export const OverUnderAutomationWorkspace = ({
                                     badgeTone='major'
                                     side='over'
                                     tradePrediction={overPurchaseBarrier}
-                                    onTradePredictionChange={value =>
-                                        onConfigChange({ ouAutomationOverPrediction: clampOuaOverBarrier(value) })
-                                    }
-                                    analysisBarrier={overDataBarrier}
-                                    onAnalysisBarrierChange={value =>
-                                        onConfigChange({ ouAutomationOverDataBarrier: clampOuaOverBarrier(value) })
-                                    }
                                     displayPrediction={
                                         resolvePanelVisual('singleMajor', 'over', 'major').displayPrediction
                                     }
@@ -1226,13 +1118,6 @@ export const OverUnderAutomationWorkspace = ({
                                     badgeTone='major'
                                     side='under'
                                     tradePrediction={underPurchaseBarrier}
-                                    onTradePredictionChange={value =>
-                                        onConfigChange({ ouAutomationUnderPrediction: clampOuaUnderBarrier(value) })
-                                    }
-                                    analysisBarrier={underDataBarrier}
-                                    onAnalysisBarrierChange={value =>
-                                        onConfigChange({ ouAutomationUnderDataBarrier: clampOuaUnderBarrier(value) })
-                                    }
                                     displayPrediction={
                                         resolvePanelVisual('singleMajor', 'under', 'major').displayPrediction
                                     }
@@ -1311,6 +1196,22 @@ export const OverUnderAutomationWorkspace = ({
                             </span>
                         </div>
                         <div className='dtl__oua-controls'>
+                            <NumberField
+                                label='Over signal data barrier'
+                                value={overDataBarrier}
+                                onChange={value => onConfigChange({ ouAutomationOverDataBarrier: clampOuaOverBarrier(value) })}
+                                min={0}
+                                max={8}
+                                step={1}
+                            />
+                            <NumberField
+                                label='Under signal data barrier'
+                                value={underDataBarrier}
+                                onChange={value => onConfigChange({ ouAutomationUnderDataBarrier: clampOuaUnderBarrier(value) })}
+                                min={1}
+                                max={9}
+                                step={1}
+                            />
                             <label className='dtl__oua-control'>
                                 <span className='dtl__oua-control-label'>Pullbacks before rebound</span>
                                 <select

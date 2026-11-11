@@ -340,13 +340,13 @@ describe('Over & Under Automation workspace — independent visual selectors (fu
         expect(confirmationData.options.length).toBe(18);
     });
 
-    it('the AUTHORITATIVE Trade prediction and Analysis data controls stay side-scoped on Majors only', () => {
-        renderWorkspace();
-        const trade = selectByAriaLabel('Major Histogram trade prediction');
-        const analysis = selectByAriaLabel('Major Histogram analysis data barrier');
-        expect(trade.options.length).toBe(9); // Over 0–8 only — the DIGITOVER range
-        expect(analysis.options.length).toBe(9);
-        expect(screen.queryByLabelText('Confirmation Histogram trade prediction')).not.toBeInTheDocument();
+    it('keeps only the display selectors and sampling mode inside the Major Histogram controls', () => {
+        const { container } = renderWorkspace();
+        const major = container.querySelector('.dtl__oua-panel');
+        expect(major?.querySelectorAll('select')).toHaveLength(3);
+        expect(screen.getByLabelText('Over Prediction')).toHaveValue(3);
+        expect(screen.queryByLabelText('Major Histogram trade prediction')).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('Major Histogram analysis data barrier')).not.toBeInTheDocument();
     });
 
     it('changing a visual selector patches ONLY the panel settings — never the trade prediction or analysis series', () => {
@@ -378,10 +378,12 @@ describe('Over & Under Automation workspace — independent visual selectors (fu
 
     it('changing the AUTHORITATIVE controls keeps their existing bindings (trade prediction / analysis series)', () => {
         const { onConfigChange } = renderWorkspace();
-        fireEvent.change(selectByAriaLabel('Major Histogram trade prediction'), { target: { value: 'over:4' } });
+        fireEvent.change(screen.getByLabelText('Over Prediction'), { target: { value: '4' } });
         expect(onConfigChange).toHaveBeenCalledWith({ ouAutomationOverPrediction: 4 });
         onConfigChange.mockClear();
-        fireEvent.change(selectByAriaLabel('Major Histogram analysis data barrier'), { target: { value: 'over:7' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Expand Automation' }));
+        fireEvent.change(screen.getByLabelText('Over signal data barrier'), { target: { value: '7' } });
+        localStorage.removeItem('digit_trading_lab_oua_automation_open');
         expect(onConfigChange).toHaveBeenCalledWith({ ouAutomationOverDataBarrier: 7 });
     });
 
@@ -404,8 +406,7 @@ describe('Over & Under Automation workspace — independent visual selectors (fu
         expect(screen.getByText('Analyzing Over 2 data')).toBeInTheDocument();
         // …while the authoritative signal identity stays visible and unchanged.
         expect(screen.getByText('Signal compares Over 6 vs Under 3 · analysis sample')).toBeInTheDocument();
-        expect(selectByAriaLabel('Major Histogram trade prediction').value).toBe('over:3');
-        expect(selectByAriaLabel('Major Histogram analysis data barrier').value).toBe('over:6');
+        expect(screen.getByLabelText('Over Prediction')).toHaveValue(3);
     });
 
     it('the Confirmation panel is fully customizable visual inspection — never the signal comparison source', () => {

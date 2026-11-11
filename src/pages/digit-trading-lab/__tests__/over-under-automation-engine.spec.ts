@@ -455,12 +455,10 @@ describe('Mounted Automation with a mock broker', () => {
                 },
             });
         });
-        const edit = (side: string, field: string, value: string) =>
-            fireEvent.change(screen.getByLabelText(`${side} — Major Histogram ${field}`), { target: { value } });
-        edit('Over', 'trade prediction', 'over:4');
-        edit('Under', 'trade prediction', 'under:5');
-        edit('Over', 'analysis data barrier', 'over:7');
-        edit('Under', 'analysis data barrier', 'under:2');
+        fireEvent.change(screen.getByLabelText('Over Prediction'), { target: { value: '4' } });
+        fireEvent.change(screen.getByLabelText('Under Prediction'), { target: { value: '5' } });
+        fireEvent.change(screen.getByLabelText('Over signal data barrier'), { target: { value: '7' } });
+        fireEvent.change(screen.getByLabelText('Under signal data barrier'), { target: { value: '2' } });
         const saved = JSON.parse(localStorage.getItem('digit_trading_lab_config')!).over_under_automation;
         expect(saved).toMatchObject({
             ouAutomationOverPrediction: 4, ouAutomationUnderPrediction: 5,
@@ -502,9 +500,9 @@ describe('Mounted Automation with a mock broker', () => {
                     target: { value: 'custom' },
                 });
             } else {
-                const field = invalidation === 'trade prediction' ? 'trade prediction' : 'analysis data barrier';
-                fireEvent.change(screen.getByLabelText(`Over — Major Histogram ${field}`), {
-                    target: { value: invalidation === 'trade prediction' ? 'over:4' : 'over:7' },
+                const field = invalidation === 'trade prediction' ? 'Over Prediction' : 'Over signal data barrier';
+                fireEvent.change(screen.getByLabelText(field), {
+                    target: { value: invalidation === 'trade prediction' ? '4' : '7' },
                 });
             }
             await act(async () => { quote({ proposal: { id: 'obsolete-quote', ask_price: 0.35 } }); });
