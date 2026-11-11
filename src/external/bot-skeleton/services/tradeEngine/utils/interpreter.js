@@ -39,6 +39,34 @@ const Interpreter = () => {
     let bot = Interface($scope);
     let interpreter = {};
     let onFinish;
+    const preparedApi = api_base.api;
+    const preparedConnection = preparedApi?.connection;
+    const preparedToken = api_base.token;
+    const preparedAccountId = api_base.account_id;
+
+    function canReuseForRun(symbol) {
+        const { tradeEngine } = bot;
+        if (
+            onFinish ||
+            $scope.stopped ||
+            !symbol ||
+            tradeEngine.symbol !== symbol ||
+            !tradeEngine.checkTicksPromiseExists() ||
+            !api_base.is_authorized ||
+            !preparedAccountId ||
+            !preparedToken ||
+            preparedAccountId !== api_base.account_id ||
+            preparedToken !== api_base.token ||
+            preparedApi !== api_base.api ||
+            preparedConnection !== api_base.api?.connection ||
+            preparedConnection?.readyState !== 1
+        ) {
+            return false;
+        }
+        const tick = tradeEngine.getCachedLastTickRaw();
+        const tickAge = Date.now() - Number(tick?.epoch) * 1000;
+        return Number.isFinite(tick?.quote) && tickAge >= -1000 && tickAge <= 5000;
+    }
 
     $scope.observer.register('REVERT', watchName =>
         revert(watchName === 'before' ? $scope.beforeState : $scope.duringState)
@@ -917,7 +945,7 @@ const Interpreter = () => {
         });
     }
 
-    return { stop, run, terminateSession, bot, unsubscribeFromTicksService };
+    return { stop, run, terminateSession, bot, unsubscribeFromTicksService, canReuseForRun };
 };
 export default Interpreter;
 

@@ -276,7 +276,10 @@ class DBot {
         try {
             api_base.is_stopping = false;
             const code = this.generateCode();
-            this.interpreter = Interpreter();
+            // Reuse the prepared market feed only while its authenticated session is current.
+            if (!this.interpreter?.canReuseForRun(this.symbol)) {
+                this.interpreter = Interpreter();
+            }
 
             this.is_bot_running = true;
 
