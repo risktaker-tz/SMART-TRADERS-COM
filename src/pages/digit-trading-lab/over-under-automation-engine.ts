@@ -25,21 +25,17 @@
 //      STRICTLY less than the Under data barrier. Defaults: Over 6 data
 //      (digits 7,8,9) and Under 3 data (digits 0,1,2).
 //   3. SIGNAL STATE MACHINE (per side, mirrored) —
-//        first entry   : primary rises from below into equality with the
-//                        opposite series (a real crossing observed on a
-//                        fresh tick) → ONE purchase of the side's BUY
-//                        prediction (never the data barrier).
-//        follow-on     : while equality holds, fresh ticks may purchase
-//                        again, subject to the lab's existing concurrency
-//                        policy, in-flight lock, limits and one-action-
-//                        per-tick anti-duplication.
+//        first entry   : a fresh rise from below to equality or a lead
+//                        authorizes an execution cycle for the side.
+//        follow-on     : repeated equality does not emit another entry.
+//                        The selected mode governs trades within a cycle.
 //        retest        : once the primary LEADS the opposite series, no
 //                        chase-buy. Count 1–2 declines of the primary
 //                        (while it never drops below the opposite), then
 //                        require a renewed rise; only that rebound may
 //                        purchase. A THIRD decline before the rebound
 //                        invalidates the retest attempt and requires a
-//                        brand-new setup (a future rise into equality).
+//                        fresh gain to rearm before a new retest.
 //        dominance loss: primary drops below the opposite → no trade for
 //                        that side; re-arm from a future valid crossing.
 //
@@ -562,20 +558,24 @@ export class OuaSignalStateMachine {
         this.lastOppositePercent = (oppositeCount * 100) / sampleSize;
         this.updatedAt = Date.now();
 
-        if (relation !== 'leading') {
+        if (relation === 'below') {
             this.declines = 0;
-            this.phase = relation === 'equal' ? 'EQUALITY_READY' : 'WAIT_EQUALITY_CROSS';
-            this.reason = relation === 'equal' ? 'Exact equality' : 'Below the opposite series — waiting for equality or a leading retest';
-            // Warm-up/START/reset only establish a baseline. Continuing
-            // equality is not a fresh event, even on a distinct tick.
-            if (relation === 'equal' && previousRelation !== null && previousRelation !== 'equal') {
-                this.reason = 'Exact equality — entry signal';
-                return this.emitBuy();
-            }
+            this.phase = 'WAIT_EQUALITY_CROSS';
+            this.reason = 'Below the opposite series — waiting for an upward crossing';
             return this.decision('none', this.reason);
         }
 
-        if (previousRelation !== 'leading' || previousCount === null) {
+        if (previousRelation === 'below' && previousCount !== null && primaryCount > previousCount) {
+            this.declines = 0;
+            this.phase = relation === 'equal' ? 'EQUALITY_READY' : 'LEADING_WAIT_RETEST';
+            this.reason = relation === 'equal' ? 'Exact equality — entry signal' : 'Upward overtake — entry signal';
+            return this.emitBuy();
+        }
+
+        if (relation === 'equal' && previousRelation !== 'leading' && this.declines === 0) {
+            this.phase = 'EQUALITY_READY';
+            this.reason = 'Exact equality';
+        } else if (previousCount === null || previousRelation === 'below' || (previousRelation === 'equal' && this.declines === 0)) {
             this.declines = 0;
             this.phase = 'LEADING_WAIT_RETEST';
             this.reason = 'Leading — waiting for a fresh pullback';
@@ -583,7 +583,7 @@ export class OuaSignalStateMachine {
             this.declines = Math.min(3, this.declines + 1);
             this.phase = this.declines === 3 ? 'RETEST_INVALIDATED' : this.declines === 2 ? 'RETEST_DECLINE_2' : 'RETEST_DECLINE_1';
             this.reason = this.declines === 3 ? 'Three or more declines — first gain only rearms' : `Pullback decline ${this.declines}`;
-        } else if (primaryCount > previousCount) {
+        } else if (relation === 'leading' && primaryCount > previousCount) {
             const declines = this.declines;
             this.declines = 0;
             this.phase = 'LEADING_WAIT_RETEST';
@@ -746,7 +746,7 @@ export const describeOuaStrategy = (params: {
     return (
         `Mandatory digit gate first — every losing digit of the purchase prediction must sit strictly below ${threshold.toFixed(2)}% ` +
         `(Over ${overPrediction}: digits 0–${overPrediction}; Under ${underPrediction}: digits ${underPrediction}–9). ` +
-        `A fresh exact equality or the configured number of declines followed by a gain while leading can authorize entry. ` +
+        `An upward crossing into equality or dominance, or a valid pullback followed by a gain while leading, can authorize entry. ` +
         `After three or more declines, the first gain only rearms. ${sideText}`
     );
 };

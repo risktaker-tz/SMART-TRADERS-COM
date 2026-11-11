@@ -128,9 +128,15 @@ describe.each(['over', 'under'] as const)('November stabilization — %s', side 
                 oppositeCount: 8, sampleSize: 30, tolerancePercent, pullbacks,
             }).action === 'buy' ? [index] : []);
     };
-    it('uses a fresh exact equality once, not warm-up, persistent equality or a skipped crossing', () => {
-        expect(actions([8, 8, 7, 8, 8, 9, 7, 9], 1)).toEqual([3]);
-        expect(actions([7, 9], 1, 5)).toEqual([]);
+    it('accepts rising equality and skipped equality once per fresh crossing', () => {
+        expect(actions([8, 8, 7, 8, 8, 9, 7, 9], 1)).toEqual([3, 7]);
+        expect(actions([7, 9, 9, 10], 1, 5)).toEqual([1]);
+    });
+    it('requires a rebound into strict dominance after a decline into equality', () => {
+        expect(actions([10, 8, 8, 9], 1)).toEqual([3]);
+        expect(actions([11, 10, 8, 9], 1)).toEqual([]);
+        expect(actions([11, 10, 8, 9], 2)).toEqual([3]);
+        expect(actions([12, 11, 10, 8, 9, 8, 9], 2)).toEqual([6]);
     });
     it('applies an inclusive pullback limit and treats a flat tick as neutral', () => {
         expect(actions([15, 14, 14, 15], 1)).toEqual([3]);
@@ -193,7 +199,7 @@ describe('Mounted Automation with a mock broker', () => {
             if (request.ticks_history) {
                 // A: only Over qualifies. B: only Under qualifies.
                 const prices = Array.from({ length: 40 }, (_, index) => {
-                    const overDigit = [11, 12, 20, 21].includes(index) ? 8 : [25, 26, 27].includes(index) ? 1 : 6;
+                    const overDigit = [11, 20, 21].includes(index) ? 8 : [25, 26, 27].includes(index) ? 1 : 6;
                     const digit = request.ticks_history === 'R_10' ? overDigit
                         : request.ticks_history === 'R_25' ? 9 - overDigit : index % 2 ? 9 : 0;
                     return `100.0${digit}`;
@@ -251,16 +257,16 @@ describe('Mounted Automation with a mock broker', () => {
         await advance();
     };
     const prepareFirstEntry = async (view: Awaited<ReturnType<typeof setup>>, analysisBarrier = 6) => {
-        await emitTick(view, 'R_10', 42, 8); // 4 vs 3, live baseline before START
-        expect(view.container.querySelector('.dtl__oua-signal-row')?.textContent).toContain('13.33% vs 10.00%');
+        await emitTick(view, 'R_10', 42, analysisBarrier); // Below, live baseline before START
+        expect(view.container.querySelector('.dtl__oua-signal-row')?.textContent).toContain('Below the opposite series');
         const start = screen.getByRole('button', { name: /^start$/i });
         expect(start).toBeEnabled();
         fireEvent.click(start);
         await advance();
         expect(screen.getByRole('button', { name: /^stop$/i })).toBeInTheDocument();
-        expect(view.container.querySelector('.dtl__oua-signal-row')?.textContent).toContain('13.33% vs 10.00%');
+        expect(view.container.querySelector('.dtl__oua-signal-row')?.textContent).toContain('6.67% vs');
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(0);
-        await emitTick(view, 'R_10', 43, analysisBarrier); // 3 vs 3, first genuine equality
+        await emitTick(view, 'R_10', 43, 8); // Upward crossing into, first genuine equality
     };
     const finalize = async (view: Awaited<ReturnType<typeof setup>>, contractId = 987654) => {
         act(() => view.push({
@@ -282,8 +288,8 @@ describe('Mounted Automation with a mock broker', () => {
         await emitTick(view, 'R_10', 44, 6);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
         fireEvent.click(screen.getByRole('button', { name: /^stop$/i }));
-        await emitTick(view, 'R_10', 45, 8);
-        await emitTick(view, 'R_10', 46, 2);
+        await emitTick(view, 'R_10', 45, 2);
+        await emitTick(view, 'R_10', 46, 8);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
         expect(view.send.mock.calls.filter(([req]) => req.forget && String(req.forget).startsWith('feed-'))).toHaveLength(0);
         view.unmount();
@@ -359,14 +365,14 @@ describe('Mounted Automation with a mock broker', () => {
 
     it('does not replay an equality observed before START', async () => {
         const view = await setup({ executionMode: 'conditions' });
-        await emitTick(view, 'R_10', 42, 8);
-        await emitTick(view, 'R_10', 43, 6);
+        await emitTick(view, 'R_10', 42, 6);
+        await emitTick(view, 'R_10', 43, 8);
         expect(view.send.mock.calls.filter(([req]) => req.proposal || req.buy)).toHaveLength(0);
         fireEvent.click(screen.getByRole('button', { name: /^start$/i }));
         await emitTick(view, 'R_10', 44, 6);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(0);
-        await emitTick(view, 'R_10', 45, 8);
-        await emitTick(view, 'R_10', 46, 2);
+        await emitTick(view, 'R_10', 45, 2);
+        await emitTick(view, 'R_10', 46, 8);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
         await finalize(view);
         view.unmount();
@@ -391,11 +397,11 @@ describe('Mounted Automation with a mock broker', () => {
 
     it('routes simultaneous Over and Under entries to their own markets and barriers, without duplicate buys', async () => {
         const view = await setup({ executionMode: 'conditions', tickSpeed: 'normal' });
-        act(() => { view.push(tick('R_10', 42, 8)); view.push(tick('R_25', 42, 1)); });
+        act(() => { view.push(tick('R_10', 42, 6)); view.push(tick('R_25', 42, 3)); });
         await advance();
         fireEvent.click(screen.getByRole('button', { name: /^start$/i }));
         await advance();
-        act(() => { view.push(tick('R_10', 43, 6)); view.push(tick('R_25', 43, 3)); });
+        act(() => { view.push(tick('R_10', 43, 8)); view.push(tick('R_25', 43, 1)); });
         await advance();
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
         await finalize(view);
@@ -441,8 +447,8 @@ describe('Mounted Automation with a mock broker', () => {
             pip_size: 2,
             history: {
                 prices: Array.from({ length: 40 }, (_, i) =>
-                    [11, 12, 20, 21].includes(i) ? '100.08'
-                        : [25, 26].includes(i) ? '100.01' : '100.07'),
+                    [19, 20].includes(i) ? '100.08'
+                        : [12, 25, 26].includes(i) ? '100.01' : '100.07'),
                 times: Array.from({ length: 40 }, (_, i) => i + 1),
             },
         }) : undefined);
@@ -468,8 +474,8 @@ describe('Mounted Automation with a mock broker', () => {
                 pip_size: 2,
                 history: {
                     prices: Array.from({ length: 40 }, (_, index) => {
-                        const digit = [11, 12, 20, 21].includes(index) ? 8
-                            : [25, 26].includes(index) ? 1 : 7;
+                        const digit = [19, 20].includes(index) ? 8
+                            : [12, 25, 26].includes(index) ? 1 : 7;
                         return `100.0${request.ticks_history === 'R_10' ? digit : 9 - digit}`;
                     }),
                     times: Array.from({ length: 40 }, (_, index) => index + 1),
@@ -487,12 +493,12 @@ describe('Mounted Automation with a mock broker', () => {
             ouAutomationOverPrediction: 4, ouAutomationUnderPrediction: 5,
             ouAutomationOverDataBarrier: 7, ouAutomationUnderDataBarrier: 2,
         });
-        act(() => { view.push(tick('R_10', 42, 8)); view.push(tick('R_25', 42, 1)); });
+        act(() => { view.push(tick('R_10', 42, 7)); view.push(tick('R_25', 42, 2)); });
         await advance();
         fireEvent.click(screen.getByRole('button', { name: /^start$/i }));
         await advance();
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(0);
-        act(() => { view.push(tick('R_10', 43, 7)); view.push(tick('R_25', 43, 2)); });
+        act(() => { view.push(tick('R_10', 43, 8)); view.push(tick('R_25', 43, 1)); });
         await advance();
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
         await finalize(view);
@@ -587,7 +593,7 @@ describe('Mounted Automation with a mock broker', () => {
         if (request.ticks) return Promise.resolve(tick('R_25', 41, 6));
         return Promise.resolve({ pip_size: 2, history: {
             prices: Array.from({ length: 40 }, (_, index) =>
-                [11, 12, 20, 21].includes(index) ? '100.08' : [25, 26, 27].includes(index) ? '100.01' : '100.06'),
+                [11, 20, 21].includes(index) ? '100.08' : [25, 26, 27].includes(index) ? '100.01' : '100.06'),
             times: Array.from({ length: 40 }, (_, index) => index + 1),
         } });
     };
@@ -599,28 +605,28 @@ describe('Mounted Automation with a mock broker', () => {
         });
         const symbolsBought = () => view.send.mock.calls
             .filter(([req]) => req.proposal && !req.subscribe).map(([req]) => req.symbol);
-        await emitTick(view, 'R_10', 42, 8);
+        await emitTick(view, 'R_10', 42, 6);
         await emitTick(view, 'R_25', 41, 6);
-        await emitTick(view, 'R_25', 42, 8);
+        await emitTick(view, 'R_25', 42, 6);
         expect(view.container.querySelector('.dtl__oua-digit-section')?.textContent).toContain('Fixture R_10');
         fireEvent.click(screen.getByRole('button', { name: /^start$/i }));
         await advance();
         expect(symbolsBought()).toEqual([]);
-        await emitTick(view, 'R_25', 43, 6);
+        await emitTick(view, 'R_25', 43, 8);
         expect(symbolsBought()).toEqual(['R_25']);
         expect(view.container.querySelector('.dtl__oua-digit-section')?.textContent).toContain('Fixture R_25');
-        await emitTick(view, 'R_10', 43, 6); // A competing signal while R_25 is authorized.
+        await emitTick(view, 'R_10', 43, 8); // A competing signal while R_25 is authorized.
         await finalize(view);
         await advance(1500);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(2);
         expect(view.container.querySelector('.dtl__oua-digit-section')?.textContent).toContain('Fixture R_25');
         await finalize(view, 987655);
-        await emitTick(view, 'R_10', 43, 6); // Replay and persistent equality cannot reauthorize.
+        await emitTick(view, 'R_10', 43, 8); // Replay and persistent equality cannot reauthorize.
         await emitTick(view, 'R_10', 44, 6);
         await advance(1500);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(2);
-        await emitTick(view, 'R_10', 45, 8);
-        await emitTick(view, 'R_10', 46, 2);
+        await emitTick(view, 'R_10', 45, 2);
+        await emitTick(view, 'R_10', 46, 8);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(3);
         expect(symbolsBought().slice(-1)[0]).toBe('R_10');
         view.unmount();
@@ -628,14 +634,14 @@ describe('Mounted Automation with a mock broker', () => {
 
     it('resolves simultaneous market signals by accepted tick order and dispatches only one serial buy', async () => {
         const view = await setup({ executionMode: 'conditions', ouAutomationBothEnabled: false, tickSpeed: 'normal' }, sameOverMarkets);
-        await emitTick(view, 'R_10', 42, 8);
-        await emitTick(view, 'R_25', 42, 8);
+        await emitTick(view, 'R_10', 42, 6);
+        await emitTick(view, 'R_25', 42, 6);
         fireEvent.click(screen.getByRole('button', { name: /^start$/i }));
         await advance();
         act(() => {
-            view.push(tick('R_25', 43, 6));
-            view.push(tick('R_10', 43, 6));
-            view.push(tick('R_25', 43, 6));
+            view.push(tick('R_25', 43, 8));
+            view.push(tick('R_10', 43, 8));
+            view.push(tick('R_25', 43, 8));
         });
         await advance();
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
@@ -650,19 +656,19 @@ describe('Mounted Automation with a mock broker', () => {
     it('drops a queued market after disqualification and rejects delayed replays before the next fresh entry', async () => {
         const view = await setup({ executionMode: 'conditions', ouAutomationBothEnabled: false, tickSpeed: 'normal' }, sameOverMarkets);
         const buys = () => view.send.mock.calls.filter(([req]) => req.buy);
-        await emitTick(view, 'R_25', 42, 8);
+        await emitTick(view, 'R_25', 42, 6);
         await prepareFirstEntry(view);
         expect(buys()).toHaveLength(1);
-        await emitTick(view, 'R_25', 43, 6); // Queued behind R_10 settlement.
+        await emitTick(view, 'R_25', 43, 8); // Queued behind R_10 settlement.
         for (let epoch = 44; epoch <= 47; epoch += 1) await emitTick(view, 'R_25', epoch, 0);
-        await emitTick(view, 'R_25', 43, 6); // Same-stream replay.
-        await emitTick(view, 'R_25', 42, 8); // Out-of-order delivery.
+        await emitTick(view, 'R_25', 43, 8); // Same-stream replay.
+        await emitTick(view, 'R_25', 42, 6); // Out-of-order delivery.
         await finalize(view);
         await advance(1500);
         expect(buys()).toHaveLength(1);
         await emitTick(view, 'R_10', 44, 6);
-        await emitTick(view, 'R_10', 45, 8);
-        await emitTick(view, 'R_10', 46, 2);
+        await emitTick(view, 'R_10', 45, 2);
+        await emitTick(view, 'R_10', 46, 8);
         expect(buys()).toHaveLength(2);
         expect(view.container.querySelector('.dtl__oua-digit-section')?.textContent).toContain('Fixture R_10');
         view.unmount();
@@ -672,16 +678,16 @@ describe('Mounted Automation with a mock broker', () => {
         const view = await setup({ executionMode: 'continuous', tradeLimit: 2, tickSpeed: 'normal' });
         await prepareFirstEntry(view);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
+        // finalize flushes only 200 ms. The old Normal-mode timer waited 1200 ms.
         await finalize(view);
-        await advance(1500);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(2);
         await finalize(view, 987655);
         await advance(1600);
         await emitTick(view, 'R_10', 44, 6); // still equal; no new cycle from the same event
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(2);
         expect(screen.getByRole('button', { name: /^stop$/i })).toBeInTheDocument();
-        await emitTick(view, 'R_10', 45, 8); // lead
-        await emitTick(view, 'R_10', 46, 2); // fresh equality
+        await emitTick(view, 'R_10', 45, 2); // below
+        await emitTick(view, 'R_10', 46, 8); // fresh equality
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(3);
         await finalize(view, 987656);
         view.unmount();
@@ -703,8 +709,8 @@ describe('Mounted Automation with a mock broker', () => {
         await prepareFirstEntry(view);
         expect(buys()).toHaveLength(1);
         await emitTick(view, 'R_10', 44, 6);
-        await emitTick(view, 'R_10', 45, 8); // Establish a lead while the first contract is open.
-        await emitTick(view, 'R_10', 46, 2); // A fresh equality is incidental to this active cycle.
+        await emitTick(view, 'R_10', 45, 2); // Establish a lead while the first contract is open.
+        await emitTick(view, 'R_10', 46, 8); // A fresh equality is incidental to this active cycle.
         await finalize(view);
         await advance(1500);
         expect(quote).toBeDefined();
@@ -760,15 +766,15 @@ describe('Mounted Automation with a mock broker', () => {
         expect(buys()).toHaveLength(2);
 
         await finalize(view); // Take Profit, with the second contract still open
-        await emitTick(view, 'R_10', 45, 8);
-        await emitTick(view, 'R_10', 46, 2); // New equality while draining
+        await emitTick(view, 'R_10', 45, 2);
+        await emitTick(view, 'R_10', 46, 8); // New equality while draining
         expect(buys()).toHaveLength(2);
         await finalize(view, 987655);
         expect(buys()).toHaveLength(2);
         expect(screen.getByRole('button', { name: /^stop$/i })).toBeInTheDocument();
 
-        await emitTick(view, 'R_10', 47, 8);
-        await emitTick(view, 'R_10', 48, 0); // Fresh equality after rearm
+        await emitTick(view, 'R_10', 47, 0);
+        await emitTick(view, 'R_10', 48, 8); // Fresh upward equality after rearm
         expect(buys()).toHaveLength(3);
         await finalize(view, 987656);
         view.unmount();
@@ -803,8 +809,8 @@ describe('Mounted Automation with a mock broker', () => {
         await advance(1500);
         await emitTick(view, 'R_10', 44, 6);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
-        await emitTick(view, 'R_10', 45, 8);
-        await emitTick(view, 'R_10', 46, 2);
+        await emitTick(view, 'R_10', 45, 2);
+        await emitTick(view, 'R_10', 46, 8);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(2);
         await finalize(view, 987655);
         view.unmount();
@@ -1100,11 +1106,11 @@ describe('Over & Under Automation — signal state machine (Examples A, C, D, G)
         expect(rebound.action).toBe('buy');
     });
 
-    it('a jump from below straight past equality is not an equality event', () => {
+    it('a jump from below straight past equality authorizes only the crossing', () => {
         const machine = new OuaSignalStateMachine('over');
         observe(machine, { qualified: true, primaryCount: 250, oppositeCount: 300, tickId: 1 });
         const decision = observe(machine, { qualified: true, primaryCount: 360, oppositeCount: 300, tickId: 2 });
-        expect(decision.action).toBe('none');
+        expect(decision.action).toBe('buy');
         // Subsequent leading ticks require retests.
         const next = observe(machine, { qualified: true, primaryCount: 370, oppositeCount: 300, tickId: 3 });
         expect(next.action).toBe('none');

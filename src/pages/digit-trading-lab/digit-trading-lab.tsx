@@ -8259,6 +8259,8 @@ const DigitTradingLabInner = () => {
         let result: Awaited<ReturnType<typeof purchaseDigitContract>> | null = null;
         let lastError = '';
         const maxRetries = 5;
+        const traceOuaTiming = ouaExecutionLane && client.is_virtual
+            && new URLSearchParams(window.location.search).get('lab_settlement_timing') === '1';
         const releaseOuaUnfilledOrder = () => {
             if (!ouaExecutionLane) return;
             ouaOutstandingOrdersRef.current -= 1;
@@ -8275,6 +8277,10 @@ const DigitTradingLabInner = () => {
                 if (pathActionInFlightKey) pathActionInFlightRef.current.delete(pathActionInFlightKey);
                 if (triggeredStrategy) activeStrategyIdsRef.current.delete(triggeredStrategy.id);
                 return;
+            }
+            const requestStartedAt = traceOuaTiming ? performance.now() : 0;
+            if (traceOuaTiming && attempt === 1 && ouaExecutionLane?.entry) {
+                console.info('[DigitLab entry timing]', { signalToRequestMs: Date.now() - ouaExecutionLane.entry.armedAt });
             }
             result = await purchaseDigitContract({
                 symbol: tradeSymbol,
@@ -8307,6 +8313,9 @@ const DigitTradingLabInner = () => {
                 // executions is unchanged and still owns the pacing.
                 useHotProposal: true,
             });
+            if (traceOuaTiming) {
+                console.info('[DigitLab entry timing]', { proposalAndBuyMs: performance.now() - requestStartedAt, accepted: !!result && !result.error });
+            }
             if (ouaExecutionLane && result && !result.error && !result.contract_id) {
                 result = { ...result, error: 'No buy response: missing contract ID' };
             }
@@ -9631,7 +9640,8 @@ const DigitTradingLabInner = () => {
                     ) &&
                     latestSpeed !== 'fast'
                 ) {
-                    const tickDelay = (ct === 'matches_tool' && matchesSequencePlanRef.current)
+                    const tickDelay = ct === 'over_under_automation'
+                            || (ct === 'matches_tool' && matchesSequencePlanRef.current)
                             || (ct === 'differs_tool' && differsSequencePlanRef.current)
                             || (ct === 'advanced_over_under_pro' && oupSequencePlanRef.current)
                         ? 0

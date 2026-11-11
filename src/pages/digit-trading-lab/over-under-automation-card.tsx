@@ -1197,7 +1197,7 @@ export const OverUnderAutomationWorkspace = ({
                             />
                             <NumberField
                                 label='Equality Tolerance (pp)'
-                                hint='Inspection only: marks near equality within this many percentage points. Trade entry always requires exact equality.'
+                                hint='Inspection only: marks near equality within this many percentage points. Entry uses an upward crossing or a confirmed retest.'
                                 value={config.ouAutomationEqualityTolerance}
                                 onChange={value =>
                                     onConfigChange({
