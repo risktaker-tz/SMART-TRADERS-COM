@@ -109,6 +109,7 @@ const renderWorkspace = (
     overrides: {
         config?: Partial<ContractTypeConfig>;
         activeSelections?: OuaActiveSelections;
+        marketPreview?: OuaActiveSelection;
         runtime?: OuaAutomationRuntime;
         scannerStatus?: 'idle' | 'loading' | 'scanning';
         scannerResults?: ReturnType<typeof buildOuaScannerResult>[];
@@ -126,6 +127,7 @@ const renderWorkspace = (
                 activeSelections={
                     overrides.activeSelections ?? { over: selectionOf('R_100', 'Volatility 100 Index'), under: null }
                 }
+                marketPreview={overrides.marketPreview}
                 signalStatus={{ over: null, under: null }}
                 runtime={overrides.runtime ?? RUNTIME_SINGLE_OVER}
                 scannerResults={overrides.scannerResults ?? []}
@@ -140,6 +142,22 @@ const renderWorkspace = (
 const selectByAriaLabel = (label: string): HTMLSelectElement => screen.getByLabelText(label) as HTMLSelectElement;
 
 describe('Over & Under Automation workspace — Live Digit Distribution (original parity)', () => {
+    it('shows selected-market charts while scanning and keeps assigned market data on its own side', () => {
+        const { container } = renderWorkspace({
+            config: { ouAutomationBothEnabled: true },
+            scannerStatus: 'loading',
+            activeSelections: { over: selectionOf('R_100', 'Assigned Over market'), under: null },
+            marketPreview: selectionOf('R_10', 'Selected market'),
+        });
+        const sections = container.querySelectorAll('.dtl__oua-digit-section');
+        expect(sections[0]).toHaveTextContent('Assigned Over market');
+        expect(sections[1]).toHaveTextContent('Selected market');
+        expect(sections[1]).toHaveTextContent('Market preview');
+        expect(sections[1].querySelectorAll('.digit-cycle__cell')).toHaveLength(10);
+        expect(screen.getByRole('img', { name: /Under — Major Histogram/ })).toBeInTheDocument();
+        expect(screen.getByText('MARKET PREVIEW', { exact: true })).toBeInTheDocument();
+    });
+
     it('renders the original ten circular digit indicators 0–9 with live percentages', () => {
         const { container } = renderWorkspace();
         const cells = container.querySelectorAll('.digit-cycle__cell');

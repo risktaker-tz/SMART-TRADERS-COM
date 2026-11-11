@@ -1205,6 +1205,10 @@ const DigitTradingLabInner = () => {
     const lastAutoStrategyMarketRef = useRef<string | null>(null);
     const selectedMarketSymbolRef = useRef<string>('');
     const [selectedMarketSymbol, setSelectedMarketSymbol] = useState('');
+    const ouaPreviewSample = useMemo(() => {
+        if (contractType !== 'over_under_automation' || !streamSymbol || streamSymbol !== selectedMarketSymbol) return null;
+        return computeOuaWindowedCounts(streamDigits, tickCount);
+    }, [contractType, selectedMarketSymbol, streamDigits, streamSymbol, tickCount]);
     // Symbol snapshot ref: insulates manual-mode trades from the updateSymbol() clobber.
     // chart_store.updateSymbol() fires synchronously when run_panel.setIsRunning(true) and
     // overwrites chart_store.symbol with the Bot Builder's Blockly workspace market block.
@@ -11309,8 +11313,18 @@ const DigitTradingLabInner = () => {
                             cfg.ouAutomationThreshold,
                         ).qualified;
                     };
-                    const ouaSideSelectionOf = (side: OuaSide) =>
-                        ouaSideSelections[side] ?? null;
+                    const ouaMarketPreview: OuaActiveSelection = ouaPreviewSample && streamSymbol
+                        ? {
+                            symbol: streamSymbol,
+                            displayName: digitMarkets.find(market => market.symbol === streamSymbol)?.display_name ?? streamSymbol,
+                            snapshot: createOuaDistributionFromCounts(
+                                ouaPreviewSample.counts, ouaPreviewSample.sampleSize, tickCount, 0, 0, false,
+                            ),
+                            lastDigit: streamLatestDigit ?? null,
+                            recentDigits: streamDigits.slice(-10),
+                            digits: streamDigits,
+                        }
+                        : null;
                     const ouaRuntime: OuaAutomationRuntime = {
                         running: ouaRunning,
                         switching: false,
@@ -11382,10 +11396,8 @@ const DigitTradingLabInner = () => {
                             onConfigChange={patch => updateConfig('over_under_automation', patch)}
                             onMajorWindowsChange={setOuaMajorWindows}
                             tickCount={tickCount}
-                            activeSelections={{
-                                over: ouaSideSelectionOf('over'),
-                                under: ouaSideSelectionOf('under'),
-                            }}
+                            activeSelections={ouaSideSelections}
+                            marketPreview={ouaMarketPreview}
                             signalStatus={ouaSignalStatus}
                             runtime={ouaRuntime}
                             scannerResults={ouaScannerResults}

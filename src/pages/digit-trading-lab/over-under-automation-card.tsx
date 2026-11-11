@@ -386,7 +386,7 @@ const OuaHistogramPanel = ({
     effectiveWindow: number;
     selection: OuaActiveSelection;
     marketTag: string | null;
-    marketStatus: 'live' | 'warming' | 'watch-only' | 'stale' | 'none';
+    marketStatus: 'live' | 'warming' | 'watch-only' | 'stale' | 'preview' | 'none';
     editable: boolean;
     /** Compact truthful identity of the entry signal this panel's Major
      * evaluates (the intra-histogram pairing + the shared analysis
@@ -401,7 +401,7 @@ const OuaHistogramPanel = ({
         [selection?.digits, effectiveWindow]
     );
     const tradePredictionPercent = showTradePredictionShadow && tradePrediction !== undefined
-        && windowed?.sampleSize === effectiveWindow && marketStatus === 'live'
+        && windowed?.sampleSize === effectiveWindow && (marketStatus === 'live' || marketStatus === 'preview')
         ? getOuaTradePredictionPercent(side, tradePrediction, windowed.counts, windowed.sampleSize)
         : null;
     const tradePredictionLabel = `Trade prediction ${ouaSideName(side)} ${tradePrediction}`;
@@ -435,7 +435,9 @@ const OuaHistogramPanel = ({
               ? `${effectiveWindow} ticks sampled`
               : `Loading custom sample — ${sampled} of ${effectiveWindow}`;
     const statusText =
-        marketStatus === 'live'
+        marketStatus === 'preview'
+            ? 'MARKET PREVIEW'
+            : marketStatus === 'live'
             ? 'LIVE'
             : marketStatus === 'warming'
               ? 'WARMING UP'
@@ -689,6 +691,7 @@ export const OverUnderAutomationWorkspace = ({
     onMajorWindowsChange,
     tickCount,
     activeSelections,
+    marketPreview = null,
     signalStatus,
     runtime,
     scannerResults,
@@ -702,6 +705,7 @@ export const OverUnderAutomationWorkspace = ({
     onMajorWindowsChange?: (windows: Record<OuaSide, number>) => void;
     tickCount: number;
     activeSelections: OuaActiveSelections;
+    marketPreview?: OuaActiveSelection;
     signalStatus: { over: OuaSignalStatus | null; under: OuaSignalStatus | null };
     runtime: OuaAutomationRuntime;
     scannerResults: OuaScannerResult[];
@@ -736,8 +740,10 @@ export const OverUnderAutomationWorkspace = ({
     });
 
     // ── Panel wiring (mode-dependent — master prompt §3 mapping table) ──
-    const overSelection = activeSelections.over;
-    const underSelection = activeSelections.under;
+    // The selected market's chart feed is only a display preview until a lane is assigned.
+    const preview = !disconnected && scannerStatus !== 'idle' ? marketPreview : null;
+    const overSelection = activeSelections.over ?? preview;
+    const underSelection = activeSelections.under ?? preview;
     const activeSideSelection = singleSide === 'over' ? overSelection : underSelection;
 
     // ── Per-panel visual inspection settings (untouched → follow the
@@ -803,8 +809,9 @@ export const OverUnderAutomationWorkspace = ({
     const panelMarketStatus = (
         selection: OuaActiveSelection,
         watchOnly: boolean
-    ): 'live' | 'warming' | 'watch-only' | 'stale' | 'none' => {
+    ): 'live' | 'warming' | 'watch-only' | 'stale' | 'preview' | 'none' => {
         if (!selection) return 'none';
+        if (selection === preview) return 'preview';
         if (selection.stale || disconnected) return 'stale';
         if (watchOnly) return 'watch-only';
         return selection.snapshot.ready ? 'live' : 'warming';
@@ -820,6 +827,7 @@ export const OverUnderAutomationWorkspace = ({
         if (disconnected) return { statusText: 'Disconnected', statusTone: 'error' };
         if (scannerStatus === 'idle') return { statusText: 'Scanner off', statusTone: 'info' };
         if (!selection) return { statusText: scannerStatus === 'loading' ? 'Loading' : 'Scanning', statusTone: 'info' };
+        if (selection === preview) return { statusText: 'Market preview · scanning', statusTone: 'info' };
         const lastTickAt = runtime.sides[side].lastTickAt;
         if (selection.stale || (lastTickAt !== null && Date.now() - lastTickAt > OUA_STALE_TICK_MS)) {
             return { statusText: 'Stale', statusTone: 'warn' };
