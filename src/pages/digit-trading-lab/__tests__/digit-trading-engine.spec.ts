@@ -46,6 +46,16 @@ import {
 const digitsFromCounts = (counts: number[]) => counts.flatMap((count, digit) => Array(count).fill(digit));
 
 describe('Trading Lab entry condition', () => {
+    it('defaults Automation to up to two pullbacks and preserves a saved limit of one', () => {
+        localStorage.removeItem('digit_trading_lab_config');
+        expect(loadAllConfigs().over_under_automation.ouAutomationPullbacks).toBe(2);
+
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            over_under_automation: { ouAutomationPullbacks: 1 },
+        }));
+        expect(loadAllConfigs().over_under_automation.ouAutomationPullbacks).toBe(1);
+        localStorage.removeItem('digit_trading_lab_config');
+    });
     it('loads isolated backward-compatible Matches Tool defaults', () => {
         localStorage.removeItem('digit_trading_lab_config');
         const config = loadAllConfigs().matches_tool;

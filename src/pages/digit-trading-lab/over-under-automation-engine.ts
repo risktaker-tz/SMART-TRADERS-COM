@@ -210,6 +210,7 @@ export const OUA_EQUALITY_TOLERANCE_MAX = 5;
 
 /** Maximum retest declines before the attempt is invalidated. */
 export const OUA_MAX_RETEST_DECLINES = 2;
+export const OUA_PULLBACKS_DEFAULT = 2;
 
 // Purchase/data barrier defaults — the user's strategy identity.
 export const OUA_OVER_PREDICTION_DEFAULT = 3;
@@ -551,7 +552,7 @@ export class OuaSignalStateMachine {
     }
 
     observe(observation: OuaSignalObservation): OuaSignalDecision {
-        const { tickId, qualified, ready, primaryCount, oppositeCount, sampleSize, pullbacks = 1 } = observation;
+        const { tickId, qualified, ready, primaryCount, oppositeCount, sampleSize, pullbacks = OUA_PULLBACKS_DEFAULT } = observation;
         if (!Number.isFinite(tickId) || tickId <= this.lastTickId) {
             return this.decision('none', 'Duplicate or old tick ignored');
         }

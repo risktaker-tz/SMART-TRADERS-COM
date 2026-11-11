@@ -45,6 +45,7 @@ import {
     normalizeOuaMarketSelection,
     normalizeOuaPanelSettings,
     normalizeOuaThreshold,
+    OUA_PULLBACKS_DEFAULT,
     type OuaPanelSettingsRecord,
 } from './over-under-automation-engine';
 import {
@@ -765,7 +766,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     ouAutomationThreshold: 9.8,
     ouAutomationPredictionMinimum: 60,
     ouAutomationEqualityTolerance: 0,
-    ouAutomationPullbacks: 1,
+    ouAutomationPullbacks: OUA_PULLBACKS_DEFAULT,
     ouAutomationScannerEnabled: true,
     ouAutomationMarketGroups: normalizeAutoMarketGroups(),
     ouAutomationMarkets: {},
@@ -3965,7 +3966,7 @@ const mergeStoredConfig = (
             finiteStoredNumber(stored?.ouAutomationPredictionMinimum, DEFAULT_CONFIG.ouAutomationPredictionMinimum)
         )),
         ouAutomationEqualityTolerance: normalizeOuaEqualityTolerance(stored?.ouAutomationEqualityTolerance),
-        ouAutomationPullbacks: stored?.ouAutomationPullbacks === 2 ? 2 : 1,
+        ouAutomationPullbacks: stored?.ouAutomationPullbacks === 1 ? 1 : OUA_PULLBACKS_DEFAULT,
         ouAutomationScannerEnabled: stored?.ouAutomationScannerEnabled !== false,
         ouAutomationMarketGroups: normalizeAutoMarketGroups(stored?.ouAutomationMarketGroups),
         ouAutomationMarkets: normalizeOuaMarketSelection(stored?.ouAutomationMarkets),
