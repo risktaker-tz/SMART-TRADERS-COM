@@ -361,10 +361,14 @@ const CONFIRMATION_FOOTNOTE =
 
 // Exported for the Over & Under Automation tool's dual-side histogram —
 // the exact same vertical bar chart every other histogram card renders.
-export const DistributionHistogram = ({ bars, chartLabel }: { bars: HistogramBar[]; chartLabel: string }) => {
+export const DistributionHistogram = ({ bars, chartLabel, shadow }: {
+    bars: HistogramBar[];
+    chartLabel: string;
+    shadow?: { column: number; percentage: number; label: string };
+}) => {
     const ariaSummary = `${chartLabel}. ${bars
         .map(bar => `${bar.label}: ${bar.percentage.toFixed(1)} percent`)
-        .join(', ')}.`;
+        .join(', ')}.${shadow ? ` ${shadow.label}.` : ''}`;
 
     return (
         <div className='dtl__histogram' role='img' aria-label={ariaSummary}>
@@ -409,6 +413,13 @@ export const DistributionHistogram = ({ bars, chartLabel }: { bars: HistogramBar
                                 >
                                     {bar.percentage.toFixed(1)}%
                                 </span>
+                                {shadow?.column === index && (
+                                    <div
+                                        aria-hidden='true'
+                                        className='dtl__histogram-shadow'
+                                        style={{ height: `${shadow.percentage}%`, color: bar.color }}
+                                    />
+                                )}
                                 <div
                                     className={classNames('dtl__histogram-bar', {
                                         [`dtl__histogram-bar--rank-${bar.rank}`]: bar.rank,

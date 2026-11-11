@@ -127,7 +127,8 @@ export type OuaSignalPhase =
     | 'EQUALITY_READY'
     | 'LEADING_WAIT_RETEST'
     | 'RETEST_DECLINE_1'
-    | 'RETEST_DECLINE_2';
+    | 'RETEST_DECLINE_2'
+    | 'RETEST_INVALIDATED';
 
 export type OuaSignalRelation = 'below' | 'equal' | 'leading';
 
@@ -168,8 +169,9 @@ export type OuaSignalObservation = {
     /** The opposite side's data-histogram count (same sample). */
     oppositeCount: number;
     sampleSize: number;
-    /** Equality tolerance in percentage points (0 = exact counts). */
+    /** Retained for presentation compatibility; entries always use exact counts. */
     tolerancePercent: number;
+    pullbacks?: 1 | 2;
 };
 
 /** One market's scanner row — qualification for the enabled side(s). */
@@ -479,21 +481,15 @@ export const computeOuaSideComparison = (
 
 // ───────────── Signal state machine ─────────────
 
-const relationOf = (primaryCount: number, oppositeCount: number, sampleSize: number, tolerancePercent: number): OuaSignalRelation => {
-    if (sampleSize <= 0) return 'below';
-    const differencePercent = ((primaryCount - oppositeCount) * 100) / sampleSize;
-    if (Math.abs(differencePercent) <= tolerancePercent + 1e-9) return 'equal';
-    return differencePercent > 0 ? 'leading' : 'below';
-};
-
 const phaseLabel = (phase: OuaSignalPhase): string => {
     switch (phase) {
         case 'WAIT_DISTRIBUTION': return 'Waiting for eligible distribution';
         case 'WAIT_EQUALITY_CROSS': return 'Waiting for rising equality';
-        case 'EQUALITY_READY': return 'Equal — entry ready';
+        case 'EQUALITY_READY': return 'Equal';
         case 'LEADING_WAIT_RETEST': return 'Leading — waiting for retest';
         case 'RETEST_DECLINE_1': return 'Retest decline 1';
         case 'RETEST_DECLINE_2': return 'Retest decline 2';
+        case 'RETEST_INVALIDATED': return 'Pullback invalidated';
     }
 };
 
@@ -518,17 +514,24 @@ export class OuaSignalStateMachine {
     private lastPrimaryPercent: number | null = null;
     private lastOppositePercent: number | null = null;
     private updatedAt = 0;
+    generation = 0;
 
     constructor(side: OuaSide) {
         this.side = side;
     }
 
-    reset(reason = 'Reset — a new valid setup must form'): void {
+    reset(reason = 'Reset — a new valid setup must form', keepBaseline = false): void {
+        this.generation += 1;
         this.phase = 'WAIT_DISTRIBUTION';
         this.declines = 0;
         this.reason = reason;
-        this.prevPrimaryCount = null;
-        this.lastRelation = null;
+        if (!keepBaseline) {
+            this.prevPrimaryCount = null;
+            this.lastRelation = null;
+            this.lastPrimaryPercent = null;
+            this.lastOppositePercent = null;
+            this.updatedAt = 0;
+        }
         // Keep lastActionTickId — a reset must never re-arm the SAME tick
         // that already produced an action (one action per tick).
     }
@@ -548,177 +551,58 @@ export class OuaSignalStateMachine {
     }
 
     observe(observation: OuaSignalObservation): OuaSignalDecision {
-        const {
-            tickId,
-            qualified,
-            ready,
-            primaryCount,
-            oppositeCount,
-            sampleSize,
-            tolerancePercent,
-        } = observation;
-        const primaryPercent = sampleSize > 0 ? (primaryCount * 100) / sampleSize : 0;
-        const oppositePercent = sampleSize > 0 ? (oppositeCount * 100) / sampleSize : 0;
-        this.lastPrimaryPercent = primaryPercent;
-        this.lastOppositePercent = oppositePercent;
-        this.updatedAt = Date.now();
-        // Duplicate tick (same id) — never reprocess, never re-act.
-        if (Number.isFinite(tickId) && tickId <= this.lastTickId) {
-            return this.decision('none', 'Duplicate tick ignored');
+        const { tickId, qualified, ready, primaryCount, oppositeCount, sampleSize, pullbacks = 1 } = observation;
+        if (!Number.isFinite(tickId) || tickId <= this.lastTickId) {
+            return this.decision('none', 'Duplicate or old tick ignored');
         }
         this.lastTickId = tickId;
-        const relation = relationOf(primaryCount, oppositeCount, sampleSize, tolerancePercent);
-        const previousRelation = this.lastRelation;
-        this.lastRelation = relation;
-        const primaryDeclined = this.prevPrimaryCount !== null && primaryCount < this.prevPrimaryCount;
-        const primaryRose = this.prevPrimaryCount !== null && primaryCount > this.prevPrimaryCount;
-        this.prevPrimaryCount = primaryCount;
-
-        // Gate first — an ineligible or incomplete sample blocks everything
-        // and fully re-arms the side (fresh setup when it requalifies).
-        if (!ready || !qualified) {
-            this.phase = 'WAIT_DISTRIBUTION';
-            this.declines = 0;
-            this.reason = !ready
-                ? 'Warming up — sample incomplete or stale'
-                : 'Distribution gate failed — waiting for eligible digits';
+        if (!ready || !qualified || sampleSize <= 0) {
+            this.reset(!ready ? 'Warming up — sample incomplete or stale' : 'Waiting for eligible distribution');
             return this.decision('none', this.reason);
         }
 
-        switch (this.phase) {
-            case 'WAIT_DISTRIBUTION': {
-                // Qualified now. An observed below→equal/lead crossing or a
-                // later valid retest arms the side — and so does the
-                // equality condition ITSELF: genuine numerical equality on
-                // a fresh, qualified, ready sample IS the §5-A entry
-                // condition ("Primary histogram reaches exact equality →
-                // entry authorization"). A session that starts — or a
-                // machine that re-arms — while the series are already
-                // equal must execute, not wait for a rise that happened
-                // before anyone was watching.
-                if (relation === 'below') {
-                    this.phase = 'WAIT_EQUALITY_CROSS';
-                    this.reason = 'Qualified — watching the histogram rise toward equality';
-                } else if (relation === 'equal') {
-                    this.phase = 'EQUALITY_READY';
-                    this.reason = 'Qualified and at numerical equality — entry eligible';
-                    return this.emitBuy();
-                } else {
-                    this.phase = 'LEADING_WAIT_RETEST';
-                    this.declines = 0;
-                    this.reason = 'Qualified but already leading — retest gate enforced';
-                }
-                return this.decision('none', this.reason);
-            }
-            case 'WAIT_EQUALITY_CROSS': {
-                if (relation === 'below') {
-                    this.reason = 'Below the opposite series — waiting for the rise into equality';
-                    return this.decision('none', this.reason);
-                }
-                // relation is equal or leading.
-                if (previousRelation === 'below') {
-                    // A REAL crossing observed on a fresh tick — first entry
-                    // (a jump straight past equality counts as the cross).
-                    this.phase = 'EQUALITY_READY';
-                    this.reason = relation === 'equal'
-                        ? 'Rose into equality — first entry eligible'
-                        : 'Crossed above the opposite series — first entry eligible';
-                    return this.emitBuy();
-                }
-                if (relation === 'leading') {
-                    // Leading without an observed rise from below (startup
-                    // or a rise from equality) — the retest gate applies.
-                    this.phase = 'LEADING_WAIT_RETEST';
-                    this.declines = 0;
-                    this.reason = 'Leading — retest gate enforced before the next entry';
-                    return this.decision('none', this.reason);
-                }
-                // Persistent equality (startup or a re-arm after reset):
-                // the equality condition is met on THIS fresh, qualified
-                // sample — authorize the entry (master prompt TEST 5/6).
-                this.phase = 'EQUALITY_READY';
-                this.reason = 'At numerical equality on a fresh qualified sample — entry eligible';
+        const relation: OuaSignalRelation = primaryCount === oppositeCount ? 'equal' : primaryCount > oppositeCount ? 'leading' : 'below';
+        const previousRelation = this.lastRelation;
+        const previousCount = this.prevPrimaryCount;
+        this.lastRelation = relation;
+        this.prevPrimaryCount = primaryCount;
+        this.lastPrimaryPercent = (primaryCount * 100) / sampleSize;
+        this.lastOppositePercent = (oppositeCount * 100) / sampleSize;
+        this.updatedAt = Date.now();
+
+        if (relation !== 'leading') {
+            this.declines = 0;
+            this.phase = relation === 'equal' ? 'EQUALITY_READY' : 'WAIT_EQUALITY_CROSS';
+            this.reason = relation === 'equal' ? 'Exact equality' : 'Below the opposite series — waiting for equality or a leading retest';
+            // Warm-up/START/reset only establish a baseline. Continuing
+            // equality is not a fresh event, even on a distinct tick.
+            if (relation === 'equal' && previousRelation !== null && previousRelation !== 'equal') {
+                this.reason = 'Exact equality — entry signal';
                 return this.emitBuy();
             }
-            case 'EQUALITY_READY': {
-                if (relation === 'below') {
-                    this.phase = 'WAIT_EQUALITY_CROSS';
-                    this.declines = 0;
-                    this.reason = 'Dropped below the opposite series — re-armed for a new crossing';
-                    return this.decision('none', this.reason);
-                }
-                if (relation === 'leading') {
-                    this.phase = 'LEADING_WAIT_RETEST';
-                    this.declines = 0;
-                    this.reason = 'Now leading — waiting for 1–2 declines and a rebound';
-                    return this.decision('none', this.reason);
-                }
-                // Equality holding on a fresh tick — follow-on entry,
-                // subject to the lab's in-flight lock and trade settings.
-                this.reason = 'Equality holding — follow-on entry eligible';
+            return this.decision('none', this.reason);
+        }
+
+        if (previousRelation !== 'leading' || previousCount === null) {
+            this.declines = 0;
+            this.phase = 'LEADING_WAIT_RETEST';
+            this.reason = 'Leading — waiting for a fresh pullback';
+        } else if (primaryCount < previousCount) {
+            this.declines = Math.min(3, this.declines + 1);
+            this.phase = this.declines === 3 ? 'RETEST_INVALIDATED' : this.declines === 2 ? 'RETEST_DECLINE_2' : 'RETEST_DECLINE_1';
+            this.reason = this.declines === 3 ? 'Three or more declines — first gain only rearms' : `Pullback decline ${this.declines}`;
+        } else if (primaryCount > previousCount) {
+            const declines = this.declines;
+            this.declines = 0;
+            this.phase = 'LEADING_WAIT_RETEST';
+            this.reason = declines === 3 ? 'Recovery gain — waiting for a new pullback' : 'Leading — waiting for a fresh pullback';
+            if (declines === pullbacks) {
+                this.reason = `Rebound confirmed after ${declines} decline(s)`;
                 return this.emitBuy();
-            }
-            case 'LEADING_WAIT_RETEST': {
-                if (relation === 'below') {
-                    this.phase = 'WAIT_EQUALITY_CROSS';
-                    this.declines = 0;
-                    this.reason = 'Lost dominance — re-armed for a new crossing';
-                    return this.decision('none', this.reason);
-                }
-                if (primaryDeclined) {
-                    this.phase = 'RETEST_DECLINE_1';
-                    this.declines = 1;
-                    this.reason = 'Retest decline 1 — waiting for the rebound';
-                    return this.decision('none', this.reason);
-                }
-                this.reason = 'Leading — waiting for the first decline of the retest';
-                return this.decision('none', this.reason);
-            }
-            case 'RETEST_DECLINE_1': {
-                if (relation === 'below') {
-                    this.phase = 'WAIT_EQUALITY_CROSS';
-                    this.declines = 0;
-                    this.reason = 'Lost dominance during retest — re-armed';
-                    return this.decision('none', this.reason);
-                }
-                if (primaryDeclined) {
-                    this.phase = 'RETEST_DECLINE_2';
-                    this.declines = 2;
-                    this.reason = 'Retest decline 2 — one rebound may qualify';
-                    return this.decision('none', this.reason);
-                }
-                if (primaryRose) {
-                    this.phase = 'EQUALITY_READY';
-                    this.reason = 'Rebound confirmed after 1 decline — entry eligible';
-                    return this.emitBuy();
-                }
-                this.reason = 'Retest decline 1 held — waiting for the rebound';
-                return this.decision('none', this.reason);
-            }
-            case 'RETEST_DECLINE_2': {
-                if (relation === 'below') {
-                    this.phase = 'WAIT_EQUALITY_CROSS';
-                    this.declines = 0;
-                    this.reason = 'Lost dominance during retest — re-armed';
-                    return this.decision('none', this.reason);
-                }
-                if (primaryDeclined) {
-                    // THIRD decline — the retest attempt is invalidated; a
-                    // brand-new setup (future rise into equality) is needed.
-                    this.phase = 'WAIT_EQUALITY_CROSS';
-                    this.declines = 0;
-                    this.reason = 'Third decline — retest invalidated, waiting for a new setup';
-                    return this.decision('none', this.reason);
-                }
-                if (primaryRose) {
-                    this.phase = 'EQUALITY_READY';
-                    this.reason = 'Rebound confirmed after 2 declines — entry eligible';
-                    return this.emitBuy();
-                }
-                this.reason = 'Retest decline 2 held — waiting for the rebound';
-                return this.decision('none', this.reason);
             }
         }
+        // A flat observation changes neither the decline count nor the phase.
+        return this.decision('none', this.reason);
     }
 
     private emitBuy(): OuaSignalDecision {
@@ -863,15 +747,15 @@ export const describeOuaStrategy = (params: {
     tolerancePercent: number;
     singleSide: OuaSide;
 }): string => {
-    const { bothEnabled, overPrediction, underPrediction, overDataBarrier, underDataBarrier, threshold, tolerancePercent, singleSide } = params;
+    const { bothEnabled, overPrediction, underPrediction, overDataBarrier, underDataBarrier, threshold, singleSide } = params;
     const sideText = bothEnabled
         ? `Both sides are hunted independently: buy Over ${overPrediction} (qualified by Over ${overDataBarrier} data) and buy Under ${underPrediction} (qualified by Under ${underDataBarrier} data). Each side keeps its own market assignment — the same symbol or two different symbols — and each side's signal, stake progression and settlement are evaluated independently, subject to the tool's shared risk limits. Both sides may purchase on their own qualifying markets; only a shared market's same tick is resolved to the stronger side.`
         : `Single-side mode: only the ${singleSide === 'over' ? 'Over' : 'Under'} side is hunted.`;
     return (
         `Mandatory digit gate first — every losing digit of the purchase prediction must sit strictly below ${threshold.toFixed(2)}% ` +
         `(Over ${overPrediction}: digits 0–${overPrediction}; Under ${underPrediction}: digits ${underPrediction}–9). ` +
-        `The bot then waits for the data histogram to rise into equality${tolerancePercent > 0 ? ` (±${tolerancePercent.toFixed(2)} pp)` : ' (exact counts)'} ` +
-        `and re-arms behind 1–2 declines plus a rebound while leading. ${sideText}`
+        `A fresh exact equality or the configured number of declines followed by a gain while leading can authorize entry. ` +
+        `After three or more declines, the first gain only rearms. ${sideText}`
     );
 };
 
@@ -901,9 +785,7 @@ export const describeOuaStrategy = (params: {
  *  3. No assignment yet → the user's central market is honored ONLY
  *     while it qualifies for THIS side; an unqualified default market is
  *     never locked over a qualifying one. Otherwise the strongest
- *     side-qualified market; else the central market as an honest
- *     watch-only placeholder (if scanned); else the best any-side
- *     qualified market; else the first scanned market.
+ *     side-qualified market; otherwise keep scanning without a market.
  *
  * Returns the symbol to bind, or null when the current binding must stay
  * untouched (sticky / deferred / watch-only-with-no-candidate).
@@ -916,20 +798,14 @@ export const resolveOuaSideMarketTarget = (params: {
     assignedQualified: boolean;
     /** The user's central/chart market selection (may be null). */
     central: string | null;
-    /** Whether the central market is among the scanner's results. */
-    centralScanned: boolean;
     /** Whether the central market qualifies for THIS side right now. */
     centralQualified: boolean;
     /** Best scanner result qualifying for THIS side (sorted, best first). */
     topSideQualified: string | null;
-    /** Best scanner result qualifying for EITHER side (sorted). */
-    topAnyQualified: string | null;
-    /** First scanned market (last-resort watch-only placeholder). */
-    firstScanned: string | null;
     /** True while THIS side's own purchase is in flight / settling. */
     switchDeferred: boolean;
 }): string | null => {
-    const { assigned, assignedQualified, central, centralScanned, centralQualified, topSideQualified, topAnyQualified, firstScanned, switchDeferred } = params;
+    const { assigned, assignedQualified, central, centralQualified, topSideQualified, switchDeferred } = params;
     if (assigned) {
         if (assignedQualified) return null; // STICKY — subscribed while it still qualifies.
         if (switchDeferred) return null; // this lane's own purchase is executing.
@@ -937,9 +813,7 @@ export const resolveOuaSideMarketTarget = (params: {
         return topSideQualified && topSideQualified !== assigned ? topSideQualified : null;
     }
     if (centralQualified && central) return central;
-    if (topSideQualified) return topSideQualified;
-    if (central && centralScanned) return central;
-    return topAnyQualified ?? firstScanned ?? null;
+    return topSideQualified;
 };
 
 /**
@@ -1171,6 +1045,50 @@ export const OUA_PANEL_BUFFER_TICKS = 5000;
 // back-to-back-purchases on it (connection-status enforcement).
 export const OUA_LIVE_TICK_MAX_AGE_MS = 30000;
 
+/** Keep only observations whose broker timestamp and quote are both valid. */
+export function readOuaHistory(
+    prices: readonly unknown[],
+    times: readonly unknown[],
+    capacity: number,
+    digitOf: (quote: number | string) => number | null,
+): { digits: number[]; lastEpoch: number | null } {
+    const observations = new Map<number, number>();
+    prices.forEach((quote, index) => {
+        const epoch = Number(times[index]);
+        if (!Number.isFinite(epoch) || epoch <= 0 || observations.has(epoch)) return;
+        if (typeof quote !== 'number' && (typeof quote !== 'string' || !quote.trim())) return;
+        const digit = digitOf(quote);
+        if (digit !== null) observations.set(epoch, digit);
+    });
+    const ordered = [...observations].sort(([a], [b]) => a - b).slice(-capacity);
+    return {
+        digits: ordered.map(([, digit]) => digit),
+        lastEpoch: ordered[ordered.length - 1]?.[0] ?? null,
+    };
+}
+
+/** Only this scanner's owned stream can update or authorize a market. */
+export function readOuaOwnedTick(
+    message: { subscription?: { id?: unknown }; tick?: { symbol?: string; quote?: number | string; epoch?: unknown }; echo_req?: { ticks?: string } },
+    symbol: string,
+    subscriptionId: string | null,
+    lastEpoch: number | null,
+): { quote: number | string; epoch: number } | null {
+    const tick = message.tick;
+    if (!subscriptionId || message.subscription?.id !== subscriptionId || (tick?.symbol ?? message.echo_req?.ticks) !== symbol) return null;
+    const epoch = Number(tick?.epoch);
+    const quote = tick?.quote;
+    if (!Number.isFinite(epoch) || epoch <= (lastEpoch ?? 0)) return null;
+    if (typeof quote !== 'number' && (typeof quote !== 'string' || !quote.trim())) return null;
+    if (!Number.isFinite(Number(quote))) return null;
+    return { quote, epoch };
+}
+
+/** Per-symbol recovery pacing, not a claim about the broker's global quota. */
+export function ouaRetryDelay(failures: number, jitter: number, retryAfterMs = 0): number {
+    return Math.max(retryAfterMs, Math.min(60000, 1000 * 2 ** Math.min(failures, 6)) + jitter * 500);
+}
+
 /** Resolve a panel's effective tick window from its Default/Custom
  * preference. Default → the hidden 30-tick window; Custom → the user's
  * validated positive integer. */
@@ -1184,6 +1102,12 @@ export const resolveOuaPanelWindow = (mode: 'default' | 'custom', customTicks: n
  * buffer — the basis of a panel's own-window histogram. The window is
  * computed from real ticks of THAT market only; a shorter buffer yields
  * the honest partial sample (the caller reports the warm-up state). */
+export const getOuaTradePredictionPercent = (side: OuaSide, barrier: number, counts: number[], sampleSize: number) => {
+    const winning = counts.reduce((sum, count, digit) =>
+        sum + ((side === 'over' ? digit > barrier : digit < barrier) ? count : 0), 0);
+    return (winning * 100) / sampleSize;
+};
+
 export const computeOuaWindowedCounts = (
     digits: number[],
     windowSize: number

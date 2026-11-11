@@ -2937,6 +2937,20 @@
         }
     }
 
+    &__histogram-shadow {
+        position: absolute;
+        bottom: 0;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 100%;
+        max-width: 5.4rem;
+        border-radius: 3px 3px 0 0;
+        background: currentColor;
+        opacity: 0.28;
+        pointer-events: none;
+        transition: height 0.3s ease;
+    }
+
     &__histogram-bar {
         position: absolute;
         bottom: 0;
