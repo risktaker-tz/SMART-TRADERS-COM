@@ -3187,14 +3187,7 @@ const DigitTradingLabInner = () => {
             const snapshot = buildSnapshot(state);
             const candidates: { side: OuaSide; purchaseBarrier: number; primaryCount: number; oppositeCount: number; sampleSize: number }[] = [];
             sides.forEach(side => {
-                // THE ADDENDUM'S INTRA-HISTOGRAM COMPARISON — both series
-                // of this side's comparison are computed from THIS market's
-                // one snapshot (the side's own Major Histogram section):
-                // Over → its Over-data series vs ITS OWN paired Under-data
-                // series; Under → its Under-data series vs ITS OWN paired
-                // Over-data series. The other side's Major Histogram (a
-                // different market in Both mode) and the Confirmation
-                // Histogram never participate.
+                // Compare the two visible bars from this side’s Major Histogram.
                 const purchaseBarrier = resolvePurchaseBarrier(side);
                 const qualification = evaluateOuaSideQualification(side, purchaseBarrier, snapshot, cfg.ouAutomationThreshold);
                 const window = ouaMajorWindowsRef.current?.[side];
@@ -3236,12 +3229,16 @@ const DigitTradingLabInner = () => {
                 // BUY overwrites it, and the fire-time lane revalidation
                 // is what retires a signal whose market has turned
                 // invalid.
-                if (
-                    decision.action === 'buy'
-                    && runningLoopRef.current.over_under_automation
-                    && getOuaTradePredictionPercent(side, purchaseBarrier, windowed.counts, windowed.sampleSize)
-                        >= cfg.ouAutomationPredictionMinimum
-                ) {
+                if (decision.action === 'buy' && runningLoopRef.current.over_under_automation) {
+                    const predictionPercent = getOuaTradePredictionPercent(side, purchaseBarrier, windowed.counts, windowed.sampleSize);
+                    if (predictionPercent < cfg.ouAutomationPredictionMinimum) {
+                        ouaActionableRef.current[side] = null;
+                        safeEmit('ui.log.notify', {
+                            message: `Over & Under Automation: ${side} ${purchaseBarrier} entry skipped on ${state.symbol}. Prediction ${predictionPercent.toFixed(2)}% is below ${cfg.ouAutomationPredictionMinimum}%.`,
+                            replace_key: `oua_prediction_minimum_${side}`,
+                        });
+                        return;
+                    }
                     candidates.push({
                         side,
                         purchaseBarrier,
@@ -5939,6 +5936,7 @@ const DigitTradingLabInner = () => {
         // tool's result-serial cadence is the user-configured
         // concurrency limit, exactly like every other lab tool).
         if (ct === 'over_under_automation') {
+            if (ouaCycleControllerRef.current?.isClosing) return;
             if (ouaRunAccountRef.current !== client.loginid) {
                 stopTradingRef.current(ct);
                 return;
@@ -6027,9 +6025,11 @@ const DigitTradingLabInner = () => {
                     const symbol = ouaActiveMarketRef.current[side];
                     const data = symbol ? ouaScannerDataRef.current[symbol] : null;
                     if (!symbol || !data || (isFast && data.snapshot.revision <= ouaLastTriggerRevisionRef.current[side])) return false;
+                    const purchaseBarrier = side === 'over' ? config.ouAutomationOverPrediction : config.ouAutomationUnderPrediction;
+                    if (!meetsOuaPredictionMinimum(side, purchaseBarrier, data.digits, config.ouAutomationPredictionMinimum)) return false;
                     return isOuaLaneExecutionValid({
                         side,
-                        purchaseBarrier: side === 'over' ? config.ouAutomationOverPrediction : config.ouAutomationUnderPrediction,
+                        purchaseBarrier,
                         snapshot: data.snapshot,
                         threshold: config.ouAutomationThreshold,
                         lastTickAt: ouaScannerTickAtBySymbolRef.current[symbol] ?? null,
@@ -6079,6 +6079,19 @@ const DigitTradingLabInner = () => {
         const ouaMachineGeneration = ouaMachine?.generation;
         const ouaCycle = ouaExecutionLane ? ouaCycleControllerRef.current : null;
         const ouaCycleId = ouaCycle?.snapshot().completedCycles;
+        const rearmOuaAfterCycle = (boundary: string | null) => {
+            ouaResetMachinesRef.current(`${boundary} — trading cycle ended; a new valid setup must form`, true);
+            for (const side of ['over', 'under'] as const) {
+                ouaActionableRef.current[side] = null;
+                const symbol = ouaActiveMarketRef.current[side];
+                ouaLastTriggerRevisionRef.current[side] = symbol
+                    ? ouaScannerDataRef.current[symbol]?.snapshot.revision ?? -1 : -1;
+            }
+            safeEmit('ui.log.notify', {
+                message: `Over & Under Automation: ${boundary} — trading cycle ended. The session keeps running and waits for a fresh first signal.`,
+                replace_key: 'oua_cycle_boundary',
+            });
+        };
         const ouaPurchaseApi = api_base.api;
         const ouaAccount = client.loginid;
 
@@ -8278,29 +8291,36 @@ const DigitTradingLabInner = () => {
 
         // Re-check this exact authorization immediately before the buy.
         // An A→B→A rebind is still a different authorization.
-        const canDispatchPurchase = () => {
+        const hasCurrentPurchaseAuthorization = () => {
             if (!isRunActive(ct, generation, runId)) return false;
             if (!ouaExecutionLane) return true;
             const { side, symbol } = ouaExecutionLane;
             const latest = configsRef.current.over_under_automation;
-            const data = ouaScannerDataRef.current[symbol];
             return contractTypeRef.current === ct && latest.ouAutomationScannerEnabled
                 && api_base.api === ouaPurchaseApi && client.loginid === ouaAccount
-                && (ouaExecutionLane.armedAt === undefined || Date.now() - ouaExecutionLane.armedAt <= OUA_LIVE_TICK_MAX_AGE_MS)
                 && purchaseInFlightRunIdRef.current[ct] === runId
                 && (latest.ouAutomationBothEnabled || (latest.prediction === 'under' ? 'under' : 'over') === side)
                 && latest.executionMode === config.executionMode
-                && latest.ouAutomationOverDataBarrier === config.ouAutomationOverDataBarrier
-                && latest.ouAutomationUnderDataBarrier === config.ouAutomationUnderDataBarrier
+                && (side === 'over' ? latest.ouAutomationOverDataBarrier === config.ouAutomationOverDataBarrier
+                    : latest.ouAutomationUnderDataBarrier === config.ouAutomationUnderDataBarrier)
                 && latest.ouAutomationPullbacks === config.ouAutomationPullbacks
                 && (side === 'over' ? latest.ouAutomationOverPrediction : latest.ouAutomationUnderPrediction) === currentBarrier
                 && ouaActiveMarketRef.current[side] === symbol
                 && !!ouaMachine && ouaSignalMachinesRef.current?.[side] === ouaMachine
                 && ouaMachine.generation === ouaMachineGeneration
-                && !!ouaCycle && ouaCycleControllerRef.current === ouaCycle && ouaCycle.snapshot().completedCycles === ouaCycleId
-                && !!data
-                && (ouaExecutionLane.armedAt === undefined
-                    || meetsOuaPredictionMinimum(side, currentBarrier, data.digits, latest.ouAutomationPredictionMinimum))
+                && !!ouaCycle && !ouaCycle.isClosing && ouaCycleControllerRef.current === ouaCycle
+                && ouaCycle.snapshot().completedCycles === ouaCycleId;
+        };
+        const canDispatchPurchase = () => {
+            if (!hasCurrentPurchaseAuthorization()) return false;
+            if (!ouaExecutionLane) return true;
+            const { side, symbol, armedAt } = ouaExecutionLane;
+            const latest = configsRef.current.over_under_automation;
+            const data = ouaScannerDataRef.current[symbol];
+            return !!data
+                && (armedAt === undefined ? ouaCycle?.isSideAuthorized(side) === true : Date.now() - armedAt <= OUA_LIVE_TICK_MAX_AGE_MS)
+                && (latest.tradeLimit <= 0 || (!!ouaCycle
+                    && ouaCycle.cycleTrades + openContractCountRef.current[ct] < latest.tradeLimit))
                 && isOuaLaneExecutionValid({
                     side,
                     purchaseBarrier: currentBarrier,
@@ -8309,7 +8329,8 @@ const DigitTradingLabInner = () => {
                     lastTickAt: ouaScannerTickAtBySymbolRef.current[symbol] ?? null,
                     now: Date.now(),
                     maxTickAgeMs: OUA_LIVE_TICK_MAX_AGE_MS,
-                });
+                })
+                && meetsOuaPredictionMinimum(side, currentBarrier, data.digits, latest.ouAutomationPredictionMinimum);
         };
         // Retry only pre-buy failures; ambiguous buy acknowledgements
         // must never be retried as new orders.
@@ -8318,11 +8339,19 @@ const DigitTradingLabInner = () => {
         let result: Awaited<ReturnType<typeof purchaseDigitContract>> | null = null;
         let lastError = '';
         const maxRetries = 5;
+        const releaseOuaUnfilledOrder = () => {
+            if (!ouaExecutionLane) return;
+            ouaOutstandingOrdersRef.current -= 1;
+            if (!ouaCycle || ouaCycleControllerRef.current !== ouaCycle) return;
+            const closed = ouaCycle.finishClosingIfDrained(ouaOutstandingOrdersRef.current);
+            if (closed) rearmOuaAfterCycle(closed.boundary);
+        };
         if (ouaExecutionLane) ouaOutstandingOrdersRef.current += 1;
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             if (!canDispatchPurchase()) {
-                if (ouaExecutionLane) ouaOutstandingOrdersRef.current -= 1;
+                releaseOuaUnfilledOrder();
                 releasePurchaseOwnership();
+                if (ouaExecutionLane && !isFast && isRunActive(ct, generation, runId)) scheduleTrade(ct, generation, 100);
                 if (pathActionInFlightKey) pathActionInFlightRef.current.delete(pathActionInFlightKey);
                 if (triggeredStrategy) activeStrategyIdsRef.current.delete(triggeredStrategy.id);
                 return;
@@ -8380,10 +8409,13 @@ const DigitTradingLabInner = () => {
                 shouldContinue: canDispatchPurchase,
                 signal: runContext.controller.signal,
             });
-            if (!mayRetry) break;
+            if (!mayRetry) {
+                if (ouaExecutionLane && !canDispatchPurchase()) lastError = 'Purchase cancelled before retry';
+                break;
+            }
         }
 
-        if (ouaExecutionLane && result && !result.error && isContinuous && canDispatchPurchase()) {
+        if (ouaExecutionLane && result && !result.error && isContinuous && hasCurrentPurchaseAuthorization()) {
             ouaCycle?.authorizeSide(ouaExecutionLane.side);
             ouaActionableRef.current[ouaExecutionLane.side] = null;
         }
@@ -8398,7 +8430,7 @@ const DigitTradingLabInner = () => {
             ouaUncertainOrderRef.current = true;
             if (!attachedToRun) emitError('Automation purchase status unknown. Check broker transactions before starting a new session.');
         }
-        if (ouaExecutionLane && (!result || result.error)) ouaOutstandingOrdersRef.current -= 1;
+        if (!result || result.error) releaseOuaUnfilledOrder();
         if (!attachedToRun && (!ouaExecutionLane || !result || result.error)) return;
 
         if (!result || result.error) {
@@ -8846,7 +8878,7 @@ const DigitTradingLabInner = () => {
                     // it never stops the automation session (§2.3/§10.4).
                     const cycleOutcome = ouaCycle && ouaCycleControllerRef.current === ouaCycle
                         && ouaCycle.snapshot().completedCycles === ouaCycleId
-                        ? ouaCycle.recordSettlement(profit) : null;
+                        ? ouaCycle.recordSettlement(profit, ouaOutstandingOrdersRef.current) : null;
                     // Master advance: cumulative accounting only (stops
                     // zeroed — the session keeps running across cycles
                     // until the user clicks Stop).
@@ -8874,19 +8906,7 @@ const DigitTradingLabInner = () => {
                     // so every side needs a FRESH first signal (§9.3), and
                     // keep the run scheduling. The user never has to click
                     // Start again after a normal cycle boundary.
-                    if (cycleOutcome?.finalized) {
-                        ouaResetMachinesRef.current(`${cycleOutcome.boundary} — trading cycle ended; a new valid setup must form`, true);
-                        (['over', 'under'] as OuaSide[]).forEach(side => {
-                            ouaActionableRef.current[side] = null;
-                            const laneSymbol = ouaActiveMarketRef.current[side];
-                            const laneData = laneSymbol ? ouaScannerDataRef.current[laneSymbol] : null;
-                            ouaLastTriggerRevisionRef.current[side] = laneData?.snapshot.revision ?? -1;
-                        });
-                        safeEmit('ui.log.notify', {
-                            message: `Over & Under Automation: ${cycleOutcome.boundary} — trading cycle ended. The session keeps running and waits for a fresh first signal.`,
-                            replace_key: 'oua_cycle_boundary',
-                        });
-                    }
+                    if (cycleOutcome?.finalized) rearmOuaAfterCycle(cycleOutcome.boundary);
                 } else {
                     ({
                         session: newSession,

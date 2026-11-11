@@ -250,7 +250,7 @@ describe('Mounted Automation with a mock broker', () => {
         act(() => view.push(tick(symbol, epoch, digit)));
         await advance();
     };
-    const prepareFirstEntry = async (view: Awaited<ReturnType<typeof setup>>) => {
+    const prepareFirstEntry = async (view: Awaited<ReturnType<typeof setup>>, analysisBarrier = 6) => {
         await emitTick(view, 'R_10', 42, 8); // 4 vs 3, live baseline before START
         expect(view.container.querySelector('.dtl__oua-signal-row')?.textContent).toContain('13.33% vs 10.00%');
         const start = screen.getByRole('button', { name: /^start$/i });
@@ -260,7 +260,7 @@ describe('Mounted Automation with a mock broker', () => {
         expect(screen.getByRole('button', { name: /^stop$/i })).toBeInTheDocument();
         expect(view.container.querySelector('.dtl__oua-signal-row')?.textContent).toContain('13.33% vs 10.00%');
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(0);
-        await emitTick(view, 'R_10', 43, 6); // 3 vs 3, first genuine equality
+        await emitTick(view, 'R_10', 43, analysisBarrier); // 3 vs 3, first genuine equality
     };
     const finalize = async (view: Awaited<ReturnType<typeof setup>>, contractId = 987654) => {
         act(() => view.push({
@@ -318,6 +318,26 @@ describe('Mounted Automation with a mock broker', () => {
         expect(sections().map(section => section.textContent).join(' ')).toContain('Fixture R_25');
         expect(sections().map(section => section.textContent).join(' ')).not.toContain('Fixture R_10');
         expect(view.send.mock.calls.filter(([request]) => request.proposal || request.buy)).toHaveLength(0);
+        view.unmount();
+    });
+
+    it('does not buy on equality produced only by the other side’s analysis barrier', async () => {
+        const view = await setup({ executionMode: 'conditions', ouAutomationBothEnabled: false }, request =>
+            request.ticks_history === 'R_10' ? Promise.resolve({
+                pip_size: 2,
+                history: {
+                    prices: Array.from({ length: 40 }, (_, i) =>
+                        [11, 12, 20, 21].includes(i) ? '100.08'
+                            : [25, 26, 27].includes(i) ? '100.01'
+                            : [22, 23].includes(i) ? '100.05' : '100.06'),
+                    times: Array.from({ length: 40 }, (_, i) => i + 1),
+                },
+            }) : undefined, ['R_10']);
+        await emitTick(view, 'R_10', 42, 8); // 4 vs 5 on Over 6
+        fireEvent.click(screen.getByRole('button', { name: /^start$/i }));
+        await advance();
+        await emitTick(view, 'R_10', 43, 6); // 3 vs 5 on Over 6, 3 vs 3 with the wrong barrier
+        expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(0);
         view.unmount();
     });
 
@@ -422,7 +442,7 @@ describe('Mounted Automation with a mock broker', () => {
             history: {
                 prices: Array.from({ length: 40 }, (_, i) =>
                     [11, 12, 20, 21].includes(i) ? '100.08'
-                        : [25, 26, 27].includes(i) ? '100.01' : i === 22 ? '100.07' : '100.06'),
+                        : [25, 26].includes(i) ? '100.01' : '100.07'),
                 times: Array.from({ length: 40 }, (_, i) => i + 1),
             },
         }) : undefined);
@@ -432,7 +452,7 @@ describe('Mounted Automation with a mock broker', () => {
         fireEvent.change(screen.getByLabelText('Over — Major Histogram displayed data series'), {
             target: { value: 'over:7' },
         });
-        await prepareFirstEntry(view);
+        await prepareFirstEntry(view, 7);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
         expect(view.send.mock.calls.find(([req]) => req.proposal)?.[0]).toMatchObject({
             symbol: 'R_10', contract_type: 'DIGITOVER', barrier: '4',
@@ -449,7 +469,7 @@ describe('Mounted Automation with a mock broker', () => {
                 history: {
                     prices: Array.from({ length: 40 }, (_, index) => {
                         const digit = [11, 12, 20, 21].includes(index) ? 8
-                            : [25, 26, 27].includes(index) ? 1 : index === 22 ? 7 : 6;
+                            : [25, 26].includes(index) ? 1 : 7;
                         return `100.0${request.ticks_history === 'R_10' ? digit : 9 - digit}`;
                     }),
                     times: Array.from({ length: 40 }, (_, index) => index + 1),
@@ -472,7 +492,7 @@ describe('Mounted Automation with a mock broker', () => {
         fireEvent.click(screen.getByRole('button', { name: /^start$/i }));
         await advance();
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(0);
-        act(() => { view.push(tick('R_10', 43, 6)); view.push(tick('R_25', 43, 3)); });
+        act(() => { view.push(tick('R_10', 43, 7)); view.push(tick('R_25', 43, 2)); });
         await advance();
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
         await finalize(view);
@@ -486,18 +506,21 @@ describe('Mounted Automation with a mock broker', () => {
         view.unmount();
     });
 
-    it.each(['stop', 'disqualification', 'major window', 'trade prediction', 'analysis barrier'] as const)(
+    it.each(['stop', 'disqualification', 'major window', 'trade prediction', 'analysis barrier', 'Shadow minimum'] as const)(
         'rejects a pending proposal after %s without submitting a buy',
         async invalidation => {
             let quote: (message: Message) => void = () => undefined;
-            const view = await setup({ executionMode: 'conditions' }, request =>
-                request.proposal ? new Promise(resolve => { quote = resolve; }) : undefined,
+            const view = await setup({
+                executionMode: 'conditions', ouAutomationPredictionMinimum: invalidation === 'Shadow minimum' ? 90 : 60,
+            }, request => request.proposal ? new Promise(resolve => { quote = resolve; }) : undefined,
             );
             await prepareFirstEntry(view);
             expect(view.send.mock.calls.filter(([req]) => req.proposal)).toHaveLength(1);
             if (invalidation === 'stop') fireEvent.click(screen.getByRole('button', { name: /^stop$/i }));
             else if (invalidation === 'disqualification') {
                 for (let i = 44; i <= 47; i += 1) act(() => view.push(tick('R_10', i, 0)));
+            } else if (invalidation === 'Shadow minimum') {
+                await emitTick(view, 'R_10', 44, 2);
             } else if (invalidation === 'major window') {
                 fireEvent.change(screen.getByLabelText('Over — Major Histogram sampling window mode'), {
                     target: { value: 'custom' },
@@ -571,6 +594,49 @@ describe('Mounted Automation with a mock broker', () => {
         await emitTick(view, 'R_10', 46, 2); // fresh equality
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(3);
         await finalize(view, 987656);
+        view.unmount();
+    });
+
+    it('drains overlapping Fast contracts before accepting an entry for the next cycle', async () => {
+        const view = await setup({
+            executionMode: 'continuous', ouAutomationBothEnabled: false,
+            tickSpeed: 'fast', takeProfit: 0.4, stopLoss: 0, tradeLimit: 0,
+        });
+        const buys = () => view.send.mock.calls.filter(([req]) => req.buy);
+        await prepareFirstEntry(view);
+        expect(buys()).toHaveLength(1);
+        await emitTick(view, 'R_10', 44, 6);
+        expect(buys()).toHaveLength(2);
+
+        await finalize(view); // Take Profit, with the second contract still open
+        await emitTick(view, 'R_10', 45, 8);
+        await emitTick(view, 'R_10', 46, 2); // New equality while draining
+        expect(buys()).toHaveLength(2);
+        await finalize(view, 987655);
+        expect(buys()).toHaveLength(2);
+        expect(screen.getByRole('button', { name: /^stop$/i })).toBeInTheDocument();
+
+        await emitTick(view, 'R_10', 47, 8);
+        await emitTick(view, 'R_10', 48, 0); // Fresh equality after rearm
+        expect(buys()).toHaveLength(3);
+        await finalize(view, 987656);
+        view.unmount();
+    });
+
+    it('blocks Back-to-Back purchases when the actual prediction drops below the minimum', async () => {
+        const view = await setup({
+            executionMode: 'continuous', ouAutomationBothEnabled: false,
+            tickSpeed: 'normal', ouAutomationPredictionMinimum: 90,
+        });
+        await prepareFirstEntry(view);
+        expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
+        // A fourth losing tick drops the Shadow to 26/30. Each losing
+        // digit still occurs fewer than 9.8% of the qualification sample.
+        await emitTick(view, 'R_10', 44, 2);
+        await finalize(view);
+        await advance(1500);
+        expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
+        expect(screen.getByRole('button', { name: /^stop$/i })).toBeInTheDocument();
         view.unmount();
     });
 
@@ -974,7 +1040,7 @@ describe('Over & Under Automation — signal state machine (Examples A, C, D, G)
 
 // ───────────── User-reported no-trade scenarios (end-to-end) ─────────────
 // The FULL production pipeline per observation: raw digit counts →
-// snapshot (ready gate) → computeOuaSideComparison (Over 6 vs Under 3
+// snapshot (ready gate) → computeOuaSideComparison (Over 6 Major
 // defaults) → evaluateOuaSideQualification (Over 3, 9.8%) →
 // OuaSignalStateMachine.observe. Fixtures sum to EXACTLY 1,000 with
 // digits 0–3 strictly below 9.8% so both gates pass.
@@ -988,17 +1054,17 @@ const e2eCountsToDigits = (counts: number[]): number[] => {
     return digits;
 };
 
-// digits 0–2 share `underEach` (the Under-3 data series), digit 3 ≤ 97
-// (qualification), digits 7–9 sum to `overTotal` (the Over-6 data
-// series), digits 4–6 absorb the remainder (no gate constraint).
+// Put the unused share at digit 6 so it stays in the denominator but
+// does not count in either series of the Over 6 Major Histogram.
 const e2eCounts = (overTotal: number, underEach: number, digit3: number): number[] => {
     const under = underEach * 3;
-    const filler = Math.round((e2eWindow - under - digit3 - overTotal) / 3);
-    const counts = [underEach, underEach, underEach, digit3, filler, filler, filler];
-    const remainder = overTotal % 3;
-    counts.push((overTotal - remainder) / 3, (overTotal - remainder) / 3, (overTotal - remainder) / 3 + remainder);
-    if (counts.reduce((a, b) => a + b, 0) !== e2eWindow) throw new Error('fixture must sum to 1000');
-    return counts;
+    const low = under - digit3;
+    const digit0 = Math.floor(low / 3);
+    const digit7 = Math.floor(overTotal / 3);
+    return [
+        digit0, digit0, low - digit0 * 2, digit3, 0, 0,
+        e2eWindow - under - overTotal, digit7, digit7, overTotal - digit7 * 2,
+    ];
 };
 
 describe('Over & Under Automation — user-reported no-trade scenarios (end-to-end)', () => {
@@ -1027,7 +1093,7 @@ describe('Over & Under Automation — user-reported no-trade scenarios (end-to-e
     };
 
     it('EQUALITY visible on the Major Histogram → entry fires (equality IS the entry condition)', () => {
-        // over=267 (digits 7,8,9), under=267 (digits 0,1,2), digit 3 = 9.4%.
+        // over=267 (digits 7,8,9), under=267 (digits below 6), digit 3 = 9.4%.
         const equal = e2eCountsToDigits(e2eCounts(267, 89, 94));
         const machine = new OuaSignalStateMachine('over');
         observeMarket(machine, e2eCountsToDigits(e2eCounts(237, 89, 94)), 1);
@@ -1289,79 +1355,51 @@ import {
     resolveOuaPanelWindow,
 } from '../over-under-automation-engine';
 
-describe('Addendum — computeOuaSideComparison (intra-histogram, same section)', () => {
-    // Market X: overCount (digits > 6) = 350 · underCount (digits < 3) = 290.
+describe('Major Histogram execution comparison', () => {
     const MARKET_X = [100, 95, 95, 100, 100, 30, 130, 120, 130, 100];
-    // Market Y: DIFFERENT distribution — overCount = 160 · underCount = 450.
     const MARKET_Y = [150, 150, 150, 100, 100, 90, 100, 60, 60, 40];
 
-    it('Over signal compares the Over series against ITS OWN paired Under series from the SAME market snapshot', () => {
+    it('uses the Over 6 barrier for both series and only the Over market', () => {
         const comparison = computeOuaSideComparison('over', snapshotFromCounts(MARKET_X), 6, 3);
-        expect(comparison).not.toBeNull();
-        // Over 6 data = digits 7,8,9 = 120+130+100 = 350 of 1000.
-        expect(comparison!.primaryCount).toBe(350);
-        // The paired Under 3 data = digits 0,1,2 = 100+95+95 = 290 — the
-        // SAME snapshot's internal Under series, never another market's.
-        expect(comparison!.oppositeCount).toBe(290);
-        expect(comparison!.sampleSize).toBe(SAMPLE);
-        expect(comparison!.primaryDirection).toBe('over');
-        expect(comparison!.oppositeDirection).toBe('under');
-        expect(comparison!.primaryBarrier).toBe(6);
-        expect(comparison!.oppositeBarrier).toBe(3);
+        expect(comparison).toMatchObject({
+            primaryCount: 350, oppositeCount: 520, sampleSize: 1000,
+            primaryDirection: 'over', oppositeDirection: 'under', primaryBarrier: 6, oppositeBarrier: 6,
+        });
     });
 
-    it('Under signal compares the Under series against ITS OWN paired Over series from the SAME market snapshot', () => {
+    it('uses the Under 3 barrier for both series and only the Under market', () => {
         const comparison = computeOuaSideComparison('under', snapshotFromCounts(MARKET_Y), 6, 3);
-        expect(comparison).not.toBeNull();
-        // Under 3 data = digits 0,1,2 = 450 of 1000 (Market Y's own series).
-        expect(comparison!.primaryCount).toBe(450);
-        // The paired Over 6 data = Market Y's digits 7,8,9 = 160 — SAME
-        // snapshot, never the Over lane's market series.
-        expect(comparison!.oppositeCount).toBe(160);
-        expect(comparison!.primaryDirection).toBe('under');
-        expect(comparison!.oppositeDirection).toBe('over');
+        expect(comparison).toMatchObject({
+            primaryCount: 450, oppositeCount: 450, sampleSize: 1000,
+            primaryDirection: 'under', oppositeDirection: 'over', primaryBarrier: 3, oppositeBarrier: 3,
+        });
     });
 
-    it('Both mode: different markets NEVER share comparison data — each side resolves against its own snapshot only', () => {
-        const overOnX = computeOuaSideComparison('over', snapshotFromCounts(MARKET_X), 6, 3)!;
-        const underOnY = computeOuaSideComparison('under', snapshotFromCounts(MARKET_Y), 6, 3)!;
-        // The Over lane's opposite is Market X's Under series (290),
-        // NOT Market Y's Under series (450).
-        expect(overOnX.oppositeCount).toBe(290);
-        expect(overOnX.oppositeCount).not.toBe(450);
-        // The Under lane's opposite is Market Y's Over series (160),
-        // NOT Market X's Over series (350).
-        expect(underOnY.oppositeCount).toBe(160);
-        expect(underOnY.oppositeCount).not.toBe(350);
-        // Both sides share the same denominator within their own section.
-        expect(overOnX.sampleSize).toBe(SAMPLE);
-        expect(underOnY.sampleSize).toBe(SAMPLE);
+    it('checks exact count equality at the selected barrier', () => {
+        const counts = [100, 100, 100, 0, 0, 0, 400, 100, 100, 100];
+        const snapshot = snapshotFromCounts(counts);
+        expect(computeOuaSideComparison('over', snapshot, 6, 3)).toMatchObject({
+            primaryCount: 300, oppositeCount: 300, primaryPercent: 30, oppositePercent: 30,
+        });
+        expect(computeOuaSideComparison('over', snapshot, 7, 3)).toMatchObject({
+            primaryCount: 200, oppositeCount: 700,
+        });
     });
 
-    it('equality is exact integer-count equality over the shared denominator (no rounded-label equality)', () => {
-        // Same-market counts: primary 350 vs opposite 290 → NOT equal.
-        const unequal = computeOuaSideComparison('over', snapshotFromCounts(MARKET_X), 6, 3)!;
-        expect(unequal.primaryCount).not.toBe(unequal.oppositeCount);
-        expect(unequal.primaryPercent).toBeCloseTo(35, 10);
-        expect(unequal.oppositePercent).toBeCloseTo(29, 10);
-        // A crafted equal-count snapshot: digits > 6 == digits < 3 == 300.
-        const equalCounts = [100, 100, 100, 100, 50, 50, 200, 100, 100, 100];
-        const equal = computeOuaSideComparison('over', snapshotFromCounts(equalCounts), 6, 3)!;
-        expect(equal.primaryCount).toBe(300);
-        expect(equal.oppositeCount).toBe(300);
-        expect(equal.primaryPercent).toBe(equal.oppositePercent);
+    it('rejects incomplete samples', () => {
+        const incomplete = snapshotFromCounts(MARKET_X, { ready: false });
+        expect(computeOuaSideComparison('over', incomplete, 6, 3)).toBeNull();
+        expect(computeOuaSideComparison('under', incomplete, 6, 3)).toBeNull();
     });
 
-    it('rejects comparisons on an empty/incomplete sample instead of fabricating one', () => {
-        const empty = snapshotFromCounts(new Array(10).fill(0), { ready: false });
-        expect(computeOuaSideComparison('over', empty, 6, 3)).toBeNull();
-        expect(computeOuaSideComparison('under', empty, 6, 3)).toBeNull();
-    });
-
-    it('clamps the approved barrier pairing into the valid Over 0–8 / Under 1–9 ranges', () => {
-        const comparison = computeOuaSideComparison('over', snapshotFromCounts(MARKET_X), 99, -4);
-        expect(comparison!.primaryBarrier).toBe(8);
-        expect(comparison!.oppositeBarrier).toBe(1);
+    it('uses the same clamped barrier for both series at the ends of the range', () => {
+        const snapshot = snapshotFromCounts(MARKET_X);
+        expect(computeOuaSideComparison('over', snapshot, 99, 3)).toMatchObject({
+            primaryBarrier: 8, oppositeBarrier: 8,
+        });
+        expect(computeOuaSideComparison('under', snapshot, 6, -4)).toMatchObject({
+            primaryBarrier: 1, oppositeBarrier: 1,
+        });
     });
 });
 

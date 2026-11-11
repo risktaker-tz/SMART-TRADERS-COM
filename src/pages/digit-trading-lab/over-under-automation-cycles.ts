@@ -105,6 +105,11 @@ export class OuaCycleController {
     private readonly authorized: Record<OuaSide, boolean> = { over: false, under: false };
     private completedCycles = 0;
     private lastBoundary: string | null = null;
+    private pendingBoundary: string | null = null;
+
+    get isClosing(): boolean {
+        return this.pendingBoundary !== null;
+    }
 
     /** Live config getter — the user's TP/SL/limit edits apply to the
      * running cycle exactly as they always applied to the session. */
@@ -113,7 +118,7 @@ export class OuaCycleController {
     }
 
     authorizeSide(side: OuaSide): void {
-        this.authorized[side] = true;
+        if (!this.isClosing) this.authorized[side] = true;
     }
 
     isSideAuthorized(side: OuaSide): boolean {
@@ -136,23 +141,26 @@ export class OuaCycleController {
         return this.cycleSession.totalTrades;
     }
 
-    /** Apply one settled trade to the SHARED cycle. When the cycle's
-     * boundary is reached the cycle is finalized immediately: the
-     * completed cycle's accounting is preserved (the master session
-     * carries the cumulative numbers), ONLY cycle-scoped state resets,
-     * and every side's entry authorization is revoked so the next cycle
-     * requires fresh authorization (§9.1). */
-    recordSettlement(profit: number): OuaCycleSettlement {
+    /** Keep overlapping contracts in their original cycle while the boundary drains. */
+    recordSettlement(profit: number, outstanding = 0): OuaCycleSettlement {
         const result = processTradeResult(profit, ouaCycleRiskConfig(this.configOf()), this.cycleSession);
         this.cycleSession = result.session;
-        if (result.shouldStop) {
-            this.completedCycles += 1;
-            this.lastBoundary = result.stopReason;
-            this.cycleSession = freshCycleSession(this.configOf());
+        if (!this.isClosing && result.shouldStop && result.stopReason) {
+            this.pendingBoundary = result.stopReason;
             this.revokeAll();
-            return { boundary: result.stopReason, finalized: true, cycle: this.snapshot() };
         }
-        return { boundary: null, finalized: false, cycle: this.snapshot() };
+        return this.finishClosingIfDrained(outstanding)
+            ?? { boundary: this.pendingBoundary, finalized: false, cycle: this.snapshot() };
+    }
+
+    finishClosingIfDrained(outstanding: number): OuaCycleSettlement | null {
+        if (!this.pendingBoundary || outstanding > 0) return null;
+        const boundary = this.pendingBoundary;
+        this.pendingBoundary = null;
+        this.lastBoundary = boundary;
+        this.completedCycles += 1;
+        this.cycleSession = freshCycleSession(this.configOf());
+        return { boundary, finalized: true, cycle: this.snapshot() };
     }
 
     snapshot(): OuaCycleSnapshot {
@@ -174,5 +182,6 @@ export class OuaCycleController {
         this.revokeAll();
         this.completedCycles = 0;
         this.lastBoundary = null;
+        this.pendingBoundary = null;
     }
 }

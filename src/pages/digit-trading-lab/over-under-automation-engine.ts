@@ -352,7 +352,8 @@ export const evaluateOuaSideQualification = (
     const bonusDigit = ouaBonusDigit(side, barrier);
     const bonusPercentage = bonusDigit === null ? Number.POSITIVE_INFINITY : percentages[bonusDigit];
     // Mandatory gate: ready sample AND every losing digit strictly below.
-    const qualified = snapshot.ready && digitPercentages.every(percentage => percentage < threshold);
+    const qualified = snapshot.ready && snapshot.percentages.length === 10
+        && digitPercentages.every(percentage => Number.isFinite(percentage) && percentage >= 0 && percentage < threshold);
     const bonus = qualified && bonusDigit !== null && bonusPercentage < threshold;
     return {
         side,
@@ -413,13 +414,8 @@ export const computeOuaHistogramSeries = (
  * Comparison". BOTH series of a side's signal are computed from ONE
  * market's snapshot: the side's OWN Major Histogram section.
  *
- *   Over side  → primary = the Over data series (digits > Over barrier),
- *                opposite = the paired Under data series (digits < Under
- *                barrier), BOTH from the Over side's market sample.
- *   Under side → primary = the Under data series (digits < Under
- *                barrier), opposite = the paired Over data series
- *                (digits > Over barrier), BOTH from the Under side's
- *                market sample.
+ * Both series use the selected side’s display-data barrier. Digits equal
+ * to that barrier count in the sample but in neither series.
  *
  * The two series always share one market, one tick window and one
  * denominator, so equality is exact integer-count equality. The opposite
@@ -449,35 +445,30 @@ export const computeOuaSideComparison = (
     overDataBarrier: number,
     underDataBarrier: number
 ): OuaSideComparison | null => {
-    const series = computeOuaHistogramSeries(snapshot, overDataBarrier, underDataBarrier);
-    if (!series) return null;
-    const overBarrier = clampOuaOverBarrier(overDataBarrier);
-    const underBarrier = clampOuaUnderBarrier(underDataBarrier);
-    return side === 'over'
-        ? {
-              side,
-              sampleSize: series.sampleSize,
-              primaryCount: series.overCount,
-              oppositeCount: series.underCount,
-              primaryPercent: series.overPercent,
-              oppositePercent: series.underPercent,
-              primaryDirection: 'over',
-              oppositeDirection: 'under',
-              primaryBarrier: overBarrier,
-              oppositeBarrier: underBarrier,
-          }
-        : {
-              side,
-              sampleSize: series.sampleSize,
-              primaryCount: series.underCount,
-              oppositeCount: series.overCount,
-              primaryPercent: series.underPercent,
-              oppositePercent: series.overPercent,
-              primaryDirection: 'under',
-              oppositeDirection: 'over',
-              primaryBarrier: underBarrier,
-              oppositeBarrier: overBarrier,
-          };
+    if (!snapshot.ready) return null;
+    const barrier = side === 'over' ? clampOuaOverBarrier(overDataBarrier) : clampOuaUnderBarrier(underDataBarrier);
+    const sampleSize = snapshot.counts.reduce((sum, count) => sum + count, 0);
+    if (!sampleSize) return null;
+    let overCount = 0;
+    let underCount = 0;
+    snapshot.counts.forEach((count, digit) => {
+        if (digit > barrier) overCount += count;
+        if (digit < barrier) underCount += count;
+    });
+    const primaryCount = side === 'over' ? overCount : underCount;
+    const oppositeCount = side === 'over' ? underCount : overCount;
+    return {
+        side,
+        sampleSize,
+        primaryCount,
+        oppositeCount,
+        primaryPercent: (primaryCount * 100) / sampleSize,
+        oppositePercent: (oppositeCount * 100) / sampleSize,
+        primaryDirection: side,
+        oppositeDirection: side === 'over' ? 'under' : 'over',
+        primaryBarrier: barrier,
+        oppositeBarrier: barrier,
+    };
 };
 
 // ───────────── Signal state machine ─────────────
