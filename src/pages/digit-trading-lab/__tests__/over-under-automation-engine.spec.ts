@@ -48,6 +48,7 @@ import {
     describeOuaPhase,
     describeOuaStrategy,
     evaluateOuaSideQualification,
+    getOuaTradePredictionPercent,
     normalizeOuaEqualityTolerance,
     normalizeOuaThreshold,
     ouaBonusDigit,
@@ -317,6 +318,22 @@ describe('Mounted Automation with a mock broker', () => {
         expect(sections().map(section => section.textContent).join(' ')).not.toContain('Fixture R_10');
         expect(view.send.mock.calls.filter(([request]) => request.proposal || request.buy)).toHaveLength(0);
         view.unmount();
+    });
+
+    it('blocks an otherwise valid entry below the configured trade prediction minimum', async () => {
+        const view = await setup({ executionMode: 'conditions', ouAutomationPredictionMinimum: 100 });
+        await prepareFirstEntry(view);
+        expect(view.container.querySelector('.dtl__oua-signal-row')?.textContent).toContain('Exact equality');
+        expect(view.send.mock.calls.filter(([request]) => request.proposal || request.buy)).toHaveLength(0);
+        view.unmount();
+    });
+
+    it('counts winning digits on the edited prediction barrier and excludes equality', () => {
+        const counts = [0, 0, 0, 0, 6, 18, 6, 0, 0, 0];
+        expect(getOuaTradePredictionPercent('over', 5, counts, 30)).toBe(20);
+        expect(getOuaTradePredictionPercent('under', 6, counts, 30)).toBe(80);
+        expect(getOuaTradePredictionPercent('over', 4, counts, 30)).toBe(80);
+        expect(getOuaTradePredictionPercent('under', 5, counts, 30)).toBe(20);
     });
 
     it('does not replay an equality observed before START', async () => {

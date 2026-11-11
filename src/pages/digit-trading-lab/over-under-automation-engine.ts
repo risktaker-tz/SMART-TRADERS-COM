@@ -1102,6 +1102,12 @@ export const resolveOuaPanelWindow = (mode: 'default' | 'custom', customTicks: n
  * buffer — the basis of a panel's own-window histogram. The window is
  * computed from real ticks of THAT market only; a shorter buffer yields
  * the honest partial sample (the caller reports the warm-up state). */
+export const getOuaTradePredictionPercent = (side: OuaSide, barrier: number, counts: number[], sampleSize: number) => {
+    const winning = counts.reduce((sum, count, digit) =>
+        sum + ((side === 'over' ? digit > barrier : digit < barrier) ? count : 0), 0);
+    return (winning * 100) / sampleSize;
+};
+
 export const computeOuaWindowedCounts = (
     digits: number[],
     windowSize: number

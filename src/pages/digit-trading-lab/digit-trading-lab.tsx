@@ -299,6 +299,7 @@ import {
     clampOuaUnderBarrier,
     computeOuaSideComparison,
     computeOuaWindowedCounts,
+    getOuaTradePredictionPercent,
     createOuaDistributionFromCounts,
     evaluateOuaSideQualification,
     getOuaMarketGroup,
@@ -1698,6 +1699,14 @@ const DigitTradingLabInner = () => {
     // observes ONLY that side's assigned market's fresh ticks.
     const ouaSignalMachinesRef = useRef<{ over: OuaSignalStateMachine; under: OuaSignalStateMachine } | null>(null);
     const ouaMajorWindowsRef = useRef<Record<OuaSide, number> | null>(null);
+    const meetsOuaPredictionMinimum = (
+        side: OuaSide, barrier: number, digits: number[], minimum: number
+    ) => {
+        const window = ouaMajorWindowsRef.current?.[side];
+        const sample = window ? computeOuaWindowedCounts(digits, window) : null;
+        return !!sample && sample.sampleSize === window
+            && getOuaTradePredictionPercent(side, barrier, sample.counts, sample.sampleSize) >= minimum;
+    };
     const setOuaMajorWindows = useCallback((windows: Record<OuaSide, number>) => {
         const previous = ouaMajorWindowsRef.current;
         ouaMajorWindowsRef.current = windows;
@@ -3226,6 +3235,8 @@ const DigitTradingLabInner = () => {
                 if (
                     decision.action === 'buy'
                     && runningLoopRef.current.over_under_automation
+                    && getOuaTradePredictionPercent(side, purchaseBarrier, windowed.counts, windowed.sampleSize)
+                        >= cfg.ouAutomationPredictionMinimum
                 ) {
                     candidates.push({
                         side,
@@ -5973,7 +5984,8 @@ const DigitTradingLabInner = () => {
                 // prediction — an invalid lane drops its handoff.
                 const lastTickAt = ouaScannerTickAtBySymbolRef.current[handoff.symbol] ?? null;
                 if (
-                    !isOuaLaneExecutionValid({
+                    !meetsOuaPredictionMinimum(side, handoff.purchaseBarrier, laneData.digits, config.ouAutomationPredictionMinimum)
+                    || !isOuaLaneExecutionValid({
                         side,
                         purchaseBarrier: handoff.purchaseBarrier,
                         snapshot: laneData.snapshot,
@@ -8282,7 +8294,10 @@ const DigitTradingLabInner = () => {
                 && !!ouaMachine && ouaSignalMachinesRef.current?.[side] === ouaMachine
                 && ouaMachine.generation === ouaMachineGeneration
                 && !!ouaCycle && ouaCycleControllerRef.current === ouaCycle && ouaCycle.snapshot().completedCycles === ouaCycleId
-                && !!data && isOuaLaneExecutionValid({
+                && !!data
+                && (ouaExecutionLane.armedAt === undefined
+                    || meetsOuaPredictionMinimum(side, currentBarrier, data.digits, latest.ouAutomationPredictionMinimum))
+                && isOuaLaneExecutionValid({
                     side,
                     purchaseBarrier: currentBarrier,
                     snapshot: data.snapshot,

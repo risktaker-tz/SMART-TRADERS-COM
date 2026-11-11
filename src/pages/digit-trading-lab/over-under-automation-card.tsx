@@ -95,6 +95,7 @@ import {
     clampOuaOverBarrier,
     clampOuaUnderBarrier,
     computeOuaWindowedCounts,
+    getOuaTradePredictionPercent,
     describeOuaPhase,
     describeOuaStrategy,
     normalizeOuaHistogramOption,
@@ -340,6 +341,7 @@ const OuaHistogramPanel = ({
     badgeTone,
     side,
     tradePrediction,
+    showTradePredictionShadow = false,
     onTradePredictionChange,
     analysisBarrier,
     onAnalysisBarrierChange,
@@ -365,6 +367,7 @@ const OuaHistogramPanel = ({
     /** The AUTHORITATIVE purchase prediction (majors only — omitted on
      * the Confirmation panel, whose trade controls live on the Major). */
     tradePrediction?: number;
+    showTradePredictionShadow?: boolean;
     onTradePredictionChange?: (barrier: number) => void;
     /** The AUTHORITATIVE analysis series the signal compares (majors
      * only). Preserved explicit binding — never a visual-only value. */
@@ -397,6 +400,11 @@ const OuaHistogramPanel = ({
         () => (selection?.digits?.length ? computeOuaWindowedCounts(selection.digits, effectiveWindow) : null),
         [selection?.digits, effectiveWindow]
     );
+    const tradePredictionPercent = showTradePredictionShadow && tradePrediction !== undefined
+        && windowed?.sampleSize === effectiveWindow && marketStatus === 'live'
+        ? getOuaTradePredictionPercent(side, tradePrediction, windowed.counts, windowed.sampleSize)
+        : null;
+    const tradePredictionLabel = `Trade prediction ${ouaSideName(side)} ${tradePrediction}`;
     const bars = windowed ? buildOverUnderBars(windowed.counts, displayedData.barrier) : null;
     const liveValue = bars
         ? displayedData.direction === 'over'
@@ -588,6 +596,11 @@ const OuaHistogramPanel = ({
             {bars ? (
                 <DistributionHistogram
                     bars={bars.bars}
+                    shadow={tradePredictionPercent === null ? undefined : {
+                        column: side === 'over' ? 0 : 1,
+                        percentage: tradePredictionPercent,
+                        label: `${tradePredictionLabel}: ${tradePredictionPercent.toFixed(1)} percent`,
+                    }}
                     chartLabel={`${roleLabel} ${displayedData.direction === 'over' ? 'Over' : 'Under'} ${displayedData.barrier} over versus under versus equal distribution histogram`}
                 />
             ) : (
@@ -599,6 +612,9 @@ const OuaHistogramPanel = ({
             )}
             <div className='dtl__oua-panel-meta'>
                 <span>{sampleText}</span>
+                {tradePredictionPercent !== null && (
+                    <span>{tradePredictionLabel} (shadow): {tradePredictionPercent.toFixed(1)}%</span>
+                )}
                 <span
                     className={classNames('dtl__oua-panel-status', {
                         'dtl__oua-panel-status--live': marketStatus === 'live',
@@ -1052,6 +1068,7 @@ export const OverUnderAutomationWorkspace = ({
                             <>
                                 <OuaHistogramPanel
                                     roleLabel='Over — Major Histogram'
+                                    showTradePredictionShadow
                                     roleBadge='MAJOR'
                                     badgeTone='major'
                                     side='over'
@@ -1089,6 +1106,7 @@ export const OverUnderAutomationWorkspace = ({
                                 />
                                 <OuaHistogramPanel
                                     roleLabel='Under — Major Histogram'
+                                    showTradePredictionShadow
                                     roleBadge='MAJOR'
                                     badgeTone='major'
                                     side='under'
@@ -1315,6 +1333,16 @@ export const OverUnderAutomationWorkspace = ({
                                 }
                                 min={OUA_THRESHOLD_MIN}
                                 max={OUA_THRESHOLD_MAX}
+                                step={0.1}
+                                suffix='%'
+                            />
+                            <NumberField
+                                label='Trade Prediction Minimum (%)'
+                                hint='Minimum winning-digit percentage on the trade prediction barrier for a new signal. Uses the same market and Major Histogram sample.'
+                                value={config.ouAutomationPredictionMinimum}
+                                onChange={value => onConfigChange({ ouAutomationPredictionMinimum: Math.min(100, Math.max(0, value)) })}
+                                min={0}
+                                max={100}
                                 step={0.1}
                                 suffix='%'
                             />

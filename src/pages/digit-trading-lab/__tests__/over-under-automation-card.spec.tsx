@@ -287,6 +287,8 @@ describe('Over & Under Automation workspace — histogram mapping table (§3D)',
         });
         expect(screen.getByText('Over — Major Histogram')).toBeInTheDocument();
         expect(screen.getByText('Under — Major Histogram')).toBeInTheDocument();
+        expect(screen.getByText(/Trade prediction Over 3 \(shadow\)/)).toBeInTheDocument();
+        expect(screen.getByText(/Trade prediction Under 6 \(shadow\)/)).toBeInTheDocument();
         expect(screen.queryByText('Confirmation Histogram')).not.toBeInTheDocument();
         // Each side's panel carries ITS OWN market tag with ITS OWN data.
         expect(screen.getByText('Market: Volatility 100 Index')).toBeInTheDocument();
