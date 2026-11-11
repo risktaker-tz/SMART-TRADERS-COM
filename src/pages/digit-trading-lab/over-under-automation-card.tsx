@@ -1156,7 +1156,7 @@ export const OverUnderAutomationWorkspace = ({
                                 step={1}
                             />
                             <label className='dtl__oua-control'>
-                                <span className='dtl__oua-control-label'>Pullbacks before rebound</span>
+                                <span className='dtl__oua-control-label'>Maximum pullbacks before rebound</span>
                                 <select
                                     className='dtl__histogram-major-select'
                                     value={config.ouAutomationPullbacks}
@@ -1164,8 +1164,8 @@ export const OverUnderAutomationWorkspace = ({
                                         onConfigChange({ ouAutomationPullbacks: event.target.value === '2' ? 2 : 1 })
                                     }
                                 >
-                                    <option value='1'>One pullback</option>
-                                    <option value='2'>Two pullbacks</option>
+                                    <option value='1'>Up to 1 pullback</option>
+                                    <option value='2'>Up to 2 pullbacks</option>
                                 </select>
                             </label>
                             <NumberField

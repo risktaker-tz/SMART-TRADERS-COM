@@ -596,7 +596,7 @@ export class OuaSignalStateMachine {
             this.declines = 0;
             this.phase = 'LEADING_WAIT_RETEST';
             this.reason = declines === 3 ? 'Recovery gain — waiting for a new pullback' : 'Leading — waiting for a fresh pullback';
-            if (declines === pullbacks) {
+            if (declines >= 1 && declines <= pullbacks) {
                 this.reason = `Rebound confirmed after ${declines} decline(s)`;
                 return this.emitBuy();
             }

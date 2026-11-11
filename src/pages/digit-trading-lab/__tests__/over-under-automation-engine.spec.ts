@@ -132,11 +132,12 @@ describe.each(['over', 'under'] as const)('November stabilization — %s', side 
         expect(actions([8, 8, 7, 8, 8, 9, 7, 9], 1)).toEqual([3]);
         expect(actions([7, 9], 1, 5)).toEqual([]);
     });
-    it('requires the exact configured count and treats a flat tick as neutral', () => {
+    it('applies an inclusive pullback limit and treats a flat tick as neutral', () => {
         expect(actions([15, 14, 14, 15], 1)).toEqual([3]);
-        expect(actions([15, 14, 15], 2)).toEqual([]);
+        expect(actions([15, 14, 15], 2)).toEqual([2]);
         expect(actions([15, 14, 13, 14], 1)).toEqual([]);
         expect(actions([15, 14, 13, 14], 2)).toEqual([3]);
+        expect(actions([14, 15, 16], 2)).toEqual([]);
     });
     it('recovers only after a gain and a new complete setup following 3+ declines', () => {
         expect(actions([16, 15, 14, 13, 12, 13, 14, 13, 14], 1)).toEqual([8]);
@@ -389,10 +390,10 @@ describe('Mounted Automation with a mock broker', () => {
         view.unmount();
     });
 
-    it.each([1, 2] as const)('submits exactly one buy after the selected %i-pullback rebound', async pullbacks => {
+    it.each([[1, 1], [2, 1], [2, 2]] as const)('submits one buy with a limit of %i after %i pullback(s)', async (maxPullbacks, pullbacks) => {
         const view = await setup({
             prediction: 'over', ouAutomationBothEnabled: false, executionMode: 'conditions',
-            ouAutomationPullbacks: pullbacks, ouAutomationUnderDataBarrier: 1,
+            ouAutomationPullbacks: maxPullbacks, ouAutomationUnderDataBarrier: 1,
         }, request => request.ticks_history === 'R_10' ? Promise.resolve({
             pip_size: 2,
             history: {
