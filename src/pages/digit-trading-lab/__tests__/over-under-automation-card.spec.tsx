@@ -305,8 +305,13 @@ describe('Over & Under Automation workspace — histogram mapping table (§3D)',
         });
         expect(screen.getByText('Over — Major Histogram')).toBeInTheDocument();
         expect(screen.getByText('Under — Major Histogram')).toBeInTheDocument();
-        expect(screen.getByText(/Trade prediction Over 3 \(shadow\)/)).toBeInTheDocument();
-        expect(screen.getByText(/Trade prediction Under 6 \(shadow\)/)).toBeInTheDocument();
+        const overChart = screen.getByRole('img', { name: /Trade prediction Over 3: [\d.]+ percent/ });
+        const underChart = screen.getByRole('img', { name: /Trade prediction Under 6: [\d.]+ percent/ });
+        const overColumns = overChart.querySelectorAll('.dtl__histogram-col');
+        const underColumns = underChart.querySelectorAll('.dtl__histogram-col');
+        expect(overColumns[0].querySelector('.dtl__histogram-shadow-value')).toHaveTextContent(/^[\d.]+%$/);
+        expect(underColumns[1].querySelector('.dtl__histogram-shadow-value')).toHaveTextContent(/^[\d.]+%$/);
+        expect(screen.queryByText(/Trade prediction .*\(shadow\)/)).not.toBeInTheDocument();
         expect(screen.queryByText('Confirmation Histogram')).not.toBeInTheDocument();
         // Each side's panel carries ITS OWN market tag with ITS OWN data.
         expect(screen.getByText('Market: Volatility 100 Index')).toBeInTheDocument();
