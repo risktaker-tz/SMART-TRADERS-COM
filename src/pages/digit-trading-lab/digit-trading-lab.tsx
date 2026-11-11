@@ -3196,7 +3196,9 @@ const DigitTradingLabInner = () => {
                 const windowed = window ? computeOuaWindowedCounts(state.digits, window) : null;
                 if (!qualification.qualified || !window || !windowed || windowed.sampleSize !== window) {
                     ouaActionableRef.current[side] = null;
-                    ouaCycleControllerRef.current?.revokeSide(side);
+                    // Reset pending entry signals, but keep an active Back-to-Back cycle.
+                    // The purchase guard still blocks while mandatory eligibility is missing.
+                    if (cfg.executionMode !== 'continuous') ouaCycleControllerRef.current?.revokeSide(side);
                     machines[side].reset(qualification.qualified ? 'Loading Major sample' : 'Waiting for eligible distribution');
                     return;
                 }
@@ -5960,6 +5962,8 @@ const DigitTradingLabInner = () => {
             }
             let chosen: { side: OuaSide; symbol: string; purchaseBarrier: number; tickId: number; armedAt: number } | null = null;
             for (const side of ouaEnabledSides) {
+                // An authorized lane uses continuation, even if a new histogram signal arrives.
+                if (config.executionMode === 'continuous' && ouaCycleControllerRef.current?.isSideAuthorized(side)) continue;
                 const handoff = ouaActionableRef.current[side];
                 if (!handoff) continue;
                 if (Date.now() - handoff.armedAt > OUA_LIVE_TICK_MAX_AGE_MS) {

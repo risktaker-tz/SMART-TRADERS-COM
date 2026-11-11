@@ -601,6 +601,67 @@ describe('Mounted Automation with a mock broker', () => {
         view.unmount();
     });
 
+    it('keeps a continuation quote valid when an incidental fresh entry signal is invalidated', async () => {
+        let quote: ((message: Message) => void) | undefined;
+        let quoteCount = 0;
+        const view = await setup({
+            executionMode: 'continuous', ouAutomationBothEnabled: false,
+            tickSpeed: 'normal', tradeLimit: 2,
+        }, request => {
+            if (!request.proposal) return undefined;
+            if (request.subscribe) return Promise.resolve({});
+            if (++quoteCount === 2) return new Promise(resolve => { quote = resolve; });
+            return undefined;
+        }, ['R_10']);
+        const buys = () => view.send.mock.calls.filter(([req]) => req.buy);
+        await prepareFirstEntry(view);
+        expect(buys()).toHaveLength(1);
+        await emitTick(view, 'R_10', 44, 6);
+        await emitTick(view, 'R_10', 45, 8); // Establish a lead while the first contract is open.
+        await emitTick(view, 'R_10', 46, 2); // A fresh equality is incidental to this active cycle.
+        await finalize(view);
+        await advance(1500);
+        expect(quote).toBeDefined();
+        expect(buys()).toHaveLength(1);
+        await emitTick(view, 'R_10', 47, 5); // Invalidate the incidental signal, but keep the lane eligible.
+        await act(async () => { quote?.({ proposal: { id: 'continuation-quote', ask_price: 0.35 } }); });
+        expect(buys()).toHaveLength(2);
+        expect(buys()[1][0].buy).toBe('continuation-quote');
+        view.unmount();
+    });
+
+    it('keeps the same Back-to-Back cycle through a lost histogram lead and an eligibility pause', async () => {
+        const view = await setup({
+            executionMode: 'continuous', ouAutomationBothEnabled: false,
+            tickSpeed: 'normal', tradeLimit: 3,
+        }, undefined, ['R_10']);
+        const buys = () => view.send.mock.calls.filter(([req]) => req.buy);
+        await prepareFirstEntry(view);
+        expect(buys()).toHaveLength(1);
+
+        await emitTick(view, 'R_10', 44, 5); // Major Histogram falls below its opponent.
+        await finalize(view);
+        await advance(1500);
+        expect(buys()).toHaveLength(2);
+
+        for (let epoch = 45; epoch <= 48; epoch += 1) await emitTick(view, 'R_10', epoch, 0);
+        await finalize(view, 987655);
+        await advance(1500);
+        expect(buys()).toHaveLength(2); // Four zeroes fail the strict digit gate.
+
+        for (let epoch = 49; epoch <= 88; epoch += 1) await emitTick(view, 'R_10', epoch, 5);
+        await advance(1500);
+        expect(buys()).toHaveLength(3); // Same market qualifies again; no new histogram entry occurred.
+        await finalize(view, 987656);
+        await emitTick(view, 'R_10', 89, 5);
+        await advance(1500);
+        expect(buys()).toHaveLength(3); // Trade limit closed the cycle.
+        fireEvent.click(screen.getByRole('button', { name: /^stop$/i }));
+        await emitTick(view, 'R_10', 90, 8);
+        expect(buys()).toHaveLength(3);
+        view.unmount();
+    });
+
     it('drains overlapping Fast contracts before accepting an entry for the next cycle', async () => {
         const view = await setup({
             executionMode: 'continuous', ouAutomationBothEnabled: false,
