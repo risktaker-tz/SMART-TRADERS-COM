@@ -341,6 +341,27 @@ describe('Over & Under Automation workspace — independent visual selectors (fu
         expect(confirmationData.options.length).toBe(18);
     });
 
+    it('uses the edited prediction for each shadow and the edited displayed data for each foreground', () => {
+        const counts = [0, 0, 9, 0, 0, 12, 0, 0, 9, 0];
+        renderWorkspace({
+            config: {
+                ouAutomationBothEnabled: true,
+                ouAutomationOverPrediction: 5,
+                ouAutomationOverDataBarrier: 4,
+                ouAutomationUnderPrediction: 5,
+                ouAutomationUnderDataBarrier: 7,
+            },
+            activeSelections: {
+                over: selectionOf('R_100', 'Over market', counts),
+                under: selectionOf('R_10', 'Under market', counts),
+            },
+        });
+        const overChart = screen.getByRole('img', { name: /Over — Major Histogram Over 4.*OVER: 70.0 percent.*Trade prediction Over 5: 30.0 percent/ });
+        const underChart = screen.getByRole('img', { name: /Under — Major Histogram Under 7.*UNDER: 70.0 percent.*Trade prediction Under 5: 30.0 percent/ });
+        expect(overChart.querySelector('.dtl__histogram-shadow-value')).toHaveTextContent('30.0%');
+        expect(underChart.querySelector('.dtl__histogram-shadow-value')).toHaveTextContent('30.0%');
+    });
+
     it('keeps only the display selectors and sampling mode inside the Major Histogram controls', () => {
         const { container } = renderWorkspace();
         const major = container.querySelector('.dtl__oua-panel');

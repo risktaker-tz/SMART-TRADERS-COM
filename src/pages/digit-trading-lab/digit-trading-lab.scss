@@ -5260,6 +5260,11 @@ body.dtl-card-dragging--active .dtl__sortable {
     align-items: flex-end;
     gap: 0.8rem;
     margin-bottom: 0.6rem;
+
+    .dtl__histogram-major-select-wrap {
+        align-self: flex-start;
+        max-width: 100%;
+    }
 }
 
 .dtl__oua-side--disabled {
