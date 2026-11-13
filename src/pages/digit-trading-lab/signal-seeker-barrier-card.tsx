@@ -21,8 +21,7 @@
 import React from 'react';
 import Text from '@/components/shared_ui/text';
 import CollapsibleCard from './collapsible-card';
-import { QuestionHint } from './form-fields';
-import { DropdownField } from './form-fields';
+import { DropdownField, NumberField, QuestionHint } from './form-fields';
 import {
     SIGNAL_SEEKER_DEFAULT_BARRIERS,
     SIGNAL_SEEKER_SERIES_B_BARRIERS,
@@ -56,6 +55,16 @@ const barrierOptions = (side: 'over' | 'under'): { value: string; label: string 
     return options;
 };
 
+/** The Filter-OFF-only ENHANCED Stage 1 candidate of one series (§2.2):
+ * one independently editable contract slot, never linked to Stage 3. */
+export type SignalSeekerEnhancedCandidate = { side: 'over' | 'under'; barrier: number };
+export type SignalSeekerEnhancedCandidates = { A: SignalSeekerEnhancedCandidate; B: SignalSeekerEnhancedCandidate };
+/** The per-series Filter-OFF tier thresholds (§8.2/§8.4). */
+export type SignalSeekerOffThresholdSet = { standard: number; enhanced: number; cap: number };
+export type SignalSeekerOffThresholdsBySeries = { A: SignalSeekerOffThresholdSet; B: SignalSeekerOffThresholdSet };
+/** The per-stage Filter-ON per-digit thresholds (§5). */
+export type SignalSeekerOnThresholds = { A1: number; B1: number; A3: number; B3: number };
+
 export type SignalSeekerBarrierCardProps = {
     sides: SignalSeekerPredictionSides;
     barriers: SignalSeekerPredictionBarriers;
@@ -72,6 +81,21 @@ export type SignalSeekerBarrierCardProps = {
     onSideChangeB: (stage: SignalSeekerStageKey, side: 'over' | 'under') => void;
     /** Commit ONE stage's digit in Series B. */
     onChangeB: (stage: SignalSeekerStageKey, digit: number) => void;
+    /** The enhanced Stage 1 candidates (§2.2) — Filter-OFF-only
+     * alternatives at Stage 1, independent per series and from Stage 3. */
+    enhanced: SignalSeekerEnhancedCandidates;
+    /** Commit one part ('side' | 'barrier') of one series' enhanced
+     * Stage 1 candidate. */
+    onEnhancedChange: (series: 'A' | 'B', part: 'side' | 'barrier', value: string) => void;
+    /** Per-series Filter-OFF thresholds (§8.2/§8.4) — defaults
+     * standard 10.0%, enhanced 9.8%, enhanced digit cap 10.0%. */
+    offThresholds: SignalSeekerOffThresholdsBySeries;
+    /** Commit one Filter-OFF threshold — never touches Filter-ON values. */
+    onOffThresholdChange: (series: 'A' | 'B', key: 'standard' | 'enhanced' | 'cap', value: number) => void;
+    /** Per-stage Filter-ON per-digit thresholds (§5) — default 9.8%. */
+    onThresholds: SignalSeekerOnThresholds;
+    /** Commit one Filter-ON threshold — never touches Filter-OFF values. */
+    onOnThresholdChange: (key: keyof SignalSeekerOnThresholds, value: number) => void;
     /** Market Qualification Filter (dual-series spec §4) — default OFF
      * for new/unsaved configurations; saved choices always take
      * precedence. */
@@ -88,9 +112,16 @@ export type SignalSeekerBarrierCardProps = {
     wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
 };
 
+/** The default enhanced-candidate barrier per series (§2.2): Over 2 on
+ * Series A, Under 7 on Series B. */
+const ENHANCED_DEFAULT_BARRIERS: Record<'A' | 'B', number> = { A: 2, B: 7 };
+
 /** One series section: its heading describes the DEFAULT strategy
- * (§2) — every stage's side and digit remain freely selectable. */
+ * (§2) — every stage's side and digit remain freely selectable, plus
+ * the series' own Filter-OFF-only enhanced Stage 1 candidate and tier
+ * thresholds (§2.2/§8). */
 const SeriesSection = ({
+    series,
     heading,
     hint,
     sides,
@@ -98,7 +129,12 @@ const SeriesSection = ({
     defaults,
     onSideChange,
     onChange,
+    enhanced,
+    onEnhancedChange,
+    offThresholds,
+    onOffThresholdChange,
 }: {
+    series: 'A' | 'B';
     heading: string;
     hint: string;
     sides: SignalSeekerPredictionSides;
@@ -106,6 +142,10 @@ const SeriesSection = ({
     defaults: Record<SignalSeekerStageKey, number>;
     onSideChange: (stage: SignalSeekerStageKey, side: 'over' | 'under') => void;
     onChange: (stage: SignalSeekerStageKey, digit: number) => void;
+    enhanced: SignalSeekerEnhancedCandidate;
+    onEnhancedChange: (part: 'side' | 'barrier', value: string) => void;
+    offThresholds: SignalSeekerOffThresholdSet;
+    onOffThresholdChange: (key: 'standard' | 'enhanced' | 'cap', value: number) => void;
 }) => (
     <div className='dtl__ss-series-section'>
         <span className='dtl__mm-labelrow'>
@@ -149,6 +189,70 @@ const SeriesSection = ({
                 </div>
             );
         })}
+        {/* §2.2 — the Filter-OFF-only ENHANCED Stage 1 candidate: an
+            alternative purchase contract AT Stage 1, independent of the
+            standard Stage 1 above and of this series' Stage 3 below. */}
+        <div className='dtl__ss-field'>
+            <span className='dtl__mm-labelrow'>
+                <Text size='xs' color='less-prominent'>
+                    Stage 1 enhanced
+                    {enhanced.barrier !== ENHANCED_DEFAULT_BARRIERS[series]
+                        ? ` (default ${ENHANCED_DEFAULT_BARRIERS[series]})`
+                        : ''}
+                </Text>
+                <QuestionHint
+                    label={`${heading} — Stage 1 enhanced candidate`}
+                    text='Filter OFF only: an alternative Stage 1 contract with the stricter average gate (default avg <= 9.8% and every losing digit <= 10.0%). A win or loss at Stage 1 always moves exactly like the standard Stage 1 — never to Stage 3. Independent of the standard Stage 1 and of Stage 3.'
+                />
+            </span>
+            <div className='dtl__ss-field-pair'>
+                <DropdownField
+                    label=''
+                    noLabel
+                    value={enhanced.side}
+                    options={SIDE_OPTIONS}
+                    onChange={next => onEnhancedChange('side', next === 'under' ? 'under' : 'over')}
+                />
+                <DropdownField
+                    label=''
+                    noLabel
+                    value={String(enhanced.barrier)}
+                    options={barrierOptions(enhanced.side)}
+                    onChange={digit => onEnhancedChange('barrier', digit)}
+                />
+            </div>
+        </div>
+        {/* §8.2/§8.4 — the series' Filter-OFF tier thresholds (inclusive
+            percentages, unrounded math; isolated from Filter-ON values). */}
+        <div className='dtl__ss-thresholds'>
+            <NumberField
+                label='OFF std avg'
+                value={offThresholds.standard}
+                onChange={value => onOffThresholdChange('standard', value)}
+                min={0}
+                max={100}
+                step={0.1}
+                suffix='%'
+            />
+            <NumberField
+                label='OFF enh avg'
+                value={offThresholds.enhanced}
+                onChange={value => onOffThresholdChange('enhanced', value)}
+                min={0}
+                max={100}
+                step={0.1}
+                suffix='%'
+            />
+            <NumberField
+                label='OFF enh cap'
+                value={offThresholds.cap}
+                onChange={value => onOffThresholdChange('cap', value)}
+                min={0}
+                max={100}
+                step={0.1}
+                suffix='%'
+            />
+        </div>
     </div>
 );
 
@@ -161,6 +265,12 @@ const SignalSeekerBarrierCard = ({
     onChange,
     onSideChangeB,
     onChangeB,
+    enhanced,
+    onEnhancedChange,
+    offThresholds,
+    onOffThresholdChange,
+    onThresholds,
+    onOnThresholdChange,
     filterEnabled,
     onFilterChange,
     onReset,
@@ -178,22 +288,32 @@ const SignalSeekerBarrierCard = ({
         >
             <div className='dtl__mm-body'>
                 <SeriesSection
+                    series='A'
                     heading='Series A — Over-side'
-                    hint='Series A defaults: Stage 1 Over 1, Stage 2 Under 6, Stage 3 Over 2, Stage 4 Under 6. Every stage contract and barrier is freely changeable; the cycle runs entirely on the series chosen at Stage 1.'
+                    hint='Series A defaults: Stage 1 Over 1 (standard), Stage 2 Under 6, Stage 3 Over 2, Stage 4 Under 6, Stage 1 enhanced Over 2. Every stage contract and barrier is freely changeable; the cycle runs entirely on the series chosen at Stage 1.'
                     sides={sides}
                     barriers={barriers}
                     defaults={SIGNAL_SEEKER_DEFAULT_BARRIERS}
                     onSideChange={onSideChange}
                     onChange={onChange}
+                    enhanced={enhanced.A}
+                    onEnhancedChange={(part, value) => onEnhancedChange('A', part, value)}
+                    offThresholds={offThresholds.A}
+                    onOffThresholdChange={(key, value) => onOffThresholdChange('A', key, value)}
                 />
                 <SeriesSection
+                    series='B'
                     heading='Series B — Under-side'
-                    hint='Series B defaults: Stage 1 Under 8, Stage 2 Over 3, Stage 3 Under 7, Stage 4 Over 3. Every stage contract and barrier is freely changeable, independent of Series A.'
+                    hint='Series B defaults: Stage 1 Under 8 (standard), Stage 2 Over 3, Stage 3 Under 7, Stage 4 Over 3, Stage 1 enhanced Under 7. Every stage contract and barrier is freely changeable, independent of Series A.'
                     sides={sidesB}
                     barriers={barriersB}
                     defaults={SIGNAL_SEEKER_SERIES_B_BARRIERS}
                     onSideChange={onSideChangeB}
                     onChange={onChangeB}
+                    enhanced={enhanced.B}
+                    onEnhancedChange={(part, value) => onEnhancedChange('B', part, value)}
+                    offThresholds={offThresholds.B}
+                    onOffThresholdChange={(key, value) => onOffThresholdChange('B', key, value)}
                 />
 
                 {/* Market Qualification Filter — immediately after the
@@ -209,6 +329,59 @@ const SignalSeekerBarrierCard = ({
                         <span className='dtl__strategy-auto-track' aria-hidden='true' />
                         <span className='dtl__strategy-auto-label'>Market Qualification Filter</span>
                     </label>
+                </div>
+
+                {/* §5 — the Filter-ON per-stage per-digit thresholds
+                    (inclusive, default 9.8%): fully isolated from the
+                    Filter-OFF thresholds above (§14.25). */}
+                <div className='dtl__ss-field'>
+                    <span className='dtl__mm-labelrow'>
+                        <Text size='xs' color='less-prominent'>
+                            Filter-ON per-digit maxima
+                        </Text>
+                        <QuestionHint
+                            label='Filter-ON per-digit maxima'
+                            text='With the Market Qualification Filter ON, EVERY required losing digit of the active stage contract must sit at or below this percentage (inclusive). One threshold per signal-seeking stage; Stage 2/4 keep the 9.8% default. Changing these never changes the Filter-OFF averages, and vice versa.'
+                        />
+                    </span>
+                    <div className='dtl__ss-thresholds'>
+                        <NumberField
+                            label='A St 1'
+                            value={onThresholds.A1}
+                            onChange={value => onOnThresholdChange('A1', value)}
+                            min={0}
+                            max={100}
+                            step={0.1}
+                            suffix='%'
+                        />
+                        <NumberField
+                            label='B St 1'
+                            value={onThresholds.B1}
+                            onChange={value => onOnThresholdChange('B1', value)}
+                            min={0}
+                            max={100}
+                            step={0.1}
+                            suffix='%'
+                        />
+                        <NumberField
+                            label='A St 3'
+                            value={onThresholds.A3}
+                            onChange={value => onOnThresholdChange('A3', value)}
+                            min={0}
+                            max={100}
+                            step={0.1}
+                            suffix='%'
+                        />
+                        <NumberField
+                            label='B St 3'
+                            value={onThresholds.B3}
+                            onChange={value => onOnThresholdChange('B3', value)}
+                            min={0}
+                            max={100}
+                            step={0.1}
+                            suffix='%'
+                        />
+                    </div>
                 </div>
 
                 {/* Reset to Defaults — bottom of the card (master spec §3).

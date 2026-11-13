@@ -77,6 +77,22 @@ const errorResult = (message: string) => ({
     error: message,
 });
 
+/** Default Filter-OFF sample (percentages 9.0/9.0/10.0/10.7/10.7/10.6/
+ * 10.0×4): every Series-A stage gate passes — §8.3.2 then prefers the
+ * enhanced Over 2 at Stage 1. */
+const DEFAULT_SS_SEED = [
+    ...Array(90).fill(0),
+    ...Array(90).fill(1),
+    ...Array(100).fill(2),
+    ...Array(107).fill(3),
+    ...Array(107).fill(4),
+    ...Array(106).fill(5),
+    ...Array(100).fill(6),
+    ...Array(100).fill(7),
+    ...Array(100).fill(8),
+    ...Array(100).fill(9),
+];
+
 /** A 1000-digit window where every digit in `rare` occupies exactly
  * `rareEach` slots and digit 5 fills the rest. */
 const seedFor = (rare: number[], rareEach: number): number[] => {
@@ -108,6 +124,7 @@ describe('Signal Seeker Auto — dual series', () => {
         settleLast: (profit: number) => Promise<void>;
         confirmTick: (digit?: number) => void;
         waitMs: (ms: number) => Promise<void>;
+        waitForPurchases: (count: number, capMs?: number) => Promise<void>;
     };
 
     const buildHarness = (configOverrides: Partial<ContractTypeConfig> = {}, markets = ['A', 'B', 'C', 'D', 'E']) => {
@@ -159,7 +176,7 @@ describe('Signal Seeker Auto — dual series', () => {
                     return jest.fn();
                 }
             ),
-            fetchRecentDigits: jest.fn(async (symbol: string) => [...(seedBySymbol[symbol] ?? [])]),
+            fetchRecentDigits: jest.fn(async (symbol: string) => [...(seedBySymbol[symbol] ?? DEFAULT_SS_SEED)]),
             calculateStake: calculateNextStake,
             processResult: processTradeResult,
             evaluateStops: evaluateSessionRiskStops,
@@ -194,7 +211,7 @@ describe('Signal Seeker Auto — dual series', () => {
         });
 
         const flush = async () => {
-            for (let index = 0; index < 10; index += 1) await Promise.resolve();
+            for (let index = 0; index < 60; index += 1) await Promise.resolve();
         };
 
         const harnessLocal = {
@@ -224,6 +241,12 @@ describe('Signal Seeker Auto — dual series', () => {
             flush,
             waitMs: async (ms: number) => {
                 await new Promise(resolve => setTimeout(resolve, ms));
+            },
+            waitForPurchases: async (count: number, capMs = 10000) => {
+                const deadline = Date.now() + capMs;
+                while (Date.now() < deadline && purchases.length < count) {
+                    await new Promise(resolve => setTimeout(resolve, 50));
+                }
             },
             settleLast: async (profit: number) => {
                 const entry = settlements[settlements.length - 1];
@@ -265,56 +288,95 @@ describe('Signal Seeker Auto — dual series', () => {
         localStorage.clear();
     });
 
-    it('AUTO-01 (§8.1/§14.6): filter OFF — the fresh cycle RANDOMLY picks a series, repeats allowed, Series B runs its own contracts', async () => {
+    it('AUTO-01 (§8.3/§14.11): filter OFF — DETERMINISTIC selection: lowest standard average wins, ties cycle after the last market, no randomness', async () => {
         jest.useRealTimers();
-        (Math.random as jest.Mock).mockReturnValue(0.99); // Series B
         const local = buildHarness({}, ['A', 'B']);
+        // p0=p1=5 (Over 1 avg 5.0), p2=20 (enhanced avg 10 + cap breach),
+        // p8=p9=9 (Under 8 avg 9.0), p7=10.4 (Under 7 cap breach).
+        const profileQ = [
+            ...Array(50).fill(0),
+            ...Array(50).fill(1),
+            ...Array(200).fill(2),
+            ...Array(104).fill(3),
+            ...Array(104).fill(4),
+            ...Array(104).fill(5),
+            ...Array(104).fill(6),
+            ...Array(104).fill(7),
+            ...Array(90).fill(8),
+            ...Array(90).fill(9),
+        ];
+        local.seedBySymbol.A = profileQ;
+        local.seedBySymbol.B = profileQ;
         local.controller.start();
         await local.flush();
-        // Series B Stage 1 default = UNDER 8.
-        expect(local.purchases[0]).toMatchObject({ symbol: 'A', contractType: 'DIGITUNDER', barrier: 8 });
-        expect(local.lastSnapshot?.series).toBe('B');
-
-        // S1 WIN → fresh cycle: random picks B AGAIN (0.99) — the same
-        // series may legitimately repeat — and B's Stage 1 re-arms.
-        await local.settleLast(0.5);
-        await local.waitMs(60);
-        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 8 });
-        expect(local.lastSnapshot?.series).toBe('B');
-        local.controller.stop();
-    });
-
-    it("AUTO-02 (§14.5): the series is LOCKED for the whole recovery cycle — a Series B loss recovers with B's contracts only", async () => {
-        jest.useRealTimers();
-        (Math.random as jest.Mock).mockReturnValue(0.99); // Series B
-        const local = buildHarness({}, ['A', 'B', 'C']);
-        local.controller.start();
-        await local.flush();
-
-        // B Stage 1 (Under 8) LOSS → B Stage 2 = OVER 3 (never A's Under 6).
-        await local.settleLast(-0.5);
-        await local.waitMs(60);
-        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 3 });
-        expect(local.lastSnapshot?.series).toBe('B');
-
-        // B Stage 2 LOSS → B Stage 3 = UNDER 7 (next market, §9.2).
-        await local.settleLast(-0.5);
-        await local.waitMs(60);
-        expect(local.purchases[2]).toMatchObject({ symbol: 'C', contractType: 'DIGITUNDER', barrier: 7 });
-
-        // B Stage 3 LOSS → B Stage 4 = OVER 3 (different market, §9.2).
-        await local.settleLast(-0.5);
-        await local.waitMs(60);
-        expect(local.purchases[3]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 3 });
-
-        // B Stage 4 settles → a NEW cycle picks Series A (random 0).
-        (Math.random as jest.Mock).mockReturnValue(0);
-        await local.settleLast(0.5);
-        await local.waitMs(60);
-        expect(local.purchases[4]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 1 });
+        // No enhanced candidate qualifies anywhere → STANDARD tier → the
+        // lowest average (5.0 on A) wins: Series A Over 1 on market A.
+        await local.waitForPurchases(1);
+        expect(local.purchases[0]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
         expect(local.lastSnapshot?.series).toBe('A');
+
+        // S1 WIN → fresh scan excluding A: B's standard candidates tie at
+        // 9.0 → cyclic order after A picks B, Series A before B.
+        await local.settleLast(0.5);
+        await local.waitForPurchases(2);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.lastSnapshot?.series).toBe('A');
+
+        // S1 WIN again → only A is scannable → its 5.0 average wins again
+        // (revisiting A is legal: B intervened — §9.2).
+        await local.settleLast(0.5);
+        await local.waitForPurchases(3);
+        expect(local.purchases[2]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
         local.controller.stop();
-    });
+    }, 30000);
+
+    it('AUTO-02 (§8.3.2/§14.13): filter OFF — the ENHANCED tier is preferred and a Stage 1 Under 7 LOSS goes to Series B Stage 2 Over 3, NEVER Stage 3', async () => {
+        jest.useRealTimers();
+        const local = buildHarness({}, ['A', 'B', 'C']);
+        // p0=12, p1=5, p2=5, p3=5, p4-p6=15, p7=8, p8=p9=10:
+        // A-enhanced Over 2 blocked by the 10% cap (digit 0 at 12);
+        // B-enhanced Under 7 avg 9.333 <= 9.8 with all digits <= 10 — the
+        // ONLY enhanced candidate → the ENHANCED tier wins (§8.3.2).
+        const profileP = [
+            ...Array(120).fill(0),
+            ...Array(50).fill(1),
+            ...Array(50).fill(2),
+            ...Array(50).fill(3),
+            ...Array(150).fill(4),
+            ...Array(150).fill(5),
+            ...Array(150).fill(6),
+            ...Array(80).fill(7),
+            ...Array(100).fill(8),
+            ...Array(100).fill(9),
+        ];
+        local.seedBySymbol.A = profileP;
+        local.seedBySymbol.B = profileP;
+        local.seedBySymbol.C = profileP;
+        local.controller.start();
+        await local.flush();
+        await local.waitForPurchases(1);
+        expect(local.purchases[0]).toMatchObject({ symbol: 'A', contractType: 'DIGITUNDER', barrier: 7 });
+        expect(local.lastSnapshot?.series).toBe('B');
+
+        // S1 WIN → fresh scan excluding A → B (cyclic) → Under 7 again.
+        await local.settleLast(0.5);
+        await local.waitForPurchases(2);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 7 });
+
+        // S1 LOSS → the series STAYS B and the NEXT stage is Stage 2 =
+        // Over 3 on a different market (§9.2) — never Stage 3's Under 7.
+        await local.settleLast(-0.5);
+        await local.waitForPurchases(3);
+        expect(local.purchases[2]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', barrier: 3 });
+        expect(local.lastSnapshot?.series).toBe('B');
+        expect(local.lastSnapshot?.phase).toBe('FIRST_UNDER_6'); // stage 2 identity
+
+        // S2 WIN → fresh Stage 1 again (enhanced tier, cyclic after C → A).
+        await local.settleLast(0.5);
+        await local.waitForPurchases(4);
+        expect(local.purchases[3]).toMatchObject({ symbol: 'A', contractType: 'DIGITUNDER', barrier: 7 });
+        local.controller.stop();
+    }, 30000);
 
     it('AUTO-03 (§10/§14.17): filter ON fresh Stage 1 assesses BOTH series — the first qualifying signal locks its series', async () => {
         jest.useRealTimers();
@@ -494,6 +556,17 @@ describe('Signal Seeker Auto — dual series', () => {
         expect(loaded.predictionBarriersB).toEqual(SIGNAL_SEEKER_SERIES_B_BARRIERS);
         // A previously SAVED filter choice always beats the new OFF default.
         expect(loaded.marketQualificationFilter).toBe(true);
+        // §2.2/§8/§12 — the NEW v2 slots initialize from their defaults
+        // where nothing is saved: enhanced Over 2 / Under 7, 9.8 Filter-ON
+        // thresholds, 10.0/9.8/10.0 Filter-OFF tiers.
+        expect(loaded.predictionSideEnhancedA).toBe('over');
+        expect(loaded.predictionBarrierEnhancedA).toBe(2);
+        expect(loaded.predictionSideEnhancedB).toBe('under');
+        expect(loaded.predictionBarrierEnhancedB).toBe(7);
+        expect(loaded.filterOnThresholdA1).toBe(9.8);
+        expect(loaded.filterOffStandardAvgB).toBe(10.0);
+        expect(loaded.filterOffEnhancedAvgB).toBe(9.8);
+        expect(loaded.filterOffEnhancedCapB).toBe(10.0);
     });
 
     it('AUTO-PERSIST (§4): no saved filter choice → OFF; a saved OFF stays OFF; corrupt Series B values fall back to B defaults', () => {
@@ -524,6 +597,28 @@ describe('Signal Seeker Auto — dual series', () => {
         const repaired = loadAllConfigs().signal_seeker;
         expect(repaired.predictionSidesB.stage_2_first_under).toBe('under');
         expect(repaired.predictionBarriersB.stage_2_first_under).toBe(3);
+
+        // §14.26 — v2 slots: saved decimals preserved; corrupt values fall
+        // back to their own defaults, never to another mode's values.
+        localStorage.setItem(
+            STORAGE_KEY,
+            JSON.stringify({
+                signal_seeker: {
+                    predictionBarrierEnhancedA: 4,
+                    predictionSideEnhancedB: 'over',
+                    filterOnThresholdB1: 11.25,
+                    filterOffEnhancedCapA: 10.5,
+                    filterOffStandardAvgB: 'garbage',
+                },
+            })
+        );
+        const v2 = loadAllConfigs().signal_seeker;
+        expect(v2.predictionBarrierEnhancedA).toBe(4);
+        expect(v2.predictionSideEnhancedB).toBe('over');
+        expect(v2.filterOnThresholdB1).toBe(11.25);
+        expect(v2.filterOffEnhancedCapA).toBe(10.5);
+        expect(v2.filterOffStandardAvgB).toBe(10.0); // corrupt → default
+        expect(v2.filterOffEnhancedAvgB).toBe(9.8); // untouched default
     });
 
     it('AUTO-ERR (§11): a transient purchase failure keeps the run alive — bounded pause, then the SAME step retries', async () => {

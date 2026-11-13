@@ -49,13 +49,21 @@ import {
     withSignalSeekerIndex,
 } from './signal-seeker-rotation';
 import {
+    evaluateSignalSeekerOffQualification,
     evaluateSignalSeekerQualification,
     normalizeSignalSeekerPredictionBarriers,
     normalizeSignalSeekerPredictionSides,
+    selectSignalSeekerOffStage1,
     SIGNAL_SEEKER_INITIAL_PHASE,
+    SIGNAL_SEEKER_QUALIFICATION_THRESHOLD,
     SIGNAL_SEEKER_STAGE_EXECUTION,
+    signalSeekerOffGateFor,
+    signalSeekerQualificationDigits,
     type SignalSeekerContract,
     signalSeekerContractForSide,
+    type SignalSeekerOffStage1Candidate,
+    type SignalSeekerOffThresholds,
+    type SignalSeekerOffTier,
     type SignalSeekerPhase,
     type SignalSeekerQualification,
     type SignalSeekerSeries,
@@ -85,6 +93,20 @@ export type SignalSeekerTradeConfig = Pick<
     | 'predictionSides'
     | 'predictionBarriersB'
     | 'predictionSidesB'
+    | 'predictionSideEnhancedA'
+    | 'predictionBarrierEnhancedA'
+    | 'predictionSideEnhancedB'
+    | 'predictionBarrierEnhancedB'
+    | 'filterOnThresholdA1'
+    | 'filterOnThresholdB1'
+    | 'filterOnThresholdA3'
+    | 'filterOnThresholdB3'
+    | 'filterOffStandardAvgA'
+    | 'filterOffEnhancedAvgA'
+    | 'filterOffEnhancedCapA'
+    | 'filterOffStandardAvgB'
+    | 'filterOffEnhancedAvgB'
+    | 'filterOffEnhancedCapB'
     | 'marketQualificationFilter'
 >;
 
@@ -368,13 +390,164 @@ export const createSignalSeekerController = (
         return signalSeekerContractForSide(sides[stageKey], barriers[stageKey]);
     };
 
-    /** Fresh Stage 1 = a NEW recovery cycle (dual-series spec §3/§8.1/
-     * §10): with the filter OFF the series is a fresh random selection
-     * (the same series may legitimately repeat); with the filter ON it
-     * stays unlocked (null) until the first qualifying Stage-1 signal
-     * locks it. */
-    const selectSeriesForFreshCycle = (filterOn: boolean): void => {
-        series = filterOn ? null : Math.random() < 0.5 ? 'A' : 'B';
+    /** Fresh Stage 1 = a NEW recovery cycle (dynamic Stage-1 spec §3):
+     * BOTH modes leave the series unlocked (null) — the filter-ON gate
+     * locks it on the first qualifying Stage-1 signal (§10), and the
+     * filter-OFF gate locks it when the deterministic four-candidate
+     * selection picks the Stage 1 opportunity (§8.3). */
+    const beginFreshStage1 = (): void => {
+        series = null;
+    };
+
+    // ── Filter OFF — adaptive Stage 1 selection (§8) ────────────────────
+    /** One evaluated candidate list per selected market, refreshed at
+     * most once per rescan window — no redundant polling (§10). Cleared
+     * on every new run. */
+    const OFF_SCAN_STALE_MS = 1000;
+    const offScanCache = new Map<string, { at: number; candidates: SignalSeekerOffStage1Candidate[] }>();
+    // Fingerprint of every saved setting the §8 gates read — a committed
+    // edit (barrier, side, threshold) invalidates the cached candidate
+    // evaluations immediately, so the next scan uses LIVE config (§8.3.1).
+    let offScanConfigFingerprint = '';
+    const offScanConfigKey = (config: SignalSeekerTradeConfig): string =>
+        JSON.stringify([
+            config?.predictionSides,
+            config?.predictionBarriers,
+            config?.predictionSidesB,
+            config?.predictionBarriersB,
+            config?.predictionSideEnhancedA,
+            config?.predictionBarrierEnhancedA,
+            config?.predictionSideEnhancedB,
+            config?.predictionBarrierEnhancedB,
+            config?.filterOffStandardAvgA,
+            config?.filterOffEnhancedAvgA,
+            config?.filterOffEnhancedCapA,
+            config?.filterOffStandardAvgB,
+            config?.filterOffEnhancedAvgB,
+            config?.filterOffEnhancedCapB,
+            config?.filterOnThresholdA1,
+            config?.filterOnThresholdB1,
+            config?.filterOnThresholdA3,
+            config?.filterOnThresholdB3,
+        ]);
+
+    /** Unrounded per-digit percentages from a market's OWN tick sample
+     * (§8.1) — the same window size the live gate uses. */
+    const percentagesFromSample = (digits: number[]): { percentages: number[]; sampleSize: number } => {
+        const window = Math.max(1, Math.round(engine.getTickWindow() || 1000));
+        const recent = digits.slice(-window);
+        const counts = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for (const digit of recent) counts[digit] += 1;
+        const sampleSize = recent.length;
+        return {
+            percentages: counts.map(count => (sampleSize > 0 ? (count * 100) / sampleSize : 0)),
+            sampleSize,
+        };
+    };
+
+    /** The SAVED Filter-OFF thresholds for one series (§8.2/§8.4). */
+    const offThresholdsFor = (
+        config: SignalSeekerTradeConfig,
+        activeSeries: SignalSeekerSeries
+    ): SignalSeekerOffThresholds =>
+        activeSeries === 'B'
+            ? {
+                  standardAverageMax: config?.filterOffStandardAvgB ?? 10.0,
+                  enhancedAverageMax: config?.filterOffEnhancedAvgB ?? 9.8,
+                  enhancedDigitCap: config?.filterOffEnhancedCapB ?? 10.0,
+              }
+            : {
+                  standardAverageMax: config?.filterOffStandardAvgA ?? 10.0,
+                  enhancedAverageMax: config?.filterOffEnhancedAvgA ?? 9.8,
+                  enhancedDigitCap: config?.filterOffEnhancedCapA ?? 10.0,
+              };
+
+    /** The FOUR Stage 1 candidates for one market (§8.2/§14.5): each
+     * series' STANDARD candidate (its existing Stage 1 settings) and its
+     * ENHANCED candidate (its own independent slot — never Stage 3). */
+    const offStage1CandidatesFor = (
+        config: SignalSeekerTradeConfig,
+        market: string
+    ): SignalSeekerOffStage1Candidate[] => {
+        const settingsA = seriesSettings(config, 'A');
+        const settingsB = seriesSettings(config, 'B');
+        return [
+            {
+                series: 'A',
+                tier: 'standard',
+                side: settingsA.sides.stage_1_initial_over,
+                barrier: settingsA.barriers.stage_1_initial_over,
+                market,
+                average: 0,
+            },
+            {
+                series: 'B',
+                tier: 'standard',
+                side: settingsB.sides.stage_1_initial_over,
+                barrier: settingsB.barriers.stage_1_initial_over,
+                market,
+                average: 0,
+            },
+            {
+                series: 'A',
+                tier: 'enhanced',
+                side: config?.predictionSideEnhancedA ?? 'over',
+                barrier: config?.predictionBarrierEnhancedA ?? 2,
+                market,
+                average: 0,
+            },
+            {
+                series: 'B',
+                tier: 'enhanced',
+                side: config?.predictionSideEnhancedB ?? 'under',
+                barrier: config?.predictionBarrierEnhancedB ?? 7,
+                market,
+                average: 0,
+            },
+        ];
+    };
+
+    /** Evaluate one candidate's §8.1 tier gate on given market data and
+     * carry the candidate's unrounded losing-digit average for the §8.3
+     * selection. */
+    const evaluateOffCandidate = (
+        candidate: SignalSeekerOffStage1Candidate,
+        config: SignalSeekerTradeConfig,
+        percentages: number[] | null,
+        sampleSize: number,
+        requiredSample: number
+    ): { candidate: SignalSeekerOffStage1Candidate; qualification: SignalSeekerQualification } => {
+        const qualification = evaluateSignalSeekerOffQualification(
+            candidate.side,
+            candidate.barrier,
+            percentages,
+            sampleSize,
+            requiredSample,
+            signalSeekerOffGateFor(candidate.tier, offThresholdsFor(config, candidate.series))
+        );
+        const losing = signalSeekerQualificationDigits(candidate.side, candidate.barrier);
+        const average =
+            percentages && sampleSize > 0
+                ? losing.reduce((sum, digit) => sum + (percentages[digit] ?? 0), 0) / losing.length
+                : Number.POSITIVE_INFINITY;
+        return { candidate: { ...candidate, average }, qualification };
+    };
+
+    /** §5 — the SAVED Filter-ON per-digit threshold for the active
+     * series/stage (default 9.8%); Stage 2/4 keep the 9.8% default. */
+    const filterOnThresholdFor = (
+        config: SignalSeekerTradeConfig,
+        activeSeries: SignalSeekerSeries | null,
+        currentPhase: SignalSeekerPhase
+    ): number => {
+        const stage = signalSeekerStageForPhase(currentPhase);
+        if (stage === 'stage_1_initial_over') {
+            return activeSeries === 'B' ? (config?.filterOnThresholdB1 ?? 9.8) : (config?.filterOnThresholdA1 ?? 9.8);
+        }
+        if (stage === 'stage_3_recovery_over') {
+            return activeSeries === 'B' ? (config?.filterOnThresholdB3 ?? 9.8) : (config?.filterOnThresholdA3 ?? 9.8);
+        }
+        return SIGNAL_SEEKER_QUALIFICATION_THRESHOLD;
     };
 
     const buildSnapshot = (): SignalSeekerControllerSnapshot => {
@@ -460,10 +633,13 @@ export const createSignalSeekerController = (
         }
         marketStatus = 'active_subscribing';
         emit();
-        // ONE bounded history seed for the filter window (no parallel
+        // ONE bounded history seed for the analysis window (no parallel
         // calls, no extra subscriptions — the live appends ride the
         // stream this controller already owns). Stale seeds are dropped.
-        if (engine.getConfig().marketQualificationFilter) {
+        // BOTH filter modes need the window now: Filter ON gates on its
+        // per-digit percentages (§5) and Filter OFF gates on the §8
+        // losing-digit averages of the SAME market-isolated window.
+        {
             const window = Math.max(1, Math.round(engine.getTickWindow() || 1000));
             void engine
                 .fetchRecentDigits(symbol, window)
@@ -577,6 +753,30 @@ export const createSignalSeekerController = (
         // the same explicit reason.
         if (!refreshRotationFromSelection() || !rotation) return 'No eligible markets selected';
         return seek(rotation!);
+    };
+
+    /** One paced gate-scan step shared by BOTH filter modes: advance the
+     * rotation to the next available market (one step per pass, one full
+     * cycle per stage, then a periodic rescan so data stays current) — a
+     * blocked market never executes blind. When no distinct other market
+     * exists the caller keeps waiting in place, monitoring (§8.5/§9.2). */
+    const advanceGateScan = async (run: number): Promise<void> => {
+        if (gateScanStage !== phase) {
+            gateScanStage = phase;
+            gateScanCount = 0;
+        }
+        const eligibleCount = engine.getEligibleMarkets().length;
+        const rescanDue = Date.now() - gateLastScanAt > SIGNAL_SEEKER_GATE_RESCAN_MS;
+        if (gateScanCount >= eligibleCount && !rescanDue) return;
+        if (gateScanCount >= eligibleCount) gateScanCount = 0;
+        const skipReason = await advanceToNextAvailable();
+        if (!canDispatch() || runId !== run) return;
+        gateLastScanAt = Date.now();
+        if (!skipReason) {
+            gateScanCount += 1;
+            ensureTickStream(currentSignalSeekerMarket(rotation!) ?? '');
+            emit();
+        }
     };
 
     // ── Pause (bounded backoff; never spins, never a synthetic loss) ──
@@ -696,7 +896,7 @@ export const createSignalSeekerController = (
                 continue; // re-enter with the tick status resolved
             }
 
-            const symbol = currentSignalSeekerMarket(rotation);
+            let symbol = currentSignalSeekerMarket(rotation);
             if (!symbol) {
                 pause('No eligible markets selected', myRun);
                 return;
@@ -728,22 +928,24 @@ export const createSignalSeekerController = (
             // signal locks the series for the whole recovery cycle (§10).
             let contract: SignalSeekerContract | null = series ? contractForSeriesStage(config, series, phase) : null;
 
-            // 4.5 Market Qualification Filter (master spec §2 + dual-series
-            //     spec §5–§7, §9–§10): with the filter ON, the ACTUAL
-            //     market intended for this purchase must qualify on ITS
-            //     OWN analysis-window percentages (§5 — every required
-            //     digit <= 9.8% inclusive, never averaged) — and for the
-            //     SIGNAL-SEEKING stages (1 and 3) ALSO on the contract's
-            //     required consecutive digit transition (§6). The
-            //     IMMEDIATE RECOVERY stages (2 and 4) execute the moment
-            //     percentages qualify — no pointer requirement (§7). Each
-            //     candidate is also checked against the §9 rotation
-            //     record: the same market may serve the OPPOSITE direction
-            //     only, and a consumed pointer pair can never re-trigger
-            //     (§6.1). When the current market fails, the rotation
-            //     searches the user's other selected markets — never
-            //     executing blind. With the filter OFF this block is
-            //     skipped entirely.
+            // 4.5 Market Qualification Filter (dynamic Stage-1 spec §5–§9):
+            //     with the filter ON, the ACTUAL market intended for this
+            //     purchase must qualify on ITS OWN analysis-window
+            //     percentages (§5 — every required digit <= that stage's
+            //     SAVED per-digit threshold, default 9.8% inclusive, never
+            //     averaged) — and for the SIGNAL-SEEKING stages (1 and 3)
+            //     ALSO on the contract's required consecutive digit
+            //     transition (§6). The IMMEDIATE RECOVERY stages (2 and 4)
+            //     execute the moment percentages qualify — no pointer
+            //     requirement (§7). Each candidate is also checked against
+            //     the §9 rotation record: the same market may serve the
+            //     OPPOSITE direction only, and a consumed pointer pair can
+            //     never re-trigger (§6.1). With the filter OFF the §8
+            //     average gates apply instead: the deterministic four-
+            //     candidate Stage 1 selection (§8.3) and the active-stage
+            //     tier gates on recovery stages (§8.4) — never the Filter-
+            //     ON per-digit test, never a pointer. The two modes never
+            //     mix (§8.6).
             qualificationState = null;
             if (config.marketQualificationFilter) {
                 const executionMode = SIGNAL_SEEKER_STAGE_EXECUTION[signalSeekerStageForPhase(phase)];
@@ -769,7 +971,10 @@ export const createSignalSeekerController = (
                         requiredSample,
                         prevDigit,
                         lastDigit,
-                        executionMode
+                        executionMode,
+                        // §5: each candidate uses ITS OWN series' saved
+                        // Filter-ON per-digit threshold (default 9.8%).
+                        filterOnThresholdFor(config, candidate.seriesOf, phase)
                     );
                     if (evaluation.state !== 'ready') {
                         if (evaluation.state === 'blocked' && !blockedState) blockedState = evaluation;
@@ -815,26 +1020,8 @@ export const createSignalSeekerController = (
                         // Waiting states stay put: the window is still
                         // seeding, or a signal stage is already watching a
                         // qualified market's pointer.
-                        if (gateScanStage !== phase) {
-                            gateScanStage = phase;
-                            gateScanCount = 0;
-                        }
-                        const eligibleCount = engine.getEligibleMarkets().length;
-                        const rescanDue = Date.now() - gateLastScanAt > SIGNAL_SEEKER_GATE_RESCAN_MS;
-                        if (gateScanCount < eligibleCount || rescanDue) {
-                            if (gateScanCount >= eligibleCount) gateScanCount = 0;
-                            const skipReason = await advanceToNextAvailable();
-                            if (!loopActive()) return;
-                            gateLastScanAt = Date.now();
-                            if (!skipReason) {
-                                gateScanCount += 1;
-                                ensureTickStream(currentSignalSeekerMarket(rotation!) ?? '');
-                                emit();
-                            }
-                            // No distinct other market — wait here and keep
-                            // monitoring rather than pausing the run; the
-                            // stage stays active until something qualifies.
-                        }
+                        await advanceGateScan(myRun);
+                        if (!loopActive()) return;
                     }
                     const key = `${qualificationState.state}:${qualificationState.reason}`;
                     if (key !== lastEmittedQualification) {
@@ -848,6 +1035,174 @@ export const createSignalSeekerController = (
                 // series is already locked mid-cycle) and execute it.
                 series = ready.seriesOf;
                 contract = ready.contractOf;
+                gateScanStage = null;
+                gateScanCount = 0;
+                qualificationState = { state: 'ready', reason: '' };
+            } else if (signalSeekerStageForPhase(phase) === 'stage_1_initial_over') {
+                // §8.3 — Stage 1 with the filter OFF: ALWAYS the DETERMINISTIC
+                // four-candidate selection. Scan every ready selected market
+                // OTHER than the immediately previously purchased one,
+                // evaluate all four configured Stage 1 candidates against
+                // their own tier gates, then choose: the ENHANCED tier when
+                // ANY enhanced candidate qualifies, otherwise the STANDARD
+                // tier; within the tier the LOWEST unrounded losing-digit
+                // average; exact ties by cyclic market order beginning
+                // after the last purchased market, then Series A before B.
+                // No randomness, no forced alternation (§14.11).
+                const requiredSample = Math.max(1, Math.round(engine.getTickWindow() || 1000));
+                const eligibleSymbols = engine.getEligibleMarkets().map(entry => entry.symbol);
+                const lastMarket = lastPurchase?.market ?? null;
+                const scannable = eligibleSymbols.filter(entry => !lastMarket || entry !== lastMarket);
+                const now = Date.now();
+                const fingerprint = offScanConfigKey(config);
+                if (fingerprint !== offScanConfigFingerprint) {
+                    // A committed settings edit — every cached evaluation
+                    // is stale; recompute from the current config.
+                    offScanConfigFingerprint = fingerprint;
+                    offScanCache.clear();
+                }
+                for (const scanned of scannable) {
+                    // §8.3/§8.5 — only AVAILABLE markets take part in the
+                    // Stage 1 selection (unavailable ones are skipped
+                    // without a loss, exactly like the pre-purchase check).
+                    if (!(await isMarketAvailable(scanned))) continue;
+                    const cached = offScanCache.get(scanned);
+                    if (cached && now - cached.at <= OFF_SCAN_STALE_MS) continue;
+                    const sample = await engine.fetchRecentDigits(scanned, requiredSample);
+                    if (!loopActive()) return;
+                    const { percentages, sampleSize } = percentagesFromSample(sample);
+                    offScanCache.set(scanned, {
+                        at: now,
+                        candidates: offStage1CandidatesFor(config, scanned).map(original => {
+                            const evaluated = evaluateOffCandidate(
+                                original,
+                                config,
+                                percentages,
+                                sampleSize,
+                                requiredSample
+                            );
+                            return {
+                                ...evaluated.candidate,
+                                qualified: evaluated.qualification.state === 'ready',
+                                average:
+                                    evaluated.qualification.state === 'ready'
+                                        ? evaluated.candidate.average
+                                        : Number.POSITIVE_INFINITY,
+                            };
+                        }),
+                    });
+                }
+                const collectQualified = (): SignalSeekerOffStage1Candidate[] =>
+                    scannable.flatMap(scanned =>
+                        (offScanCache.get(scanned)?.candidates ?? []).filter(entry => entry.qualified)
+                    );
+                let winner = selectSignalSeekerOffStage1(collectQualified(), eligibleSymbols, lastMarket);
+                // §8.3.4 — revalidate the winner against a FRESH same-market
+                // sample immediately before the order; on failure remove it
+                // and recompute the selection from current data — never the
+                // blind runner-up.
+                while (winner) {
+                    const fresh = await engine.fetchRecentDigits(winner.market, requiredSample);
+                    if (!loopActive()) return;
+                    const { percentages, sampleSize } = percentagesFromSample(fresh);
+                    const revalidated = evaluateOffCandidate(winner, config, percentages, sampleSize, requiredSample);
+                    if (revalidated.qualification.state === 'ready') break;
+                    offScanCache.set(winner.market, {
+                        at: Date.now(),
+                        candidates: offStage1CandidatesFor(config, winner.market).map(original => {
+                            const evaluated = evaluateOffCandidate(
+                                original,
+                                config,
+                                percentages,
+                                sampleSize,
+                                requiredSample
+                            );
+                            return {
+                                ...evaluated.candidate,
+                                qualified: evaluated.qualification.state === 'ready',
+                                average:
+                                    evaluated.qualification.state === 'ready'
+                                        ? evaluated.candidate.average
+                                        : Number.POSITIVE_INFINITY,
+                            };
+                        }),
+                    });
+                    winner = selectSignalSeekerOffStage1(collectQualified(), eligibleSymbols, lastMarket);
+                }
+                if (!winner) {
+                    // §8.5 — RUNNING but WAITING: keep every selected market
+                    // under monitoring; resume the same stage when a valid
+                    // different market qualifies. Never lower a threshold.
+                    qualificationState = {
+                        state: 'waiting',
+                        reason: 'Waiting for a qualified Stage 1 candidate',
+                    };
+                    const key = `${qualificationState.state}:${qualificationState.reason}`;
+                    if (key !== lastEmittedQualification) {
+                        lastEmittedQualification = key;
+                        emit();
+                    }
+                    await new Promise(resolve => setTimeout(resolve, 250));
+                    continue;
+                }
+                // Lock the winner's series and jump the rotation to its
+                // market so the purchase and the UI reflect the choice.
+                // The rotation is re-synced first: the user's selection may
+                // have changed since it was built (§14.8 auto-resume).
+                series = winner.series;
+                contract = signalSeekerContractForSide(winner.side, winner.barrier);
+                const winnerIndex = eligibleSymbols.indexOf(winner.market);
+                if (rotation && winnerIndex >= 0) {
+                    if (!rotation.markets.includes(winner.market)) refreshRotationFromSelection();
+                    const syncedIndex = rotation ? rotation.markets.indexOf(winner.market) : -1;
+                    if (rotation && syncedIndex >= 0) rotation = withSignalSeekerIndex(rotation, syncedIndex);
+                }
+                ensureTickStream(winner.market);
+                // The pass-local symbol must track the jump — the §9.2
+                // purchase-time rotation check below evaluates the market
+                // the purchase will ACTUALLY use (the winner's), never the
+                // stale pass-entry market.
+                symbol = winner.market;
+                gateScanStage = null;
+                gateScanCount = 0;
+                qualificationState = { state: 'ready', reason: '' };
+            } else {
+                // §8.4 — Filter-OFF recovery stages: the LOCKED series'
+                // actual contract against its tier gate — Stage 2/4 use the
+                // STANDARD tier (losing-digit average only), Stage 3 the
+                // ENHANCED tier (average AND per-digit cap). NO pointer
+                // requirement anywhere. The market's OWN live window
+                // decides; a blocked market sends the rotation searching
+                // (same pacing as the filter-ON scan) — never executing
+                // blind, never reusing the last market (§9.2 below).
+                const offStage = signalSeekerStageForPhase(phase);
+                const offTier: SignalSeekerOffTier = offStage === 'stage_3_recovery_over' ? 'enhanced' : 'standard';
+                const offSampleSize = filterDigits.length;
+                const offPercentages = filterCounts.map(count =>
+                    offSampleSize > 0 ? (count * 100) / offSampleSize : 0
+                );
+                const offEvaluation = evaluateSignalSeekerOffQualification(
+                    contract!.contractType === 'DIGITUNDER' ? 'under' : 'over',
+                    Number(contract!.barrier),
+                    offPercentages,
+                    offSampleSize,
+                    Math.max(1, Math.round(engine.getTickWindow() || 1000)),
+                    signalSeekerOffGateFor(offTier, offThresholdsFor(config, series!))
+                );
+                if (offEvaluation.state !== 'ready') {
+                    qualificationState = offEvaluation;
+                    if (offEvaluation.state === 'blocked') {
+                        await advanceGateScan(myRun);
+                        if (!loopActive()) return;
+                    }
+                    const key = `${qualificationState.state}:${qualificationState.reason}`;
+                    if (key !== lastEmittedQualification) {
+                        lastEmittedQualification = key;
+                        emit();
+                    }
+                    await new Promise(resolve => setTimeout(resolve, 250));
+                    continue;
+                }
                 gateScanStage = null;
                 gateScanCount = 0;
                 qualificationState = { state: 'ready', reason: '' };
@@ -1135,13 +1490,14 @@ export const createSignalSeekerController = (
             // 9. Apply the transition table EXACTLY ONCE (spec §4.2).
             const action = transitionSignalSeeker(phase, record.outcome!);
             phase = action.nextPhase;
-            // A fresh Stage 1 is a NEW recovery cycle (dual-series spec
-            // §3): pick the series per mode — filter OFF: a fresh random
-            // selection each cycle (the same series may legitimately
-            // repeat, §8.1/§14.6); filter ON: unlocked until the first
-            // qualifying Stage-1 signal locks it (§10).
+            // A fresh Stage 1 is a NEW recovery cycle (dynamic Stage-1
+            // spec §3): BOTH modes leave the series unlocked — the filter-
+            // ON gate locks it on the first qualifying Stage-1 signal
+            // (§10), the filter-OFF gate when the deterministic four-
+            // candidate selection picks the next Stage 1 opportunity
+            // (§8.3 — no randomness).
             if (phase === SIGNAL_SEEKER_INITIAL_PHASE) {
-                selectSeriesForFreshCycle(settleConfig.marketQualificationFilter);
+                beginFreshStage1();
             }
             // §9 rotation — the IMMEDIATE next purchase is evaluated
             // against the last-purchase record (never reset by settlement,
@@ -1250,7 +1606,11 @@ export const createSignalSeekerController = (
         // §9.3 — a run's FIRST purchase carries no previous-market
         // restriction: the rotation record is scoped to the run.
         lastPurchase = null;
-        selectSeriesForFreshCycle(engine.getConfig().marketQualificationFilter);
+        // Both modes start at an unlocked fresh Stage 1: filter ON locks
+        // on the first qualifying signal (§10), filter OFF on the
+        // deterministic four-candidate selection (§8.3).
+        beginFreshStage1();
+        offScanCache.clear();
         runId += 1;
         active = true;
         emit();

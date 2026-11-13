@@ -41,6 +41,23 @@ describe('buildSignalSeekerDefaultConfig', () => {
             stage_3_recovery_over: 'under',
             stage_4_final_under: 'over',
         });
+        // Dynamic Stage-1 spec v2 (§2.2/§5/§8/§12): the enhanced Stage-1
+        // candidates, the per-stage Filter-ON thresholds and the
+        // per-series Filter-OFF tiers all reset to their defaults.
+        expect(config.predictionSideEnhancedA).toBe('over');
+        expect(config.predictionBarrierEnhancedA).toBe(2);
+        expect(config.predictionSideEnhancedB).toBe('under');
+        expect(config.predictionBarrierEnhancedB).toBe(7);
+        expect(config.filterOnThresholdA1).toBe(9.8);
+        expect(config.filterOnThresholdB1).toBe(9.8);
+        expect(config.filterOnThresholdA3).toBe(9.8);
+        expect(config.filterOnThresholdB3).toBe(9.8);
+        expect(config.filterOffStandardAvgA).toBe(10.0);
+        expect(config.filterOffEnhancedAvgA).toBe(9.8);
+        expect(config.filterOffEnhancedCapA).toBe(10.0);
+        expect(config.filterOffStandardAvgB).toBe(10.0);
+        expect(config.filterOffEnhancedAvgB).toBe(9.8);
+        expect(config.filterOffEnhancedCapB).toBe(10.0);
         // Dual-series spec §4: the confirmed reset (and every new/unsaved
         // configuration) defaults the Market Qualification Filter to OFF.
         expect(config.marketQualificationFilter).toBe(false);
@@ -52,10 +69,16 @@ describe('buildSignalSeekerDefaultConfig', () => {
         config.predictionSides.stage_2_first_under = 'over';
         config.predictionBarriersB.stage_1_initial_over = 2;
         config.predictionSidesB.stage_2_first_under = 'under';
+        config.predictionBarrierEnhancedA = 9;
+        config.filterOffEnhancedAvgA = 55;
+        config.filterOnThresholdB1 = 77;
         expect(DEFAULT_CONFIG.predictionBarriers.stage_1_initial_over).toBe(1);
         expect(DEFAULT_CONFIG.predictionSides.stage_2_first_under).toBe('under');
         expect(DEFAULT_CONFIG.predictionBarriersB.stage_1_initial_over).toBe(8);
         expect(DEFAULT_CONFIG.predictionSidesB.stage_2_first_under).toBe('over');
+        expect(DEFAULT_CONFIG.predictionBarrierEnhancedA).toBe(2);
+        expect(DEFAULT_CONFIG.filterOffEnhancedAvgA).toBe(9.8);
+        expect(DEFAULT_CONFIG.filterOnThresholdB1).toBe(9.8);
     });
 });
 

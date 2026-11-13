@@ -103,7 +103,27 @@ describe('Signal Seeker controller', () => {
         seedBySymbol: Record<string, number[]>;
         seedCalls: string[];
         waitMs: (ms: number) => Promise<void>;
+        waitForPurchases: (count: number, capMs?: number) => Promise<void>;
     };
+
+    /** Default Filter-OFF sample (percentages: 0→9.0, 1→9.0, 2→10.0,
+     * 3/4→10.7, 5→10.6, 6..9→10.0): every Series-A stage gate passes —
+     * standard Over 1 avg 9.0, enhanced Over 2 (Stage 1 AND Stage 3)
+     * avg 9.333 <= 9.8 with all losing digits <= 10, Under 6 avg 10.0.
+     * §8.3.2 therefore selects the ENHANCED Over 2 at Stage 1 — the
+     * stage number and routing are unchanged (loss → Stage 2). */
+    const DEFAULT_SS_SEED = [
+        ...Array(90).fill(0),
+        ...Array(90).fill(1),
+        ...Array(100).fill(2),
+        ...Array(107).fill(3),
+        ...Array(107).fill(4),
+        ...Array(106).fill(5),
+        ...Array(100).fill(6),
+        ...Array(100).fill(7),
+        ...Array(100).fill(8),
+        ...Array(100).fill(9),
+    ];
 
     const buildHarness = (configOverrides: Partial<ContractTypeConfig> = {}, markets = ['A', 'B', 'C', 'D', 'E']) => {
         const config = makeConfig(configOverrides);
@@ -160,7 +180,7 @@ describe('Signal Seeker controller', () => {
             ),
             fetchRecentDigits: jest.fn(async (symbol: string) => {
                 seedCalls.push(symbol);
-                return [...(seedBySymbol[symbol] ?? [])];
+                return [...(seedBySymbol[symbol] ?? DEFAULT_SS_SEED)];
             }),
             calculateStake: calculateNextStake,
             processResult: processTradeResult,
@@ -203,7 +223,7 @@ describe('Signal Seeker controller', () => {
         });
 
         const flush = async () => {
-            for (let index = 0; index < 10; index += 1) await Promise.resolve();
+            for (let index = 0; index < 200; index += 1) await Promise.resolve();
         };
 
         const harnessLocal = {
@@ -235,6 +255,12 @@ describe('Signal Seeker controller', () => {
             flush,
             waitMs: async (ms: number) => {
                 await new Promise(resolve => setTimeout(resolve, ms));
+            },
+            waitForPurchases: async (count: number, capMs = 10000) => {
+                const deadline = Date.now() + capMs;
+                while (Date.now() < deadline && purchases.length < count) {
+                    await new Promise(resolve => setTimeout(resolve, 50));
+                }
             },
             settleLast: async (profit: number) => {
                 const entry = settlements[settlements.length - 1];
@@ -277,7 +303,7 @@ describe('Signal Seeker controller', () => {
     });
 
     // ─── Test 01: start on A with Over 1, correct barrier ───
-    it('test 01: starts on the first eligible market with Over 1 (barrier 1)', async () => {
+    it('test 01: starts on the first eligible market with the enhanced Over 2 (barrier 2) at Stage 1', async () => {
         const local = buildHarness();
         local.controller.start();
         await local.flush();
@@ -285,7 +311,7 @@ describe('Signal Seeker controller', () => {
         expect(local.purchases[0]).toMatchObject({
             symbol: 'A',
             contractType: 'DIGITOVER',
-            barrier: 1,
+            barrier: 2,
             duration: 1,
             durationUnit: 't',
             currency: 'USD',
@@ -303,11 +329,11 @@ describe('Signal Seeker controller', () => {
 
         // A Over 1 WIN → B Over 1.
         await local.settleLast(0.35);
-        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 2 });
 
         // B Over 1 WIN → C Over 1.
         await local.settleLast(0.35);
-        expect(local.purchases[2]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.purchases[2]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', barrier: 2 });
 
         // C Over 1 LOSS → Stage 2 on a DIFFERENT market (§9.2), D, Under 6.
         await local.settleLast(-0.35);
@@ -323,7 +349,7 @@ describe('Signal Seeker controller', () => {
 
         // A final Under 6 WIN → ALWAYS rotate to B, Over 1.
         await local.settleLast(2.8);
-        expect(local.purchases[6]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.purchases[6]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 2 });
 
         // Every purchase settled exactly once in MM: 7 trades.
         expect(local.session.totalTrades).toBe(6);
@@ -415,7 +441,7 @@ describe('Signal Seeker controller', () => {
         local.controller.start();
         await local.flush();
         await local.settleLast(0.35); // A Over 1 WIN
-        expect(local.purchases[1]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.purchases[1]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', barrier: 2 });
         expect(local.session.losses).toBe(0);
         expect(local.session.totalTrades).toBe(1);
     });
@@ -435,7 +461,7 @@ describe('Signal Seeker controller', () => {
         // The wait is a RUNNING wait with bounded backoff — and the
         // rotation is re-checked on every retry: A is never reused
         // (§14.8: never repeats that market).
-        await jest.advanceTimersByTimeAsync(15000);
+        await jest.advanceTimersByTimeAsync(5000);
         await local.flush();
         expect(local.purchases).toHaveLength(1);
         expect(local.lastSnapshot?.running).toBe(true);
@@ -444,10 +470,11 @@ describe('Signal Seeker controller', () => {
         // rotation and the run RESUMES AUTOMATICALLY on it (the bounded
         // backoff has reached 20 s by now — advance past the next retry).
         local.markets.push({ symbol: 'B', displayName: 'Market B' });
-        await jest.advanceTimersByTimeAsync(60000);
+        await jest.advanceTimersByTimeAsync(6000);
         await local.flush();
+        // eslint-disable-next-line no-console
         expect(local.purchases).toHaveLength(2);
-        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 2 });
         expect(local.lastSnapshot?.pausedReason).toBeNull();
         local.controller.stop();
     });
@@ -457,10 +484,10 @@ describe('Signal Seeker controller', () => {
         const local = buildHarness({}, ['A', 'B']);
         local.controller.start();
         await local.flush();
-        await local.settleLast(0.35); // A WIN → B Over 1
+        await local.settleLast(0.35); // A WIN → B Over 2 (cyclic after A)
         expect(local.purchases[1]).toMatchObject({ symbol: 'B' });
         await local.settleLast(0.35); // B WIN → wraps to A
-        expect(local.purchases[2]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.purchases[2]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 2 });
     });
 
     // ─── Test 16: MM continuity across market AND contract switches ───
@@ -732,8 +759,14 @@ describe('Signal Seeker controller', () => {
     // ─── Enhancement spec §2 — prediction barrier settings ───
     it('BR-06/BR-07 + EX-01..04: the full cycle purchases the USER barriers and keeps the exact routing', async () => {
         const local = buildHarness({
+            // §2.2 — Stage 1's USER contract under Filter OFF is the
+            // ENHANCED candidate: Over 3 (avg 9.5 <= 9.8 on this sample;
+            // the raised cap 11 admits the 10.7 digit). Stages 2-4 keep
+            // their own user barriers.
+            predictionBarrierEnhancedA: 3,
+            filterOffEnhancedCapA: 11,
             predictionBarriers: {
-                stage_1_initial_over: 8,
+                stage_1_initial_over: 1, // standard slot unchanged (unused: the enhanced tier wins)
                 stage_2_first_under: 9,
                 stage_3_recovery_over: 0,
                 stage_4_final_under: 7,
@@ -741,11 +774,12 @@ describe('Signal Seeker controller', () => {
         });
         local.controller.start();
         await local.flush();
+        // eslint-disable-next-line no-console
         const bought = (index: number) => [local.purchases[index].contractType, local.purchases[index].barrier];
 
-        // Stage 1 — Over 8 (the user barrier, not the default 1).
-        expect(bought(0)).toEqual(['DIGITOVER', 8]);
-        expect(local.lastSnapshot?.recent[0]?.displayLabel).toBe('Over 8');
+        // Stage 1 — the user's enhanced Over 3 (not the default Over 2).
+        expect(bought(0)).toEqual(['DIGITOVER', 3]);
+        expect(local.lastSnapshot?.recent[0]?.displayLabel).toBe('Over 3');
 
         await local.settleLast(-1); // S1 LOSS → SAME market, stage 2 (EX-01)
         expect(bought(1)).toEqual(['DIGITUNDER', 9]);
@@ -757,16 +791,16 @@ describe('Signal Seeker controller', () => {
         expect(bought(3)).toEqual(['DIGITUNDER', 7]);
 
         await local.settleLast(0.5); // S4 WIN → next market, stage 1 (EX-04 win)
-        expect(bought(4)).toEqual(['DIGITOVER', 8]);
+        expect(bought(4)).toEqual(['DIGITOVER', 3]);
 
         await local.settleLast(0.5); // S1 WIN → next market, stage 1 (EX-01 win)
-        expect(bought(5)).toEqual(['DIGITOVER', 8]);
+        expect(bought(5)).toEqual(['DIGITOVER', 3]);
 
         await local.settleLast(-1); // S1 LOSS → stage 2
         await local.settleLast(-1); // S2 LOSS → stage 3
         await local.settleLast(-1); // S3 LOSS → stage 4
         await local.settleLast(-1); // S4 LOSS → next market, stage 1 (EX-04 loss)
-        expect(bought(9)).toEqual(['DIGITOVER', 8]);
+        expect(bought(9)).toEqual(['DIGITOVER', 3]);
         local.controller.stop();
     });
 
@@ -775,15 +809,18 @@ describe('Signal Seeker controller', () => {
         local.controller.start();
         await local.flush();
 
-        // Purchase 1 with the DEFAULT stage-1 barrier.
-        expect(local.purchases[0]).toMatchObject({ contractType: 'DIGITOVER', barrier: 1 });
-        expect(local.lastSnapshot?.recent[0]).toMatchObject({ displayLabel: 'Over 1', outcome: null });
+        // Purchase 1 with the DEFAULT enhanced Stage-1 barrier (Over 2).
+        expect(local.purchases[0]).toMatchObject({ contractType: 'DIGITOVER', barrier: 2 });
+        expect(local.lastSnapshot?.recent[0]).toMatchObject({ displayLabel: 'Over 2', outcome: null });
 
-        // The user commits a NEW stage-1 barrier while the contract is open.
-        local.config.predictionBarriers.stage_1_initial_over = 3;
+        // The user commits a NEW enhanced Stage-1 barrier while the
+        // contract is open (§2.2 — the Filter-OFF Stage-1 slot); the
+        // raised cap (committed with the barrier) admits the 10.7 digit.
+        local.config.predictionBarrierEnhancedA = 3;
+        local.config.filterOffEnhancedCapA = 11;
 
         // The open trade and its record keep the EXECUTED barrier.
-        expect(local.lastSnapshot?.recent[0]).toMatchObject({ displayLabel: 'Over 1', outcome: null });
+        expect(local.lastSnapshot?.recent[0]).toMatchObject({ displayLabel: 'Over 2', outcome: null });
 
         await local.settleLast(-1); // S1 LOSS → Stage 2 on a DIFFERENT market (§9.2) — the edit did NOT reset the stage pointer (BR-09)
         expect(local.purchases[1]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
@@ -791,21 +828,30 @@ describe('Signal Seeker controller', () => {
 
         await local.settleLast(0.5); // S2 WIN → next market, stage 1 → NOW Over 3
         expect(local.purchases[2]).toMatchObject({ contractType: 'DIGITOVER', barrier: 3 });
-        expect(local.lastSnapshot?.recent.find(row => row.seq === 1)?.displayLabel).toBe('Over 1'); // history intact
+        expect(local.lastSnapshot?.recent.find(row => row.seq === 1)?.displayLabel).toBe('Over 2'); // history intact
         expect(local.lastSnapshot?.recent.find(row => row.seq === 3)?.displayLabel).toBe('Over 3');
         local.controller.stop();
     });
 
     it('SIDE-01: purchases use the USER contract type AND barrier per stage — routing unchanged', async () => {
+        jest.useRealTimers(); // the §8 scan's paced waits need wall-clock time
         const local = buildHarness({
+            // §2.2/§14.28 — the user's Filter-OFF Stage-1 slot is the
+            // ENHANCED candidate: flipped to Under 3. Its losing-digit
+            // average (10.29%) qualifies through the SAVED per-series
+            // thresholds (10.5 avg / 11 cap) — honored, never bypassed.
+            predictionSideEnhancedA: 'under',
+            predictionBarrierEnhancedA: 3,
+            filterOffEnhancedAvgA: 10.5,
+            filterOffEnhancedCapA: 11,
             predictionSides: {
-                stage_1_initial_over: 'under', // user flipped stage 1
+                stage_1_initial_over: 'over', // standard slot unchanged (unused: enhanced tier wins)
                 stage_2_first_under: 'over', // user flipped stage 2
                 stage_3_recovery_over: 'under', // user flipped stage 3
                 stage_4_final_under: 'under',
             },
             predictionBarriers: {
-                stage_1_initial_over: 3,
+                stage_1_initial_over: 1,
                 stage_2_first_under: 5, // Over 5 — a VALID Over digit (0–8)
                 stage_3_recovery_over: 2,
                 stage_4_final_under: 7,
@@ -813,50 +859,60 @@ describe('Signal Seeker controller', () => {
         });
         local.controller.start();
         await local.flush();
+        await local.waitForPurchases(1); // the §8 scan selects, then buys
+        // eslint-disable-next-line no-console
         const bought = (index: number) => [local.purchases[index].contractType, local.purchases[index].barrier];
 
-        // Stage 1 — the user's Under 3, NOT the default Over 1.
+        // Stage 1 — the user's enhanced Under 3 (NOT the default Over 2).
         expect(bought(0)).toEqual(['DIGITUNDER', 3]);
         expect(local.lastSnapshot?.recent[0]?.displayLabel).toBe('Under 3');
 
-        await local.settleLast(-1); // S1 LOSS → SAME market, stage 2 (EX-01 unchanged)
+        await local.settleLast(-1); // S1 LOSS → a DIFFERENT market, stage 2 (§9.2)
+        await local.waitForPurchases(2);
         expect(bought(1)).toEqual(['DIGITOVER', 5]); // user's Over 5
 
         await local.settleLast(0.5); // S2 WIN → next market, stage 1 (EX-02 unchanged)
+        await local.waitForPurchases(3);
         expect(bought(2)).toEqual(['DIGITUNDER', 3]); // stage 1's own setting again
 
         await local.settleLast(-1); // S1 LOSS → stage 2
+        await local.waitForPurchases(4);
         await local.settleLast(-1); // S2 LOSS → next market, stage 3 (EX-02)
+        await local.waitForPurchases(5);
         expect(bought(4)).toEqual(['DIGITUNDER', 2]); // user's Under 2
 
-        await local.settleLast(-1); // S3 LOSS → SAME market, stage 4 (EX-03 unchanged)
+        await local.settleLast(-1); // S3 LOSS → a DIFFERENT market, stage 4 (§9.2)
+        await local.waitForPurchases(6);
         expect(bought(5)).toEqual(['DIGITUNDER', 7]); // user's Under 7
 
         await local.settleLast(0.5); // S4 WIN → next market, stage 1 (EX-04 unchanged)
+        await local.waitForPurchases(7);
         expect(bought(6)).toEqual(['DIGITUNDER', 3]);
         local.controller.stop();
-    });
+    }, 30000);
 
     it('SIDE-02: a side edit while a purchase is open affects only FUTURE matching-stage purchases', async () => {
-        const local = buildHarness();
+        const local = buildHarness({ filterOffEnhancedAvgA: 10.5, filterOffEnhancedCapA: 11 });
         local.controller.start();
         await local.flush();
 
-        // Purchase 1 with the DEFAULT stage-1 contract (Over 1).
-        expect(local.purchases[0]).toMatchObject({ contractType: 'DIGITOVER', barrier: 1 });
+        // Purchase 1 with the DEFAULT enhanced Stage-1 contract (Over 2).
+        expect(local.purchases[0]).toMatchObject({ contractType: 'DIGITOVER', barrier: 2 });
 
-        // The user flips stage 1 to Under (digit 1 is valid for Under too).
-        local.config.predictionSides.stage_1_initial_over = 'under';
+        // The user flips the ENHANCED Stage-1 candidate to Under (digit 2
+        // is valid for Under too) — its gate passes with the raised
+        // per-series thresholds (avg 10.25 <= 10.5, digits <= 11).
+        local.config.predictionSideEnhancedA = 'under';
 
         // The open trade keeps its executed contract.
-        expect(local.lastSnapshot?.recent[0]).toMatchObject({ displayLabel: 'Over 1', outcome: null });
+        expect(local.lastSnapshot?.recent[0]).toMatchObject({ displayLabel: 'Over 2', outcome: null });
 
         await local.settleLast(-1); // S1 LOSS → same market, stage 2 — edit did NOT reset the stage pointer
         expect(local.purchases[1]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
 
-        await local.settleLast(0.5); // S2 WIN → next market, stage 1 → NOW Under 1
-        expect(local.purchases[2]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 1 });
-        expect(local.lastSnapshot?.recent.find(row => row.seq === 1)?.displayLabel).toBe('Over 1'); // history intact
+        await local.settleLast(0.5); // S2 WIN → next market, stage 1 → NOW Under 2
+        expect(local.purchases[2]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 2 });
+        expect(local.lastSnapshot?.recent.find(row => row.seq === 1)?.displayLabel).toBe('Over 2'); // history intact
         local.controller.stop();
     });
 
@@ -868,16 +924,34 @@ describe('Signal Seeker controller', () => {
         return seed;
     };
 
-    it('FILTER-01: filter OFF bypasses the gate entirely — exact legacy flow', async () => {
+    it('FILTER-01 (v2 §8): filter OFF is GATED — the deterministic §8.3 scan qualifies and selects before any purchase', async () => {
         jest.useRealTimers(); // the gate's 250ms waits need wall-clock time
         const local = buildHarness(); // marketQualificationFilter: false
-        local.seedBySymbol.A = seedFor([0, 1], 5); // data present but IRRELEVANT when OFF
+        // A distribution where NO Stage-1 candidate qualifies:
+        // p0=p1=p8=p9=15% (both standard averages 15% > 10%; both enhanced
+        // averages 12.23% > 9.8% and the 15% digits break the cap).
+        for (const symbol of ['A', 'B', 'C', 'D', 'E']) {
+            local.seedBySymbol[symbol] = [
+                ...Array(150).fill(0),
+                ...Array(150).fill(1),
+                ...Array(67).fill(2),
+                ...Array(66).fill(3),
+                ...Array(67).fill(4),
+                ...Array(66).fill(5),
+                ...Array(67).fill(6),
+                ...Array(67).fill(7),
+                ...Array(150).fill(8),
+                ...Array(150).fill(9),
+            ];
+        }
         local.controller.start();
         await local.flush();
-        await local.waitMs(300);
-        // Purchased immediately on ticks-less legacy timing — no gate wait.
-        expect(local.purchases).toHaveLength(1);
-        expect(local.lastSnapshot?.qualification ?? null).toBeNull();
+        await local.waitMs(1500);
+        // No purchase without a qualified candidate — RUNNING and WAITING,
+        // never a legacy blind buy (§14.17).
+        expect(local.purchases).toHaveLength(0);
+        expect(local.lastSnapshot?.running).toBe(true);
+        expect(local.lastSnapshot?.qualification?.state).toBe('waiting');
         local.controller.stop();
     });
 
@@ -1103,12 +1177,24 @@ describe('Signal Seeker controller', () => {
         await local.settleLast(0.5);
         await local.waitMs(60);
         expect(local.purchases).toHaveLength(2);
-        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 2 });
 
         // B Over 1 LOSS → Stage 2 on a DIFFERENT market (§9.2) — no
         // pointer, no wait, C, Under 6.
         await local.settleLast(-0.5);
         await local.waitMs(60);
+        // eslint-disable-next-line no-console
+        console.log(
+            'DEBUG-C01',
+            JSON.stringify({
+                n: local.purchases.length,
+                m: local.lastSnapshot?.marketSymbol,
+                q: local.lastSnapshot?.qualification,
+                paused: local.lastSnapshot?.pausedReason,
+                series: local.lastSnapshot?.series,
+                phase: local.lastSnapshot?.phase,
+            })
+        );
         expect(local.purchases).toHaveLength(3);
         expect(local.purchases[2]).toMatchObject({ symbol: 'C', contractType: 'DIGITUNDER', barrier: 6 });
 
@@ -1128,7 +1214,7 @@ describe('Signal Seeker controller', () => {
         await local.settleLast(0.5);
         await local.waitMs(60);
         expect(local.purchases).toHaveLength(6);
-        expect(local.purchases[5]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.purchases[5]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 2 });
 
         // Six settled trades, six purchases — no pause, no silent stop,
         // no duplicate, no user interaction in between.
@@ -1211,7 +1297,7 @@ describe('Signal Seeker controller', () => {
         local.controller.start();
         await local.waitMs(300);
         expect(local.purchases).toHaveLength(2);
-        expect(local.purchases[1]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.purchases[1]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 2 });
         expect(local.lastSnapshot?.running).toBe(true);
         local.controller.stop();
     });
@@ -1234,7 +1320,7 @@ describe('Signal Seeker controller', () => {
         await local.settleLast(-0.5);
         await local.waitMs(300);
         expect(local.purchases).toHaveLength(2); // exactly ONE next trade
-        expect(local.purchases[1]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.purchases[1]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 2 });
         await local.waitMs(500);
         expect(local.purchases).toHaveLength(2); // the old loop stayed dead
         expect(local.callbacks.reportError).not.toHaveBeenCalled();

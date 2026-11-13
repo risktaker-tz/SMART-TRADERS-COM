@@ -6,6 +6,7 @@
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { CARD_ORDER_STORAGE_KEY, CARD_REGISTRY, useCardOrder } from '../card-reorder';
 import CollapsibleCard from '../collapsible-card';
+import { DEFAULT_CONFIG } from '../digit-trading-engine';
 import SignalSeekerBarrierCard from '../signal-seeker-barrier-card';
 import {
     SIGNAL_SEEKER_DEFAULT_BARRIERS,
@@ -43,6 +44,9 @@ const renderCard = (
     const onChange = jest.fn();
     const onSideChangeB = jest.fn();
     const onChangeB = jest.fn();
+    const onEnhancedChange = jest.fn();
+    const onOffThresholdChange = jest.fn();
+    const onOnThresholdChange = jest.fn();
     const onFilterChange = jest.fn();
     const onReset = jest.fn();
     render(
@@ -55,6 +59,18 @@ const renderCard = (
             onChange={onChange}
             onSideChangeB={onSideChangeB}
             onChangeB={onChangeB}
+            enhanced={{
+                A: { side: DEFAULT_CONFIG.predictionSideEnhancedA, barrier: DEFAULT_CONFIG.predictionBarrierEnhancedA },
+                B: { side: DEFAULT_CONFIG.predictionSideEnhancedB, barrier: DEFAULT_CONFIG.predictionBarrierEnhancedB },
+            }}
+            onEnhancedChange={onEnhancedChange}
+            offThresholds={{
+                A: { standard: 10.0, enhanced: 9.8, cap: 10.0 },
+                B: { standard: 10.0, enhanced: 9.8, cap: 10.0 },
+            }}
+            onOffThresholdChange={onOffThresholdChange}
+            onThresholds={{ A1: 9.8, B1: 9.8, A3: 9.8, B3: 9.8 }}
+            onOnThresholdChange={onOnThresholdChange}
             filterEnabled={overrides.filterEnabled ?? false}
             onFilterChange={onFilterChange}
             onReset={onReset}
@@ -64,7 +80,17 @@ const renderCard = (
     );
     // Ship collapsed — unfold before querying the rows.
     fireEvent.click(screen.getByRole('button', { name: /expand prediction barrier settings/i }));
-    return { onSideChange, onChange, onSideChangeB, onChangeB, onFilterChange, onReset };
+    return {
+        onSideChange,
+        onChange,
+        onSideChangeB,
+        onChangeB,
+        onEnhancedChange,
+        onOffThresholdChange,
+        onOnThresholdChange,
+        onFilterChange,
+        onReset,
+    };
 };
 
 const openDropdown = (trigger: Element | null): void => {
@@ -90,6 +116,18 @@ describe('Prediction Barrier Settings card', () => {
                 onChange={() => undefined}
                 onSideChangeB={() => undefined}
                 onChangeB={() => undefined}
+                enhanced={{
+                    A: { side: 'over', barrier: 2 },
+                    B: { side: 'under', barrier: 7 },
+                }}
+                onEnhancedChange={() => undefined}
+                offThresholds={{
+                    A: { standard: 10.0, enhanced: 9.8, cap: 10.0 },
+                    B: { standard: 10.0, enhanced: 9.8, cap: 10.0 },
+                }}
+                onOffThresholdChange={() => undefined}
+                onThresholds={{ A1: 9.8, B1: 9.8, A3: 9.8, B3: 9.8 }}
+                onOnThresholdChange={() => undefined}
                 filterEnabled={false}
                 onFilterChange={() => undefined}
                 onReset={() => undefined}
@@ -114,6 +152,18 @@ describe('Prediction Barrier Settings card', () => {
                 onChange={() => undefined}
                 onSideChangeB={() => undefined}
                 onChangeB={() => undefined}
+                enhanced={{
+                    A: { side: 'over', barrier: 2 },
+                    B: { side: 'under', barrier: 7 },
+                }}
+                onEnhancedChange={() => undefined}
+                offThresholds={{
+                    A: { standard: 10.0, enhanced: 9.8, cap: 10.0 },
+                    B: { standard: 10.0, enhanced: 9.8, cap: 10.0 },
+                }}
+                onOffThresholdChange={() => undefined}
+                onThresholds={{ A1: 9.8, B1: 9.8, A3: 9.8, B3: 9.8 }}
+                onOnThresholdChange={() => undefined}
                 filterEnabled={false}
                 onFilterChange={() => undefined}
                 onReset={() => undefined}
@@ -132,27 +182,60 @@ describe('Prediction Barrier Settings card', () => {
             );
         const sidesOf = (rows: Element[]) => rows.map(row => sideTriggerOf(row)?.textContent?.trim());
         const digitsOf = (rows: Element[]) => rows.map(row => digitTriggerOf(row)?.textContent?.trim());
-        expect(sidesOf(rowsOf(sections[0]))).toEqual(['Over', 'Under', 'Over', 'Under']);
-        expect(digitsOf(rowsOf(sections[0]))).toEqual(['1', '6', '2', '6']);
-        expect(sidesOf(rowsOf(sections[1]))).toEqual(['Under', 'Over', 'Under', 'Over']);
-        expect(digitsOf(rowsOf(sections[1]))).toEqual(['8', '3', '7', '3']);
+        // Each series: its four stages PLUS the Filter-OFF-only enhanced
+        // Stage 1 candidate (§2.2 — defaults Over 2 / Under 7).
+        expect(sidesOf(rowsOf(sections[0]))).toEqual(['Over', 'Under', 'Over', 'Under', 'Over']);
+        expect(digitsOf(rowsOf(sections[0]))).toEqual(['1', '6', '2', '6', '2']);
+        expect(sidesOf(rowsOf(sections[1]))).toEqual(['Under', 'Over', 'Under', 'Over', 'Under']);
+        expect(digitsOf(rowsOf(sections[1]))).toEqual(['8', '3', '7', '3', '7']);
+        expect(sections[0].textContent).toContain('Stage 1 enhanced');
+        expect(sections[1].textContent).toContain('Stage 1 enhanced');
     });
 
     it('DS-02 (§2/§14.3): a SERIES B stage commits only itself through the B handlers — independent of Series A', () => {
         const { onSideChange, onChange, onSideChangeB, onChangeB } = renderCard();
         const rows = document.querySelectorAll('.dtl__ss-field');
-        // Series B occupies rows 4–7; edit its Stage 1 side and Stage 2 digit.
-        openDropdown(sideTriggerOf(rows[4]));
+        // Series B's stage rows are 5–8 now (row 4 = A's enhanced slot);
+        // edit its Stage 1 side and Stage 2 digit.
+        openDropdown(sideTriggerOf(rows[5]));
         pickOption('Over');
         expect(onSideChangeB).toHaveBeenCalledTimes(1);
         expect(onSideChangeB).toHaveBeenCalledWith('stage_1_initial_over', 'over');
         expect(onSideChange).not.toHaveBeenCalled();
 
-        openDropdown(digitTriggerOf(rows[5]));
+        openDropdown(digitTriggerOf(rows[6]));
         pickOption('4');
         expect(onChangeB).toHaveBeenCalledTimes(1);
         expect(onChangeB).toHaveBeenCalledWith('stage_2_first_under', 4);
         expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it('DS-03 (§2.2/§8.2/§5): the enhanced candidate and the Filter-OFF/ON thresholds commit INDEPENDENTLY through their own handlers', () => {
+        const { onEnhancedChange, onOffThresholdChange, onOnThresholdChange, onSideChange } = renderCard();
+        const rows = document.querySelectorAll('.dtl__ss-field');
+        // Series A's enhanced slot (row 4): flip its side — only the
+        // enhanced handler fires, never the standard stage handlers.
+        openDropdown(sideTriggerOf(rows[4]));
+        pickOption('Under');
+        expect(onEnhancedChange).toHaveBeenCalledTimes(1);
+        expect(onEnhancedChange).toHaveBeenCalledWith('A', 'side', 'under');
+        expect(onSideChange).not.toHaveBeenCalled();
+
+        // The Filter-OFF threshold grids: Series A's standard-avg input
+        // commits only the OFF standard value.
+        const offGridA = document.querySelectorAll('.dtl__ss-thresholds')[0];
+        const offStd = offGridA.querySelector('input[type="number"]') as HTMLInputElement;
+        fireEvent.change(offStd, { target: { value: '9.5' } });
+        expect(onOffThresholdChange).toHaveBeenCalledWith('A', 'standard', 9.5);
+        expect(onOnThresholdChange).not.toHaveBeenCalled();
+
+        // The Filter-ON threshold inputs: A St 1 commits only that slot.
+        const onRows = Array.from(document.querySelectorAll('.dtl__ss-field'));
+        const onRow = onRows[onRows.length - 2]; // the ON-thresholds row sits before the reset row
+        const onA1 = onRow.querySelector('input[type="number"]') as HTMLInputElement;
+        fireEvent.change(onA1, { target: { value: '11.25' } });
+        expect(onOnThresholdChange).toHaveBeenCalledWith('A1', 11.25);
+        expect(onOffThresholdChange).toHaveBeenCalledTimes(1); // unchanged since above
     });
 
     it('BR-01: shows exactly four stage rows per series in execution order', () => {
@@ -166,6 +249,18 @@ describe('Prediction Barrier Settings card', () => {
                 onChange={() => undefined}
                 onSideChangeB={() => undefined}
                 onChangeB={() => undefined}
+                enhanced={{
+                    A: { side: 'over', barrier: 2 },
+                    B: { side: 'under', barrier: 7 },
+                }}
+                onEnhancedChange={() => undefined}
+                offThresholds={{
+                    A: { standard: 10.0, enhanced: 9.8, cap: 10.0 },
+                    B: { standard: 10.0, enhanced: 9.8, cap: 10.0 },
+                }}
+                onOffThresholdChange={() => undefined}
+                onThresholds={{ A1: 9.8, B1: 9.8, A3: 9.8, B3: 9.8 }}
+                onOnThresholdChange={() => undefined}
                 filterEnabled={false}
                 onFilterChange={() => undefined}
                 onReset={() => undefined}
@@ -177,12 +272,14 @@ describe('Prediction Barrier Settings card', () => {
         const stageRows = Array.from(container.querySelectorAll('.dtl__ss-field')).filter(row =>
             row.querySelector('.dtl__ss-field-pair')
         );
-        expect(stageRows).toHaveLength(8); // 4 per series
+        expect(stageRows).toHaveLength(10); // 4 stages + 1 enhanced per series
         const labels = stageRows.map(row => row.querySelector('.dtl__mm-labelrow')?.textContent ?? '');
         expect(labels[0]).toContain('Stage 1');
         expect(labels[3]).toContain('Stage 4');
-        expect(labels[4]).toContain('Stage 1');
-        expect(labels[7]).toContain('Stage 4');
+        expect(labels[4]).toContain('Stage 1 enhanced');
+        expect(labels[5]).toContain('Stage 1');
+        expect(labels[8]).toContain('Stage 4');
+        expect(labels[9]).toContain('Stage 1 enhanced');
     });
 
     it('the contract-type dropdown offers EXACTLY Over and Under', () => {
@@ -270,10 +367,19 @@ describe('Prediction Barrier Settings card', () => {
     });
 
     it('MF-UI: the Market Qualification Filter toggle sits below the series sections, OFF by default (§4), and commits only its own field', () => {
-        const { onFilterChange, onChange, onSideChange, onChangeB, onSideChangeB } = renderCard();
+        const {
+            onFilterChange,
+            onChange,
+            onSideChange,
+            onChangeB,
+            onSideChangeB,
+            onEnhancedChange,
+            onOffThresholdChange,
+            onOnThresholdChange,
+        } = renderCard();
         const rows = document.querySelectorAll('.dtl__ss-field');
-        expect(rows).toHaveLength(10); // 8 stage rows + filter row + reset row
-        const filterRow = rows[8];
+        expect(rows).toHaveLength(13); // (4 stages + enhanced) × 2 + 2 threshold grids + filter + ON thresholds + reset
+        const filterRow = rows[10];
         expect(filterRow.textContent).toContain('Market Qualification Filter');
         const checkbox = filterRow.querySelector('input[type="checkbox"]') as HTMLInputElement;
         expect(checkbox.checked).toBe(false); // dual-series spec §4: default OFF
@@ -284,6 +390,9 @@ describe('Prediction Barrier Settings card', () => {
         expect(onSideChange).not.toHaveBeenCalled();
         expect(onChangeB).not.toHaveBeenCalled();
         expect(onSideChangeB).not.toHaveBeenCalled();
+        expect(onEnhancedChange).not.toHaveBeenCalled();
+        expect(onOffThresholdChange).not.toHaveBeenCalled();
+        expect(onOnThresholdChange).not.toHaveBeenCalled();
     });
 
     it('RESET-UI: confirm flow — Reset (confirmed) calls onReset once; Cancel changes nothing', () => {

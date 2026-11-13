@@ -431,7 +431,11 @@ export const evaluateSignalSeekerQualification = (
     requiredSample: number,
     priorDigit: number | null,
     lastDigit: number | null,
-    mode: SignalSeekerStageExecution = 'signal'
+    mode: SignalSeekerStageExecution = 'signal',
+    /** §5 (dynamic Stage-1 spec v2): the SAVED Filter-ON per-digit
+     * threshold for the active series/stage — default 9.8%. Inclusive
+     * (`<=` qualifies); never a Filter-OFF average value. */
+    threshold: number = SIGNAL_SEEKER_QUALIFICATION_THRESHOLD
 ): SignalSeekerQualification => {
     // An unsatisfiable breakout selection (§6.2) can NEVER trade: no
     // percentage state, no window, no fallback — surfaced as blocked.
@@ -445,7 +449,7 @@ export const evaluateSignalSeekerQualification = (
         return { state: 'waiting', reason: 'Analysis window not ready' };
     }
     const offending = signalSeekerQualificationDigits(side, barrier).find(
-        digit => (percentages[digit] ?? 100) > SIGNAL_SEEKER_QUALIFICATION_THRESHOLD
+        digit => (percentages[digit] ?? 100) > threshold
     );
     if (offending !== undefined) {
         return {
@@ -466,4 +470,173 @@ export const evaluateSignalSeekerQualification = (
         return { state: 'waiting', reason: 'Waiting for digit transition' };
     }
     return { state: 'ready', reason: '' };
+};
+
+// ═══ Filter OFF — adaptive Stage 1 selection and average gates (§8) ═══
+//
+// Filter OFF never uses the pointer breakout, never uses the Filter-ON
+// per-digit 9.8% test, and never chooses a series blindly at random.
+// Instead every candidate contract is qualified by the ARITHMETIC
+// AVERAGE of its losing-digit percentages (§8.1) — inclusive, computed
+// from unrounded values — with an optional per-digit cap for the
+// stricter tier. These are authorized entry rules, not a ranking or a
+// fallback.
+
+/** The two Stage 1 strictness tiers. The tier is bound to the SLOT
+ * (standard/enhanced), never to a contract: a customized barrier keeps
+ * its tier's gates and recomputes its losing-digit set (§8.4). */
+export type SignalSeekerOffTier = 'standard' | 'enhanced';
+
+/** One Filter-OFF gate: inclusive losing-digit average maximum plus an
+ * optional inclusive per-digit cap (enhanced tier / Stage 3 only). */
+export type SignalSeekerOffGate = {
+    averageMax: number;
+    /** null = no individual cap added (standard tier). */
+    digitCap: number | null;
+};
+
+/** Evaluate one market's Filter-OFF qualification for ONE contract
+ * against ONE tier gate (§8.1/§8.2): losing-digit average <= averageMax
+ * (inclusive) and — when a cap is set — every losing digit <= digitCap
+ * (inclusive). Unrounded math throughout; only the DISPLAYED reasons
+ * round. Missing/stale data never qualifies. */
+export const evaluateSignalSeekerOffQualification = (
+    side: 'over' | 'under',
+    barrier: number,
+    percentages: number[] | null,
+    sampleSize: number,
+    requiredSample: number,
+    gate: SignalSeekerOffGate
+): SignalSeekerQualification => {
+    if (!percentages || sampleSize < requiredSample || requiredSample < 1) {
+        return { state: 'waiting', reason: 'Analysis window not ready' };
+    }
+    const losing = signalSeekerQualificationDigits(side, barrier);
+    const values = losing.map(digit => percentages[digit] ?? 0);
+    const average = values.reduce((sum, value) => sum + value, 0) / losing.length;
+    // Inclusive comparisons with a 1e-9 epsilon: the gates govern the
+    // DECIMAL values (10.0000% passes a 10.0% gate, 10.0001% fails —
+    // §8.2), never the binary-float noise of e.g.
+    // (9 + 9 + 10 + 10.7 + 10.7 + 10.6) / 6 === 10.000000000000002.
+    if (!(average <= gate.averageMax + 1e-9)) {
+        return {
+            state: 'blocked',
+            reason: `Losing-digit average ${average.toFixed(4)}% > ${gate.averageMax}%`,
+        };
+    }
+    if (gate.digitCap !== null) {
+        const capped = losing.find(digit => (percentages[digit] ?? 0) > gate.digitCap! + 1e-9);
+        if (capped !== undefined) {
+            return {
+                state: 'blocked',
+                reason: `Digit ${capped} at ${(percentages[capped] ?? 0).toFixed(4)}% > cap ${gate.digitCap}%`,
+            };
+        }
+    }
+    return { state: 'ready', reason: '' };
+};
+
+/** Default Filter-OFF gates (§8.2/§8.4): standard tier (standard Stage 1
+ * candidates and recovery Stages 2/4) average <= 10.0% with NO
+ * individual cap; enhanced tier (enhanced Stage 1 candidates and
+ * recovery Stage 3) average <= 9.8% AND every losing digit <= 10.0%. */
+export const SIGNAL_SEEKER_OFF_STANDARD_AVERAGE_DEFAULT = 10.0;
+export const SIGNAL_SEEKER_OFF_ENHANCED_AVERAGE_DEFAULT = 9.8;
+export const SIGNAL_SEEKER_OFF_ENHANCED_CAP_DEFAULT = 10.0;
+
+/** The gate for a tier and series from the user's SAVED Filter-OFF
+ * thresholds (per-series overrides; defaults only where unsaved). */
+export type SignalSeekerOffThresholds = {
+    standardAverageMax: number;
+    enhancedAverageMax: number;
+    enhancedDigitCap: number;
+};
+
+export const signalSeekerOffGateFor = (
+    tier: SignalSeekerOffTier,
+    thresholds: SignalSeekerOffThresholds
+): SignalSeekerOffGate =>
+    tier === 'enhanced'
+        ? { averageMax: thresholds.enhancedAverageMax, digitCap: thresholds.enhancedDigitCap }
+        : { averageMax: thresholds.standardAverageMax, digitCap: null };
+
+/** Sanitize one persisted percentage threshold (§5/§8.2): a finite
+ * number clamped to 0–100 with decimals preserved; anything corrupt or
+ * missing falls back to the supplied default. Filter-ON and Filter-OFF
+ * thresholds are separate saved values — one never feeds the other. */
+export const normalizeSignalSeekerPercent = (value: unknown, fallback: number): number => {
+    const numeric =
+        typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+    if (!Number.isFinite(numeric)) return fallback;
+    return Math.min(100, Math.max(0, numeric));
+};
+
+/** Sanitize one persisted contract SIDE for the enhanced Stage 1
+ * candidate slots (§2.2). */
+export const normalizeSignalSeekerEnhancedSide = (value: unknown, fallback: 'over' | 'under'): 'over' | 'under' =>
+    value === 'over' || value === 'under' ? value : fallback;
+
+/** Sanitize one persisted enhanced-candidate BARRIER against its own
+ * side's accepted range (Over 0–8, Under 1–9); corrupt/out-of-range
+ * values fall back to that series' default, never across series. */
+export const normalizeSignalSeekerEnhancedBarrier = (
+    value: unknown,
+    side: 'over' | 'under',
+    fallback: number
+): number => {
+    const numeric =
+        typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+    return Number.isInteger(numeric) && signalSeekerBarrierIsValid(side, numeric) ? numeric : fallback;
+};
+
+/** One evaluated Stage 1 candidate (§8.2): four alternatives at Stage 1
+ * — two per series — each against its own tier gate and actual
+ * configured contract. */
+export type SignalSeekerOffStage1Candidate = {
+    series: SignalSeekerSeries;
+    tier: SignalSeekerOffTier;
+    side: 'over' | 'under';
+    barrier: number;
+    /** Unrounded losing-digit average of the candidate's market. */
+    average: number;
+    /** The market this candidate was evaluated on. */
+    market: string;
+    /** Whether the candidate PASSED its own tier's gates on that
+     * market's current sample. The selector expects pre-filtered lists
+     * (§8.3.1: failing candidates are never considered); the flag rides
+     * along for the scan cache and diagnostics. */
+    qualified?: boolean;
+};
+
+/** Deterministic Stage 1 choice (§8.3): prefer whichever tier has ANY
+ * qualified candidate (enhanced over standard), then the LOWEST
+ * unrounded losing-digit average; exact ties resolve by cyclic market
+ * order beginning immediately AFTER the previously purchased market,
+ * then Series A before B. No randomness, no forced alternation. */
+export const selectSignalSeekerOffStage1 = (
+    qualified: SignalSeekerOffStage1Candidate[],
+    marketOrder: string[],
+    lastMarket: string | null
+): SignalSeekerOffStage1Candidate | null => {
+    if (!qualified.length) return null;
+    const lastIndex = lastMarket ? marketOrder.indexOf(lastMarket) : -1;
+    const marketRank = (market: string): number => {
+        const index = marketOrder.indexOf(market);
+        if (index < 0) return Number.MAX_SAFE_INTEGER;
+        // Rank 0 = the market immediately AFTER the previously purchased
+        // one (§8.3.3: the cyclic order BEGINS after lastMarket — which is
+        // itself excluded from the scan by §8.3.1).
+        return lastIndex >= 0 ? (index - lastIndex - 1 + marketOrder.length) % marketOrder.length : index;
+    };
+    const seriesRank = (series: SignalSeekerSeries): number => (series === 'A' ? 0 : 1);
+    const tierRank = (tier: SignalSeekerOffTier): number => (tier === 'enhanced' ? 0 : 1);
+    const hasEnhanced = qualified.some(candidate => candidate.tier === 'enhanced');
+    const pool = hasEnhanced ? qualified.filter(candidate => candidate.tier === 'enhanced') : qualified;
+    return [...pool].sort(
+        (left, right) =>
+            tierRank(left.tier) - tierRank(right.tier) ||
+            left.average - right.average ||
+            marketRank(left.market) - marketRank(right.market) ||
+            seriesRank(left.series) - seriesRank(right.series)
+    )[0];
 };

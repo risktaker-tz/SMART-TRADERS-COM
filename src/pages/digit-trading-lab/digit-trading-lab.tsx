@@ -13572,6 +13572,83 @@ const DigitTradingLabInner = () => {
                                             barriers={configs.signal_seeker.predictionBarriers}
                                             sidesB={configs.signal_seeker.predictionSidesB}
                                             barriersB={configs.signal_seeker.predictionBarriersB}
+                                            enhanced={{
+                                                A: {
+                                                    side: configs.signal_seeker.predictionSideEnhancedA,
+                                                    barrier: configs.signal_seeker.predictionBarrierEnhancedA,
+                                                },
+                                                B: {
+                                                    side: configs.signal_seeker.predictionSideEnhancedB,
+                                                    barrier: configs.signal_seeker.predictionBarrierEnhancedB,
+                                                },
+                                            }}
+                                            onEnhancedChange={(series, part, value) => {
+                                                // §2.2 — one enhanced-candidate part at a
+                                                // time, per series, with the same atomic
+                                                // side+digit fix-up the stage rows use
+                                                // (Over 0–8 / Under 1–9; the digit falls
+                                                // back to the series' enhanced default 2/7
+                                                // when the new side makes it invalid).
+                                                if (part === 'side') {
+                                                    const side = value === 'under' ? 'under' : 'over';
+                                                    const currentBarrier =
+                                                        series === 'A'
+                                                            ? configs.signal_seeker.predictionBarrierEnhancedA
+                                                            : configs.signal_seeker.predictionBarrierEnhancedB;
+                                                    const patch: Partial<ContractTypeConfig> =
+                                                        series === 'A'
+                                                            ? { predictionSideEnhancedA: side }
+                                                            : { predictionSideEnhancedB: side };
+                                                    if (!signalSeekerBarrierIsValid(side, currentBarrier)) {
+                                                        if (series === 'A') patch.predictionBarrierEnhancedA = 2;
+                                                        else patch.predictionBarrierEnhancedB = 7;
+                                                    }
+                                                    updateConfig('signal_seeker', patch);
+                                                } else {
+                                                    const digit = Number(value);
+                                                    updateConfig(
+                                                        'signal_seeker',
+                                                        series === 'A'
+                                                            ? { predictionBarrierEnhancedA: digit }
+                                                            : { predictionBarrierEnhancedB: digit }
+                                                    );
+                                                }
+                                            }}
+                                            offThresholds={{
+                                                A: {
+                                                    standard: configs.signal_seeker.filterOffStandardAvgA,
+                                                    enhanced: configs.signal_seeker.filterOffEnhancedAvgA,
+                                                    cap: configs.signal_seeker.filterOffEnhancedCapA,
+                                                },
+                                                B: {
+                                                    standard: configs.signal_seeker.filterOffStandardAvgB,
+                                                    enhanced: configs.signal_seeker.filterOffEnhancedAvgB,
+                                                    cap: configs.signal_seeker.filterOffEnhancedCapB,
+                                                },
+                                            }}
+                                            onOffThresholdChange={(series, key, value) => {
+                                                // §8.2 — one Filter-OFF threshold per commit;
+                                                // never touches a Filter-ON value.
+                                                const field =
+                                                    `filterOff${key === 'standard' ? 'StandardAvg' : key === 'enhanced' ? 'EnhancedAvg' : 'EnhancedCap'}${series}` as keyof ContractTypeConfig;
+                                                updateConfig('signal_seeker', {
+                                                    [field]: value,
+                                                } as Partial<ContractTypeConfig>);
+                                            }}
+                                            onThresholds={{
+                                                A1: configs.signal_seeker.filterOnThresholdA1,
+                                                B1: configs.signal_seeker.filterOnThresholdB1,
+                                                A3: configs.signal_seeker.filterOnThresholdA3,
+                                                B3: configs.signal_seeker.filterOnThresholdB3,
+                                            }}
+                                            onOnThresholdChange={(key, value) => {
+                                                // §5 — one Filter-ON per-digit threshold per
+                                                // commit; never touches a Filter-OFF value.
+                                                const field = `filterOnThreshold${key}` as keyof ContractTypeConfig;
+                                                updateConfig('signal_seeker', {
+                                                    [field]: value,
+                                                } as Partial<ContractTypeConfig>);
+                                            }}
                                             filterEnabled={configs.signal_seeker.marketQualificationFilter}
                                             onFilterChange={enabled =>
                                                 updateConfig('signal_seeker', { marketQualificationFilter: enabled })

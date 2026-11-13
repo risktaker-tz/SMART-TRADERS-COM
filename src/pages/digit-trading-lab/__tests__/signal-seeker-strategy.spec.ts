@@ -38,8 +38,13 @@ import {
     signalSeekerContractForBarrier,
     signalSeekerContractForSide,
     signalSeekerQualificationDigits,
+    evaluateSignalSeekerOffQualification,
+    selectSignalSeekerOffStage1,
+    signalSeekerOffGateFor,
     signalSeekerSeriesDefaults,
     signalSeekerSignalRuleIsValid,
+    type SignalSeekerOffStage1Candidate,
+    type SignalSeekerOffThresholds,
     signalSeekerStageForPhase,
     signalSeekerTransitionRule,
 } from '../signal-seeker-strategy';
@@ -608,5 +613,166 @@ describe('market qualification rules', () => {
         // variant, so customizing Over/Under or a barrier cannot flip a
         // recovery stage into a breakout-dependent one.
         expect(Object.keys(SIGNAL_SEEKER_STAGE_EXECUTION).sort()).toEqual([...SIGNAL_SEEKER_STAGE_KEYS].sort());
+    });
+});
+
+// ═══ Dynamic Stage-1 spec v2 — Filter-OFF gates, selection, thresholds ═══
+
+describe('Filter-OFF average gates (§8.1/§8.2)', () => {
+    const standardGate = { averageMax: 10.0, digitCap: null };
+    const enhancedGate = { averageMax: 9.8, digitCap: 10.0 };
+    const full = Array.from({ length: 10 }, () => 10); // percentages per digit
+
+    it('§14.6 — standard Over 1 gates ONLY the losing-digit average (0,1): 9.9+10.1 → 10.0 qualifies', () => {
+        const p = [...full];
+        p[0] = 9.9;
+        p[1] = 10.1; // average exactly 10.0 — inclusive
+        expect(evaluateSignalSeekerOffQualification('over', 1, p, 1000, 1000, standardGate).state).toBe('ready');
+        p[1] = 10.1001; // average 10.00005 — still within float tolerance of the inclusive gate? NO: > 10.0 fails
+        expect(evaluateSignalSeekerOffQualification('over', 1, p, 1000, 1000, standardGate).state).toBe('blocked');
+    });
+
+    it('§14.9 — 10.0000% qualifies, 10.0001% fails; 9.8000% qualifies, 9.8001% fails', () => {
+        const p = [...full];
+        p[0] = 10.0;
+        p[1] = 10.0; // mean exactly 10.0000
+        expect(evaluateSignalSeekerOffQualification('over', 1, p, 1000, 1000, standardGate).state).toBe('ready');
+        p[0] = 10.0001;
+        expect(evaluateSignalSeekerOffQualification('over', 1, p, 1000, 1000, standardGate).state).toBe('blocked');
+
+        const q = [...full];
+        q[0] = 9.8;
+        q[1] = 9.8;
+        q[2] = 9.8; // enhanced mean exactly 9.8000, every digit <= 10
+        expect(evaluateSignalSeekerOffQualification('over', 2, q, 1000, 1000, enhancedGate).state).toBe('ready');
+        q[2] = 9.8001; // mean 9.800033... > 9.8
+        expect(evaluateSignalSeekerOffQualification('over', 2, q, 1000, 1000, enhancedGate).state).toBe('blocked');
+    });
+
+    it('§14.10 — the enhanced individual cap rejects 9.2/9.3/10.9 even though the mean is 9.8', () => {
+        const p = [...full];
+        p[0] = 9.2;
+        p[1] = 9.3;
+        p[2] = 10.9;
+        const evaluation = evaluateSignalSeekerOffQualification('over', 2, p, 1000, 1000, enhancedGate);
+        expect(evaluation.state).toBe('blocked');
+        expect(evaluation.reason).toMatch(/cap/);
+    });
+
+    it('§8.2 examples — Under 8 standard 9.3/9.7 qualifies; Under 7 enhanced 9.9/9.8/9.7 qualifies; averages of 9.9 reject the enhanced tier', () => {
+        const p = [...full];
+        p[8] = 9.3;
+        p[9] = 9.7;
+        expect(evaluateSignalSeekerOffQualification('under', 8, p, 1000, 1000, standardGate).state).toBe('ready');
+        const q = [...full];
+        q[7] = 9.9;
+        q[8] = 9.8;
+        q[9] = 9.7;
+        expect(evaluateSignalSeekerOffQualification('under', 7, q, 1000, 1000, enhancedGate).state).toBe('ready');
+        const r = [...full];
+        r[0] = 9.9;
+        r[1] = 9.9;
+        r[2] = 9.9; // enhanced mean 9.9 > 9.8 — rejected even though standard would qualify
+        expect(evaluateSignalSeekerOffQualification('over', 2, r, 1000, 1000, enhancedGate).state).toBe('blocked');
+        expect(evaluateSignalSeekerOffQualification('over', 1, r, 1000, 1000, standardGate).state).toBe('ready');
+    });
+
+    it('§8.4 — the losing-digit set follows the ACTUAL configured barrier, never a hardcoded list', () => {
+        const p = [...full];
+        p[5] = 20; // only digit 5 inflated
+        // Under 5: losing digits 5..9 → mean (20+10+10+10+10)/5 = 12 > 10 — blocked.
+        expect(evaluateSignalSeekerOffQualification('under', 5, p, 1000, 1000, standardGate).state).toBe('blocked');
+        // Under 6: losing digits 6..9 → mean 10 — ready (digit 5 is a WINNING digit now).
+        expect(evaluateSignalSeekerOffQualification('under', 6, p, 1000, 1000, standardGate).state).toBe('ready');
+    });
+
+    it('stale/short windows NEVER qualify (no stale-data purchases)', () => {
+        expect(evaluateSignalSeekerOffQualification('over', 1, full, 999, 1000, standardGate).state).toBe('waiting');
+        expect(evaluateSignalSeekerOffQualification('over', 1, null, 0, 1000, standardGate).state).toBe('waiting');
+    });
+
+    it('§8.2 — the tier gate resolver maps the saved thresholds (per series) to gates', () => {
+        const thresholds: SignalSeekerOffThresholds = {
+            standardAverageMax: 10.5,
+            enhancedAverageMax: 10.25,
+            enhancedDigitCap: 11,
+        };
+        expect(signalSeekerOffGateFor('standard', thresholds)).toEqual({ averageMax: 10.5, digitCap: null });
+        expect(signalSeekerOffGateFor('enhanced', thresholds)).toEqual({ averageMax: 10.25, digitCap: 11 });
+    });
+});
+
+describe('deterministic Stage 1 selection (§8.3)', () => {
+    const candidate = (over: Partial<SignalSeekerOffStage1Candidate>): SignalSeekerOffStage1Candidate => ({
+        series: 'A',
+        tier: 'standard',
+        side: 'over',
+        barrier: 1,
+        average: 10,
+        market: 'A',
+        ...over,
+    });
+
+    it('prefers the ENHANCED tier whenever any enhanced candidate qualifies (§8.3.2)', () => {
+        const qualified = [
+            candidate({ series: 'A', tier: 'standard', average: 5.0 }), // lower average, but standard
+            candidate({ series: 'B', tier: 'enhanced', average: 9.7, side: 'under', barrier: 7 }),
+        ];
+        const winner = selectSignalSeekerOffStage1(qualified, ['A', 'B'], null);
+        expect(winner?.tier).toBe('enhanced');
+        expect(winner?.series).toBe('B');
+    });
+
+    it('within a tier picks the LOWEST unrounded average (§8.3.3)', () => {
+        const qualified = [
+            candidate({ market: 'A', average: 9.5 }),
+            candidate({ market: 'B', average: 8.2 }),
+            candidate({ market: 'C', average: 8.2000001 }),
+        ];
+        expect(selectSignalSeekerOffStage1(qualified, ['A', 'B', 'C'], null)?.market).toBe('B');
+    });
+
+    it('exact ties resolve by cyclic market order beginning AFTER the last purchased market', () => {
+        const qualified = [
+            candidate({ market: 'A', average: 9.5 }),
+            candidate({ market: 'B', average: 9.5 }),
+            candidate({ market: 'C', average: 9.5 }),
+        ];
+        expect(selectSignalSeekerOffStage1(qualified, ['A', 'B', 'C'], 'B')?.market).toBe('C');
+        expect(selectSignalSeekerOffStage1(qualified, ['A', 'B', 'C'], 'C')?.market).toBe('A');
+        expect(selectSignalSeekerOffStage1(qualified, ['A', 'B', 'C'], null)?.market).toBe('A'); // no record: natural order
+    });
+
+    it('a same-market tie prefers Series A before B (§8.3.3)', () => {
+        const qualified = [
+            candidate({ series: 'B', side: 'under', barrier: 8, average: 9.5 }),
+            candidate({ series: 'A', average: 9.5 }),
+        ];
+        expect(selectSignalSeekerOffStage1(qualified, ['A'], 'A')?.series).toBe('A');
+    });
+
+    it('returns null for an empty qualified list — never a fallback candidate', () => {
+        expect(selectSignalSeekerOffStage1([], ['A', 'B'], null)).toBeNull();
+    });
+});
+
+describe('Filter-ON per-stage thresholds (§5/§14.21)', () => {
+    const ready = (percentages: number[], prior: number | null, last: number | null, threshold: number) =>
+        evaluateSignalSeekerQualification('over', 1, percentages, 1000, 1000, prior, last, 'signal', threshold);
+
+    it('uses the SAVED stage threshold, not the hardcoded 9.8: 11.0 admits 10.5', () => {
+        const p = Array.from({ length: 10 }, () => 5);
+        p[0] = 10.5;
+        p[1] = 5;
+        expect(ready(p, 0, 5, 11.0).state).toBe('ready'); // 10.5 <= 11 — qualifies
+        expect(ready(p, 0, 5, 9.8).state).toBe('blocked'); // 10.5 > 9.8 — blocked
+    });
+
+    it('a raised threshold never admits a digit above it; the default stays 9.8 inclusive', () => {
+        const p = Array.from({ length: 10 }, () => 5);
+        p[1] = 9.8; // exactly at the default — inclusive
+        expect(ready(p, 0, 5, 9.8).state).toBe('ready');
+        p[1] = 9.8001;
+        expect(ready(p, 0, 5, 9.8).state).toBe('blocked');
     });
 });
