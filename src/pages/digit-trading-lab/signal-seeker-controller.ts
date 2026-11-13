@@ -52,6 +52,7 @@ import {
     normalizeSignalSeekerPredictionBarriers,
     normalizeSignalSeekerPredictionSides,
     SIGNAL_SEEKER_INITIAL_PHASE,
+    SIGNAL_SEEKER_STAGE_EXECUTION,
     type SignalSeekerContract,
     signalSeekerContractForSide,
     type SignalSeekerPhase,
@@ -275,6 +276,17 @@ export const createSignalSeekerController = (
     let filterWindowSymbol = '';
     let qualificationState: SignalSeekerQualification | null = null;
     let lastEmittedQualification = '';
+    // Stage-specific market SEARCH bookkeeping (execution correction):
+    // when the current market fails the active stage's percentage
+    // requirement, the rotation advances through the user's selected
+    // markets — one advance per pass, one full cycle per stage, then a
+    // periodic rescan (elsewhere percentages drift too; data must be
+    // CURRENT before execution). Never a tight rotation: each pass is
+    // paced by the loop's 250 ms wait.
+    const SIGNAL_SEEKER_GATE_RESCAN_MS = 1000;
+    let gateScanStage: SignalSeekerPhase | null = null;
+    let gateScanCount = 0;
+    let gateLastScanAt = 0;
     let seq = 0;
     let lastResult: SignalSeekerControllerSnapshot['lastResult'] = null;
     const recent: SignalSeekerTradeRecord[] = [];
@@ -613,16 +625,26 @@ export const createSignalSeekerController = (
             // affects future matching-stage purchases.
             const contract = contractForPhase(config, phase);
 
-            // 4.5 Market Qualification Filter (master spec §2): with the
-            //     filter ON, the ACTUAL market intended for this purchase
-            //     must qualify on ITS OWN analysis-window percentages and
-            //     the contract's required consecutive digit transition
-            //     BEFORE any buy. Waiting here re-runs every existing
-            //     safeguard each pass (stops, deselection, availability)
-            //     and never falls back to blind trading. With the filter
-            //     OFF this block is skipped entirely — exact legacy flow.
+            // 4.5 Market Qualification Filter (master spec §2 + execution
+            //     correction): with the filter ON, the ACTUAL market
+            //     intended for this purchase must qualify on ITS OWN
+            //     analysis-window percentages — and for the SIGNAL-SEEKING
+            //     stages (1 and 3) ALSO on the contract's required
+            //     consecutive digit transition. The IMMEDIATE RECOVERY
+            //     stages (2 and 4) execute the moment percentages qualify —
+            //     no pointer requirement, no wait for any last digit. The
+            //     execution mode comes from the STAGE identity, never from
+            //     the contract, so customizing a barrier can never convert
+            //     a recovery stage into a breakout-dependent one. When the
+            //     current market FAILS the stage's percentage requirement
+            //     ('blocked'), the rotation searches the user's other
+            //     selected markets — never executing blind. Waiting here
+            //     re-runs every existing safeguard each pass (stops,
+            //     deselection, availability). With the filter OFF this
+            //     block is skipped entirely — exact legacy flow.
             qualificationState = null;
             if (config.marketQualificationFilter) {
+                const executionMode = SIGNAL_SEEKER_STAGE_EXECUTION[signalSeekerStageForPhase(phase)];
                 const sampleSize = filterDigits.length;
                 const percentages = filterCounts.map(count => (sampleSize > 0 ? (count * 100) / sampleSize : 0));
                 qualificationState = evaluateSignalSeekerQualification(
@@ -632,9 +654,39 @@ export const createSignalSeekerController = (
                     sampleSize,
                     Math.max(1, Math.round(engine.getTickWindow() || 1000)),
                     prevDigit,
-                    lastDigit
+                    lastDigit,
+                    executionMode
                 );
                 if (qualificationState.state !== 'ready') {
+                    if (qualificationState.state === 'blocked') {
+                        // This market fails THIS stage's percentage
+                        // requirement — search the user's other selected
+                        // markets (one advance per pass, one full cycle
+                        // per stage, then a periodic rescan so data stays
+                        // current). Waiting states stay put: the window is
+                        // still seeding, or a signal stage is already
+                        // watching a qualified market's pointer.
+                        if (gateScanStage !== phase) {
+                            gateScanStage = phase;
+                            gateScanCount = 0;
+                        }
+                        const eligibleCount = engine.getEligibleMarkets().length;
+                        const rescanDue = Date.now() - gateLastScanAt > SIGNAL_SEEKER_GATE_RESCAN_MS;
+                        if (gateScanCount < eligibleCount || rescanDue) {
+                            if (gateScanCount >= eligibleCount) gateScanCount = 0;
+                            const skipReason = await advanceToNextAvailable();
+                            if (!canDispatch()) return;
+                            gateLastScanAt = Date.now();
+                            if (!skipReason) {
+                                gateScanCount += 1;
+                                ensureTickStream(currentSignalSeekerMarket(rotation!) ?? '');
+                                emit();
+                            }
+                            // No distinct other market — wait here and keep
+                            // monitoring rather than pausing the run; the
+                            // stage stays active until something qualifies.
+                        }
+                    }
                     const key = `${qualificationState.state}:${qualificationState.reason}`;
                     if (key !== lastEmittedQualification) {
                         lastEmittedQualification = key;
@@ -643,6 +695,8 @@ export const createSignalSeekerController = (
                     await new Promise(resolve => setTimeout(resolve, 250));
                     continue;
                 }
+                gateScanStage = null;
+                gateScanCount = 0;
             }
 
             // 5. Stake from the shared MM engine on the ONE tool session.
@@ -957,6 +1011,8 @@ export const createSignalSeekerController = (
         pausedReason = null;
         qualificationState = null;
         lastEmittedQualification = '';
+        gateScanStage = null;
+        gateScanCount = 0;
         closeOwnedStreams();
         marketStatus = 'queued';
         emit();

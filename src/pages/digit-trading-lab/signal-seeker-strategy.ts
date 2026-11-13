@@ -293,14 +293,15 @@ export const normalizeSignalSeekerPredictionSides = (value: unknown): SignalSeek
     ) as SignalSeekerPredictionSides;
 };
 
-// ─── Market Qualification Filter (master spec §2) ───────────────────────
+// ─── Market Qualification Filter (master spec §2 + execution correction) ──
 // With the filter ON, the ACTUAL market intended for a purchase must
 // qualify on ITS OWN tick sample before the purchase may fire:
 //   1. every "required" digit's occurrence percentage over the analysis
 //      window is <= 9.8% (INCLUSIVE, compared on the unrounded value),
-//      and
+//      and — for the SIGNAL-SEEKING stages (1 and 3) only —
 //   2. the last two CONSECUTIVE observed ticks of that market form the
-//      contract's required digit transition.
+//      contract's required digit transition. The IMMEDIATE RECOVERY
+//      stages (2 and 4) execute on percentage qualification alone.
 // The required digits are the contract's LOSING digits — the rule the
 // established default rows share (Over 1 → 0,1; Over 2 → 0,1,2;
 // Under 6 → 6,7,8,9) — so it adapts to a customized barrier without
@@ -315,6 +316,22 @@ export type SignalSeekerQualification = {
     state: SignalSeekerQualificationState;
     /** Short human reason for waiting/blocked states ('' when ready). */
     reason: string;
+};
+
+/** Execution type per STAGE (execution-correction spec §1): stages 1 and
+ * 3 are SIGNAL-SEEKING (percentage qualification + pointer breakout);
+ * stages 2 and 4 are IMMEDIATE RECOVERY (percentage qualification ONLY —
+ * the trade fires the moment a market qualifies, with no pointer
+ * requirement). Keyed by the STAGE identity — never by the contract —
+ * so customizing a barrier can never convert a recovery stage into a
+ * breakout-dependent stage or vice versa. */
+export type SignalSeekerStageExecution = 'signal' | 'immediate';
+
+export const SIGNAL_SEEKER_STAGE_EXECUTION: Record<SignalSeekerStageKey, SignalSeekerStageExecution> = {
+    stage_1_initial_over: 'signal',
+    stage_2_first_under: 'immediate',
+    stage_3_recovery_over: 'signal',
+    stage_4_final_under: 'immediate',
 };
 
 /** The digits whose occurrence percentage the contract's qualification
@@ -350,9 +367,11 @@ export const signalSeekerTransitionRule = (
 
 /** Evaluate one market's qualification for ONE contract. `percentages`
  * are the market's OWN unrounded occurrence percentages (index = digit,
- * 0–100), `sampleSize`/`requiredSample` the window's fill state, and
- * `priorDigit`/`lastDigit` the market's last two CONSECUTIVE observed
- * ticks. Missing/stale data NEVER qualifies (master spec test 12). */
+ * 0–100), `sampleSize`/`requiredSample` the window's fill state, and —
+ * for signal stages only — `priorDigit`/`lastDigit` the market's last
+ * two CONSECUTIVE observed ticks. Missing/stale data NEVER qualifies
+ * (master spec test 12). In 'immediate' mode the pointer is irrelevant:
+ * a passing percentage window qualifies outright. */
 export const evaluateSignalSeekerQualification = (
     side: 'over' | 'under',
     barrier: number,
@@ -360,13 +379,11 @@ export const evaluateSignalSeekerQualification = (
     sampleSize: number,
     requiredSample: number,
     priorDigit: number | null,
-    lastDigit: number | null
+    lastDigit: number | null,
+    mode: SignalSeekerStageExecution = 'signal'
 ): SignalSeekerQualification => {
     if (!percentages || sampleSize < requiredSample || requiredSample < 1) {
         return { state: 'waiting', reason: 'Analysis window not ready' };
-    }
-    if (priorDigit === null || lastDigit === null) {
-        return { state: 'waiting', reason: 'Waiting for consecutive ticks' };
     }
     const offending = signalSeekerQualificationDigits(side, barrier).find(
         digit => (percentages[digit] ?? 100) > SIGNAL_SEEKER_QUALIFICATION_THRESHOLD
@@ -376,6 +393,14 @@ export const evaluateSignalSeekerQualification = (
             state: 'blocked',
             reason: `Digit ${offending} at ${(percentages[offending] ?? 0).toFixed(1)}%`,
         };
+    }
+    if (mode === 'immediate') {
+        // Recovery stage: percentage qualification is SUFFICIENT — no
+        // pointer breakout, no specific last digit, nothing else.
+        return { state: 'ready', reason: '' };
+    }
+    if (priorDigit === null || lastDigit === null) {
+        return { state: 'waiting', reason: 'Waiting for consecutive ticks' };
     }
     const rule = signalSeekerTransitionRule(side, barrier);
     if (!rule.from.includes(priorDigit) || !rule.to.includes(lastDigit)) {
