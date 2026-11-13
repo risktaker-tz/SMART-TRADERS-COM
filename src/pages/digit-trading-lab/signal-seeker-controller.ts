@@ -255,6 +255,11 @@ export const createSignalSeekerController = (
     // ── Mutable sequencer state ──
     let active = false;
     let destroyed = false;
+    // Bumped on EVERY start: in-flight awaits of a stopped run carry their
+    // own token, so a stop→restart can never resume the OLD loop (the
+    // classic double-loop race) nor block the new one (continuous
+    // execution, spec §4/§5).
+    let runId = 0;
     let phase: SignalSeekerPhase = SIGNAL_SEEKER_INITIAL_PHASE;
     let rotation: SignalSeekerRotation | null = null;
     let pausedReason: string | null = null;
@@ -491,7 +496,7 @@ export const createSignalSeekerController = (
     };
 
     // ── Pause (bounded backoff; never spins, never a synthetic loss) ──
-    const pause = (reason: string): void => {
+    const pause = (reason: string, run: number): void => {
         if (!canDispatch()) return;
         pausedReason = reason;
         marketStatus = 'active_paused';
@@ -506,7 +511,7 @@ export const createSignalSeekerController = (
         pauseAttempts += 1;
         pauseTimer = setTimeout(() => {
             pauseTimer = null;
-            if (!canDispatch()) return;
+            if (!canDispatch() || runId !== run) return;
             pausedReason = null;
             void runLoop();
         }, delay);
@@ -564,7 +569,13 @@ export const createSignalSeekerController = (
 
     // ── The sequencer loop ──
     const runLoop = async (): Promise<void> => {
-        while (canDispatch()) {
+        // Run-scoped liveness: every await in this loop re-checks ITS OWN
+        // generation. A stopped-then-restarted session therefore cannot
+        // resume the old loop's awaits (duplicate trades) and cannot be
+        // blocked by them either.
+        const myRun = runId;
+        const loopActive = (): boolean => canDispatch() && myRun === runId;
+        while (loopActive()) {
             const config = engine.getConfig();
 
             // 1. Risk limits immediately before EVERY purchase (spec §7).
@@ -575,8 +586,14 @@ export const createSignalSeekerController = (
                 return;
             }
 
-            // 2. Serialize: never while the session still owes a settlement.
+            // 2. Serialize: never while a purchase is in flight or a
+            //    settlement is still owed — INCLUDING one tracked by a
+            //    PREVIOUS run of this session after a stop→restart. A
+            //    completed trade always triggers the next execution, but
+            //    overlapping purchases are forbidden (spec §2/§5).
             if (
+                purchaseInFlight ||
+                waitingForSettlement ||
                 engine.isPurchaseBlocked(purchaseInFlight, config.tickSpeed, engine.getSession().isWaitingForSettlement)
             ) {
                 await new Promise(resolve => setTimeout(resolve, 250));
@@ -587,7 +604,7 @@ export const createSignalSeekerController = (
             if (!rotation) {
                 const eligible = engine.getEligibleMarkets();
                 if (!eligible.length) {
-                    pause('No eligible markets selected — choose markets in the Auto Market Monitor');
+                    pause('No eligible markets selected — choose markets in the Auto Market Monitor', myRun);
                     return;
                 }
                 rotation = createSignalSeekerRotation(eligible.map(entry => entry.symbol));
@@ -597,7 +614,7 @@ export const createSignalSeekerController = (
 
             const symbol = currentSignalSeekerMarket(rotation);
             if (!symbol) {
-                pause('No eligible markets selected');
+                pause('No eligible markets selected', myRun);
                 return;
             }
             marketStatus = purchaseInFlight ? marketStatus : 'active_subscribed';
@@ -606,11 +623,11 @@ export const createSignalSeekerController = (
             //    attempting purchase (spec §5.1) — skip unavailable markets
             //    WITHOUT a loss or a phase change (spec test 13).
             if (!(await isMarketAvailable(symbol))) {
-                if (!canDispatch()) return;
+                if (!loopActive()) return;
                 const skipReason = await advanceToNextAvailable();
-                if (!canDispatch()) return;
+                if (!loopActive()) return;
                 if (skipReason) {
-                    pause(skipReason);
+                    pause(skipReason, myRun);
                     return;
                 }
                 ensureTickStream(currentSignalSeekerMarket(rotation!) ?? '');
@@ -675,7 +692,7 @@ export const createSignalSeekerController = (
                         if (gateScanCount < eligibleCount || rescanDue) {
                             if (gateScanCount >= eligibleCount) gateScanCount = 0;
                             const skipReason = await advanceToNextAvailable();
-                            if (!canDispatch()) return;
+                            if (!loopActive()) return;
                             gateLastScanAt = Date.now();
                             if (!skipReason) {
                                 gateScanCount += 1;
@@ -718,7 +735,7 @@ export const createSignalSeekerController = (
             marketStatus = 'active_trading';
             emit();
             callbacks.setPurchaseInFlight(true);
-            const control: SignalSeekerPurchaseControl = { shouldContinue: canDispatch, signal: engine.signal };
+            const control: SignalSeekerPurchaseControl = { shouldContinue: loopActive, signal: engine.signal };
             const record: SignalSeekerTradeRecord = {
                 seq: ++seq,
                 symbol,
@@ -737,7 +754,7 @@ export const createSignalSeekerController = (
             let result: DigitContractPurchaseResult | null = null;
             let lastError = '';
             for (let attempt = 1; attempt <= PURCHASE_MAX_ATTEMPTS; attempt += 1) {
-                if (!canDispatch()) break;
+                if (!loopActive()) break;
                 result = await engine.purchase(
                     {
                         symbol,
@@ -760,16 +777,20 @@ export const createSignalSeekerController = (
             }
             purchaseInFlight = false;
             callbacks.setPurchaseInFlight(false);
-            if (!canDispatch()) {
+            if (!loopActive()) {
                 // Stopped mid-flight. An ACCEPTED contract is still real:
                 // track its settlement with no next auto-buy (spec §8.2).
+                // The loop also OWNS a settlement from here on, so a later
+                // restart waits for it instead of overlapping purchases.
                 if (result && !result.error) {
                     record.contractId = result.contract_id;
                     rememberRecord(record);
                     marketStatus = 'active_settlement';
+                    waitingForSettlement = true;
                     emit();
                     const { profit, settledContract } = await awaitSettlement(result, contract);
                     if (destroyed) return;
+                    waitingForSettlement = false;
                     callbacks.publishSettledContract({
                         ...(settledContract ?? buildFallbackSettled(result, profit)),
                         id: result.contract_id,
@@ -805,7 +826,7 @@ export const createSignalSeekerController = (
                 }
                 // Technical fault (not a loss, no rotation): bounded backoff,
                 // then retry the SAME step (spec §8.2).
-                pause(`purchase error — ${lastError}; retrying`);
+                pause(`purchase error — ${lastError}; retrying`, myRun);
                 return;
             }
 
@@ -902,12 +923,17 @@ export const createSignalSeekerController = (
                 });
             };
 
-            // Stopped while the contract was open: track truthfully, no MM,
-            // no transition, no next auto-buy (spec §8.2; the OUA-lane
-            // convention: a broker-accepted order always reports its result).
-            if (!canDispatch()) {
+            // Stopped while the contract was open — or settled under a run
+            // that a stop→restart already superseded: track truthfully, no
+            // sound, no MM, no transition, no next auto-buy from THIS loop
+            // (spec §8.2). The session's settlement lock is RELEASED either
+            // way — a stale lock would leave the next start visually active
+            // yet silently blocked from every purchase (spec §4).
+            if (!loopActive()) {
                 publishSettled();
                 callbacks.journalResult(profit);
+                waitingForSettlement = false;
+                engine.commitSession({ ...engine.getSession(), isWaitingForSettlement: false });
                 marketStatus = 'queued';
                 emit();
                 return;
@@ -942,21 +968,21 @@ export const createSignalSeekerController = (
             phase = action.nextPhase;
             if (action.advanceMarket) {
                 const advanceError = await advanceToNextAvailable();
-                if (!canDispatch()) return;
+                if (!loopActive()) return;
                 if (advanceError) {
                     emit();
-                    pause(advanceError);
+                    pause(advanceError, myRun);
                     return;
                 }
             } else if (!(await isMarketAvailable(currentSignalSeekerMarket(rotation!) ?? ''))) {
                 // The same-market target vanished (rare): skip it without a
                 // loss or phase change, exactly like the pre-purchase check.
-                if (!canDispatch()) return;
+                if (!loopActive()) return;
                 const advanceError = await advanceToNextAvailable();
-                if (!canDispatch()) return;
+                if (!loopActive()) return;
                 if (advanceError) {
                     emit();
-                    pause(advanceError);
+                    pause(advanceError, myRun);
                     return;
                 }
             }
@@ -995,6 +1021,17 @@ export const createSignalSeekerController = (
     // ── Public controls ──
     const start = (): void => {
         if (destroyed || active) return;
+        // A start with NO live settlement tracking must never inherit a
+        // stale isWaitingForSettlement lock (left by a destroyed run or a
+        // killed connection) — it would silently block every purchase and
+        // look "running" while never trading (spec §4). When a settlement
+        // IS still being tracked (stop→restart while a contract was open),
+        // the lock stays: the serialization guard holds the new loop until
+        // that settlement resolves — never an overlapping purchase.
+        if (engine.getSession().isWaitingForSettlement && settlementUnsubs.size === 0 && !waitingForSettlement) {
+            engine.commitSession({ ...engine.getSession(), isWaitingForSettlement: false });
+        }
+        runId += 1;
         active = true;
         emit();
         void runLoop();

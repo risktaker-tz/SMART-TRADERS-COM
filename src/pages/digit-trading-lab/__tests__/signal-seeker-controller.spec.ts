@@ -1046,4 +1046,182 @@ describe('Signal Seeker controller', () => {
         expect(local.lastSnapshot?.contract).toMatchObject({ contractType: 'DIGITOVER', barrier: '1' });
         local.controller.stop();
     });
+
+    // ─── Continuity (execution-reliability correction): filter OFF runs
+    // ─── back to back until an AUTHORIZED stop — never silently. ───
+
+    it('CONT-01: filter OFF — continuous back-to-back execution through a full four-stage cycle', async () => {
+        jest.useRealTimers();
+        const local = buildHarness(); // TP/SL/limit disabled (0), filter OFF
+        local.controller.start();
+        await local.flush();
+        await local.waitMs(60);
+
+        // A Over 1 WIN → Stage 1 restarts on the next market B.
+        await local.settleLast(0.5);
+        await local.waitMs(60);
+        expect(local.purchases).toHaveLength(2);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 1 });
+
+        // B Over 1 LOSS → Stage 2 on the SAME market — no pointer, no wait.
+        await local.settleLast(-0.5);
+        await local.waitMs(60);
+        expect(local.purchases).toHaveLength(3);
+        expect(local.purchases[2]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 6 });
+
+        // B Under 6 LOSS → next market C, Stage 3.
+        await local.settleLast(-0.5);
+        await local.waitMs(60);
+        expect(local.purchases).toHaveLength(4);
+        expect(local.purchases[3]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', barrier: 2 });
+
+        // C Over 2 LOSS → Stage 4 on the SAME market.
+        await local.settleLast(-0.5);
+        await local.waitMs(60);
+        expect(local.purchases).toHaveLength(5);
+        expect(local.purchases[4]).toMatchObject({ symbol: 'C', contractType: 'DIGITUNDER', barrier: 6 });
+
+        // C Under 6 WIN → the cycle completes; Stage 1 on the next market.
+        await local.settleLast(0.5);
+        await local.waitMs(60);
+        expect(local.purchases).toHaveLength(6);
+        expect(local.purchases[5]).toMatchObject({ symbol: 'D', contractType: 'DIGITOVER', barrier: 1 });
+
+        // Six settled trades, six purchases — no pause, no silent stop,
+        // no duplicate, no user interaction in between.
+        expect(local.lastSnapshot?.running).toBe(true);
+        expect(local.callbacks.reportError).not.toHaveBeenCalled();
+        expect(local.callbacks.notify).not.toHaveBeenCalled();
+        local.controller.stop();
+    });
+
+    it('CONT-02: disabled TP/SL/Trade Limit NEVER stop the run — deep losing streak keeps trading', async () => {
+        jest.useRealTimers();
+        const local = buildHarness({ takeProfit: 0, stopLoss: 0, tradeLimit: 0 });
+        local.controller.start();
+        await local.flush();
+        for (let index = 0; index < 5; index += 1) {
+            await local.settleLast(-1); // sessionPnl sinks to −5 — nothing stops it
+            await local.waitMs(60);
+        }
+        expect(local.purchases).toHaveLength(6);
+        expect(local.callbacks.requestStop).not.toHaveBeenCalled();
+        expect(local.callbacks.notify).not.toHaveBeenCalled();
+        expect(local.lastSnapshot?.running).toBe(true);
+        local.controller.stop();
+    });
+
+    it('CONT-03: ENABLED TP, SL and Trade Limit each stop execution at their threshold', async () => {
+        jest.useRealTimers();
+        // Take Profit reached.
+        const tp = buildHarness({ takeProfit: 0.5 });
+        tp.controller.start();
+        await tp.flush();
+        await tp.settleLast(0.6);
+        await tp.waitMs(120);
+        expect(tp.purchases).toHaveLength(1);
+        expect(tp.callbacks.notify).toHaveBeenCalledWith(expect.stringContaining('Take Profit reached'));
+        expect(tp.callbacks.requestStop).toHaveBeenCalledWith('Take Profit reached');
+        tp.controller.stop();
+
+        // Stop Loss reached.
+        const sl = buildHarness({ stopLoss: 0.5 });
+        sl.controller.start();
+        await sl.flush();
+        await sl.settleLast(-0.6);
+        await sl.waitMs(120);
+        expect(sl.purchases).toHaveLength(1);
+        expect(sl.callbacks.requestStop).toHaveBeenCalledWith('Stop Loss reached');
+        sl.controller.stop();
+
+        // Trade limit reached.
+        const limit = buildHarness({ tradeLimit: 2 });
+        limit.controller.start();
+        await limit.flush();
+        await limit.settleLast(0.5);
+        await limit.waitMs(60);
+        expect(limit.purchases).toHaveLength(2);
+        await limit.settleLast(0.5);
+        await limit.waitMs(120);
+        expect(limit.purchases).toHaveLength(2); // no third trade
+        expect(limit.callbacks.requestStop).toHaveBeenCalledWith('Trade limit reached');
+        limit.controller.stop();
+    });
+
+    it('CONT-05: stop mid-settlement → the session lock is released and a restart TRADES again — never silently blocked', async () => {
+        jest.useRealTimers();
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+
+        // Stop while the contract is open, THEN settle it.
+        local.controller.stop();
+        await local.settleLast(-0.5);
+        await local.waitMs(120);
+        expect(local.callbacks.publishSettledContract).toHaveBeenCalled(); // truthfully tracked
+        expect(local.callbacks.playSettlementSound).not.toHaveBeenCalled(); // stopped runs stay silent
+        expect(local.session.isWaitingForSettlement).toBe(false); // lock released
+
+        // Restart → the bot trades again immediately (Stage 1 — the
+        // stopped run performed no transition, by design).
+        local.controller.start();
+        await local.waitMs(300);
+        expect(local.purchases).toHaveLength(2);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.lastSnapshot?.running).toBe(true);
+        local.controller.stop();
+    });
+
+    it('CONT-06: stop→restart race — the superseded run never resumes; no overlapping or duplicate purchases', async () => {
+        jest.useRealTimers();
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+
+        // Restart BEFORE the open contract settles: the new run must WAIT
+        // for it (no overlapping purchase), and the superseded run must
+        // never resume into a second loop.
+        local.controller.stop();
+        local.controller.start();
+        await local.waitMs(400);
+        expect(local.purchases).toHaveLength(1); // held until settlement resolves
+
+        await local.settleLast(-0.5);
+        await local.waitMs(300);
+        expect(local.purchases).toHaveLength(2); // exactly ONE next trade
+        expect(local.purchases[1]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
+        await local.waitMs(500);
+        expect(local.purchases).toHaveLength(2); // the old loop stayed dead
+        expect(local.callbacks.reportError).not.toHaveBeenCalled();
+        local.controller.stop();
+    });
+
+    it('CONT-07: transient purchase failures pause with a bounded backoff and RESUME — never a silent stop', async () => {
+        // Fake timers (default) — the pause backoff is advanced explicitly.
+        const local = buildHarness();
+        local.purchaseResults.push(
+            errorResult('No proposal response'),
+            errorResult('No proposal response'),
+            errorResult('No proposal response'),
+            errorResult('No proposal response'),
+            errorResult('No proposal response') // the whole 5-attempt burst fails
+        );
+        local.controller.start();
+        await local.flush();
+        expect(local.purchases).toHaveLength(5); // one burst, five attempts
+        expect(local.callbacks.notify).toHaveBeenCalledWith(
+            expect.stringContaining('purchase error'),
+            'signal_seeker_paused'
+        );
+        expect(local.lastSnapshot?.running).toBe(true); // still running — bounded backoff
+
+        await jest.advanceTimersByTimeAsync(5000);
+        await local.flush();
+        expect(local.purchases).toHaveLength(6); // the SAME step retried and accepted
+        expect(local.lastSnapshot?.pausedReason).toBeNull();
+        expect(local.callbacks.reportError).not.toHaveBeenCalled();
+        local.controller.stop();
+    });
 });
