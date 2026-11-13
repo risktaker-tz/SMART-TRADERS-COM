@@ -81,6 +81,7 @@ import {
     getDigitMarkets,
     getDurationLimits,
     getLastDigitForSymbol,
+    getMarketContractTypes,
     getMmDefaultParam,
     getMmDescription,
     getMmParamHint,
@@ -352,7 +353,24 @@ import {
 // market-selection mechanism). The group options feed the automation
 // tool's monitor-row group labels.
 import AutoMarketMonitorCard from './auto-market-monitor-card';
-import { AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS } from './auto-market-monitor-engine';
+import { AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS, getOverUnderMarketGroup } from './auto-market-monitor-engine';
+// Signal Seeker — the rotation + four-state sequencer tool directly below
+// the Differs Tool. The pure strategy/rotation/monitor logic and the
+// isolated controller live in their own modules; this file only wires
+// them to the EXISTING shared services (purchase, settlement, MM, sounds).
+import SignalSeekerWorkspace from './signal-seeker-card';
+import {
+    createSignalSeekerController,
+    type SignalSeekerController,
+    type SignalSeekerControllerSnapshot,
+} from './signal-seeker-controller';
+import {
+    buildSignalSeekerMonitorRows,
+    describeSignalSeekerMonitorStatus,
+    type SignalSeekerMarketStatus,
+    type SignalSeekerQueueEntry,
+} from './signal-seeker-monitor';
+import { SIGNAL_SEEKER_INITIAL_PHASE, signalSeekerContractFor } from './signal-seeker-strategy';
 import {
     familyHasBarrierCard,
     formatGrowthRateLabel,
@@ -815,6 +833,7 @@ const DigitTradingLabInner = () => {
         matches_differs: { expiryEpoch: null, isTicks: true },
         matches_tool: { expiryEpoch: null, isTicks: true },
         differs_tool: { expiryEpoch: null, isTicks: true },
+        signal_seeker: { expiryEpoch: null, isTicks: true },
         rise_fall: { expiryEpoch: null, isTicks: true },
         rise_fall_tool: { expiryEpoch: null, isTicks: true },
         only_ups_downs: { expiryEpoch: null, isTicks: true },
@@ -907,6 +926,7 @@ const DigitTradingLabInner = () => {
         matches_differs: { ...DEFAULT_SESSION },
         matches_tool: { ...DEFAULT_SESSION },
         differs_tool: { ...DEFAULT_SESSION },
+        signal_seeker: { ...DEFAULT_SESSION },
         rise_fall: { ...DEFAULT_SESSION },
         rise_fall_tool: { ...DEFAULT_SESSION },
         only_ups_downs: { ...DEFAULT_SESSION },
@@ -1003,6 +1023,7 @@ const DigitTradingLabInner = () => {
         matches_differs: -1,
         matches_tool: -1,
         differs_tool: -1,
+        signal_seeker: -1,
         rise_fall: -1,
         rise_fall_tool: -1,
         only_ups_downs: -1,
@@ -1026,6 +1047,7 @@ const DigitTradingLabInner = () => {
         matches_differs: 0,
         matches_tool: 0,
         differs_tool: 0,
+        signal_seeker: 0,
         rise_fall: 0,
         rise_fall_tool: 0,
         only_ups_downs: 0,
@@ -1063,6 +1085,7 @@ const DigitTradingLabInner = () => {
         matches_differs: false,
         matches_tool: false,
         differs_tool: false,
+        signal_seeker: false,
         rise_fall: false,
         rise_fall_tool: false,
         only_ups_downs: false,
@@ -1086,6 +1109,7 @@ const DigitTradingLabInner = () => {
         matches_differs: false,
         matches_tool: false,
         differs_tool: false,
+        signal_seeker: false,
         rise_fall: false,
         rise_fall_tool: false,
         only_ups_downs: false,
@@ -1109,6 +1133,7 @@ const DigitTradingLabInner = () => {
         matches_differs: -1,
         matches_tool: -1,
         differs_tool: -1,
+        signal_seeker: -1,
         rise_fall: -1,
         rise_fall_tool: -1,
         only_ups_downs: -1,
@@ -1146,6 +1171,7 @@ const DigitTradingLabInner = () => {
         matches_differs: 0,
         matches_tool: 0,
         differs_tool: 0,
+        signal_seeker: 0,
         rise_fall: 0,
         rise_fall_tool: 0,
         only_ups_downs: 0,
@@ -1253,7 +1279,7 @@ const DigitTradingLabInner = () => {
     const unsubRefs = useRef<Record<DigitContractType, (() => void) | null>>({
         over_under: null,
         over_under_automation: null,
-        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, signal_seeker: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
         high_low_tick: null,
@@ -1272,7 +1298,7 @@ const DigitTradingLabInner = () => {
     const runningLoopRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
         over_under_automation: false,
-        even_odd: false, matches_differs: false, matches_tool: false, differs_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
+        even_odd: false, matches_differs: false, matches_tool: false, differs_tool: false, signal_seeker: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
         advanced_over_under_pro: false,
         high_low_tick: false,
@@ -1290,7 +1316,7 @@ const DigitTradingLabInner = () => {
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
         over_under: 0,
         over_under_automation: 0,
-        even_odd: 0, matches_differs: 0, matches_tool: 0, differs_tool: 0, rise_fall: 0, rise_fall_tool: 0, only_ups_downs: 0,
+        even_odd: 0, matches_differs: 0, matches_tool: 0, differs_tool: 0, signal_seeker: 0, rise_fall: 0, rise_fall_tool: 0, only_ups_downs: 0,
         strategy_builder: 0,
         advanced_over_under_pro: 0,
         high_low_tick: 0,
@@ -1308,7 +1334,7 @@ const DigitTradingLabInner = () => {
     const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
         over_under: null,
         over_under_automation: null,
-        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, signal_seeker: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
         high_low_tick: null,
@@ -1332,7 +1358,7 @@ const DigitTradingLabInner = () => {
     const nextTradeTimerRef = useRef<Record<DigitContractType, ReturnType<typeof setTimeout> | null>>({
         over_under: null,
         over_under_automation: null,
-        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, signal_seeker: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
         high_low_tick: null,
@@ -1349,7 +1375,7 @@ const DigitTradingLabInner = () => {
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
         over_under: null,
         over_under_automation: null,
-        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, signal_seeker: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
         high_low_tick: null,
@@ -1366,7 +1392,7 @@ const DigitTradingLabInner = () => {
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
         over_under: new Set(),
         over_under_automation: new Set(),
-        even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), differs_tool: new Set(), rise_fall: new Set(), rise_fall_tool: new Set(),
+        even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), differs_tool: new Set(), signal_seeker: new Set(), rise_fall: new Set(), rise_fall_tool: new Set(),
         only_ups_downs: new Set(), strategy_builder: new Set(),
         advanced_over_under_pro: new Set(),
         high_low_tick: new Set(),
@@ -1408,7 +1434,7 @@ const DigitTradingLabInner = () => {
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
         over_under_automation: false,
-        even_odd: false, matches_differs: false, matches_tool: false, differs_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
+        even_odd: false, matches_differs: false, matches_tool: false, differs_tool: false, signal_seeker: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
         advanced_over_under_pro: false,
         high_low_tick: false,
@@ -1425,7 +1451,7 @@ const DigitTradingLabInner = () => {
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
         over_under: null,
         over_under_automation: null,
-        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, signal_seeker: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
         high_low_tick: null,
@@ -1440,12 +1466,28 @@ const DigitTradingLabInner = () => {
         accumulators: null,
     });
 
+    // ── Signal Seeker — isolated sequencer wiring ──
+    // The controller (created per run inside startTrading's arm below)
+    // owns ONLY the strategy state machine, the market rotation and the
+    // serial-execution guards; every side effect goes through the lab's
+    // existing services. These refs/state are declared early so the
+    // startTrading / stopTrading callbacks can reach the run.
+    const signalSeekerControllerRef = useRef<SignalSeekerController | null>(null);
+    const signalSeekerStartRunRef = useRef<(generation: number) => void>(() => {});
+    const signalSeekerStopRunRef = useRef<() => void>(() => {});
+    const [signalSeekerSnapshot, setSignalSeekerSnapshot] = useState<SignalSeekerControllerSnapshot | null>(null);
+    // Live eligible-market list for the sequencer (markets discovery can
+    // refresh mid-run; the sequencer reads through this ref).
+    const digitMarketsRef = useRef(digitMarkets);
+    useEffect(() => { digitMarketsRef.current = digitMarkets; }, [digitMarkets]);
+
     // Fast mode is driven by fresh websocket quotes. Each quote may open at
     // most one new purchase cycle; proposal/buy serialization prevents a
     // second render or scanner event from duplicating that purchase.
     useEffect(() => {
         CONTRACT_TYPES.forEach(({ value: ct }) => {
             if (ct === 'over_under_automation') return; // its assigned side feeds own the cadence
+            if (ct === 'signal_seeker') return; // the sequencer owns its own back-to-back cadence
             const config = configsRef.current[ct];
             const session = sessionsRef.current[ct];
             if (config.tickSpeed !== 'fast' || !runningLoopRef.current[ct] || !session.isRunning) return;
@@ -1545,7 +1587,7 @@ const DigitTradingLabInner = () => {
     const conditionSnapshotRef = useRef<Record<DigitContractType, DigitDistributionSnapshot | null>>({
         over_under: null,
         over_under_automation: null,
-        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, signal_seeker: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
         high_low_tick: null,
@@ -9965,6 +10007,14 @@ const DigitTradingLabInner = () => {
         // authorizes exactly one consumption for Fast Tick + Overlap
         // contracts (the same authorization every later tick-driven
         // execution goes through); in non-fast modes the bump is inert.
+        if (ct === 'signal_seeker') {
+            // Signal Seeker: the isolated sequencer owns the cadence — the
+            // strategy state machine (never the shared quote driver)
+            // decides every next purchase, strictly after the previous
+            // contract's confirmed settlement (spec §8.1).
+            signalSeekerStartRunRef.current(generation);
+            return;
+        }
         scheduleFastTrade(ct, generation);
     }, [client.balance, client.loginid, run_panel, scheduleFastTrade, summary_card, transactions]);
 
@@ -10088,6 +10138,16 @@ const DigitTradingLabInner = () => {
             ouaRunAccountRef.current = null;
             ouaLastPurchasedSideRef.current = null;
         }
+        if (ct === 'signal_seeker') {
+            // Manual Stop: prevent every NEW purchase promptly. An
+            // already-accepted contract keeps its settlement subscription
+            // (self-completing — the OUA accepted-order convention) and
+            // reports its real result to the drawer + journal with NO next
+            // auto-buy. Tool-owned streams (the active market's tick
+            // subscription) are released here; the paused backoff timer is
+            // cancelled.
+            signalSeekerStopRunRef.current();
+        }
         if (ct === 'high_low_tick') {
             // Manual Stop / cycle end: reset the hedge-run counter so
             // the next cycle (whether user-started or auto-executed)
@@ -10191,6 +10251,169 @@ const DigitTradingLabInner = () => {
     // Keep stopTradingRef updated so the reaction always calls the latest version
     stopTradingRef.current = stopTrading;
 
+    // ═════════ Signal Seeker — shared-service wiring ═════════
+    // Everything here REUSES the lab's existing services (no parallel
+    // implementations): purchaseDigitContract, subscribeToContractSettle-
+    // ment, calculateNextStake / processTradeResult / evaluateSessionRisk-
+    // Stops / isPurchaseBlocked, the journal, the settlement sounds and
+    // the summary drawer. The controller module owns only the strategy
+    // state machine, the market rotation and the serial-execution guards
+    // (master spec §8–§9).
+    const getSignalSeekerEligibleMarkets = useCallback((): { symbol: string; displayName: string }[] => {
+        const config = configsRef.current.signal_seeker;
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        return digitMarketsRef.current
+            .filter(market => {
+                const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol) || (market as unknown as Record<string, unknown>);
+                const group = getOverUnderMarketGroup(metadata);
+                // Group enabled AND symbol not explicitly disabled — the
+                // Auto Market Monitor's selection IS this tool's eligibility
+                // (empty selections default to every market enabled).
+                if (config.signalSeekerMarketGroups[group] === false) return false;
+                return config.signalSeekerMarkets[market.symbol] !== false;
+            })
+            .map(market => ({ symbol: market.symbol, displayName: market.display_name }));
+    }, []);
+
+    const extractSignalSeekerDigit = (value: unknown): number | null => {
+        const match = String(value ?? '').match(/(\d)\D*$/);
+        return match ? Number(match[1]) : null;
+    };
+
+    // The ACTIVE market's owned tick stream — the ONLY market Signal
+    // Seeker subscribes to (spec §5.3: no per-row websockets, no
+    // aggressive multi-market subscriptions). Created/destroyed by the
+    // controller on market transitions; selection-only display data.
+    const openSignalSeekerTickStream = useCallback((symbol: string, onTick: (info: { digit: number | null; active: boolean }) => void): (() => void) => {
+        if (!api_base?.api) {
+            onTick({ digit: null, active: false });
+            return () => undefined;
+        }
+        let subscriptionId: string | null = null;
+        let streamActive = true;
+        const forget = async (id: string | null) => {
+            if (!id || !api_base?.api) return;
+            try { await api_base.api.send({ forget: id }); } catch { /* the socket may already be gone */ }
+        };
+        const messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: Record<string, any> }) => {
+            if (!streamActive) return;
+            const tick = data?.tick;
+            if (tick && tick.symbol === symbol) {
+                onTick({ digit: extractSignalSeekerDigit(tick.display_value ?? tick.quote), active: true });
+                return;
+            }
+            // Our subscription was dropped server-side — report honestly.
+            if (data?.subscription?.id && data.subscription.id === subscriptionId && (data.forget || data.error)) {
+                onTick({ digit: null, active: false });
+            }
+        });
+        void (async () => {
+            try {
+                const response: any = await api_base.api.send({ ticks: symbol, subscribe: 1 });
+                if (!streamActive) {
+                    void forget(response?.subscription?.id ?? null);
+                    return;
+                }
+                subscriptionId = response?.subscription?.id ?? null;
+                onTick({ digit: null, active: Boolean(subscriptionId) });
+            } catch {
+                if (streamActive) onTick({ digit: null, active: false });
+            }
+        })();
+        return () => {
+            streamActive = false;
+            try { messageSubscription?.unsubscribe?.(); } catch { /* best-effort */ }
+            const id = subscriptionId;
+            subscriptionId = null;
+            void forget(id);
+        };
+    }, []);
+
+    signalSeekerStartRunRef.current = (generation: number) => {
+        const context = runContextRef.current.signal_seeker;
+        if (!context) return;
+        const controller = createSignalSeekerController(
+            {
+                generation,
+                signal: context.controller.signal,
+                isRunActive: () => isRunActive('signal_seeker', generation, context.id),
+                getConfig: () => configsRef.current.signal_seeker,
+                getSession: () => sessionsRef.current.signal_seeker,
+                commitSession: session => updateSession('signal_seeker', session),
+                getBalance: () => parseFloat(client.balance) || 0,
+                getCurrency: () => client.currency || 'USD',
+                getTickWindow: () => tickCount,
+                getEligibleMarkets: getSignalSeekerEligibleMarkets,
+                getMarketContractTypes,
+                openTickStream: openSignalSeekerTickStream,
+                calculateStake: calculateNextStake,
+                processResult: processTradeResult,
+                evaluateStops: evaluateSessionRiskStops,
+                isPurchaseBlocked,
+                purchase: async (params, control) =>
+                    // The engine's nullable result is normalized into the
+                    // controller's error-as-value shape (never a synthetic
+                    // loss — an error result is handled as a technical fault).
+                    await purchaseDigitContract(params, control) ?? {
+                        contract_id: '',
+                        buy_price: 0,
+                        payout: 0,
+                        balance_after: 0,
+                        error: 'No purchase response',
+                    },
+                waitForRetry: waitForPurchaseRetry,
+                shouldRetryPurchase: shouldRetryPurchaseAttempt,
+                computeExpiry: computeExpiryEpoch,
+                subscribeSettlement: subscribeToContractSettlement,
+            },
+            {
+                setPurchaseInFlight: inFlight => { purchaseInFlightRef.current.signal_seeker = inFlight; },
+                markOpenContract: open => {
+                    openContractCountRef.current.signal_seeker = Math.max(0, openContractCountRef.current.signal_seeker + (open ? 1 : -1));
+                    try { run_panel?.setHasOpenContract(open); } catch { /* non-critical */ }
+                },
+                setActiveContract: (expiryEpoch, isTicks, tickCountValue) => {
+                    activeContractRef.current.signal_seeker = { expiryEpoch, isTicks, tickCount: tickCountValue };
+                },
+                publishLiveContract: contractPayload => {
+                    emitContract({
+                        ...contractPayload,
+                        accountID: client.loginid,
+                        currency: client.currency || 'USD',
+                    });
+                },
+                publishSettledContract: settledPayload => {
+                    // A contract accepted before a Stop still reports its
+                    // real settlement (the OUA accepted-order convention).
+                    emitContract({
+                        ...settledPayload,
+                        accountID: client.loginid,
+                        currency: client.currency || 'USD',
+                    });
+                    emitToJournal(LogTypes.SELL, { sold_for: `${client.currency || 'USD'} — Signal Seeker contract settled after stop`, currency: client.currency || 'USD' });
+                },
+                journalPurchase: payload => emitToJournal(LogTypes.PURCHASE, payload),
+                journalResult: profit => emitToJournal(profit > 0 ? LogTypes.PROFIT : LogTypes.LOST, { currency: client.currency || 'USD', profit }),
+                playSettlementSound: profit => playSettlementSound(profit, settlementSoundsEnabledRef.current),
+                reportError: message => emitError(message),
+                notify: (message, replaceKey) => safeEmit('ui.log.notify', replaceKey ? { message, replace_key: replaceKey } : { message }),
+                requestStop: () => stopTradingRef.current('signal_seeker'),
+                onSnapshot: snapshot => {
+                    // Only the CURRENT run's controller may drive the UI —
+                    // a late settlement from a stopped run must never
+                    // overwrite a newer run's monitor state.
+                    if (signalSeekerControllerRef.current?.id === controller.id) setSignalSeekerSnapshot(snapshot);
+                },
+            },
+        );
+        signalSeekerControllerRef.current = controller;
+        controller.start();
+    };
+
+    signalSeekerStopRunRef.current = () => {
+        signalSeekerControllerRef.current?.stop();
+    };
+
     useEffect(() => {
         (Object.keys(runningLoopRef.current) as DigitContractType[]).forEach(activeContractType => {
             if (activeContractType !== contractType && runningLoopRef.current[activeContractType]) {
@@ -10257,6 +10480,11 @@ const DigitTradingLabInner = () => {
             });
             hedgeBatchRunIdRef.current = null;
             hedgeBatchInFlightRef.current = false;
+            // Signal Seeker: release ONLY the tool's own resources — the
+            // sequencer's owned tick stream + any pending settlement
+            // subscriptions. Shared streams are never touched here.
+            signalSeekerControllerRef.current?.destroy();
+            signalSeekerControllerRef.current = null;
             Object.values(unsubRefs.current).forEach(unsub => unsub?.());
             strategySettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
             strategySettlementUnsubsRef.current.clear();
@@ -11644,6 +11872,180 @@ const DigitTradingLabInner = () => {
                         />
                     </>
                 )}
+                {/* Signal Seeker — IMMEDIATELY below the Differs Tool (spec
+                    §1.1). EXACTLY four cards, in the mandated order:
+                    Market & Contract Configuration (the workspace), Auto
+                    Market Monitor (the reused monitor fed the rotation
+                    ranking), Trade Settings and Start/Stop Control (the
+                    shared TradingPanel cards). The strategy phases own the
+                    contract and the rotation owns the market — there are no
+                    entry-condition or barrier controls anywhere (spec §1.3). */}
+                {contractType === 'signal_seeker' && (() => {
+                    const ssRunning = sessions.signal_seeker.isRunning;
+                    const ssSnapshot: SignalSeekerControllerSnapshot = signalSeekerSnapshot ?? {
+                        running: ssRunning,
+                        pausedReason: null,
+                        phase: SIGNAL_SEEKER_INITIAL_PHASE,
+                        // Idle display: the strategy's FIRST step is always
+                        // Over 1 — shown truthfully before any run starts.
+                        contract: signalSeekerContractFor(SIGNAL_SEEKER_INITIAL_PHASE),
+                        marketSymbol: null,
+                        marketName: null,
+                        marketStatus: 'queued',
+                        position: 0,
+                        eligibleCount: 0,
+                        nextMarket: null,
+                        waitingForSettlement: sessions.signal_seeker.isWaitingForSettlement,
+                        purchaseInFlight: purchaseInFlightRef.current.signal_seeker,
+                        lastResult: null,
+                        recent: [],
+                        tickStatus: 'idle',
+                        lastDigit: null,
+                    };
+                    // The monitor's group labels — the same four-category
+                    // mapping every lab scanner uses (metadata from
+                    // active_symbols, classification via getOverUnderMarketGroup).
+                    const ssMonitorGroupNames: Record<string, { group: string; groupName: string }> = {};
+                    {
+                        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+                        AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS.forEach(option => {
+                            digitMarkets.forEach(market => {
+                                const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol) || (market as unknown as Record<string, unknown>);
+                                if (getOverUnderMarketGroup(metadata) === option.value) {
+                                    ssMonitorGroupNames[market.symbol] = { group: option.value, groupName: option.label };
+                                }
+                            });
+                        });
+                    }
+                    // Idle queue (no run yet): every eligible selected market
+                    // in canonical order, all QUEUED — nothing is subscribed
+                    // or traded while the tool is idle. With a run active:
+                    // the rotation's active market first (truthful status),
+                    // then the remaining eligible markets in canonical order.
+                    const ssEligible = getSignalSeekerEligibleMarkets();
+                    const ssQueue: SignalSeekerQueueEntry[] = ssRunning && ssSnapshot.marketSymbol
+                        ? [
+                            {
+                                symbol: ssSnapshot.marketSymbol,
+                                displayName: ssSnapshot.marketName ?? ssSnapshot.marketSymbol,
+                                status: (
+                                    ssSnapshot.pausedReason ? 'active_paused'
+                                        : ssSnapshot.waitingForSettlement ? 'active_settlement'
+                                            : ssSnapshot.purchaseInFlight ? 'active_trading'
+                                                : ssSnapshot.tickStatus === 'subscribed' ? 'active_subscribed'
+                                                    : 'active_subscribing'
+                                ) as SignalSeekerMarketStatus,
+                            },
+                            ...ssEligible
+                                .filter(market => market.symbol !== ssSnapshot.marketSymbol)
+                                .map(market => ({ symbol: market.symbol, displayName: market.displayName, status: 'queued' as SignalSeekerMarketStatus })),
+                        ]
+                        : ssEligible.map(market => ({ symbol: market.symbol, displayName: market.displayName, status: 'queued' as SignalSeekerMarketStatus }));
+                    const ssMonitorRows = buildSignalSeekerMonitorRows(
+                        ssQueue,
+                        ssMonitorGroupNames,
+                        ssRunning ? ssSnapshot.phase : null,
+                        tickCount,
+                    );
+                    const ssMonitorStatus = describeSignalSeekerMonitorStatus(
+                        ssQueue,
+                        ssRunning ? ssSnapshot.phase : null,
+                        ssRunning,
+                        ssRunning ? ssSnapshot.pausedReason : null,
+                        ssSnapshot.lastResult
+                            ? `Last: ${ssSnapshot.lastResult.displayLabel} ${ssSnapshot.lastResult.outcome} ${ssSnapshot.lastResult.profit >= 0 ? '+' : ''}${ssSnapshot.lastResult.profit.toFixed(2)}`
+                            : null,
+                    );
+                    return (
+                        <>
+                            {/* Card 1 — Market & Contract Configuration. */}
+                            <SignalSeekerWorkspace
+                                snapshot={ssSnapshot}
+                                wrapCard={toolCardWrapper}
+                            />
+                            {/* Cards 3 + 4 — Trade Settings + Start/Stop
+                                Control: the EXISTING shared cards (stake,
+                                MM systems, TP/SL, trade limit, duration,
+                                speed) wired to the tool's own config and
+                                session. */}
+                            <TradingPanel
+                                contractType='signal_seeker'
+                                config={configs.signal_seeker}
+                                session={sessions.signal_seeker}
+                                updateConfig={updateConfig}
+                                startTrading={startTrading}
+                                stopTrading={stopTrading}
+                                resetSession={resetSession}
+                                panelLabel='Signal Seeker'
+                                panelColor='#38bdf8'
+                                contractInfo={activeContractRef.current.signal_seeker}
+                                serverTimeEpoch={serverTimeEpoch}
+                                canStart={ssEligible.length > 0}
+                                startHint='Select at least one eligible market in the Auto Market Monitor first.'
+                                renderSection='start-control'
+                                wrapCard={tradingPanelCardWrapper}
+                            />
+                            {/* Card 2 — Auto Market Monitor: the reused
+                                monitor card. Its category/market filters ARE
+                                Signal Seeker's eligible-market selection; the
+                                ranking rows are the tool's REAL rotation order
+                                (deterministic — no fabricated strength
+                                scores). Clicking a row selects the market for
+                                the chart only — it never overrides the
+                                rotation while a run is active. */}
+                            <SortableCard id='auto_market_monitor' title='Auto Market Monitor'>
+                                <AutoMarketMonitorCard
+                                    settings={{
+                                        enabled: configs.signal_seeker.autoMarketMonitorEnabled,
+                                        sideFilter: configs.signal_seeker.autoMarketMonitorSideFilter,
+                                        threshold: configs.signal_seeker.autoMarketMonitorThreshold,
+                                        marketGroups: configs.signal_seeker.signalSeekerMarketGroups,
+                                        markets: configs.signal_seeker.signalSeekerMarkets,
+                                        announceBuffer: configs.signal_seeker.autoMarketMonitorAnnounceBuffer,
+                                        soundAlerts: configs.signal_seeker.autoMarketMonitorSoundAlerts,
+                                        foundSound: configs.signal_seeker.autoMarketMonitorFoundSound,
+                                        disqualifiedSound: configs.signal_seeker.autoMarketMonitorDisqualifiedSound,
+                                        voiceFound: configs.signal_seeker.autoMarketMonitorVoiceFound,
+                                        voiceDisqualified: configs.signal_seeker.autoMarketMonitorVoiceDisqualified,
+                                    }}
+                                    onSettingsChange={patch =>
+                                        updateConfig('signal_seeker', {
+                                            ...(patch.enabled !== undefined ? { autoMarketMonitorEnabled: patch.enabled } : {}),
+                                            ...(patch.sideFilter !== undefined ? { autoMarketMonitorSideFilter: patch.sideFilter } : {}),
+                                            ...(patch.threshold !== undefined ? { autoMarketMonitorThreshold: patch.threshold } : {}),
+                                            ...(patch.marketGroups !== undefined ? { signalSeekerMarketGroups: patch.marketGroups } : {}),
+                                            ...(patch.markets !== undefined ? { signalSeekerMarkets: patch.markets } : {}),
+                                            ...(patch.announceBuffer !== undefined ? { autoMarketMonitorAnnounceBuffer: patch.announceBuffer } : {}),
+                                            ...(patch.soundAlerts !== undefined ? { autoMarketMonitorSoundAlerts: patch.soundAlerts } : {}),
+                                            ...(patch.foundSound !== undefined ? { autoMarketMonitorFoundSound: patch.foundSound } : {}),
+                                            ...(patch.disqualifiedSound !== undefined ? { autoMarketMonitorDisqualifiedSound: patch.disqualifiedSound } : {}),
+                                            ...(patch.voiceFound !== undefined ? { autoMarketMonitorVoiceFound: patch.voiceFound } : {}),
+                                            ...(patch.voiceDisqualified !== undefined ? { autoMarketMonitorVoiceDisqualified: patch.voiceDisqualified } : {}),
+                                        })
+                                    }
+                                    markets={digitMarkets}
+                                    tickCount={tickCount}
+                                    selectedMarketSymbol={ssSnapshot.marketSymbol ?? selectedMarketSymbol}
+                                    onSelectMarket={symbol => {
+                                        // Selection ONLY — the lab's existing
+                                        // market-selection mechanism (chart
+                                        // market + refs). The rotation is
+                                        // never overridden: while a run is
+                                        // active the click does nothing.
+                                        if (!ssRunning) selectAutoMarketMonitorMarket(symbol);
+                                    }}
+                                    externalRanking={{
+                                        rows: ssMonitorRows,
+                                        statusText: ssMonitorStatus,
+                                        emptyMessage: ssEligible.length === 0
+                                            ? 'No eligible markets — enable categories or markets below.'
+                                            : 'Start Signal Seeker to begin the rotation.',
+                                    }}
+                                />
+                            </SortableCard>
+                        </>
+                    );
+                })()}
                 {contractType === 'advanced_over_under_pro' && (
                     <>
                         {/* Every foldable card of the tool workspace is its
@@ -18728,7 +19130,11 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     // keeps the side buttons, Start/Stop and session stats (the user's
     // fourth card), while Trade Settings is its own card right after it
     // (the fifth) — never merged back into the trading card.
-    const isBasicContract = contractType === 'over_under' || contractType === 'even_odd' || contractType === 'rise_fall' || contractType === 'over_under_automation';
+    // Signal Seeker splits BOTH cards out (like the basic contracts): its
+    // own Market & Contract Configuration workspace card renders above,
+    // and the shared Trade Settings + Start/Stop Control cards follow
+    // (with the Auto Market Monitor between them per the card registry).
+    const isBasicContract = contractType === 'over_under' || contractType === 'even_odd' || contractType === 'rise_fall' || contractType === 'over_under_automation' || contractType === 'signal_seeker';
     const separateTradeSettings = isBasicContract || contractType === 'accumulators';
     const separateStartControl = isBasicContract;
 
@@ -19393,23 +19799,29 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     // below the histogram card.
     const actionGroup = (
         <div className='dtl__action-group'>
-            <div className='dtl__execution-mode'>
-                <DropdownField
-                    label='Execution mode'
-                    value={config.executionMode}
-                    options={[
-                        { value: 'conditions', label: 'Check conditions each trade' },
-                        { value: 'continuous', label: 'Back to back after first signal' },
-                        {
-                            value: 'continuous_recovery_analysis',
-                            label: 'Back to back + analysis after recovery',
-                        },
-                    ]}
-                    onChange={value => updateConfig(contractType, { executionMode: value as ExecutionMode })}
-                    disabled={session.isRunning || lockExecutionMode}
-                    noLabel
-                />
-            </div>
+            {/* Signal Seeker has no execution-mode concept — the sequencer
+                is inherently back-to-back after settlement and the shared
+                quote-driver modes do not apply. Hiding the dead control
+                keeps the card truthful (spec §6: truthful controls only). */}
+            {contractType !== 'signal_seeker' && (
+                <div className='dtl__execution-mode'>
+                    <DropdownField
+                        label='Execution mode'
+                        value={config.executionMode}
+                        options={[
+                            { value: 'conditions', label: 'Check conditions each trade' },
+                            { value: 'continuous', label: 'Back to back after first signal' },
+                            {
+                                value: 'continuous_recovery_analysis',
+                                label: 'Back to back + analysis after recovery',
+                            },
+                        ]}
+                        onChange={value => updateConfig(contractType, { executionMode: value as ExecutionMode })}
+                        disabled={session.isRunning || lockExecutionMode}
+                        noLabel
+                    />
+                </div>
+            )}
             {!session.isRunning ? (
                 <button className='dtl__start-btn' disabled={!startEnabled} onClick={() => startTrading(contractType)} title={!startEnabled ? (startHint || 'Complete the required setup first') : 'Start trading'}>
                     Start

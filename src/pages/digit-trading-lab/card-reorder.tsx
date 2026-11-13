@@ -203,6 +203,25 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             trading: 'Advanced Over & Under Pro Trading',
         },
     },
+    signal_seeker: {
+        // The Signal Seeker tool's EXACT four cards (spec §1.2), in the
+        // mandated order: Market & Contract Configuration → Auto Market
+        // Monitor → Trade Settings → Start/Stop Control. The Start/Stop
+        // and Trade Settings cards arrive as the TradingPanel
+        // 'start-control' fragment wrapped by the lab.
+        defaults: [
+            'signal_config',
+            'auto_market_monitor',
+            'trade_settings',
+            'start_stop',
+        ],
+        titles: {
+            signal_config: 'Market & Contract Configuration',
+            auto_market_monitor: 'Auto Market Monitor',
+            trade_settings: 'Trade Settings',
+            start_stop: 'Start/Stop Control',
+        },
+    },
     rise_fall: {
         defaults: [
             'trading',

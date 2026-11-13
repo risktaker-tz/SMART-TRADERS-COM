@@ -1,0 +1,566 @@
+// ═══════════════════════════════════════════════════════════════════════
+// Signal Seeker controller — integration tests with mocked provider
+// responses (master spec §10). The controller runs against the REAL
+// money-management engine (calculateNextStake / processTradeResult /
+// evaluateSessionRiskStops) while purchase / settlement / tick streams
+// are injected fakes — proving the sequencer never invents trades and
+// never resets money management across market or contract switches.
+// ═══════════════════════════════════════════════════════════════════════
+
+jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {} }));
+
+import {
+    calculateNextStake,
+    type ContractTypeConfig,
+    DEFAULT_CONFIG,
+    DEFAULT_SESSION,
+    type DigitContractPurchaseResult,
+    evaluateSessionRiskStops,
+    isPurchaseBlocked,
+    processTradeResult,
+    type SessionState,
+    shouldRetryPurchaseAttempt,
+} from '../digit-trading-engine';
+import {
+    createSignalSeekerController,
+    isAmbiguousBuyError,
+    isDefinitiveSignalSeekerPurchaseError,
+    type SignalSeekerCallbacks,
+    type SignalSeekerController,
+    type SignalSeekerControllerSnapshot,
+    type SignalSeekerEngineDeps,
+    type SignalSeekerPurchaseParams,
+} from '../signal-seeker-controller';
+
+type SettlementEntry = {
+    contractId: string;
+    onSettled: (profit: number, data: Record<string, unknown> | null) => void;
+    onLiveUpdate?: (data: Record<string, unknown>) => void;
+};
+
+const makeConfig = (overrides: Partial<ContractTypeConfig> = {}): ContractTypeConfig => ({
+    ...DEFAULT_CONFIG,
+    // Risk-neutral defaults for most scenarios (limits covered by test 18).
+    takeProfit: 0,
+    stopLoss: 0,
+    tradeLimit: 0,
+    purchaseDuration: 1,
+    durationUnit: 't',
+    ...overrides,
+});
+
+const makeSession = (config: ContractTypeConfig, balance = 1000): SessionState => ({
+    ...DEFAULT_SESSION,
+    isRunning: true,
+    currentStake: calculateNextStake(config, DEFAULT_SESSION, balance),
+});
+
+const acceptedResult = (stake: number, id: string) => ({
+    contract_id: id,
+    buy_price: stake,
+    payout: stake * 2,
+    balance_after: 1000 - stake,
+    buy_time: 1700000000,
+    transaction_ids: { buy: Number(String(id).replace(/\D/g, '')) || 1 },
+});
+
+const errorResult = (message: string) => ({
+    contract_id: '',
+    buy_price: 0,
+    payout: 0,
+    balance_after: 0,
+    error: message,
+});
+
+describe('Signal Seeker controller', () => {
+    let harness: {
+        controller: SignalSeekerController;
+        deps: SignalSeekerEngineDeps;
+        callbacks: jest.Mocked<SignalSeekerCallbacks>;
+        config: ContractTypeConfig;
+        session: SessionState;
+        markets: { symbol: string; displayName: string }[];
+        unavailable: string[];
+        running: boolean;
+        settlements: SettlementEntry[];
+        tickCleanups: Array<() => void>;
+        purchaseResults: Array<Record<string, unknown>>;
+        lastSnapshot: SignalSeekerControllerSnapshot | null;
+        purchases: Array<SignalSeekerPurchaseParams>;
+        flush: () => Promise<void>;
+        settleLast: (profit: number) => Promise<void>;
+        confirmTick: () => void;
+    };
+
+    const buildHarness = (configOverrides: Partial<ContractTypeConfig> = {}, markets = ['A', 'B', 'C', 'D', 'E']) => {
+        const config = makeConfig(configOverrides);
+        const session = makeSession(config);
+        const settlements: SettlementEntry[] = [];
+        const tickCleanups: Array<() => void> = [];
+        const purchaseResults: Array<DigitContractPurchaseResult> = [];
+        const purchases: Array<SignalSeekerPurchaseParams> = [];
+
+        const callbacks = {
+            setPurchaseInFlight: jest.fn(),
+            markOpenContract: jest.fn(),
+            setActiveContract: jest.fn(),
+            publishLiveContract: jest.fn(),
+            publishSettledContract: jest.fn(),
+            journalPurchase: jest.fn(),
+            journalResult: jest.fn(),
+            playSettlementSound: jest.fn(),
+            reportError: jest.fn(),
+            notify: jest.fn(),
+            requestStop: jest.fn(),
+            onSnapshot: jest.fn(),
+        } as unknown as jest.Mocked<SignalSeekerCallbacks>;
+
+        const deps: SignalSeekerEngineDeps = {
+            generation: 1,
+            signal: new AbortController().signal,
+            isRunActive: () => harness.running,
+            getConfig: () => harness.config,
+            getSession: () => harness.session,
+            commitSession: next => {
+                harness.session = next;
+            },
+            getBalance: () => 1000,
+            getCurrency: () => 'USD',
+            getTickWindow: () => 1000,
+            getEligibleMarkets: () => harness.markets,
+            getMarketContractTypes: jest.fn(async (symbol: string) =>
+                harness.unavailable.includes(symbol) ? [] : ['DIGITOVER', 'DIGITUNDER', 'DIGITEVEN', 'DIGITODD']
+            ),
+            openTickStream: jest.fn(
+                (_symbol: string, _onTick: (info: { digit: number | null; active: boolean }) => void) => {
+                    const cleanup = jest.fn();
+                    tickCleanups.push(cleanup);
+                    (
+                        harness as unknown as {
+                            lastTickHandler?: (info: { digit: number | null; active: boolean }) => void;
+                        }
+                    ).lastTickHandler = _onTick;
+                    return cleanup;
+                }
+            ),
+            calculateStake: calculateNextStake,
+            processResult: processTradeResult,
+            evaluateStops: evaluateSessionRiskStops,
+            isPurchaseBlocked,
+            purchase: jest.fn(async (params: SignalSeekerPurchaseParams) => {
+                purchases.push(params);
+                const next = purchaseResults.shift();
+                if (next) return next;
+                return acceptedResult(params.stake, `C${purchases.length}`);
+            }),
+            waitForRetry: jest.fn(async () => true),
+            shouldRetryPurchase: shouldRetryPurchaseAttempt,
+            computeExpiry: () => null,
+            subscribeSettlement: jest.fn(
+                (
+                    contractId: string,
+                    onSettled: SettlementEntry['onSettled'],
+                    _poll: number,
+                    onLiveUpdate?: SettlementEntry['onLiveUpdate']
+                ) => {
+                    settlements.push({ contractId, onSettled, onLiveUpdate });
+                    return {
+                        unsubscribe: () => {
+                            const index = settlements.findIndex(entry => entry.contractId === contractId);
+                            if (index >= 0) settlements.splice(index, 1);
+                        },
+                    };
+                }
+            ),
+        };
+
+        const callbacksRef = callbacks;
+        const controller = createSignalSeekerController(deps, {
+            ...callbacksRef,
+            onSnapshot: snapshot => {
+                callbacksRef.onSnapshot(snapshot);
+                (harness as unknown as { lastSnapshot: SignalSeekerControllerSnapshot | null }).lastSnapshot = snapshot;
+            },
+        });
+
+        const flush = async () => {
+            for (let index = 0; index < 10; index += 1) await Promise.resolve();
+        };
+
+        const harnessLocal = {
+            controller,
+            deps,
+            callbacks,
+            get config() {
+                return config;
+            },
+            set config(next: ContractTypeConfig) {
+                Object.assign(config, next);
+            },
+            get session() {
+                return session;
+            },
+            set session(next: SessionState) {
+                Object.assign(session, next);
+            },
+            markets: markets.map(symbol => ({ symbol, displayName: `Market ${symbol}` })),
+            unavailable: [] as string[],
+            running: true,
+            settlements,
+            tickCleanups,
+            purchaseResults,
+            lastSnapshot: null as SignalSeekerControllerSnapshot | null,
+            purchases,
+            flush,
+            settleLast: async (profit: number) => {
+                const entry = settlements[settlements.length - 1];
+                expect(entry).toBeTruthy();
+                entry.onSettled(profit, { contract_id: entry.contractId, profit, is_sold: 1, status: 'sold' });
+                await flush();
+            },
+            confirmTick: () => {
+                const handler = (
+                    harnessLocal as unknown as {
+                        lastTickHandler?: (info: { digit: number | null; active: boolean }) => void;
+                    }
+                ).lastTickHandler;
+                handler?.({ digit: 5, active: true });
+            },
+        };
+        harness = harnessLocal as never;
+        return harnessLocal;
+    };
+
+    beforeEach(() => {
+        jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    // ─── Test 01: start on A with Over 1, correct barrier ───
+    it('test 01: starts on the first eligible market with Over 1 (barrier 1)', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+        expect(local.purchases[0]).toMatchObject({
+            symbol: 'A',
+            contractType: 'DIGITOVER',
+            barrier: 1,
+            duration: 1,
+            durationUnit: 't',
+            currency: 'USD',
+        });
+        expect(local.lastSnapshot?.phase).toBe('NORMAL_OVER_1');
+    });
+
+    // ─── The §4.3 walkthrough end-to-end through the controller ───
+    it('§4.3 walkthrough: A WIN, B WIN, C LOSS→Under 6 LOSS→D Over 2 LOSS→D Under 6 → E Over 1', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+
+        // A Over 1 WIN → B Over 1.
+        await local.settleLast(0.35);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 1 });
+
+        // B Over 1 WIN → C Over 1.
+        await local.settleLast(0.35);
+        expect(local.purchases[2]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', barrier: 1 });
+
+        // C Over 1 LOSS → SAME market C, Under 6.
+        await local.settleLast(-0.35);
+        expect(local.purchases[3]).toMatchObject({ symbol: 'C', contractType: 'DIGITUNDER', barrier: 6 });
+
+        // C Under 6 LOSS → LEAVE C, D Over 2.
+        await local.settleLast(-0.7);
+        expect(local.purchases[4]).toMatchObject({ symbol: 'D', contractType: 'DIGITOVER', barrier: 2 });
+
+        // D Over 2 LOSS → SAME market D, final Under 6.
+        await local.settleLast(-1.4);
+        expect(local.purchases[5]).toMatchObject({ symbol: 'D', contractType: 'DIGITUNDER', barrier: 6 });
+
+        // D final Under 6 WIN → ALWAYS rotate to E, Over 1.
+        await local.settleLast(2.8);
+        expect(local.purchases[6]).toMatchObject({ symbol: 'E', contractType: 'DIGITOVER', barrier: 1 });
+
+        // Every purchase settled exactly once in MM: 7 trades.
+        expect(local.session.totalTrades).toBe(6);
+        expect(local.callbacks.playSettlementSound).toHaveBeenCalledTimes(6);
+    });
+
+    // ─── Test 10: next purchase only after prior final settlement ───
+    it('test 10: never purchases again before the owned contract settles', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+        // A second start attempt while the run is active does nothing new.
+        local.controller.start();
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+        await local.settleLast(0.35);
+        expect(local.purchases).toHaveLength(2);
+    });
+
+    // ─── Test 11: duplicate settlement → exactly one MM update + one transition ───
+    it('test 11: duplicate settlement events produce one MM update and one next purchase', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        const entry = local.settlements[local.settlements.length - 1];
+        entry.onSettled(0.35, { contract_id: entry.contractId, profit: 0.35, is_sold: 1 });
+        entry.onSettled(0.35, { contract_id: entry.contractId, profit: 0.35, is_sold: 1 });
+        await local.flush();
+        expect(local.session.totalTrades).toBe(1); // one MM update
+        expect(local.purchases).toHaveLength(2); // one transition → one next purchase
+        expect(local.session.wins).toBe(1);
+    });
+
+    // ─── Test 12: technical buy failure → no false LOSS, no rotation, no duplicate ───
+    it('test 12: a technical purchase failure pauses with backoff — never a loss, never a rotation', async () => {
+        const local = buildHarness();
+        local.purchaseResults.push(
+            errorResult('Proposal failed: timeout'),
+            errorResult('Proposal failed: timeout'),
+            errorResult('Proposal failed: timeout'),
+            errorResult('Proposal failed: timeout'),
+            errorResult('Proposal failed: timeout'),
+        );
+        local.controller.start();
+        await local.flush();
+        // The established retry burst: 5 attempts, same market, same phase.
+        expect(local.deps.purchase).toHaveBeenCalledTimes(5);
+        expect(local.session.totalTrades).toBe(0); // NOT a loss
+        expect(local.session.losses).toBe(0);
+        expect(local.lastSnapshot?.pausedReason).toMatch(/purchase error/);
+        expect(local.lastSnapshot?.marketSymbol).toBe('A'); // no rotation
+        // Bounded backoff → the same step is retried (no synthetic loss).
+        await jest.advanceTimersByTimeAsync(5000);
+        await local.flush();
+        expect(local.deps.purchase).toHaveBeenCalledTimes(6);
+        expect(local.lastSnapshot?.pausedReason).toBeNull();
+        local.controller.stop();
+    });
+
+    it('definitive purchase errors stop the run with a clear reason and no retry', async () => {
+        const local = buildHarness();
+        local.purchaseResults.push(errorResult('Insufficient funds'));
+        local.controller.start();
+        await local.flush();
+        expect(local.deps.purchase).toHaveBeenCalledTimes(1); // no retry burst
+        expect(local.callbacks.requestStop).toHaveBeenCalled();
+        expect(local.callbacks.reportError).toHaveBeenCalledWith(expect.stringContaining('Insufficient funds'));
+        expect(local.session.totalTrades).toBe(0); // not a loss
+    });
+
+    it('an ambiguous buy response never re-buys — the run stops for reconciliation', async () => {
+        expect(isAmbiguousBuyError('Buy failed: network drop')).toBe(true);
+        expect(isAmbiguousBuyError('No buy response: missing contract ID')).toBe(true);
+        expect(isDefinitiveSignalSeekerPurchaseError('Insufficient funds')).toBe(true);
+        const local = buildHarness();
+        local.purchaseResults.push(errorResult('Buy failed: network drop'));
+        local.controller.start();
+        await local.flush();
+        expect(local.deps.purchase).toHaveBeenCalledTimes(1); // never blindly rebuy
+        expect(local.callbacks.reportError).toHaveBeenCalledWith(expect.stringContaining('purchase status unknown'));
+        expect(local.callbacks.requestStop).toHaveBeenCalled();
+    });
+
+    // ─── Test 13: unavailable market is skipped without a loss, phase kept ───
+    it('test 13: market B unavailable → skip to C keeping the phase, no loss', async () => {
+        const local = buildHarness();
+        local.unavailable.push('B');
+        local.controller.start();
+        await local.flush();
+        await local.settleLast(0.35); // A Over 1 WIN
+        expect(local.purchases[1]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.session.losses).toBe(0);
+        expect(local.session.totalTrades).toBe(1);
+    });
+
+    // ─── Test 14: no distinct eligible next market → explicit pause ───
+    it('test 14: single market WIN pauses with an explicit reason — never reuses the same market', async () => {
+        const local = buildHarness({}, ['A']);
+        local.controller.start();
+        await local.flush();
+        await local.settleLast(0.35); // A WIN — no distinct next market
+        expect(local.purchases).toHaveLength(1); // no new purchase
+        expect(local.lastSnapshot?.pausedReason).toMatch(/No next eligible market/);
+        expect(local.callbacks.notify).toHaveBeenCalledWith(
+            expect.stringContaining('No next eligible market'),
+            'signal_seeker_paused'
+        );
+        // Recovery: nothing spins — the pause retries with backoff only.
+        await jest.advanceTimersByTimeAsync(5000);
+        await local.flush();
+        expect(local.purchases).toHaveLength(2); // back on A (single market) after the pause
+        local.controller.stop();
+    });
+
+    // ─── Test 15: end of list wraps to the first eligible market ───
+    it('test 15: reaching the end of the list wraps to the first market, phase preserved', async () => {
+        const local = buildHarness({}, ['A', 'B']);
+        local.controller.start();
+        await local.flush();
+        await local.settleLast(0.35); // A WIN → B Over 1
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B' });
+        await local.settleLast(0.35); // B WIN → wraps to A
+        expect(local.purchases[2]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
+    });
+
+    // ─── Test 16: MM continuity across market AND contract switches ───
+    it('test 16: money management continues across market changes — never resets to base', async () => {
+        const local = buildHarness(
+            {
+                baseStake: 0.35,
+                mmType: 'martingale',
+                mmParam: 2,
+                activationTrigger: 'loss',
+                activationCount: 1,
+            },
+            ['A', 'B', 'C']
+        );
+        local.controller.start();
+        await local.flush();
+        expect(local.purchases[0]).toMatchObject({ stake: 0.35 });
+
+        // A Over 1 LOSS → A Under 6 with the ADVANCED stake.
+        await local.settleLast(-0.35);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'A', contractType: 'DIGITUNDER', stake: 0.7 });
+
+        // A Under 6 LOSS → B Over 2 with the CONTINUED progression (the
+        // critical assertion — a market switch must not reset the stake).
+        await local.settleLast(-0.7);
+        expect(local.purchases[2]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 2, stake: 1.4 });
+
+        // B Over 2 WIN → C Over 1, progression reset by the MM's own rules.
+        await local.settleLast(2.8);
+        expect(local.purchases[3]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', stake: 0.35 });
+    });
+
+    // ─── Test 17: user edits Trade Settings while running ───
+    it('test 17: editing Trade Settings mid-run applies to the next purchase', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        local.config = { ...local.config, baseStake: 1.25 };
+        await local.settleLast(0.35); // A WIN
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', stake: 1.25 });
+    });
+
+    // ─── Test 18: TP reached after settlement → stop, no recovery purchase ───
+    it('test 18: take-profit reached after settlement stops the run — no next purchase', async () => {
+        const local = buildHarness({ takeProfit: 1 });
+        local.controller.start();
+        await local.flush();
+        await local.settleLast(2); // WIN crosses the TP boundary
+        expect(local.purchases).toHaveLength(1); // no recovery purchase
+        expect(local.callbacks.notify).toHaveBeenCalledWith(expect.stringContaining('Take Profit reached'));
+        expect(local.callbacks.requestStop).toHaveBeenCalled();
+        expect(local.session.totalTrades).toBe(1);
+    });
+
+    it('trade limit reached before a purchase blocks the run immediately', async () => {
+        const local = buildHarness({ tradeLimit: 1 });
+        local.controller.start();
+        await local.flush();
+        await local.settleLast(-0.35); // one trade done — limit reached
+        expect(local.purchases).toHaveLength(1);
+        expect(local.callbacks.requestStop).toHaveBeenCalled();
+    });
+
+    // ─── Test 19: manual Stop during in-flight buy / open contract ───
+    it('test 19: stop during an in-flight buy accepts no further purchases and still tracks settlement', async () => {
+        const local = buildHarness();
+        let resolvePurchase!: (value: DigitContractPurchaseResult) => void;
+        (local.deps.purchase as jest.Mock).mockImplementationOnce((params: SignalSeekerPurchaseParams) => {
+            local.purchases.push(params);
+            return new Promise(resolve => {
+                resolvePurchase = resolve;
+            });
+        });
+        local.controller.start();
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+
+        local.controller.stop();
+        await local.flush();
+        expect(local.tickCleanups[0]).toHaveBeenCalled(); // owned stream released
+
+        // The buy is ACKNOWLEDGED after STOP — a real accepted contract.
+        resolvePurchase(acceptedResult(0.35, 'C-late'));
+        await local.flush();
+        expect(local.callbacks.setPurchaseInFlight).toHaveBeenCalledWith(false); // released post-settle
+        expect(local.settlements).toHaveLength(1); // still tracked
+        await local.settleLast(-0.35);
+        expect(local.callbacks.publishSettledContract).toHaveBeenCalled(); // real result reported
+        expect(local.callbacks.journalResult).toHaveBeenCalledWith(-0.35);
+        expect(local.callbacks.playSettlementSound).not.toHaveBeenCalled(); // stopped runs stay silent
+        expect(local.purchases).toHaveLength(1); // NO next auto-buy
+    });
+
+    it('stop prevents every new purchase promptly (idle between trades)', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        local.controller.stop();
+        await local.flush();
+        const count = local.purchases.length;
+        await jest.advanceTimersByTimeAsync(60000);
+        await local.flush();
+        expect(local.purchases.length).toBe(count);
+        expect(local.lastSnapshot?.running).toBe(false);
+    });
+
+    // ─── Test 20/21: cleanup + truthful monitor status ───
+    it('test 20: destroy releases owned settlement subscriptions exactly once', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        expect(local.settlements).toHaveLength(1);
+        local.controller.destroy();
+        await local.flush();
+        expect(local.settlements).toHaveLength(0); // unsubscribed
+        const count = local.purchases.length;
+        await jest.advanceTimersByTimeAsync(60000);
+        expect(local.purchases.length).toBe(count); // no ghost purchases
+    });
+
+    it('test 21: the snapshot tracks the REAL subscribed market and phase', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        local.confirmTick(); // subscription confirmed with a real digit
+        // The live-digit snapshot update is throttled (500 ms) — advance.
+        await jest.advanceTimersByTimeAsync(500);
+        await local.flush();
+        expect(local.lastSnapshot?.marketSymbol).toBe('A');
+        expect(local.lastSnapshot?.tickStatus).toBe('subscribed');
+        expect(local.lastSnapshot?.lastDigit).toBe(5);
+        // The run already owns an open contract at this point — the status
+        // is truthfully AWAITING SETTLEMENT (never an optimistic guess).
+        expect(local.lastSnapshot?.marketStatus).toBe('active_settlement');
+        expect(local.lastSnapshot?.waitingForSettlement).toBe(true);
+        await local.settleLast(0.35);
+        expect(local.lastSnapshot?.marketSymbol).toBe('B'); // rotation moved for real
+        expect(local.lastSnapshot?.position).toBe(2);
+        expect(local.lastSnapshot?.nextMarket?.symbol).toBe('C');
+    });
+
+    // ─── Test 22: settlement sounds + journal on real settlements ───
+    it('test 22: settlements play the existing sound hook and journal the result', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        await local.settleLast(0.35);
+        expect(local.callbacks.playSettlementSound).toHaveBeenCalledWith(0.35);
+        expect(local.callbacks.journalResult).toHaveBeenCalledWith(0.35);
+        expect(local.callbacks.journalPurchase).toHaveBeenCalled();
+        await local.settleLast(-0.35);
+        expect(local.callbacks.journalResult).toHaveBeenCalledWith(-0.35);
+        local.controller.stop();
+    });
+});

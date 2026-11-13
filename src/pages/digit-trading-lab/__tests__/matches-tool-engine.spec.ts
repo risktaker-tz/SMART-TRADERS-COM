@@ -35,7 +35,11 @@ describe('Trading Lab Matches Tool', () => {
             'matches_differs',
             'matches_tool',
             'differs_tool',
-            // Accumulators — exactly between the Differs Tool and Rise/Fall.
+            // Signal Seeker — IMMEDIATELY below the Differs Tool (master
+            // spec §1.1): a lab-side rotation + four-state sequencer over
+            // the existing DIGITOVER / DIGITUNDER purchase paths.
+            'signal_seeker',
+            // Accumulators — exactly between the Signal Seeker and Rise/Fall.
             'accumulators',
             'rise_fall',
             'rise_fall_tool',
@@ -56,13 +60,16 @@ describe('Trading Lab Matches Tool', () => {
         ]);
     });
 
-    it('places Accumulators immediately below the Differs Tool and above Rise/Fall', () => {
+    it('places Signal Seeker immediately below the Differs Tool, then Accumulators, then Rise/Fall', () => {
         const values = TRADING_LAB_CONTRACT_TYPE_OPTIONS.map(option => option.value);
         const differsIndex = values.indexOf('differs_tool');
+        const signalSeekerIndex = values.indexOf('signal_seeker');
         const accumulatorsIndex = values.indexOf('accumulators');
         const riseFallIndex = values.indexOf('rise_fall');
         expect(differsIndex).toBeGreaterThanOrEqual(0);
-        expect(accumulatorsIndex).toBe(differsIndex + 1);
+        // Signal Seeker is the tool DIRECTLY below the Differs Tool.
+        expect(signalSeekerIndex).toBe(differsIndex + 1);
+        expect(accumulatorsIndex).toBe(signalSeekerIndex + 1);
         expect(riseFallIndex).toBe(accumulatorsIndex + 1);
     });
 

@@ -59,6 +59,11 @@ export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     { value: 'matches_differs', label: 'Matches/Differs' },
     { value: 'matches_tool', label: 'Matches Tool' },
     { value: 'differs_tool', label: 'Differs Tool' },
+    // Signal Seeker — directly below the Differs Tool. A lab-side
+    // rotation + four-state sequencer over the EXISTING DIGITOVER /
+    // DIGITUNDER purchase paths (strategy-fixed barriers: Over 1,
+    // Under 6, Over 2 — never a new broker contract code).
+    { value: 'signal_seeker', label: 'Signal Seeker' },
     // Accumulators — sits exactly between the Differs Tool and
     // Rise/Fall in the lab's contract type list. Independent card
     // family (see deriv-contract-catalog.ts for the verified ACCU rules).

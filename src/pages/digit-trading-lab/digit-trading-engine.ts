@@ -63,6 +63,11 @@ export type DigitContractType =
     | 'over_under_automation'
     | 'even_odd'
     | 'matches_differs' | 'matches_tool' | 'differs_tool'
+    // Signal Seeker — the lab-side rotation+sequencer tool directly below
+    // the Differs Tool. Purchases ONLY the existing DIGITOVER /
+    // DIGITUNDER contracts with strategy-fixed barriers (Over 1 / Under 6
+    // / Over 2) through the shared engine — never a new broker code.
+    | 'signal_seeker'
     | 'rise_fall' | 'rise_fall_tool' | 'only_ups_downs' | 'strategy_builder'
     | 'advanced_over_under_pro' | 'high_low_tick'
     // New contract families — independent cards, each with its own
@@ -204,6 +209,15 @@ export interface ContractTypeConfig {
     differsScannerMarkets: Record<string, boolean>;
     differsAbortOnGapDrift: boolean;
     differsAbortGap: number;
+    // ─── Signal Seeker ───
+    // The rotation+sequencer tool directly below the Differs Tool. The
+    // contract and barrier are FIXED by the strategy phases (Over 1 /
+    // Under 6 / Over 2 — never user-adjustable); these two fields are the
+    // ONLY Signal Seeker inputs beyond the shared Trade Settings: the
+    // eligible market selection (the Auto Market Monitor's category +
+    // per-market filters bridge onto them).
+    signalSeekerMarketGroups: Record<string, boolean>;
+    signalSeekerMarkets: Record<string, boolean>;
     // ─── Advanced Over & Under Pro Tool ───
     // Surgical sibling of the Differs Tool. Ranks markets by the OUP
     // directional + four-rank gap qualification rule (Strong Over /
@@ -708,6 +722,10 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     differsScannerMarkets: {},
     differsAbortOnGapDrift: true,
     differsAbortGap: 0.3,
+    // Signal Seeker defaults — every group and market selected (the
+    // established monitor default); the strategy owns contract + barrier.
+    signalSeekerMarketGroups: normalizeAutoMarketGroups(),
+    signalSeekerMarkets: {},
     // Advanced Over & Under Pro Tool defaults — see field docs in
     // ContractTypeConfig. Mirrors the Differs Tool's defaults with the
     // OUP-specific additions (over/under barriers, direction selector).
@@ -879,7 +897,12 @@ export const hasExecutionPrediction = (
     // DIGITODD), so no single Even/Odd prediction is required to start
     // the hedge.
     (contractType === 'even_odd' && (config as { evenOddHedging?: boolean }).evenOddHedging === true) ||
-    (contractType === 'advanced_over_under_pro' && config.oupScannerAutoExecute);
+    (contractType === 'advanced_over_under_pro' && config.oupScannerAutoExecute) ||
+    // Signal Seeker has no user prediction at all — the strategy state
+    // machine owns the contract and the exclusive barrier (Over 1 /
+    // Under 6 / Over 2), so Start is gated by the eligible-market
+    // selection instead (the TradingPanel canStart prop).
+    contractType === 'signal_seeker';
 
 export const DEFAULT_SESSION: SessionState = {
     isRunning: false,
@@ -4231,6 +4254,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
+            signal_seeker: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
             advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' }),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
@@ -4257,6 +4281,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_differs: mergeStoredConfig(parsed.matches_differs),
             matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(parsed.differs_tool, { prediction: 'differs', executionMode: 'continuous' }),
+            signal_seeker: mergeStoredConfig(parsed.signal_seeker, { executionMode: 'continuous' }),
             advanced_over_under_pro: mergeStoredConfig(parsed.advanced_over_under_pro, { prediction: 'over', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 1, executionMode: 'continuous' }),
             rise_fall_tool: { ...mergeStoredConfig(parsed.rise_fall_tool, { purchaseDuration: 1, durationUnit: 'm' }), purchaseDuration: 1, durationUnit: 'm' as DurationUnit },
@@ -4287,6 +4312,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
+            signal_seeker: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
             advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' }),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
