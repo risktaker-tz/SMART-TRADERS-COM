@@ -675,4 +675,71 @@ describe('Signal Seeker controller', () => {
         expect(local.purchases).toHaveLength(2); // one transition → one next purchase, no extra
         local.controller.stop();
     });
+
+    // ─── Enhancement spec §2 — prediction barrier settings ───
+    it('BR-06/BR-07 + EX-01..04: the full cycle purchases the USER barriers and keeps the exact routing', async () => {
+        const local = buildHarness({
+            predictionBarriers: {
+                stage_1_initial_over: 8,
+                stage_2_first_under: 9,
+                stage_3_recovery_over: 0,
+                stage_4_final_under: 7,
+            },
+        });
+        local.controller.start();
+        await local.flush();
+        const bought = (index: number) => [local.purchases[index].contractType, local.purchases[index].barrier];
+
+        // Stage 1 — Over 8 (the user barrier, not the default 1).
+        expect(bought(0)).toEqual(['DIGITOVER', 8]);
+        expect(local.lastSnapshot?.recent[0]?.displayLabel).toBe('Over 8');
+
+        await local.settleLast(-1); // S1 LOSS → SAME market, stage 2 (EX-01)
+        expect(bought(1)).toEqual(['DIGITUNDER', 9]);
+
+        await local.settleLast(-1); // S2 LOSS → next market, stage 3 (EX-02)
+        expect(bought(2)).toEqual(['DIGITOVER', 0]);
+
+        await local.settleLast(-1); // S3 LOSS → SAME market, stage 4 (EX-03)
+        expect(bought(3)).toEqual(['DIGITUNDER', 7]);
+
+        await local.settleLast(0.5); // S4 WIN → next market, stage 1 (EX-04 win)
+        expect(bought(4)).toEqual(['DIGITOVER', 8]);
+
+        await local.settleLast(0.5); // S1 WIN → next market, stage 1 (EX-01 win)
+        expect(bought(5)).toEqual(['DIGITOVER', 8]);
+
+        await local.settleLast(-1); // S1 LOSS → stage 2
+        await local.settleLast(-1); // S2 LOSS → stage 3
+        await local.settleLast(-1); // S3 LOSS → stage 4
+        await local.settleLast(-1); // S4 LOSS → next market, stage 1 (EX-04 loss)
+        expect(bought(9)).toEqual(['DIGITOVER', 8]);
+        local.controller.stop();
+    });
+
+    it('BR-08/BR-09: an edit while a purchase is open affects only FUTURE matching-stage purchases', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+
+        // Purchase 1 with the DEFAULT stage-1 barrier.
+        expect(local.purchases[0]).toMatchObject({ contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.lastSnapshot?.recent[0]).toMatchObject({ displayLabel: 'Over 1', outcome: null });
+
+        // The user commits a NEW stage-1 barrier while the contract is open.
+        local.config.predictionBarriers.stage_1_initial_over = 3;
+
+        // The open trade and its record keep the EXECUTED barrier.
+        expect(local.lastSnapshot?.recent[0]).toMatchObject({ displayLabel: 'Over 1', outcome: null });
+
+        await local.settleLast(-1); // S1 LOSS → same market, stage 2 — the edit did NOT reset the stage pointer (BR-09)
+        expect(local.purchases[1]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
+        expect(local.lastSnapshot?.position).toBe(1); // rotation unmoved by the edit
+
+        await local.settleLast(0.5); // S2 WIN → next market, stage 1 → NOW Over 3
+        expect(local.purchases[2]).toMatchObject({ contractType: 'DIGITOVER', barrier: 3 });
+        expect(local.lastSnapshot?.recent.find(row => row.seq === 1)?.displayLabel).toBe('Over 1'); // history intact
+        expect(local.lastSnapshot?.recent.find(row => row.seq === 3)?.displayLabel).toBe('Over 3');
+        local.controller.stop();
+    });
 });

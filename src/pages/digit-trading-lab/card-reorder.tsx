@@ -107,15 +107,7 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     even_odd: {
-        defaults: [
-            'trading',
-            'analysis',
-            'digit_distribution',
-            'histogram',
-            'start_stop',
-            'hedging',
-            'trade_settings',
-        ],
+        defaults: ['trading', 'analysis', 'digit_distribution', 'histogram', 'start_stop', 'hedging', 'trade_settings'],
         titles: {
             trading: 'Even/Odd Trading',
             analysis: 'Even/Odd Analysis',
@@ -204,23 +196,28 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     signal_seeker: {
-        // The Signal Seeker EXACT five-card layout (correction spec §1 —
+        // The Signal Seeker EXACT six-card layout (enhancement spec §1 —
         // the final user decision, top to bottom): the pinned "Trading
         // Lab" card renders above every movable card, then Trade Settings
         // → Start/Stop Control → Market and Contract Configuration →
-        // Market Category. The Trade Settings and Start/Stop cards arrive
-        // as the TradingPanel 'start-control' fragment wrapped by the lab.
+        // Market Category → Prediction Barrier Settings (the NEW card,
+        // always last by default). The Trade Settings and Start/Stop
+        // cards arrive as the TradingPanel 'start-control' fragment
+        // wrapped by the lab. Legacy five-card saved orders migrate by
+        // appending the new id once (sanitizeCardOrder).
         defaults: [
             'trade_settings',
             'start_stop',
             'signal_config',
             'auto_market_monitor',
+            'prediction_barrier_settings',
         ],
         titles: {
             trade_settings: 'Trade Settings',
             start_stop: 'Start/Stop Control',
             signal_config: 'Market and Contract Configuration',
             auto_market_monitor: 'Market Category',
+            prediction_barrier_settings: 'Prediction Barrier Settings',
         },
     },
     rise_fall: {
@@ -554,13 +551,36 @@ export type TCardOrder = {
     moveCard: (dragId: string, targetId: string, position: TCardDropPosition) => void;
 };
 
-export const useCardOrder = (view: string, defaultIds: string[]): TCardOrder => {
+export const useCardOrder = (
+    view: string,
+    defaultIds: string[],
+    options?: {
+        /** Read-only legacy views: when `view` itself has no saved
+        order yet, the first fallback WITH a saved order is sanitized as
+        the starting order (one-time migration — moves are persisted under
+        the primary view key only). Used to carry an existing global order
+        into a per-user view without ever writing it back globally. */
+        fallbackViews?: string[];
+    }
+): TCardOrder => {
     const [stored, setStored] = useState<TCardOrdersByView>(loadStoredOrders);
     const defaultsKey = useMemo(() => defaultIds.join('\n'), [defaultIds]);
-    const order = useMemo(
-        () => sanitizeCardOrder(stored[view], defaultsKey ? defaultsKey.split('\n') : []),
-        [stored, view, defaultsKey]
-    );
+    const fallbackKey = useMemo(() => (options?.fallbackViews ?? []).join('\n'), [options]);
+    const order = useMemo(() => {
+        const defaults = defaultsKey ? defaultsKey.split('\n') : [];
+        const saved = stored[view];
+        if (saved === undefined && fallbackKey) {
+            // Migration: no order under this (per-user) view yet — adopt
+            // the first legacy view that HAS one, still sanitized against
+            // the current defaults (unknown/new ids appended at the end).
+            for (const legacyView of fallbackKey.split('\n')) {
+                if (!legacyView) continue;
+                const legacy = stored[legacyView];
+                if (legacy !== undefined) return sanitizeCardOrder(legacy, defaults);
+            }
+        }
+        return sanitizeCardOrder(saved, defaults);
+    }, [stored, view, defaultsKey, fallbackKey]);
     const orderOf = useCallback((id: string) => order.indexOf(id), [order]);
     const moveCard = useCallback(
         (dragId: string, targetId: string, position: TCardDropPosition) => {

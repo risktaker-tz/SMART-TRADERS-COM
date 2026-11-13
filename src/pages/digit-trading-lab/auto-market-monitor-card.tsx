@@ -134,6 +134,12 @@ type TAutoMarketMonitorCardProps = {
     mode?: 'monitor' | 'category-selection';
     /** Optional card title override (Signal Seeker renders "Market Category"). */
     title?: string;
+    /** Fold-state persistence key override. Default: the shared global
+     * monitor key (unchanged behavior for every existing caller). Signal
+     * Seeker passes a per-user key for per-account presentation isolation. */
+    foldPersistenceKey?: string;
+    /** Read-only legacy fold keys consulted before the default. */
+    foldLegacyKeys?: string[];
 };
 
 export const AutoMarketMonitorCard = ({
@@ -146,6 +152,8 @@ export const AutoMarketMonitorCard = ({
     externalRanking,
     mode = 'monitor',
     title,
+    foldPersistenceKey,
+    foldLegacyKeys,
 }: TAutoMarketMonitorCardProps) => {
     const isCategorySelection = mode === 'category-selection';
     const [helpOpen, setHelpOpen] = useState(false);
@@ -639,7 +647,8 @@ export const AutoMarketMonitorCard = ({
             title={title ?? 'Auto Market Monitor'}
             subtitle={isCategorySelection ? undefined : subtitle}
             defaultOpen={false}
-            persistenceKey='digit_trading_lab_auto_market_monitor_open'
+            persistenceKey={foldPersistenceKey ?? 'digit_trading_lab_auto_market_monitor_open'}
+            legacyKeys={foldLegacyKeys}
         >
             <div className='dtl__mm-body'>
                 <HintsBehindQuestion>

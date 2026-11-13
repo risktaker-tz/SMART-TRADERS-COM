@@ -13,6 +13,12 @@ type CollapsibleCardProps = {
     // when navigating away from a contract/tool and coming back (and across
     // page reloads). First visit falls back to defaultOpen.
     persistenceKey?: string;
+    // Read-only migration fallbacks (Signal Seeker per-user keys): when the
+    // primary key has no stored value yet, these legacy keys are consulted
+    // in order before falling back to defaultOpen — an existing saved
+    // choice is never erased by re-keying. Toggles always write the
+    // primary key only.
+    legacyKeys?: string[];
     className?: string;
     bodyClassName?: string;
     children: React.ReactNode;
@@ -25,6 +31,7 @@ const CollapsibleCard = ({
     headerActions,
     defaultOpen = true,
     persistenceKey,
+    legacyKeys,
     className,
     bodyClassName,
     children,
@@ -33,7 +40,12 @@ const CollapsibleCard = ({
         if (!persistenceKey) return defaultOpen;
         try {
             const stored = window.localStorage.getItem(persistenceKey);
-            return stored === null ? defaultOpen : stored === '1';
+            if (stored !== null) return stored === '1';
+            for (const legacyKey of legacyKeys ?? []) {
+                const legacy = window.localStorage.getItem(legacyKey);
+                if (legacy !== null) return legacy === '1';
+            }
+            return defaultOpen;
         } catch {
             return defaultOpen;
         }

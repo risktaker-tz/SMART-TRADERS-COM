@@ -23,6 +23,15 @@ import {
     signalSeekerUnderWinningDigits,
     transitionSignalSeeker,
 } from '../signal-seeker-strategy';
+import {
+    normalizeSignalSeekerPredictionBarriers,
+    SIGNAL_SEEKER_DEFAULT_BARRIERS,
+    SIGNAL_SEEKER_STAGE_KEYS,
+    SIGNAL_SEEKER_STAGE_SIDES,
+    signalSeekerBarrierIsValid,
+    signalSeekerContractForBarrier,
+    signalSeekerStageForPhase,
+} from '../signal-seeker-strategy';
 
 // ─── The authoritative transition table (tests 01–09 outcomes) ───
 const TRANSITION_TABLE: Array<[string, 'WIN' | 'LOSS', string, boolean]> = [
@@ -246,3 +255,89 @@ describe('rotation semantics (spec §5.2 — tests 13/14/15)', () => {
 // (The monitor-rows adapter was retired with the ranking UI — correction
 // spec §3. The rotation queue the cards now display is tested in
 // signal-seeker-corrections.spec.ts.)
+
+// ─── Prediction Barrier Settings (enhancement spec §2) ───
+describe('prediction barriers — stage identity, sides, normalization', () => {
+    it('BR-01: four stages in execution order with immutable sides and defaults 1/6/2/6', () => {
+        expect(SIGNAL_SEEKER_STAGE_KEYS).toEqual([
+            'stage_1_initial_over',
+            'stage_2_first_under',
+            'stage_3_recovery_over',
+            'stage_4_final_under',
+        ]);
+        expect(SIGNAL_SEEKER_STAGE_SIDES).toEqual({
+            stage_1_initial_over: 'over',
+            stage_2_first_under: 'under',
+            stage_3_recovery_over: 'over',
+            stage_4_final_under: 'under',
+        });
+        expect(SIGNAL_SEEKER_DEFAULT_BARRIERS).toEqual({
+            stage_1_initial_over: 1,
+            stage_2_first_under: 6,
+            stage_3_recovery_over: 2,
+            stage_4_final_under: 6,
+        });
+    });
+
+    it('maps every phase to its stable stage identity (never by barrier value)', () => {
+        expect(signalSeekerStageForPhase('NORMAL_OVER_1')).toBe('stage_1_initial_over');
+        expect(signalSeekerStageForPhase('FIRST_UNDER_6')).toBe('stage_2_first_under');
+        expect(signalSeekerStageForPhase('OVER_2')).toBe('stage_3_recovery_over');
+        expect(signalSeekerStageForPhase('FINAL_UNDER_6')).toBe('stage_4_final_under');
+    });
+
+    it('BR-06/BR-07: builds the purchasable contract from an explicit barrier', () => {
+        const over3 = signalSeekerContractForBarrier('NORMAL_OVER_1', 3);
+        expect(over3).toMatchObject({ contractType: 'DIGITOVER', barrier: '3', displayLabel: 'Over 3' });
+        expect(over3.winningDigits).toEqual([4, 5, 6, 7, 8, 9]);
+
+        const under5 = signalSeekerContractForBarrier('FIRST_UNDER_6', 5);
+        expect(under5).toMatchObject({ contractType: 'DIGITUNDER', barrier: '5', displayLabel: 'Under 5' });
+        expect(under5.winningDigits).toEqual([0, 1, 2, 3, 4]);
+
+        const under7 = signalSeekerContractForBarrier('FINAL_UNDER_6', 7);
+        expect(under7).toMatchObject({ contractType: 'DIGITUNDER', barrier: '7', displayLabel: 'Under 7' });
+        // Stage 4's own barrier — INDEPENDENT of stage 2's.
+        expect(under7.barrier).not.toBe(under5.barrier);
+    });
+
+    it('BR-05: validates Over 0–8 and Under 1–9 (the app-established digit clamps)', () => {
+        expect(signalSeekerBarrierIsValid('over', 0)).toBe(true);
+        expect(signalSeekerBarrierIsValid('over', 8)).toBe(true);
+        expect(signalSeekerBarrierIsValid('over', 9)).toBe(false);
+        expect(signalSeekerBarrierIsValid('under', 1)).toBe(true);
+        expect(signalSeekerBarrierIsValid('under', 9)).toBe(true);
+        expect(signalSeekerBarrierIsValid('under', 0)).toBe(false);
+        expect(signalSeekerBarrierIsValid('over', 2.5)).toBe(false);
+        expect(signalSeekerBarrierIsValid('under', NaN)).toBe(false);
+    });
+
+    it('BR-02/BR-03: sanitization is per-stage and independent — a corrupt stage never touches another', () => {
+        // Absent blob → all defaults.
+        expect(normalizeSignalSeekerPredictionBarriers(undefined)).toEqual(SIGNAL_SEEKER_DEFAULT_BARRIERS);
+
+        // Mixed valid + invalid: every VALID value is preserved, every
+        // invalid one falls back to ITS OWN stage default.
+        const mixed = normalizeSignalSeekerPredictionBarriers({
+            stage_1_initial_over: 3, // valid Over
+            stage_2_first_under: 5, // valid Under
+            stage_3_recovery_over: 9, // invalid Over → default 2
+            stage_4_final_under: 0, // invalid Under → default 6
+        });
+        expect(mixed).toEqual({
+            stage_1_initial_over: 3,
+            stage_2_first_under: 5,
+            stage_3_recovery_over: 2,
+            stage_4_final_under: 6,
+        });
+
+        // Non-integer, blank and junk values fall back per stage.
+        const junk = normalizeSignalSeekerPredictionBarriers({
+            stage_1_initial_over: 'x',
+            stage_2_first_under: 6.5,
+            stage_3_recovery_over: '',
+            stage_4_final_under: null,
+        });
+        expect(junk).toEqual(SIGNAL_SEEKER_DEFAULT_BARRIERS);
+    });
+});

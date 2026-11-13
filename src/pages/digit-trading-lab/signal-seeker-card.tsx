@@ -76,6 +76,12 @@ export type SignalSeekerWorkspaceProps = {
     /** The account's currency — real amounts render with it. */
     currency: string;
     wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
+    /** Per-user fold-state persistence (Signal Seeker presentation scoping). */
+    foldPersistenceKey?: string;
+    /** Read-only legacy fold keys consulted before the default. */
+    foldLegacyKeys?: string[];
+    /** Initial fold state when nothing is stored (default true). */
+    foldDefaultOpen?: boolean;
 };
 
 /**
@@ -83,7 +89,14 @@ export type SignalSeekerWorkspaceProps = {
  * controller snapshot: no entry-condition controls, no barrier selector,
  * no manual contract override.
  */
-const SignalSeekerWorkspace = ({ snapshot, currency, wrapCard }: SignalSeekerWorkspaceProps) => {
+const SignalSeekerWorkspace = ({
+    snapshot,
+    currency,
+    foldPersistenceKey,
+    foldLegacyKeys,
+    foldDefaultOpen,
+    wrapCard,
+}: SignalSeekerWorkspaceProps) => {
     const contract = snapshot.contract;
     const marketLine = snapshot.marketSymbol
         ? `${snapshot.marketName ?? snapshot.marketSymbol} (${snapshot.marketSymbol})`
@@ -99,8 +112,9 @@ const SignalSeekerWorkspace = ({ snapshot, currency, wrapCard }: SignalSeekerWor
         <CollapsibleCard
             title='Market and Contract Configuration'
             subtitle='Signal Seeker — the rotation and the strategy phases own both selections'
-            defaultOpen
-            persistenceKey='digit_trading_lab_signal_seeker_config_open'
+            defaultOpen={foldDefaultOpen ?? true}
+            persistenceKey={foldPersistenceKey}
+            legacyKeys={foldLegacyKeys}
         >
             <div className='dtl__mm-body'>
                 <HintsBehindQuestion>

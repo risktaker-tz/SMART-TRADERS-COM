@@ -26,6 +26,11 @@ import {
 } from './deriv-contract-catalog';
 import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
 import {
+    SIGNAL_SEEKER_DEFAULT_BARRIERS,
+    normalizeSignalSeekerPredictionBarriers,
+    type SignalSeekerPredictionBarriers,
+} from './signal-seeker-strategy';
+import {
     AUTO_MARKET_MONITOR_THRESHOLD_DEFAULT,
     AutoMarketMonitorSide,
     normalizeAutoMarketMonitorSelection,
@@ -322,6 +327,15 @@ export interface ContractTypeConfig {
     autoMarketMonitorDisqualifiedSound: TMonitorSoundId;
     autoMarketMonitorVoiceFound: boolean;
     autoMarketMonitorVoiceDisqualified: boolean;
+    /**
+     * Signal Seeker only — the four INDEPENDENT per-stage prediction
+     * barriers (enhancement spec §2): stage 1 Over (default 1), stage 2
+     * Under (default 6), stage 3 Over (default 2), stage 4 Under
+     * (default 6). Stage identity is the phase; the contract side is
+     * immutable per stage; only the digit is editable. Sanitized on every
+     * load (Over 0–8, Under 1–9; invalid → that stage's default).
+     */
+    predictionBarriers: SignalSeekerPredictionBarriers;
     // ─── Over & Under Automation ───
     // The Over & Under Automation tool's own strategy state — namespaced
     // under `ouAutomation*` so nothing is shared with the original
@@ -772,6 +786,10 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     autoMarketMonitorDisqualifiedSound: MONITOR_DISQUALIFIED_SOUND_DEFAULT,
     autoMarketMonitorVoiceFound: true,
     autoMarketMonitorVoiceDisqualified: true,
+    // Signal Seeker — the four per-stage prediction barriers at their
+    // approved defaults (Over 1, Under 6, Over 2, Under 6). Each stage is
+    // an independent setting; the sides are fixed by the strategy.
+    predictionBarriers: { ...SIGNAL_SEEKER_DEFAULT_BARRIERS },
     // Over & Under Automation defaults — the user's strategy identity:
     // BUY OVER 3 using OVER 6 histogram data; BUY UNDER 6 using UNDER 3
     // histogram data; strict < 9.8% distribution gate first. Both stays
@@ -3964,6 +3982,11 @@ const mergeStoredConfig = (
         // sound ids fall back to the documented defaults instead of ever
         // reaching the audio layer.
         autoMarketMonitorSoundAlerts: stored?.autoMarketMonitorSoundAlerts !== false,
+        // Signal Seeker per-stage prediction barriers — every stage is
+        // independently sanitized to its side's accepted digit range
+        // (Over 0–8, Under 1–9); blank/corrupt/out-of-range values fall
+        // back to that stage's default, never to another stage's value.
+        predictionBarriers: normalizeSignalSeekerPredictionBarriers(stored?.predictionBarriers),
         autoMarketMonitorFoundSound: normalizeMonitorSoundId(
             stored?.autoMarketMonitorFoundSound,
             MONITOR_FOUND_SOUND_DEFAULT

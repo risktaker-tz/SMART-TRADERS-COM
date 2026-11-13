@@ -49,7 +49,9 @@ import {
 import {
     SIGNAL_SEEKER_INITIAL_PHASE,
     type SignalSeekerContract,
-    signalSeekerContractFor,
+    signalSeekerContractForBarrier,
+    signalSeekerStageForPhase,
+    normalizeSignalSeekerPredictionBarriers,
     type SignalSeekerPhase,
     type SignalSeekerSettledResult,
     transitionSignalSeeker,
@@ -71,6 +73,7 @@ export type SignalSeekerTradeConfig = Pick<
     | 'purchaseDuration'
     | 'durationUnit'
     | 'tickSpeed'
+    | 'predictionBarriers'
 >;
 
 export type SignalSeekerPurchaseParams = {
@@ -265,10 +268,29 @@ export const createSignalSeekerController = (
         return market?.displayName || symbol;
     };
 
+    // ── Purchase-time barrier resolution (enhancement spec §2) ─────────
+    // The stage identity is the PHASE — the transition table is keyed by
+    // phase and NEVER compares barrier digits — while the digit is read
+    // from the LATEST committed per-stage setting on every call. The
+    // purchase payload and the displayed contract therefore stay in
+    // lockstep, and an edit can only influence future matching-stage
+    // purchases (the open contract and its settlement record are already
+    // fixed at buy time).
+    const contractForPhase = (
+        config: SignalSeekerTradeConfig,
+        currentPhase: SignalSeekerPhase
+    ): SignalSeekerContract => {
+        const barriers = normalizeSignalSeekerPredictionBarriers(config?.predictionBarriers);
+        return signalSeekerContractForBarrier(currentPhase, barriers[signalSeekerStageForPhase(currentPhase)]);
+    };
+
     const buildSnapshot = (): SignalSeekerControllerSnapshot => {
         const markets = rotation?.markets ?? [];
         const currentIndex = rotation?.currentIndex ?? 0;
-        const contract = signalSeekerContractFor(phase);
+        // The displayed contract ALWAYS reflects the user's currently
+        // committed per-stage prediction barrier (enhancement spec §1/§2.3
+        // BR-10) — read live, never a hard-coded default.
+        const contract = contractForPhase(engine.getConfig(), phase);
         const queue: SignalSeekerQueueEntry[] = markets.length
             ? buildSignalSeekerQueue(markets, currentIndex, displayNameFor, symbol => {
                   if (symbol === currentSignalSeekerMarket(rotation!)) return marketStatus;
@@ -534,7 +556,12 @@ export const createSignalSeekerController = (
                 callbacks.requestStop('invalid stake');
                 return;
             }
-            const contract = signalSeekerContractFor(phase);
+            // Purchase-time barrier resolution (enhancement spec §2.4): the
+            // stage comes from the state machine; the DIGIT is read from
+            // the LATEST committed config for that stage — never a stale
+            // closure or default. An edit while a contract is open only
+            // affects future matching-stage purchases.
+            const contract = contractForPhase(engine.getConfig(), phase);
             const currency = engine.getCurrency();
             const displayName = displayNameFor(symbol);
 

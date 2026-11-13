@@ -110,35 +110,141 @@ export function transitionSignalSeeker(
     }
 }
 
-/** Fixed phase → contract mapping. Barriers are strategy-owned, never user-adjustable. */
+/** Fixed phase → contract mapping (strategy-default barriers). For the
+ * user-configured prediction barriers see `signalSeekerContractForBarrier`
+ * and the stage settings below — the PHASE remains the stage identity;
+ * the numeric barrier is presentation/execution configuration only. */
 export function signalSeekerContractFor(phase: SignalSeekerPhase): SignalSeekerContract {
+    switch (phase) {
+        case 'NORMAL_OVER_1':
+            return signalSeekerContractForBarrier(phase, 1);
+        case 'FIRST_UNDER_6':
+        case 'FINAL_UNDER_6':
+            return signalSeekerContractForBarrier(phase, 6);
+        case 'OVER_2':
+            return signalSeekerContractForBarrier(phase, 2);
+        default:
+            throw new Error(`Signal Seeker: unknown phase ${String(phase)}`);
+    }
+}
+
+/** The contract for a phase with an EXPLICIT barrier (the user's per-stage
+ * prediction setting). Side and routing stay owned by the phase; only the
+ * exclusive barrier digit and its derived label/winners change. */
+export function signalSeekerContractForBarrier(phase: SignalSeekerPhase, barrier: number): SignalSeekerContract {
     switch (phase) {
         case 'NORMAL_OVER_1':
             return {
                 contractType: 'DIGITOVER',
-                barrier: '1',
-                displayLabel: 'Over 1',
-                winningDigits: signalSeekerOverWinningDigits(1),
+                barrier: String(barrier),
+                displayLabel: `Over ${barrier}`,
+                winningDigits: signalSeekerOverWinningDigits(barrier),
             };
         case 'FIRST_UNDER_6':
         case 'FINAL_UNDER_6':
             return {
                 contractType: 'DIGITUNDER',
-                barrier: '6',
-                displayLabel: 'Under 6',
-                winningDigits: signalSeekerUnderWinningDigits(6),
+                barrier: String(barrier),
+                displayLabel: `Under ${barrier}`,
+                winningDigits: signalSeekerUnderWinningDigits(barrier),
             };
         case 'OVER_2':
             return {
                 contractType: 'DIGITOVER',
-                barrier: '2',
-                displayLabel: 'Over 2',
-                winningDigits: signalSeekerOverWinningDigits(2),
+                barrier: String(barrier),
+                displayLabel: `Over ${barrier}`,
+                winningDigits: signalSeekerOverWinningDigits(barrier),
             };
         default:
             throw new Error(`Signal Seeker: unknown phase ${String(phase)}`);
     }
 }
+
+// ─── Prediction Barrier Settings (enhancement spec §2) ──────────────────
+// Four INDEPENDENT, user-editable prediction barriers — one per execution
+// stage. Stage identity is the PHASE (the transition table is keyed by
+// phase and never by barrier value); these settings change ONLY the digit
+// purchased at each stage. Contract sides are immutable: stages 1 and 3
+// are always Over, stages 2 and 4 always Under — even though stages 2 and
+// 4 share the default 6, they are separate settings, never one key.
+
+export type SignalSeekerStageKey =
+    | 'stage_1_initial_over'
+    | 'stage_2_first_under'
+    | 'stage_3_recovery_over'
+    | 'stage_4_final_under';
+
+/** Stages in execution order (drives the settings card). */
+export const SIGNAL_SEEKER_STAGE_KEYS: SignalSeekerStageKey[] = [
+    'stage_1_initial_over',
+    'stage_2_first_under',
+    'stage_3_recovery_over',
+    'stage_4_final_under',
+];
+
+/** Immutable contract side per stage — never user-editable. */
+export const SIGNAL_SEEKER_STAGE_SIDES: Record<SignalSeekerStageKey, 'over' | 'under'> = {
+    stage_1_initial_over: 'over',
+    stage_2_first_under: 'under',
+    stage_3_recovery_over: 'over',
+    stage_4_final_under: 'under',
+};
+
+/** Defaults 1 / 6 / 2 / 6 — used only when no saved barrier value exists. */
+export const SIGNAL_SEEKER_DEFAULT_BARRIERS: Record<SignalSeekerStageKey, number> = {
+    stage_1_initial_over: 1,
+    stage_2_first_under: 6,
+    stage_3_recovery_over: 2,
+    stage_4_final_under: 6,
+};
+
+export type SignalSeekerPredictionBarriers = Record<SignalSeekerStageKey, number>;
+
+/** Phase → stage key (the stable identity used by the settings card). */
+export const signalSeekerStageForPhase = (phase: SignalSeekerPhase): SignalSeekerStageKey => {
+    switch (phase) {
+        case 'NORMAL_OVER_1':
+            return 'stage_1_initial_over';
+        case 'FIRST_UNDER_6':
+            return 'stage_2_first_under';
+        case 'OVER_2':
+            return 'stage_3_recovery_over';
+        case 'FINAL_UNDER_6':
+            return 'stage_4_final_under';
+        default:
+            throw new Error(`Signal Seeker: unknown phase ${String(phase)}`);
+    }
+};
+
+/** The Deriv digit-contract barrier clamps, identical to the Over & Under
+ * Automation engine's accepted ranges: Over 0–8, Under 1–9 (exclusive
+ * comparisons; these ranges keep at least one winning digit). */
+export const signalSeekerBarrierIsValid = (side: 'over' | 'under', barrier: number): boolean =>
+    Number.isInteger(barrier) && (side === 'over' ? barrier >= 0 && barrier <= 8 : barrier >= 1 && barrier <= 9);
+
+/** Sanitize a stored/corrupt/legacy barriers blob into a complete valid
+ * setting: unknown stages fall back to their defaults, invalid values
+ * (blank, noninteger, out of the side's accepted range) fall back to that
+ * stage's default — a purchase is never constructed from an invalid digit. */
+export const normalizeSignalSeekerPredictionBarriers = (value: unknown): SignalSeekerPredictionBarriers => {
+    const source = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+    return Object.fromEntries(
+        SIGNAL_SEEKER_STAGE_KEYS.map(stage => {
+            // Strict parse: a BLANK string must NOT coerce to a valid
+            // digit (Number('') === 0 would silently buy Over 0) — only a
+            // real number or a non-empty numeric string is considered.
+            const raw = source[stage];
+            const numeric =
+                typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+            const side = SIGNAL_SEEKER_STAGE_SIDES[stage];
+            const barrier =
+                Number.isInteger(numeric) && signalSeekerBarrierIsValid(side, numeric)
+                    ? numeric
+                    : SIGNAL_SEEKER_DEFAULT_BARRIERS[stage];
+            return [stage, barrier];
+        })
+    ) as SignalSeekerPredictionBarriers;
+};
 
 /** True when the given final last digit would win the given phase's contract. */
 export const isSignalSeekerWinningDigit = (phase: SignalSeekerPhase, finalDigit: number): boolean =>

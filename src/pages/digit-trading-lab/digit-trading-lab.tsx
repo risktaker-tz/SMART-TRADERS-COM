@@ -359,12 +359,17 @@ import { AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS, getOverUnderMarketGroup } fro
 // isolated controller live in their own modules; this file only wires
 // them to the EXISTING shared services (purchase, settlement, MM, sounds).
 import SignalSeekerWorkspace from './signal-seeker-card';
+import SignalSeekerBarrierCard from './signal-seeker-barrier-card';
 import {
     createSignalSeekerController,
     type SignalSeekerController,
     type SignalSeekerControllerSnapshot,
 } from './signal-seeker-controller';
-import { SIGNAL_SEEKER_INITIAL_PHASE, signalSeekerContractFor } from './signal-seeker-strategy';
+import {
+    SIGNAL_SEEKER_INITIAL_PHASE,
+    normalizeSignalSeekerPredictionBarriers,
+    signalSeekerContractForBarrier,
+} from './signal-seeker-strategy';
 import {
     familyHasBarrierCard,
     formatGrowthRateLabel,
@@ -11285,7 +11290,19 @@ const DigitTradingLabInner = () => {
     // ── Card reordering (presentation only) ──
     // Per-view card order + drag state. The Strategy Builder view has no
     // registry entry, so nothing there is wrapped or movable.
-    const cardOrder = useCardOrder(contractType, CARD_REGISTRY[contractType]?.defaults ?? []);
+    // Signal Seeker scopes BOTH the order and the fold state to the
+    // CURRENT ACCOUNT (enhancement spec §1 user isolation): the view key
+    // and the fold keys embed the loginid, so two accounts on the same
+    // browser never share layout preferences. A legacy global
+    // 'signal_seeker' order (pre-scoping) is adopted read-only on first
+    // visit and migrated on the user's first reorder.
+    const ssFoldBase = contractType === 'signal_seeker' ? `dtl_ss_fold::${client.loginid || 'anon'}` : null;
+    const ssFoldKey = (card: string) => (ssFoldBase ? `${ssFoldBase}::${card}` : undefined);
+    const cardOrder = useCardOrder(
+        contractType === 'signal_seeker' ? `signal_seeker::${client.loginid || 'anon'}` : contractType,
+        CARD_REGISTRY[contractType]?.defaults ?? [],
+        contractType === 'signal_seeker' ? { fallbackViews: ['signal_seeker'] } : undefined
+    );
     // TradingPanel renders several of its cards as one fragment — this
     // wrapper gives each of them its own movable card identity.
     const tradingPanelCardWrapper = useCallback(
@@ -11334,6 +11351,8 @@ const DigitTradingLabInner = () => {
                     settlementSoundsEnabled={settlementSoundsEnabled}
                     setSettlementSoundsEnabled={setSettlementSoundsEnabled}
                     mdEntryCondition={configs.matches_differs.entryCondition}
+                    foldPersistenceKey={ssFoldKey('trading_lab')}
+                    foldDefaultOpen={contractType === 'signal_seeker' ? false : undefined}
                 />
                 </SortableCard>
 
@@ -11883,9 +11902,15 @@ const DigitTradingLabInner = () => {
                         running: ssRunning,
                         pausedReason: null,
                         phase: SIGNAL_SEEKER_INITIAL_PHASE,
-                        // Idle display: the strategy's FIRST step is always
-                        // Over 1 — shown truthfully before any run starts.
-                        contract: signalSeekerContractFor(SIGNAL_SEEKER_INITIAL_PHASE),
+                        // Idle display: the strategy's FIRST stage is
+                        // always the Over stage — shown with the user's
+                        // CURRENTLY COMMITTED stage-1 barrier (default 1),
+                        // never a hard-coded label.
+                        contract: signalSeekerContractForBarrier(
+                            SIGNAL_SEEKER_INITIAL_PHASE,
+                            normalizeSignalSeekerPredictionBarriers(configs.signal_seeker.predictionBarriers)
+                                .stage_1_initial_over
+                        ),
                         marketSymbol: null,
                         marketName: null,
                         marketStatus: 'queued',
@@ -11923,11 +11948,16 @@ const DigitTradingLabInner = () => {
                                 startHint='Select at least one eligible market in the Market Category card first.'
                                 renderSection='start-control'
                                 wrapCard={tradingPanelCardWrapper}
+                                foldPersistenceKeyPrefix={ssFoldBase ?? undefined}
+                                foldDefaultOpen={false}
                             />
                             {/* Card 4 — Market and Contract Configuration. */}
                             <SignalSeekerWorkspace
                                 snapshot={ssSnapshot}
                                 currency={client.currency || 'USD'}
+                                foldPersistenceKey={ssFoldKey('signal_config')}
+                                foldLegacyKeys={['digit_trading_lab_signal_seeker_config_open']}
+                                foldDefaultOpen={false}
                                 wrapCard={toolCardWrapper}
                             />
                             {/* Card 5 — Market Category: the reused monitor
@@ -11971,8 +12001,30 @@ const DigitTradingLabInner = () => {
                                         // active the click does nothing.
                                         if (!ssRunning) selectAutoMarketMonitorMarket(symbol);
                                     }}
+                                    foldPersistenceKey={ssFoldKey('market_category')}
+                                    foldLegacyKeys={['digit_trading_lab_auto_market_monitor_open']}
                                 />
                             </SortableCard>
+                            {/* Card 6 — Prediction Barrier Settings (NEW,
+                                always last by default): four INDEPENDENT
+                                per-stage prediction barriers. The card
+                                writes the tool's config; the controller
+                                reads the matching stage's digit at
+                                purchase time — future matching-stage
+                                purchases only. */}
+                            <SignalSeekerBarrierCard
+                                barriers={configs.signal_seeker.predictionBarriers}
+                                onChange={(stage, digit) =>
+                                    updateConfig('signal_seeker', {
+                                        predictionBarriers: {
+                                            ...configs.signal_seeker.predictionBarriers,
+                                            [stage]: digit,
+                                        },
+                                    })
+                                }
+                                foldPersistenceKey={ssFoldKey('prediction_barriers')}
+                                wrapCard={toolCardWrapper}
+                            />
                         </>
                     );
                 })()}
@@ -12618,6 +12670,12 @@ type ConfigProps = {
     settlementSoundsEnabled: boolean;
     setSettlementSoundsEnabled: (enabled: boolean) => void;
     mdEntryCondition?: string; // matches/differs entry condition — controls barrier visibility
+    // Fold-state persistence for the pinned card (Signal Seeker per-user
+    // presentation scoping only — other callers keep the exact current
+    // behavior: session-only fold, open on mount).
+    foldPersistenceKey?: string;
+    foldLegacyKeys?: string[];
+    foldDefaultOpen?: boolean;
 };
 
 const BARRIER_MODE_OPTIONS: { value: BarrierMode; label: string }[] = [
@@ -12625,7 +12683,7 @@ const BARRIER_MODE_OPTIONS: { value: BarrierMode; label: string }[] = [
     { value: 'ranked', label: 'Ranked Digit' },
 ];
 
-const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount, barrier, setBarrier, barrierMode, setBarrierMode, barrierRank, setBarrierRank, settlementSoundsEnabled, setSettlementSoundsEnabled, mdEntryCondition }: ConfigProps) => {
+const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount, barrier, setBarrier, barrierMode, setBarrierMode, barrierRank, setBarrierRank, settlementSoundsEnabled, setSettlementSoundsEnabled, mdEntryCondition, foldPersistenceKey, foldLegacyKeys, foldDefaultOpen }: ConfigProps) => {
     const [open, setOpen] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
     const [localTick, setLocalTick] = useState(tickCount.toString());
@@ -12644,7 +12702,12 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
     const showBarrier = (contractType === 'over_under' || contractType === 'matches_differs') && !(contractType === 'matches_differs' && mdEntryCondition !== 'none');
 
     return (
-        <CollapsibleCard title='Trading Lab'>
+        <CollapsibleCard
+            title='Trading Lab'
+            persistenceKey={foldPersistenceKey}
+            legacyKeys={foldLegacyKeys}
+            defaultOpen={foldDefaultOpen ?? true}
+        >
             <div className='dtl__config'>
                 <div className='dtl__config-field'>
                     <Text size='xs' color='less-prominent'>Market</Text>
@@ -18865,6 +18928,15 @@ interface TradingPanelProps {
      * Updates card (which must stay separate from Trade Settings).
      */
     startControlExtraCard?: React.ReactNode;
+    /**
+     * Signal Seeker only — per-user fold-state persistence prefix for the
+     * separate Start/Stop Control and Trade Settings cards. When omitted
+     * (every other contract/tool) those cards keep the exact current
+     * behavior: session-only fold state, open on mount.
+     */
+    foldPersistenceKeyPrefix?: string;
+    /** Initial fold state for the persisted cards (default true/open). */
+    foldDefaultOpen?: boolean;
     // Split card layout for the three basic contracts (Over/Under,
     // Even/Odd, Rise/Fall): 'trading-card' renders only the contract
     // trading card (prediction controls + Entry Point) so it can be
@@ -19036,6 +19108,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     predictionOptions = [], panelLabel, panelColor, digitMarkets = [],
     contractInfo, serverTimeEpoch,
     canStart, startHint, toolbarContent, hideDuration = false, lockExecutionMode = false, startControlExtraCard = null, renderSection, wrapCard,
+    foldPersistenceKeyPrefix, foldDefaultOpen,
 }) => {
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDesc = getMmDescription(config.mmType);
@@ -19816,7 +19889,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     // histogram card. Every control, id, binding, label and default is
     // unchanged; only the card relationship changes.
     const startControlCard = separateStartControl ? (
-        <CollapsibleCard title='Start / Stop Control' subtitle={`${panelLabel} — execution mode, start/stop and session stats`}>
+        <CollapsibleCard
+            title='Start / Stop Control'
+            subtitle={`${panelLabel} — execution mode, start/stop and session stats`}
+            persistenceKey={foldPersistenceKeyPrefix ? `${foldPersistenceKeyPrefix}.start_stop` : undefined}
+            defaultOpen={foldPersistenceKeyPrefix ? foldDefaultOpen ?? true : undefined}
+        >
             <div className='dtl__trading-row'>
                 {actionGroup}
             </div>
@@ -19946,7 +20024,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     // Accumulators carry no money management (and no duration), so their
     // subtitle says exactly what the card holds.
     const tradeSettingsCard = separateTradeSettings ? (
-        <CollapsibleCard title='Trade Settings' subtitle={contractType === 'accumulators' ? 'Stake, limits and speed' : 'Stake, limits, duration, speed and money management'}>
+        <CollapsibleCard
+            title='Trade Settings'
+            subtitle={contractType === 'accumulators' ? 'Stake, limits and speed' : 'Stake, limits, duration, speed and money management'}
+            persistenceKey={foldPersistenceKeyPrefix ? `${foldPersistenceKeyPrefix}.trade_settings` : undefined}
+            defaultOpen={foldPersistenceKeyPrefix ? foldDefaultOpen ?? true : undefined}
+        >
             <div className='dtl__mm-body'>{tradeSettingsBody}</div>
         </CollapsibleCard>
     ) : null;

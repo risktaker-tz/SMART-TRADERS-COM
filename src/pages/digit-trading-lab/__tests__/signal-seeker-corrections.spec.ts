@@ -1,13 +1,13 @@
 // ═══════════════════════════════════════════════════════════════════════
-// Signal Seeker surgical correction — layout + presentation contracts
-// (master correction spec §1/§3 and acceptance matrix UI-01/UI-02/UI-07).
+// Signal Seeker correction + enhancement — layout & presentation contracts
+// (correction spec §1/§3; enhancement spec §1 six-card order + migration).
 // ═══════════════════════════════════════════════════════════════════════
 
-import { CARD_REGISTRY, TRADING_PANEL_SLOT_IDS } from '../card-reorder';
+import { CARD_REGISTRY, TRADING_PANEL_SLOT_IDS, sanitizeCardOrder } from '../card-reorder';
 import { buildSignalSeekerQueue } from '../signal-seeker-monitor';
 
-describe('Signal Seeker five-card layout (correction spec §1)', () => {
-    it('UI-01: orders the movable cards Trade Settings → Start/Stop Control → Market and Contract Configuration → Market Category', () => {
+describe('Signal Seeker six-card layout (enhancement spec §1)', () => {
+    it('UI-01/02: orders the movable cards Trade Settings → Start/Stop Control → Market and Contract Configuration → Market Category → Prediction Barrier Settings', () => {
         // Card 1 ("Trading Lab") is the pinned ConfigSection — rendered
         // above every movable card by the lab, outside this registry.
         expect(CARD_REGISTRY.signal_seeker.defaults).toEqual([
@@ -15,17 +15,46 @@ describe('Signal Seeker five-card layout (correction spec §1)', () => {
             'start_stop',
             'signal_config',
             'auto_market_monitor',
+            'prediction_barrier_settings',
         ]);
     });
 
-    it('UI-02: carries exactly the four movable cards with the mandated titles', () => {
+    it('UI-02: carries exactly the five movable cards with the mandated titles — the new card LAST', () => {
         expect(CARD_REGISTRY.signal_seeker.titles).toEqual({
             trade_settings: 'Trade Settings',
             start_stop: 'Start/Stop Control',
             signal_config: 'Market and Contract Configuration',
             auto_market_monitor: 'Market Category',
+            prediction_barrier_settings: 'Prediction Barrier Settings',
         });
-        expect(Object.keys(CARD_REGISTRY.signal_seeker.titles)).toHaveLength(4);
+        expect(Object.keys(CARD_REGISTRY.signal_seeker.titles)).toHaveLength(5);
+        // The new card is the LAST default entry — never between Market
+        // and Contract Configuration and Market Category.
+        expect(CARD_REGISTRY.signal_seeker.defaults.at(-1)).toBe('prediction_barrier_settings');
+        expect(CARD_REGISTRY.signal_seeker.defaults.indexOf('prediction_barrier_settings')).toBeGreaterThan(
+            CARD_REGISTRY.signal_seeker.defaults.indexOf('auto_market_monitor')
+        );
+    });
+
+    it('UI-06: a legacy four-card saved order migrates by appending the new card exactly once', () => {
+        const legacy = ['start_stop', 'trade_settings', 'auto_market_monitor', 'signal_config'];
+        const migrated = sanitizeCardOrder(legacy, CARD_REGISTRY.signal_seeker.defaults);
+        // Existing custom positions preserved verbatim...
+        expect(migrated.slice(0, legacy.length)).toEqual(legacy);
+        // ...and the new card appended exactly once at the end.
+        expect(migrated.filter(id => id === 'prediction_barrier_settings')).toHaveLength(1);
+        expect(migrated.at(-1)).toBe('prediction_barrier_settings');
+    });
+
+    it('UI-06: a saved order that already contains the new card is not duplicated', () => {
+        const saved = [
+            'prediction_barrier_settings',
+            'trade_settings',
+            'start_stop',
+            'signal_config',
+            'auto_market_monitor',
+        ];
+        expect(sanitizeCardOrder(saved, CARD_REGISTRY.signal_seeker.defaults)).toEqual(saved);
     });
 
     it('maps the TradingPanel slots onto the registry ids used by the order', () => {
