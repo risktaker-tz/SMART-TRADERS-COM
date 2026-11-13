@@ -111,7 +111,7 @@ const SignalSeekerWorkspace = ({
     const card = (
         <CollapsibleCard
             title='Market and Contract Configuration'
-            subtitle='Signal Seeker — the rotation and the strategy phases own both selections'
+            subtitle='Signal Seeker Auto — the rotation and the strategy phases own both selections'
             defaultOpen={foldDefaultOpen ?? true}
             persistenceKey={foldPersistenceKey}
             legacyKeys={foldLegacyKeys}
@@ -170,7 +170,9 @@ const SignalSeekerWorkspace = ({
                             />
                         </span>
                         <Text size='s' color='prominent' className='dtl__ss-field-value'>
-                            {contract ? contract.displayLabel : '—'}
+                            {contract
+                                ? `${snapshot.series ? `Series ${snapshot.series} · ` : ''}${contract.displayLabel}`
+                                : '—'}
                         </Text>
                     </div>
 

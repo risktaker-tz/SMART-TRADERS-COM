@@ -29,6 +29,8 @@ import {
     normalizeSignalSeekerPredictionSides,
     SIGNAL_SEEKER_DEFAULT_BARRIERS,
     SIGNAL_SEEKER_QUALIFICATION_THRESHOLD,
+    SIGNAL_SEEKER_SERIES_B_BARRIERS,
+    SIGNAL_SEEKER_SERIES_B_SIDES,
     SIGNAL_SEEKER_STAGE_EXECUTION,
     SIGNAL_SEEKER_STAGE_KEYS,
     SIGNAL_SEEKER_STAGE_SIDES,
@@ -36,6 +38,8 @@ import {
     signalSeekerContractForBarrier,
     signalSeekerContractForSide,
     signalSeekerQualificationDigits,
+    signalSeekerSeriesDefaults,
+    signalSeekerSignalRuleIsValid,
     signalSeekerStageForPhase,
     signalSeekerTransitionRule,
 } from '../signal-seeker-strategy';
@@ -203,6 +207,37 @@ describe('§4.3 concrete walkthrough (markets A→B→C→D→E)', () => {
         rotation = resolveNextSignalSeekerMarket(rotation, action.advanceMarket).rotation!;
         expect(currentSignalSeekerMarket(rotation)).toBe('E');
         expect(action.nextPhase).toBe('NORMAL_OVER_1');
+    });
+});
+
+describe('dual-series settings (§2/§12)', () => {
+    it('Series B ships its own independent defaults — Under 8 / Over 3 / Under 7 / Over 3', () => {
+        expect(SIGNAL_SEEKER_SERIES_B_SIDES).toEqual({
+            stage_1_initial_over: 'under',
+            stage_2_first_under: 'over',
+            stage_3_recovery_over: 'under',
+            stage_4_final_under: 'over',
+        });
+        expect(SIGNAL_SEEKER_SERIES_B_BARRIERS).toEqual({
+            stage_1_initial_over: 8,
+            stage_2_first_under: 3,
+            stage_3_recovery_over: 7,
+            stage_4_final_under: 3,
+        });
+        // Each series sanitizes against ITS OWN defaults — a corrupt value
+        // in one series never falls back to the other series' defaults.
+        const bDefaults = signalSeekerSeriesDefaults('B');
+        const aDefaults = signalSeekerSeriesDefaults('A');
+        expect(bDefaults.barriers).toEqual(SIGNAL_SEEKER_SERIES_B_BARRIERS);
+        expect(aDefaults.barriers).toEqual(SIGNAL_SEEKER_DEFAULT_BARRIERS);
+        expect(
+            normalizeSignalSeekerPredictionBarriers({ stage_1_initial_over: 'x' }, bDefaults.sides, bDefaults.barriers)
+                .stage_1_initial_over
+        ).toBe(8);
+        expect(
+            normalizeSignalSeekerPredictionSides({ stage_2_first_under: 'sideways' }, bDefaults.sides)
+                .stage_2_first_under
+        ).toBe('over');
     });
 });
 
@@ -421,13 +456,39 @@ describe('market qualification rules', () => {
         expect(signalSeekerQualificationDigits('under', 6)).toEqual([6, 7, 8, 9]);
     });
 
-    it('reproduces the established transition table exactly', () => {
+    it('reproduces the dual-series transition table exactly (§6.1/§6.2)', () => {
         expect(signalSeekerTransitionRule('over', 1)).toEqual({ from: [0, 1], to: [2, 3, 4, 5, 6, 7, 8] });
         expect(signalSeekerTransitionRule('over', 2)).toEqual({ from: [0, 1], to: [3, 4, 5, 6, 7, 8] });
-        expect(signalSeekerTransitionRule('under', 6)).toEqual({
-            from: [7, 8],
-            to: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        });
+        expect(signalSeekerTransitionRule('under', 8)).toEqual({ from: [8, 9], to: [1, 2, 3, 4, 5, 6, 7] });
+        expect(signalSeekerTransitionRule('under', 7)).toEqual({ from: [8, 9], to: [1, 2, 3, 4, 5, 6] });
+        expect(signalSeekerTransitionRule('under', 6)).toEqual({ from: [8, 9], to: [1, 2, 3, 4, 5] });
+        // Unsatisfiable breakout selections (§6.2) are surfaced, never traded.
+        expect(signalSeekerSignalRuleIsValid('over', 7)).toBe(true);
+        expect(signalSeekerSignalRuleIsValid('over', 8)).toBe(false);
+        expect(signalSeekerSignalRuleIsValid('under', 2)).toBe(true);
+        expect(signalSeekerSignalRuleIsValid('under', 1)).toBe(false);
+        const universalSeed = [
+            ...Array(50).fill(0),
+            ...Array(50).fill(1),
+            ...Array(700).fill(2),
+            ...Array(50).fill(6),
+            ...Array(50).fill(7),
+            ...Array(50).fill(8),
+            ...Array(50).fill(9),
+        ];
+        const universal = window(universalSeed);
+        const blocked = evaluateSignalSeekerQualification(
+            'under',
+            1,
+            universal.percentages,
+            universal.sampleSize,
+            1000,
+            8,
+            5,
+            'signal'
+        );
+        expect(blocked.state).toBe('blocked');
+        expect(blocked.reason).toMatch(/No valid breakout destination/);
     });
 
     it('MF-1 (Over 1): 0,1 <=9.8%; transition 0/1 → 2..8; 9 or invalid prior blocks', () => {
@@ -450,7 +511,7 @@ describe('market qualification rules', () => {
         expect(evaluateSignalSeekerQualification('over', 2, bad.percentages, 1000, 1000, 0, 3).state).toBe('blocked');
     });
 
-    it('MF-3 (Under 6): 6,7,8,9 <=9.8%; transition 7/8 → 1..9; 0 blocks', () => {
+    it('MF-3 (Under 6): 6,7,8,9 <=9.8%; transition 8/9 → 1..5 (dual-series §6.1); 0 blocks', () => {
         const seed = [
             ...Array(950).fill(0),
             ...Array(10).fill(6),
@@ -459,14 +520,14 @@ describe('market qualification rules', () => {
             ...Array(20).fill(9),
         ];
         const { percentages, sampleSize } = window(seed);
-        expect(evaluateSignalSeekerQualification('under', 6, percentages, sampleSize, 1000, 7, 1).state).toBe('ready');
-        expect(evaluateSignalSeekerQualification('under', 6, percentages, sampleSize, 1000, 8, 9).state).toBe('ready');
+        expect(evaluateSignalSeekerQualification('under', 6, percentages, sampleSize, 1000, 9, 1).state).toBe('ready');
+        expect(evaluateSignalSeekerQualification('under', 6, percentages, sampleSize, 1000, 8, 5).state).toBe('ready');
         expect(evaluateSignalSeekerQualification('under', 6, percentages, sampleSize, 1000, 8, 0).state).toBe(
             'waiting'
-        ); // lands on 0
+        ); // lands on 0 — never an Under entry (0 still settles WIN)
         expect(evaluateSignalSeekerQualification('under', 6, percentages, sampleSize, 1000, 5, 1).state).toBe(
             'waiting'
-        ); // prior not 7/8
+        ); // prior not 8/9
     });
 
     it('MF-4: exactly 9.8% qualifies; anything above fails even when the UI would print 9.8%', () => {

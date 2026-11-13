@@ -11,13 +11,15 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { CARD_ORDER_STORAGE_KEY } from './card-reorder';
-import { type ContractTypeConfig,DEFAULT_CONFIG } from './digit-trading-engine';
+import { type ContractTypeConfig, DEFAULT_CONFIG } from './digit-trading-engine';
 
-/** A deep copy of the tool's true baseline config (stages Over 1 /
- * Under 6 / Over 2 / Under 6, filter ON, category selections at their
- * application defaults, SS-only trading config at its defaults). JSON
- * round-trip is safe: the config holds only JSON values, and the copy
- * guarantees the caller can never mutate the shared DEFAULT_CONFIG. */
+/** A deep copy of the tool's true baseline config (Series A stages
+ * Over 1 / Under 6 / Over 2 / Under 6, Series B stages Under 8 / Over 3 /
+ * Under 7 / Over 3, filter OFF (dual-series spec §4/§12), category
+ * selections at their application defaults, SS-only trading config at
+ * its defaults). JSON round-trip is safe: the config holds only JSON
+ * values, and the copy guarantees the caller can never mutate the shared
+ * DEFAULT_CONFIG. */
 export const buildSignalSeekerDefaultConfig = (): ContractTypeConfig =>
     JSON.parse(JSON.stringify(DEFAULT_CONFIG)) as ContractTypeConfig;
 

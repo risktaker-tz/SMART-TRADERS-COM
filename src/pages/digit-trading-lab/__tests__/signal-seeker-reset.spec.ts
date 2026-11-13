@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 describe('buildSignalSeekerDefaultConfig', () => {
-    it('returns the tool’s true baseline — stages Over 1 / Under 6 / Over 2 / Under 6, filter ON', () => {
+    it('returns the dual-series baseline — Series A Over 1/Under 6/Over 2/Under 6, Series B Under 8/Over 3/Under 7/Over 3, filter OFF (§4/§12)', () => {
         const config = buildSignalSeekerDefaultConfig();
         expect(config.predictionBarriers).toEqual({
             stage_1_initial_over: 1,
@@ -29,15 +29,33 @@ describe('buildSignalSeekerDefaultConfig', () => {
             stage_3_recovery_over: 'over',
             stage_4_final_under: 'under',
         });
-        expect(config.marketQualificationFilter).toBe(true);
+        expect(config.predictionBarriersB).toEqual({
+            stage_1_initial_over: 8,
+            stage_2_first_under: 3,
+            stage_3_recovery_over: 7,
+            stage_4_final_under: 3,
+        });
+        expect(config.predictionSidesB).toEqual({
+            stage_1_initial_over: 'under',
+            stage_2_first_under: 'over',
+            stage_3_recovery_over: 'under',
+            stage_4_final_under: 'over',
+        });
+        // Dual-series spec §4: the confirmed reset (and every new/unsaved
+        // configuration) defaults the Market Qualification Filter to OFF.
+        expect(config.marketQualificationFilter).toBe(false);
     });
 
     it('is a deep copy — mutating the result never touches DEFAULT_CONFIG', () => {
         const config = buildSignalSeekerDefaultConfig();
         config.predictionBarriers.stage_1_initial_over = 8;
         config.predictionSides.stage_2_first_under = 'over';
+        config.predictionBarriersB.stage_1_initial_over = 2;
+        config.predictionSidesB.stage_2_first_under = 'under';
         expect(DEFAULT_CONFIG.predictionBarriers.stage_1_initial_over).toBe(1);
         expect(DEFAULT_CONFIG.predictionSides.stage_2_first_under).toBe('under');
+        expect(DEFAULT_CONFIG.predictionBarriersB.stage_1_initial_over).toBe(8);
+        expect(DEFAULT_CONFIG.predictionSidesB.stage_2_first_under).toBe('over');
     });
 });
 

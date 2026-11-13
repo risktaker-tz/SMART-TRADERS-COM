@@ -4,7 +4,8 @@ import {
     normalizeAutoMarketGroups,
 } from '@/external/bot-skeleton/services/tradeEngine/utils/auto-market-groups';
 
-export type MatchesRank = `most_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10}`
+export type MatchesRank =
+    | `most_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10}`
     | `least_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10}`;
 
 export type MatchesDigitSelection = {
@@ -63,7 +64,10 @@ export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     // rotation + four-state sequencer over the EXISTING DIGITOVER /
     // DIGITUNDER purchase paths (strategy-fixed barriers: Over 1,
     // Under 6, Over 2 — never a new broker contract code).
-    { value: 'signal_seeker', label: 'Signal Seeker' },
+    // Display-only rename (dual-series spec §1): the visible tool name is
+    // "Signal Seeker Auto"; the `signal_seeker` value, its persistence
+    // keys, saved settings and history are untouched.
+    { value: 'signal_seeker', label: 'Signal Seeker Auto' },
     // Accumulators — sits exactly between the Differs Tool and
     // Rise/Fall in the lab's contract type list. Independent card
     // family (see deriv-contract-catalog.ts for the verified ACCU rules).
@@ -101,21 +105,21 @@ export const clampDigit = (value: number): number => Math.min(9, Math.max(0, Mat
 
 export const normalizeMatchesRank = (value: unknown, fallback: MatchesRank = 'most_1'): MatchesRank => {
     const candidate = String(value || '');
-    return MATCHES_RANK_OPTIONS.some(option => option.value === candidate)
-        ? candidate as MatchesRank
-        : fallback;
+    return MATCHES_RANK_OPTIONS.some(option => option.value === candidate) ? (candidate as MatchesRank) : fallback;
 };
 
 export const createMatchesDistribution = (
     digits: number[],
     windowSize: number,
     revision = 0,
-    updatedAt = Date.now(),
+    updatedAt = Date.now()
 ): MatchesDistributionSnapshot => {
     const normalizedWindow = Math.max(1, Math.round(windowSize));
     const window = digits.slice(-normalizedWindow).filter(digit => Number.isInteger(digit) && digit >= 0 && digit <= 9);
     const counts = new Array(10).fill(0) as number[];
-    window.forEach(digit => { counts[digit] += 1; });
+    window.forEach(digit => {
+        counts[digit] += 1;
+    });
     return createMatchesDistributionFromCounts(counts, window.length, revision, updatedAt);
 };
 
@@ -123,36 +127,39 @@ export const createMatchesDistributionFromCounts = (
     countsInput: number[],
     sampleSizeInput: number,
     revision = 0,
-    updatedAt = Date.now(),
+    updatedAt = Date.now()
 ): MatchesDistributionSnapshot => {
     const counts = Array.from({ length: 10 }, (_, digit) => Math.max(0, Math.round(countsInput[digit] || 0)));
     const sampleSize = Math.max(0, Math.round(sampleSizeInput));
-    const percentages = counts.map(count => sampleSize ? (count * 100) / sampleSize : 0);
+    const percentages = counts.map(count => (sampleSize ? (count * 100) / sampleSize : 0));
     return { counts, sampleSize, percentages, revision, updatedAt };
 };
 
 export const resolveMatchesRank = (
     snapshot: MatchesDistributionSnapshot,
-    rank: MatchesRank,
+    rank: MatchesRank
 ): { digit: number; percentage: number } | null => {
     if (!snapshot.sampleSize || snapshot.counts.length !== 10) return null;
     const [direction, rawPosition] = rank.split('_');
     const position = Number(rawPosition);
     if (!Number.isInteger(position) || position < 1 || position > 10) return null;
     const digits = Array.from({ length: 10 }, (_, digit) => digit);
-    digits.sort((left, right) => direction === 'least'
-        ? snapshot.counts[left] - snapshot.counts[right] || left - right
-        : snapshot.counts[right] - snapshot.counts[left] || left - right);
+    digits.sort((left, right) =>
+        direction === 'least'
+            ? snapshot.counts[left] - snapshot.counts[right] || left - right
+            : snapshot.counts[right] - snapshot.counts[left] || left - right
+    );
     const digit = digits[position - 1];
     return { digit, percentage: snapshot.percentages[digit] };
 };
 
 export const resolveMatchesDigit = (
     selection: MatchesDigitSelection,
-    snapshot: MatchesDistributionSnapshot,
-): number | null => selection.mode === 'manual'
-    ? clampDigit(selection.digit)
-    : resolveMatchesRank(snapshot, selection.rank)?.digit ?? null;
+    snapshot: MatchesDistributionSnapshot
+): number | null =>
+    selection.mode === 'manual'
+        ? clampDigit(selection.digit)
+        : (resolveMatchesRank(snapshot, selection.rank)?.digit ?? null);
 
 export const isMatchesGapWithinRange = (gap: number, minimum: number, maximum: number): boolean => {
     if (!Number.isFinite(gap)) return false;
@@ -169,7 +176,7 @@ export const buildMatchesScannerResult = (
     rankB: MatchesRank,
     tolerance: number,
     requiredSampleSize: number,
-    minimumTolerance = 0,
+    minimumTolerance = 0
 ): MatchesScannerResult | null => {
     if (snapshot.sampleSize < Math.max(1, requiredSampleSize)) return null;
     const resolvedA = resolveMatchesRank(snapshot, rankA);
@@ -190,10 +197,12 @@ export const buildMatchesScannerResult = (
 };
 
 export const sortMatchesScannerResults = (results: MatchesScannerResult[]): MatchesScannerResult[] =>
-    [...results].sort((left, right) =>
-        Number(right.qualifies) - Number(left.qualifies)
-        || left.gap - right.gap
-        || left.symbol.localeCompare(right.symbol));
+    [...results].sort(
+        (left, right) =>
+            Number(right.qualifies) - Number(left.qualifies) ||
+            left.gap - right.gap ||
+            left.symbol.localeCompare(right.symbol)
+    );
 
 export const filterMatchesScannerMarkets = <T>(markets: T[], isEnabled: (market: T) => boolean): T[] =>
     markets.filter(isEnabled);
@@ -201,7 +210,7 @@ export const filterMatchesScannerMarkets = <T>(markets: T[], isEnabled: (market:
 export const readFreshMatchesLiveTick = (
     expectedSymbol: string,
     lastTickEpoch: number | null,
-    message: MatchesLiveTickMessage,
+    message: MatchesLiveTickMessage
 ): FreshMatchesLiveTick | null => {
     const tick = message.tick;
     if (!tick || tick.quote === undefined || tick.symbol !== expectedSymbol) return null;
@@ -210,17 +219,13 @@ export const readFreshMatchesLiveTick = (
     const subscriptionId = message.subscription?.id;
     return {
         tick,
-        subscriptionId: subscriptionId === undefined || subscriptionId === null
-            ? null
-            : String(subscriptionId),
+        subscriptionId: subscriptionId === undefined || subscriptionId === null ? null : String(subscriptionId),
     };
 };
 
 export const getMatchesScannerMarketGroup = (market: Record<string, unknown>): string => {
     const group = getAutoMarketGroup(market);
-    return group === 'continuous_indices' && isOneSecondContinuousIndex(market)
-        ? 'include_1s_indices'
-        : group;
+    return group === 'continuous_indices' && isOneSecondContinuousIndex(market) ? 'include_1s_indices' : group;
 };
 
 export const normalizeMatchesScannerMarkets = (value: unknown): Record<string, boolean> => {
@@ -228,14 +233,14 @@ export const normalizeMatchesScannerMarkets = (value: unknown): Record<string, b
     return Object.fromEntries(
         Object.entries(value as Record<string, unknown>)
             .filter(([symbol]) => /^[A-Za-z0-9_.:-]{1,64}$/.test(symbol))
-            .map(([symbol, enabled]) => [symbol, enabled !== false]),
+            .map(([symbol, enabled]) => [symbol, enabled !== false])
     );
 };
 
 export const isMatchesScannerMarketEnabled = (
     market: Record<string, unknown>,
     marketGroups: Record<string, boolean>,
-    marketSelections: Record<string, boolean>,
+    marketSelections: Record<string, boolean>
 ): boolean => {
     const group = getMatchesScannerMarketGroup(market);
     const groups = normalizeAutoMarketGroups(marketGroups);
@@ -246,7 +251,7 @@ export const isMatchesScannerMarketEnabled = (
 export const getMatchesSequenceDecision = (
     profit: number,
     completedTrades: number,
-    maximumRuns: number,
+    maximumRuns: number
 ): MatchesSequenceDecision => {
     if (profit > 0) return 'stop_win';
     return completedTrades >= Math.max(1, Math.round(maximumRuns)) ? 'stop_limit' : 'continue';

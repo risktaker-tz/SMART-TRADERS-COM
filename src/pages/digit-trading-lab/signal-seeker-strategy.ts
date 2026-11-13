@@ -203,6 +203,29 @@ export const SIGNAL_SEEKER_DEFAULT_BARRIERS: Record<SignalSeekerStageKey, number
 
 export type SignalSeekerPredictionBarriers = Record<SignalSeekerStageKey, number>;
 
+/** The two independently configurable four-stage series (dual-series spec
+ * §1–§3). A recovery cycle runs ENTIRELY on the series chosen at its
+ * fresh Stage 1 — never hopping mid-cycle. Series A is the existing
+ * four-stage settings set (existing saved values become Series A);
+ * Series B is the new Under-side series. */
+export type SignalSeekerSeries = 'A' | 'B';
+
+/** Series B default contract sides (§2.1): Under / Over / Under / Over. */
+export const SIGNAL_SEEKER_SERIES_B_SIDES: Record<SignalSeekerStageKey, 'over' | 'under'> = {
+    stage_1_initial_over: 'under',
+    stage_2_first_under: 'over',
+    stage_3_recovery_over: 'under',
+    stage_4_final_under: 'over',
+};
+
+/** Series B default barriers (§2.1): Under 8 / Over 3 / Under 7 / Over 3. */
+export const SIGNAL_SEEKER_SERIES_B_BARRIERS: Record<SignalSeekerStageKey, number> = {
+    stage_1_initial_over: 8,
+    stage_2_first_under: 3,
+    stage_3_recovery_over: 7,
+    stage_4_final_under: 3,
+};
+
 /** Phase → stage key (the stable identity used by the settings card). */
 export const signalSeekerStageForPhase = (phase: SignalSeekerPhase): SignalSeekerStageKey => {
     switch (phase) {
@@ -234,7 +257,8 @@ export const signalSeekerBarrierIsValid = (side: 'over' | 'under', barrier: numb
  * will actually be purchased with. */
 export const normalizeSignalSeekerPredictionBarriers = (
     value: unknown,
-    sides: Record<SignalSeekerStageKey, 'over' | 'under'> = SIGNAL_SEEKER_STAGE_SIDES
+    sides: Record<SignalSeekerStageKey, 'over' | 'under'> = SIGNAL_SEEKER_STAGE_SIDES,
+    defaults: Record<SignalSeekerStageKey, number> = SIGNAL_SEEKER_DEFAULT_BARRIERS
 ): SignalSeekerPredictionBarriers => {
     const source = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
     return Object.fromEntries(
@@ -247,9 +271,7 @@ export const normalizeSignalSeekerPredictionBarriers = (
                 typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
             const side = sides[stage];
             const barrier =
-                Number.isInteger(numeric) && signalSeekerBarrierIsValid(side, numeric)
-                    ? numeric
-                    : SIGNAL_SEEKER_DEFAULT_BARRIERS[stage];
+                Number.isInteger(numeric) && signalSeekerBarrierIsValid(side, numeric) ? numeric : defaults[stage];
             return [stage, barrier];
         })
     ) as SignalSeekerPredictionBarriers;
@@ -282,16 +304,32 @@ export type SignalSeekerPredictionSides = Record<SignalSeekerStageKey, 'over' | 
 /** Sanitize a stored/corrupt/legacy sides blob into a complete valid
  * setting: unknown stages fall back to their strategy defaults, anything
  * other than 'over'/'under' falls back to that stage's default side. */
-export const normalizeSignalSeekerPredictionSides = (value: unknown): SignalSeekerPredictionSides => {
+export const normalizeSignalSeekerPredictionSides = (
+    value: unknown,
+    defaults: Record<SignalSeekerStageKey, 'over' | 'under'> = SIGNAL_SEEKER_STAGE_SIDES
+): SignalSeekerPredictionSides => {
     const source = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
     return Object.fromEntries(
         SIGNAL_SEEKER_STAGE_KEYS.map(stage => {
             const raw = source[stage];
-            const side = raw === 'over' || raw === 'under' ? raw : SIGNAL_SEEKER_STAGE_SIDES[stage];
+            const side = raw === 'over' || raw === 'under' ? raw : defaults[stage];
             return [stage, side];
         })
     ) as SignalSeekerPredictionSides;
 };
+
+/** The per-series sides/barriers resolution used by the controller and
+ * the persistence loader (§2): each series sanitizes against ITS OWN
+ * defaults — an invalid/corrupt value never leaks across series. */
+export const signalSeekerSeriesDefaults = (
+    series: SignalSeekerSeries
+): {
+    sides: Record<SignalSeekerStageKey, 'over' | 'under'>;
+    barriers: Record<SignalSeekerStageKey, number>;
+} =>
+    series === 'B'
+        ? { sides: SIGNAL_SEEKER_SERIES_B_SIDES, barriers: SIGNAL_SEEKER_SERIES_B_BARRIERS }
+        : { sides: SIGNAL_SEEKER_STAGE_SIDES, barriers: SIGNAL_SEEKER_DEFAULT_BARRIERS };
 
 // ─── Market Qualification Filter (master spec §2 + execution correction) ──
 // With the filter ON, the ACTUAL market intended for a purchase must
@@ -347,10 +385,14 @@ export const signalSeekerQualificationDigits = (side: 'over' | 'under', barrier:
     return digits;
 };
 
-/** The required CONSECUTIVE last-digit transition for a contract: the
- * established table (Over 1: 0/1 → 2..8; Over 2: 0/1 → 3..8; Under 6:
- * 7/8 → 1..9) — Over entries land on winning digits below 9, Under
- * entries land anywhere but 0, launched from the table's fixed zones. */
+/** The required CONSECUTIVE last-digit transition for a contract (dual-
+ * series spec §6.1/§6.2): Over launches from 0 or 1 and lands on a winning
+ * digit B+1..8 (never 9); Under launches from 8 or 9 and lands on
+ * 1..B−1 — never on 0. Digit 0 remains a WINNING settlement digit for an
+ * Under contract; the exclusions shape the ENTRY signal only, never the
+ * payout. These rules reproduce the specified default signals exactly:
+ * Over 1 → 0/1→2..8, Over 2 → 0/1→3..8, Under 8 → 8/9→1..7,
+ * Under 7 → 8/9→1..6, Under 6 → 8/9→1..5. */
 export const signalSeekerTransitionRule = (
     side: 'over' | 'under',
     barrier: number
@@ -361,9 +403,18 @@ export const signalSeekerTransitionRule = (
         return { from: [0, 1], to };
     }
     const to: number[] = [];
-    for (let digit = 1; digit <= 9; digit += 1) to.push(digit);
-    return { from: [7, 8], to };
+    for (let digit = 1; digit <= barrier - 1; digit += 1) to.push(digit);
+    return { from: [8, 9], to };
 };
+
+/** True when the configured SIGNAL-stage contract has at least one valid
+ * breakout destination under the §6.2 template: Over B needs B+1..8
+ * (B ≤ 7), Under B needs 1..B−1 (B ≥ 2). Over 8 / Under 1 have NO valid
+ * destination — such a selection is surfaced as blocked by the
+ * qualification and must never be silently converted into a
+ * percentage-only trade or another contract (§6.2). */
+export const signalSeekerSignalRuleIsValid = (side: 'over' | 'under', barrier: number): boolean =>
+    side === 'over' ? barrier >= 0 && barrier <= 7 : barrier >= 2 && barrier <= 9;
 
 /** Evaluate one market's qualification for ONE contract. `percentages`
  * are the market's OWN unrounded occurrence percentages (index = digit,
@@ -382,6 +433,14 @@ export const evaluateSignalSeekerQualification = (
     lastDigit: number | null,
     mode: SignalSeekerStageExecution = 'signal'
 ): SignalSeekerQualification => {
+    // An unsatisfiable breakout selection (§6.2) can NEVER trade: no
+    // percentage state, no window, no fallback — surfaced as blocked.
+    if (mode === 'signal' && !signalSeekerSignalRuleIsValid(side, barrier)) {
+        return {
+            state: 'blocked',
+            reason: `No valid breakout destination for ${side === 'over' ? 'Over' : 'Under'} ${barrier} — adjust the prediction barrier`,
+        };
+    }
     if (!percentages || sampleSize < requiredSample || requiredSample < 1) {
         return { state: 'waiting', reason: 'Analysis window not ready' };
     }

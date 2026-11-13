@@ -24,6 +24,8 @@ import {
 import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
 import {
     SIGNAL_SEEKER_DEFAULT_BARRIERS,
+    SIGNAL_SEEKER_SERIES_B_BARRIERS,
+    SIGNAL_SEEKER_SERIES_B_SIDES,
     SIGNAL_SEEKER_STAGE_SIDES,
     normalizeSignalSeekerPredictionBarriers,
     normalizeSignalSeekerPredictionSides,
@@ -390,6 +392,21 @@ export interface ContractTypeConfig {
      * used together with predictionBarriers for that stage's purchases.
      */
     predictionSides: SignalSeekerPredictionSides;
+    /**
+     * Signal Seeker Auto only — SERIES B's four INDEPENDENT per-stage
+     * prediction barriers (dual-series spec §2): stage 1 Under (default
+     * 8), stage 2 Over (default 3), stage 3 Under (default 7), stage 4
+     * Over (default 3). Series A is the existing predictionBarriers blob
+     * — existing saved values are NEVER migrated or discarded; Series B
+     * sanitizes against its own defaults (Over 0–8, Under 1–9 by side).
+     */
+    predictionBarriersB: SignalSeekerPredictionBarriers;
+    /**
+     * Signal Seeker Auto only — SERIES B's four per-stage contract sides,
+     * defaults Under/Over/Under/Over (dual-series spec §2.1). Each stage
+     * is freely selectable, independent of the same stage in Series A.
+     */
+    predictionSidesB: SignalSeekerPredictionSides;
     /**
      * Signal Seeker only — the Market Qualification Filter (master spec
      * §2). Default ON: with it ON, the actual market must qualify on its
@@ -854,9 +871,15 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     // Over, Under). Each stage's side and digit are independent settings.
     predictionBarriers: { ...SIGNAL_SEEKER_DEFAULT_BARRIERS },
     predictionSides: { ...SIGNAL_SEEKER_STAGE_SIDES },
-    // Market Qualification Filter — ON unless the user explicitly saved
-    // an OFF choice (a saved OFF stays OFF until changed or reset).
-    marketQualificationFilter: true,
+    // Series B (Signal Seeker Auto, dual-series spec §2.1) — Under 8 /
+    // Over 3 / Under 7 / Over 3 with sides Under/Over/Under/Over. Used
+    // only where no saved Series B value exists; Series A is untouched.
+    predictionBarriersB: { ...SIGNAL_SEEKER_SERIES_B_BARRIERS },
+    predictionSidesB: { ...SIGNAL_SEEKER_SERIES_B_SIDES },
+    // Market Qualification Filter (dual-series spec §4) — default OFF for
+    // new/unsaved configurations. A previously SAVED choice (ON or OFF)
+    // always takes precedence over this default.
+    marketQualificationFilter: false,
     // Over & Under Automation defaults — the user's strategy identity:
     // BUY OVER 3 using OVER 6 histogram data; BUY UNDER 6 using UNDER 3
     // histogram data; strict < 9.8% distribution gate first. Both stays
@@ -4327,8 +4350,18 @@ const mergeStoredConfig = (
         // fall back to that stage's default, never to another stage's.
         predictionSides: predictionSides,
         predictionBarriers: normalizeSignalSeekerPredictionBarriers(stored?.predictionBarriers, predictionSides),
-        // Default ON; only an explicit stored false keeps it OFF.
-        marketQualificationFilter: stored?.marketQualificationFilter !== false,
+        // Series B (Signal Seeker Auto) — sanitized against ITS OWN
+        // defaults; absent values initialize with the §2.1 defaults and
+        // never overwrite or read Series A (dual-series spec §12).
+        predictionSidesB: normalizeSignalSeekerPredictionSides(stored?.predictionSidesB, SIGNAL_SEEKER_SERIES_B_SIDES),
+        predictionBarriersB: normalizeSignalSeekerPredictionBarriers(
+            stored?.predictionBarriersB,
+            normalizeSignalSeekerPredictionSides(stored?.predictionSidesB, SIGNAL_SEEKER_SERIES_B_SIDES),
+            SIGNAL_SEEKER_SERIES_B_BARRIERS
+        ),
+        // Dual-series spec §4: default OFF for new/unsaved configurations;
+        // only an explicit saved true keeps it ON (a saved OFF stays OFF).
+        marketQualificationFilter: stored?.marketQualificationFilter === true,
         autoMarketMonitorFoundSound: normalizeMonitorSoundId(
             stored?.autoMarketMonitorFoundSound,
             MONITOR_FOUND_SOUND_DEFAULT

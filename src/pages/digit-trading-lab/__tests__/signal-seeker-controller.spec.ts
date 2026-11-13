@@ -257,10 +257,23 @@ describe('Signal Seeker controller', () => {
 
     beforeEach(() => {
         jest.useFakeTimers();
+        // Deterministic fresh-cycle series selection (dual-series spec
+        // §8.1): random() = 0 → Series A. Tests exercising Series B or
+        // the randomness itself override the mock locally.
+        jest.spyOn(Math, 'random').mockReturnValue(0);
     });
 
     afterEach(() => {
+        // A failing assertion must never leak a RUNNING controller into
+        // the next test (its loop would steal the shared tick-handler
+        // slot and starve the next harness of ticks).
+        try {
+            harness?.controller.destroy();
+        } catch {
+            /* already destroyed */
+        }
         jest.useRealTimers();
+        jest.restoreAllMocks();
     });
 
     // ─── Test 01: start on A with Over 1, correct barrier ───
@@ -280,8 +293,10 @@ describe('Signal Seeker controller', () => {
         expect(local.lastSnapshot?.phase).toBe('NORMAL_OVER_1');
     });
 
-    // ─── The §4.3 walkthrough end-to-end through the controller ───
-    it('§4.3 walkthrough: A WIN, B WIN, C LOSS→Under 6 LOSS→D Over 2 LOSS→D Under 6 → E Over 1', async () => {
+    // ─── The §4.3 walkthrough end-to-end through the controller (dual-
+    // ─── series spec §9.2: filter OFF — every consecutive trade on a
+    // ─── DIFFERENT market, recovery stages included) ───
+    it('§4.3 walkthrough: A WIN, B WIN, C LOSS→D Under 6 LOSS→E Over 2 LOSS→A Under 6 → B Over 1', async () => {
         const local = buildHarness();
         local.controller.start();
         await local.flush();
@@ -294,21 +309,21 @@ describe('Signal Seeker controller', () => {
         await local.settleLast(0.35);
         expect(local.purchases[2]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', barrier: 1 });
 
-        // C Over 1 LOSS → SAME market C, Under 6.
+        // C Over 1 LOSS → Stage 2 on a DIFFERENT market (§9.2), D, Under 6.
         await local.settleLast(-0.35);
-        expect(local.purchases[3]).toMatchObject({ symbol: 'C', contractType: 'DIGITUNDER', barrier: 6 });
+        expect(local.purchases[3]).toMatchObject({ symbol: 'D', contractType: 'DIGITUNDER', barrier: 6 });
 
-        // C Under 6 LOSS → LEAVE C, D Over 2.
+        // D Under 6 LOSS → LEAVE D, E Over 2 (Stage 3).
         await local.settleLast(-0.7);
-        expect(local.purchases[4]).toMatchObject({ symbol: 'D', contractType: 'DIGITOVER', barrier: 2 });
+        expect(local.purchases[4]).toMatchObject({ symbol: 'E', contractType: 'DIGITOVER', barrier: 2 });
 
-        // D Over 2 LOSS → SAME market D, final Under 6.
+        // E Over 2 LOSS → Stage 4 on a DIFFERENT market (§9.2), A, Under 6.
         await local.settleLast(-1.4);
-        expect(local.purchases[5]).toMatchObject({ symbol: 'D', contractType: 'DIGITUNDER', barrier: 6 });
+        expect(local.purchases[5]).toMatchObject({ symbol: 'A', contractType: 'DIGITUNDER', barrier: 6 });
 
-        // D final Under 6 WIN → ALWAYS rotate to E, Over 1.
+        // A final Under 6 WIN → ALWAYS rotate to B, Over 1.
         await local.settleLast(2.8);
-        expect(local.purchases[6]).toMatchObject({ symbol: 'E', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.purchases[6]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 1 });
 
         // Every purchase settled exactly once in MM: 7 trades.
         expect(local.session.totalTrades).toBe(6);
@@ -406,21 +421,34 @@ describe('Signal Seeker controller', () => {
     });
 
     // ─── Test 14: no distinct eligible next market → explicit pause ───
-    it('test 14: single market WIN pauses with an explicit reason — never reuses the same market', async () => {
+    it('test 14: single market waits running — never repeats it, resumes when another becomes eligible (§14.8)', async () => {
         const local = buildHarness({}, ['A']);
         local.controller.start();
         await local.flush();
-        await local.settleLast(0.35); // A WIN — no distinct next market
-        expect(local.purchases).toHaveLength(1); // no new purchase
+        await local.settleLast(0.35); // A WIN — §9.2 requires a DIFFERENT market
+        expect(local.purchases).toHaveLength(1); // no new purchase on A — ever
         expect(local.lastSnapshot?.pausedReason).toMatch(/No next eligible market/);
         expect(local.callbacks.notify).toHaveBeenCalledWith(
             expect.stringContaining('No next eligible market'),
             'signal_seeker_paused'
         );
-        // Recovery: nothing spins — the pause retries with backoff only.
-        await jest.advanceTimersByTimeAsync(5000);
+        // The wait is a RUNNING wait with bounded backoff — and the
+        // rotation is re-checked on every retry: A is never reused
+        // (§14.8: never repeats that market).
+        await jest.advanceTimersByTimeAsync(15000);
         await local.flush();
-        expect(local.purchases).toHaveLength(2); // back on A (single market) after the pause
+        expect(local.purchases).toHaveLength(1);
+        expect(local.lastSnapshot?.running).toBe(true);
+
+        // The user selects a second market → the pause retry re-syncs the
+        // rotation and the run RESUMES AUTOMATICALLY on it (the bounded
+        // backoff has reached 20 s by now — advance past the next retry).
+        local.markets.push({ symbol: 'B', displayName: 'Market B' });
+        await jest.advanceTimersByTimeAsync(60000);
+        await local.flush();
+        expect(local.purchases).toHaveLength(2);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.lastSnapshot?.pausedReason).toBeNull();
         local.controller.stop();
     });
 
@@ -451,18 +479,19 @@ describe('Signal Seeker controller', () => {
         await local.flush();
         expect(local.purchases[0]).toMatchObject({ stake: 0.35 });
 
-        // A Over 1 LOSS → A Under 6 with the ADVANCED stake.
+        // A Over 1 LOSS → A Under 6 becomes Stage 2 on a DIFFERENT market
+        // (§9.2), with the ADVANCED stake.
         await local.settleLast(-0.35);
-        expect(local.purchases[1]).toMatchObject({ symbol: 'A', contractType: 'DIGITUNDER', stake: 0.7 });
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', stake: 0.7 });
 
-        // A Under 6 LOSS → B Over 2 with the CONTINUED progression (the
+        // B Under 6 LOSS → C Over 2 with the CONTINUED progression (the
         // critical assertion — a market switch must not reset the stake).
         await local.settleLast(-0.7);
-        expect(local.purchases[2]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 2, stake: 1.4 });
+        expect(local.purchases[2]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', barrier: 2, stake: 1.4 });
 
-        // B Over 2 WIN → C Over 1, progression reset by the MM's own rules.
+        // C Over 2 WIN → A Over 1 (wrap), progression reset by the MM's own rules.
         await local.settleLast(2.8);
-        expect(local.purchases[3]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', stake: 0.35 });
+        expect(local.purchases[3]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', stake: 0.35 });
     });
 
     // ─── Test 17: user edits Trade Settings while running ───
@@ -756,9 +785,9 @@ describe('Signal Seeker controller', () => {
         // The open trade and its record keep the EXECUTED barrier.
         expect(local.lastSnapshot?.recent[0]).toMatchObject({ displayLabel: 'Over 1', outcome: null });
 
-        await local.settleLast(-1); // S1 LOSS → same market, stage 2 — the edit did NOT reset the stage pointer (BR-09)
+        await local.settleLast(-1); // S1 LOSS → Stage 2 on a DIFFERENT market (§9.2) — the edit did NOT reset the stage pointer (BR-09)
         expect(local.purchases[1]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
-        expect(local.lastSnapshot?.position).toBe(1); // rotation unmoved by the edit
+        expect(local.lastSnapshot?.position).toBe(2); // rotation advanced by §9.2, not by the edit
 
         await local.settleLast(0.5); // S2 WIN → next market, stage 1 → NOW Over 3
         expect(local.purchases[2]).toMatchObject({ contractType: 'DIGITOVER', barrier: 3 });
@@ -999,7 +1028,7 @@ describe('Signal Seeker controller', () => {
 
     it('FILTER-08: the full four-stage cycle under the filter — signal/immediate classification per stage', async () => {
         jest.useRealTimers();
-        const local = buildHarness({ marketQualificationFilter: true });
+        const local = buildHarness({ marketQualificationFilter: true }, ['A', 'B']);
         // Both markets qualify everything (all required digits ≤ 9.8%).
         const universal = seedFor([0, 1, 6, 7, 8, 9], 5);
         local.seedBySymbol.A = universal;
@@ -1040,10 +1069,23 @@ describe('Signal Seeker controller', () => {
         expect(local.purchases).toHaveLength(4);
         expect(local.purchases[3]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
 
-        // S4 WIN → the cycle completes and the bot returns to STAGE 1.
+        // S4 WIN → the cycle completes: fresh Stage 1 with the series
+        // UNLOCKED (filter ON, §10) — no contract shows until the first
+        // fresh Stage-1 signal locks a series again.
         await local.settleLast(0.5);
         await local.waitMs(320);
-        expect(local.lastSnapshot?.contract).toMatchObject({ contractType: 'DIGITOVER', barrier: '1' });
+        expect(local.lastSnapshot?.contract).toBeNull();
+        expect(local.lastSnapshot?.series).toBeNull();
+
+        // A fresh breakout on the (advanced) current market re-arms
+        // Stage 1 and locks Series A again (§14.17).
+        local.confirmTick(1);
+        await local.waitMs(300);
+        local.confirmTick(5);
+        await local.waitMs(320);
+        expect(local.purchases).toHaveLength(5);
+        expect(local.purchases[4]).toMatchObject({ contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.lastSnapshot?.series).toBe('A');
         local.controller.stop();
     });
 
@@ -1063,29 +1105,30 @@ describe('Signal Seeker controller', () => {
         expect(local.purchases).toHaveLength(2);
         expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 1 });
 
-        // B Over 1 LOSS → Stage 2 on the SAME market — no pointer, no wait.
+        // B Over 1 LOSS → Stage 2 on a DIFFERENT market (§9.2) — no
+        // pointer, no wait, C, Under 6.
         await local.settleLast(-0.5);
         await local.waitMs(60);
         expect(local.purchases).toHaveLength(3);
-        expect(local.purchases[2]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 6 });
+        expect(local.purchases[2]).toMatchObject({ symbol: 'C', contractType: 'DIGITUNDER', barrier: 6 });
 
-        // B Under 6 LOSS → next market C, Stage 3.
+        // C Under 6 LOSS → next market D, Stage 3.
         await local.settleLast(-0.5);
         await local.waitMs(60);
         expect(local.purchases).toHaveLength(4);
-        expect(local.purchases[3]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', barrier: 2 });
+        expect(local.purchases[3]).toMatchObject({ symbol: 'D', contractType: 'DIGITOVER', barrier: 2 });
 
-        // C Over 2 LOSS → Stage 4 on the SAME market.
+        // D Over 2 LOSS → Stage 4 on a DIFFERENT market (§9.2), E, Under 6.
         await local.settleLast(-0.5);
         await local.waitMs(60);
         expect(local.purchases).toHaveLength(5);
-        expect(local.purchases[4]).toMatchObject({ symbol: 'C', contractType: 'DIGITUNDER', barrier: 6 });
+        expect(local.purchases[4]).toMatchObject({ symbol: 'E', contractType: 'DIGITUNDER', barrier: 6 });
 
-        // C Under 6 WIN → the cycle completes; Stage 1 on the next market.
+        // E Under 6 WIN → the cycle completes; Stage 1 on the next market.
         await local.settleLast(0.5);
         await local.waitMs(60);
         expect(local.purchases).toHaveLength(6);
-        expect(local.purchases[5]).toMatchObject({ symbol: 'D', contractType: 'DIGITOVER', barrier: 1 });
+        expect(local.purchases[5]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
 
         // Six settled trades, six purchases — no pause, no silent stop,
         // no duplicate, no user interaction in between.

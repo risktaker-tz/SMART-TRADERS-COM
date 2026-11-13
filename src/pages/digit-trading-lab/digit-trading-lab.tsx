@@ -367,6 +367,7 @@ import {
 } from './signal-seeker-controller';
 import {
     SIGNAL_SEEKER_DEFAULT_BARRIERS,
+    SIGNAL_SEEKER_SERIES_B_BARRIERS,
     SIGNAL_SEEKER_INITIAL_PHASE,
     normalizeSignalSeekerPredictionBarriers,
     normalizeSignalSeekerPredictionSides,
@@ -13446,9 +13447,10 @@ const DigitTradingLabInner = () => {
                                     running: ssRunning,
                                     pausedReason: null,
                                     phase: SIGNAL_SEEKER_INITIAL_PHASE,
-                                    // Idle display: the strategy's FIRST stage — shown
+                                    // Idle display: Series A's first stage — shown
                                     // with the user's CURRENTLY COMMITTED stage-1 side
                                     // and barrier (defaults Over 1), never hard-coded.
+                                    series: 'A',
                                     contract: signalSeekerContractForSide(
                                         normalizeSignalSeekerPredictionSides(configs.signal_seeker.predictionSides)
                                             .stage_1_initial_over,
@@ -13487,7 +13489,7 @@ const DigitTradingLabInner = () => {
                                             startTrading={startTrading}
                                             stopTrading={stopTrading}
                                             resetSession={resetSession}
-                                            panelLabel='Signal Seeker'
+                                            panelLabel='Signal Seeker Auto'
                                             panelColor='#38bdf8'
                                             contractInfo={activeContractRef.current.signal_seeker}
                                             serverTimeEpoch={serverTimeEpoch}
@@ -13568,6 +13570,8 @@ const DigitTradingLabInner = () => {
                                         <SignalSeekerBarrierCard
                                             sides={configs.signal_seeker.predictionSides}
                                             barriers={configs.signal_seeker.predictionBarriers}
+                                            sidesB={configs.signal_seeker.predictionSidesB}
+                                            barriersB={configs.signal_seeker.predictionBarriersB}
                                             filterEnabled={configs.signal_seeker.marketQualificationFilter}
                                             onFilterChange={enabled =>
                                                 updateConfig('signal_seeker', { marketQualificationFilter: enabled })
@@ -13607,6 +13611,37 @@ const DigitTradingLabInner = () => {
                                                 updateConfig('signal_seeker', {
                                                     predictionBarriers: {
                                                         ...configs.signal_seeker.predictionBarriers,
+                                                        [stage]: digit,
+                                                    },
+                                                })
+                                            }
+                                            onSideChangeB={(stage, side) => {
+                                                // Series B — same atomic side+digit fix-up
+                                                // semantics as Series A, against ITS OWN
+                                                // settings and defaults (dual-series §2/§12).
+                                                const patch: Partial<ContractTypeConfig> = {
+                                                    predictionSidesB: {
+                                                        ...configs.signal_seeker.predictionSidesB,
+                                                        [stage]: side,
+                                                    },
+                                                };
+                                                if (
+                                                    !signalSeekerBarrierIsValid(
+                                                        side,
+                                                        configs.signal_seeker.predictionBarriersB[stage]
+                                                    )
+                                                ) {
+                                                    patch.predictionBarriersB = {
+                                                        ...configs.signal_seeker.predictionBarriersB,
+                                                        [stage]: SIGNAL_SEEKER_SERIES_B_BARRIERS[stage],
+                                                    };
+                                                }
+                                                updateConfig('signal_seeker', patch);
+                                            }}
+                                            onChangeB={(stage, digit) =>
+                                                updateConfig('signal_seeker', {
+                                                    predictionBarriersB: {
+                                                        ...configs.signal_seeker.predictionBarriersB,
                                                         [stage]: digit,
                                                     },
                                                 })
