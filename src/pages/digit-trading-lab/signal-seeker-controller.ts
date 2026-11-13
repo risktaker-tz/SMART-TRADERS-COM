@@ -63,7 +63,6 @@ import {
     signalSeekerContractForSide,
     type SignalSeekerOffStage1Candidate,
     type SignalSeekerOffThresholds,
-    type SignalSeekerOffTier,
     type SignalSeekerPhase,
     type SignalSeekerQualification,
     type SignalSeekerSeries,
@@ -1166,17 +1165,17 @@ export const createSignalSeekerController = (
                 gateScanStage = null;
                 gateScanCount = 0;
                 qualificationState = { state: 'ready', reason: '' };
-            } else {
-                // §8.4 — Filter-OFF recovery stages: the LOCKED series'
-                // actual contract against its tier gate — Stage 2/4 use the
-                // STANDARD tier (losing-digit average only), Stage 3 the
-                // ENHANCED tier (average AND per-digit cap). NO pointer
-                // requirement anywhere. The market's OWN live window
-                // decides; a blocked market sends the rotation searching
-                // (same pacing as the filter-ON scan) — never executing
-                // blind, never reusing the last market (§9.2 below).
-                const offStage = signalSeekerStageForPhase(phase);
-                const offTier: SignalSeekerOffTier = offStage === 'stage_3_recovery_over' ? 'enhanced' : 'standard';
+            } else if (signalSeekerStageForPhase(phase) === 'stage_3_recovery_over') {
+                // §8.4 + RECOVERY EXECUTION FIX — Filter-OFF STAGE 3: the
+                // LOCKED series' actual Stage 3 contract (Over 2 / Under 7)
+                // against the ENHANCED tier gate — the losing-digit average
+                // <= 9.8% AND no individual losing digit > 10% (the series'
+                // SAVED thresholds), NO pointer. The market's OWN live
+                // window decides; a blocked market sends the rotation
+                // searching (same pacing as the filter-ON scan) — never
+                // executing blind, never reusing the last market (§9.2
+                // below), and when nothing qualifies the run keeps
+                // monitoring without an unqualified purchase.
                 const offSampleSize = filterDigits.length;
                 const offPercentages = filterCounts.map(count =>
                     offSampleSize > 0 ? (count * 100) / offSampleSize : 0
@@ -1187,7 +1186,7 @@ export const createSignalSeekerController = (
                     offPercentages,
                     offSampleSize,
                     Math.max(1, Math.round(engine.getTickWindow() || 1000)),
-                    signalSeekerOffGateFor(offTier, offThresholdsFor(config, series!))
+                    signalSeekerOffGateFor('enhanced', offThresholdsFor(config, series!))
                 );
                 if (offEvaluation.state !== 'ready') {
                     qualificationState = offEvaluation;
@@ -1206,6 +1205,21 @@ export const createSignalSeekerController = (
                 gateScanStage = null;
                 gateScanCount = 0;
                 qualificationState = { state: 'ready', reason: '' };
+            } else {
+                // RECOVERY EXECUTION FIX — Filter-OFF STAGES 2/4: IMMEDIATE
+                // recovery. The confirmed Stage-1/Stage-3 loss alone
+                // activates the series' Stage 2/4 contract (Over series →
+                // Under 6; Under series → Over 3) on the EXACT market that
+                // just lost: NO percentage analysis, NO digit qualification,
+                // NO window wait, NO market search, NO rotation
+                // restriction. The purchase fires as soon as the previous
+                // settlement is verified and the trading API permits the
+                // next order — the mandatory safeguards above and below
+                // (settlement lock, MM, TP/SL/limits, availability,
+                // purchase retry burst) still apply.
+                gateScanStage = null;
+                gateScanCount = 0;
+                qualificationState = null;
             }
             if (!contract) {
                 // Unreachable: the filter-OFF path always has a locked
@@ -1217,13 +1231,20 @@ export const createSignalSeekerController = (
 
             // 4.6 §9 rotation — enforced at PURCHASE TIME so every path
             // (fresh passes, post-settlement, pause retries) obeys it:
-            //   Filter OFF (§9.2): a purchase may never repeat the most
-            //   recently purchased market — a single selected market waits
-            //   running until another becomes eligible (§14.8).
+            //   Filter OFF (§9.2 + RECOVERY EXECUTION FIX): a purchase may
+            //   never repeat the most recently purchased market at STAGE 1
+            //   (dynamic selection) and STAGE 3 (strict qualification on a
+            //   different market) — the IMMEDIATE recovery stages (2 and
+            //   4) deliberately REPEAT the previous stage's exact market.
             //   Filter ON (§9.1): the same market may serve the OPPOSITE
             //   direction only (the gate already skips blocked candidates).
             const purchaseDirection = contract.contractType === 'DIGITUNDER' ? 'under' : 'over';
+            const recoveryRotationExempt =
+                !config.marketQualificationFilter &&
+                signalSeekerStageForPhase(phase) !== 'stage_1_initial_over' &&
+                signalSeekerStageForPhase(phase) !== 'stage_3_recovery_over';
             const rotationBlocked =
+                !recoveryRotationExempt &&
                 lastPurchase !== null &&
                 symbol === lastPurchase.market &&
                 (!config.marketQualificationFilter || purchaseDirection === lastPurchase.direction);
@@ -1502,9 +1523,11 @@ export const createSignalSeekerController = (
             // §9 rotation — the IMMEDIATE next purchase is evaluated
             // against the last-purchase record (never reset by settlement,
             // win/loss, series change, stage change or cycle completion):
-            //   Filter OFF (§9.2): EVERY consecutive trade needs a
-            //   DIFFERENT market — even when the direction or barrier
-            //   switches; a single selected market waits running.
+            //   Filter OFF (§9.2 + RECOVERY EXECUTION FIX): the rotation
+            //   moves ONLY into STAGE 3 — the immediate recovery stages
+            //   (2 and 4) execute on the SAME market that just lost, and a
+            //   fresh Stage 1 is handled by the §8.3 scan (which excludes
+            //   the last purchased market) plus the §9.2 check below.
             //   Filter ON (§9.1): the same market may serve the OPPOSITE
             //   direction only; the same direction moves on even if the
             //   barrier differs.
@@ -1517,7 +1540,7 @@ export const createSignalSeekerController = (
                     ? !action.advanceMarket &&
                       intendedMarket === lastPurchase.market &&
                       nextDirection === lastPurchase.direction
-                    : true);
+                    : signalSeekerStageForPhase(phase) === 'stage_3_recovery_over');
             const marketMoved = action.advanceMarket || (!action.advanceMarket && rotationForcesMove);
             record.advanced = marketMoved;
             if (marketMoved) {
