@@ -6,7 +6,6 @@
 // and the spec §4.3 concrete walkthrough.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { buildSignalSeekerMonitorRows, describeSignalSeekerMonitorStatus } from '../signal-seeker-monitor';
 import {
     advanceCurrentSignalSeekerMarket,
     advanceSignalSeekerRotation,
@@ -244,66 +243,6 @@ describe('rotation semantics (spec §5.2 — tests 13/14/15)', () => {
     });
 });
 
-describe('monitor adapter', () => {
-    const groupNames = {
-        A: { group: 'continuous_indices', groupName: 'Continuous indices' },
-        B: { group: 'jump_indices', groupName: 'Jump indices' },
-    };
-
-    it('ranks by rotation order with the active market first and truthful badges', () => {
-        const rows = buildSignalSeekerMonitorRows(
-            [
-                { symbol: 'A', displayName: 'Market A', status: 'active_subscribed' },
-                { symbol: 'B', displayName: 'Market B', status: 'queued' },
-            ],
-            groupNames,
-            'NORMAL_OVER_1',
-            1000
-        );
-        expect(rows).toHaveLength(2);
-        expect(rows[0].rank).toBe(1);
-        expect(rows[0].subscribed).toBe(true); // real subscription → LIVE
-        expect(rows[0].side).toBe('over'); // current phase contract side
-        expect(rows[0].qualifies).toBe(false); // never fabricates qualification
-        expect(rows[1].rank).toBe(2);
-        expect(rows[1].subscribed).toBe(false);
-        expect(rows[1].side).toBeNull();
-        expect(rows[0].groupName).toBe('Continuous indices');
-    });
-
-    it('Under 6 phases report the under side on the active row', () => {
-        const rows = buildSignalSeekerMonitorRows(
-            [{ symbol: 'A', displayName: 'Market A', status: 'active_settlement' }],
-            groupNames,
-            'FIRST_UNDER_6',
-            1000
-        );
-        expect(rows[0].side).toBe('under');
-        expect(rows[0].subscribed).toBe(true);
-    });
-
-    it('status text carries the phase contract, counts and pause reason', () => {
-        const queue = [
-            { symbol: 'A', displayName: 'Market A', status: 'active_subscribed' as const },
-            { symbol: 'B', displayName: 'Market B', status: 'queued' as const },
-        ];
-        const running = describeSignalSeekerMonitorStatus(queue, 'NORMAL_OVER_1', true, null, 'Last: Over 1 WIN +0.35');
-        expect(running).toContain('Over 1 (barrier 1)');
-        expect(running).toContain('2 eligible · 1 live');
-        expect(running).toContain('Next: Market B');
-        expect(running).toContain('Last: Over 1 WIN +0.35');
-
-        const paused = describeSignalSeekerMonitorStatus(
-            queue,
-            'OVER_2',
-            true,
-            'No next eligible market: all other selected markets are unavailable',
-            null
-        );
-        expect(paused).toContain('PAUSED');
-        expect(paused).toContain('Over 2 (barrier 2)');
-
-        const idle = describeSignalSeekerMonitorStatus([], null, false, null, null);
-        expect(idle).toContain('IDLE');
-    });
-});
+// (The monitor-rows adapter was retired with the ranking UI — correction
+// spec §3. The rotation queue the cards now display is tested in
+// signal-seeker-corrections.spec.ts.)

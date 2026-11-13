@@ -364,12 +364,6 @@ import {
     type SignalSeekerController,
     type SignalSeekerControllerSnapshot,
 } from './signal-seeker-controller';
-import {
-    buildSignalSeekerMonitorRows,
-    describeSignalSeekerMonitorStatus,
-    type SignalSeekerMarketStatus,
-    type SignalSeekerQueueEntry,
-} from './signal-seeker-monitor';
 import { SIGNAL_SEEKER_INITIAL_PHASE, signalSeekerContractFor } from './signal-seeker-strategy';
 import {
     familyHasBarrierCard,
@@ -10383,14 +10377,17 @@ const DigitTradingLabInner = () => {
                     });
                 },
                 publishSettledContract: settledPayload => {
-                    // A contract accepted before a Stop still reports its
-                    // real settlement (the OUA accepted-order convention).
+                    // The canonical settled record — the SAME bot.contract
+                    // event the standard tools' settlement path emits, so
+                    // Transactions/Summary see a complete settled row (buy
+                    // price, payout, realized profit, spots, terminal status)
+                    // and the open entry transitions to settled. The result
+                    // itself is journaled by journalResult.
                     emitContract({
                         ...settledPayload,
                         accountID: client.loginid,
                         currency: client.currency || 'USD',
                     });
-                    emitToJournal(LogTypes.SELL, { sold_for: `${client.currency || 'USD'} — Signal Seeker contract settled after stop`, currency: client.currency || 'USD' });
                 },
                 journalPurchase: payload => emitToJournal(LogTypes.PURCHASE, payload),
                 journalResult: profit => emitToJournal(profit > 0 ? LogTypes.PROFIT : LogTypes.LOST, { currency: client.currency || 'USD', profit }),
@@ -11872,14 +11869,14 @@ const DigitTradingLabInner = () => {
                         />
                     </>
                 )}
-                {/* Signal Seeker — IMMEDIATELY below the Differs Tool (spec
-                    §1.1). EXACTLY four cards, in the mandated order:
-                    Market & Contract Configuration (the workspace), Auto
-                    Market Monitor (the reused monitor fed the rotation
-                    ranking), Trade Settings and Start/Stop Control (the
-                    shared TradingPanel cards). The strategy phases own the
-                    contract and the rotation owns the market — there are no
-                    entry-condition or barrier controls anywhere (spec §1.3). */}
+                {/* Signal Seeker — IMMEDIATELY below the Differs Tool.
+                    EXACT five-card layout (correction spec §1): the pinned
+                    "Trading Lab" card renders above every movable card,
+                    then Trade Settings → Start/Stop Control → Market and
+                    Contract Configuration → Market Category. The strategy
+                    phases own the contract and the rotation owns the
+                    market — there are no entry-condition or barrier
+                    controls anywhere. */}
                 {contractType === 'signal_seeker' && (() => {
                     const ssRunning = sessions.signal_seeker.isRunning;
                     const ssSnapshot: SignalSeekerControllerSnapshot = signalSeekerSnapshot ?? {
@@ -11902,72 +11899,14 @@ const DigitTradingLabInner = () => {
                         tickStatus: 'idle',
                         lastDigit: null,
                     };
-                    // The monitor's group labels — the same four-category
-                    // mapping every lab scanner uses (metadata from
-                    // active_symbols, classification via getOverUnderMarketGroup).
-                    const ssMonitorGroupNames: Record<string, { group: string; groupName: string }> = {};
-                    {
-                        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
-                        AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS.forEach(option => {
-                            digitMarkets.forEach(market => {
-                                const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol) || (market as unknown as Record<string, unknown>);
-                                if (getOverUnderMarketGroup(metadata) === option.value) {
-                                    ssMonitorGroupNames[market.symbol] = { group: option.value, groupName: option.label };
-                                }
-                            });
-                        });
-                    }
-                    // Idle queue (no run yet): every eligible selected market
-                    // in canonical order, all QUEUED — nothing is subscribed
-                    // or traded while the tool is idle. With a run active:
-                    // the rotation's active market first (truthful status),
-                    // then the remaining eligible markets in canonical order.
                     const ssEligible = getSignalSeekerEligibleMarkets();
-                    const ssQueue: SignalSeekerQueueEntry[] = ssRunning && ssSnapshot.marketSymbol
-                        ? [
-                            {
-                                symbol: ssSnapshot.marketSymbol,
-                                displayName: ssSnapshot.marketName ?? ssSnapshot.marketSymbol,
-                                status: (
-                                    ssSnapshot.pausedReason ? 'active_paused'
-                                        : ssSnapshot.waitingForSettlement ? 'active_settlement'
-                                            : ssSnapshot.purchaseInFlight ? 'active_trading'
-                                                : ssSnapshot.tickStatus === 'subscribed' ? 'active_subscribed'
-                                                    : 'active_subscribing'
-                                ) as SignalSeekerMarketStatus,
-                            },
-                            ...ssEligible
-                                .filter(market => market.symbol !== ssSnapshot.marketSymbol)
-                                .map(market => ({ symbol: market.symbol, displayName: market.displayName, status: 'queued' as SignalSeekerMarketStatus })),
-                        ]
-                        : ssEligible.map(market => ({ symbol: market.symbol, displayName: market.displayName, status: 'queued' as SignalSeekerMarketStatus }));
-                    const ssMonitorRows = buildSignalSeekerMonitorRows(
-                        ssQueue,
-                        ssMonitorGroupNames,
-                        ssRunning ? ssSnapshot.phase : null,
-                        tickCount,
-                    );
-                    const ssMonitorStatus = describeSignalSeekerMonitorStatus(
-                        ssQueue,
-                        ssRunning ? ssSnapshot.phase : null,
-                        ssRunning,
-                        ssRunning ? ssSnapshot.pausedReason : null,
-                        ssSnapshot.lastResult
-                            ? `Last: ${ssSnapshot.lastResult.displayLabel} ${ssSnapshot.lastResult.outcome} ${ssSnapshot.lastResult.profit >= 0 ? '+' : ''}${ssSnapshot.lastResult.profit.toFixed(2)}`
-                            : null,
-                    );
                     return (
                         <>
-                            {/* Card 1 — Market & Contract Configuration. */}
-                            <SignalSeekerWorkspace
-                                snapshot={ssSnapshot}
-                                wrapCard={toolCardWrapper}
-                            />
-                            {/* Cards 3 + 4 — Trade Settings + Start/Stop
-                                Control: the EXISTING shared cards (stake,
-                                MM systems, TP/SL, trade limit, duration,
-                                speed) wired to the tool's own config and
-                                session. */}
+                            {/* Card 2 — Trade Settings and Card 3 —
+                                Start/Stop Control: the EXISTING shared cards
+                                (stake, MM systems, TP/SL, trade limit,
+                                duration, speed) wired to the tool's own
+                                config and session — unchanged. */}
                             <TradingPanel
                                 contractType='signal_seeker'
                                 config={configs.signal_seeker}
@@ -11981,20 +11920,27 @@ const DigitTradingLabInner = () => {
                                 contractInfo={activeContractRef.current.signal_seeker}
                                 serverTimeEpoch={serverTimeEpoch}
                                 canStart={ssEligible.length > 0}
-                                startHint='Select at least one eligible market in the Auto Market Monitor first.'
+                                startHint='Select at least one eligible market in the Market Category card first.'
                                 renderSection='start-control'
                                 wrapCard={tradingPanelCardWrapper}
                             />
-                            {/* Card 2 — Auto Market Monitor: the reused
-                                monitor card. Its category/market filters ARE
-                                Signal Seeker's eligible-market selection; the
-                                ranking rows are the tool's REAL rotation order
-                                (deterministic — no fabricated strength
-                                scores). Clicking a row selects the market for
-                                the chart only — it never overrides the
-                                rotation while a run is active. */}
-                            <SortableCard id='auto_market_monitor' title='Auto Market Monitor'>
+                            {/* Card 4 — Market and Contract Configuration. */}
+                            <SignalSeekerWorkspace
+                                snapshot={ssSnapshot}
+                                currency={client.currency || 'USD'}
+                                wrapCard={toolCardWrapper}
+                            />
+                            {/* Card 5 — Market Category: the reused monitor
+                                card in its SCOPED category-selection mode.
+                                Its category/market selectors ARE Signal
+                                Seeker's eligible-market selection — selection
+                                semantics, state and persistence are exactly
+                                the existing ones; rankings and monitoring
+                                sections stay visible for every other tool. */}
+                            <SortableCard id='auto_market_monitor' title='Market Category'>
                                 <AutoMarketMonitorCard
+                                    mode='category-selection'
+                                    title='Market Category'
                                     settings={{
                                         enabled: configs.signal_seeker.autoMarketMonitorEnabled,
                                         sideFilter: configs.signal_seeker.autoMarketMonitorSideFilter,
@@ -12010,17 +11956,8 @@ const DigitTradingLabInner = () => {
                                     }}
                                     onSettingsChange={patch =>
                                         updateConfig('signal_seeker', {
-                                            ...(patch.enabled !== undefined ? { autoMarketMonitorEnabled: patch.enabled } : {}),
-                                            ...(patch.sideFilter !== undefined ? { autoMarketMonitorSideFilter: patch.sideFilter } : {}),
-                                            ...(patch.threshold !== undefined ? { autoMarketMonitorThreshold: patch.threshold } : {}),
                                             ...(patch.marketGroups !== undefined ? { signalSeekerMarketGroups: patch.marketGroups } : {}),
                                             ...(patch.markets !== undefined ? { signalSeekerMarkets: patch.markets } : {}),
-                                            ...(patch.announceBuffer !== undefined ? { autoMarketMonitorAnnounceBuffer: patch.announceBuffer } : {}),
-                                            ...(patch.soundAlerts !== undefined ? { autoMarketMonitorSoundAlerts: patch.soundAlerts } : {}),
-                                            ...(patch.foundSound !== undefined ? { autoMarketMonitorFoundSound: patch.foundSound } : {}),
-                                            ...(patch.disqualifiedSound !== undefined ? { autoMarketMonitorDisqualifiedSound: patch.disqualifiedSound } : {}),
-                                            ...(patch.voiceFound !== undefined ? { autoMarketMonitorVoiceFound: patch.voiceFound } : {}),
-                                            ...(patch.voiceDisqualified !== undefined ? { autoMarketMonitorVoiceDisqualified: patch.voiceDisqualified } : {}),
                                         })
                                     }
                                     markets={digitMarkets}
@@ -12033,13 +11970,6 @@ const DigitTradingLabInner = () => {
                                         // never overridden: while a run is
                                         // active the click does nothing.
                                         if (!ssRunning) selectAutoMarketMonitorMarket(symbol);
-                                    }}
-                                    externalRanking={{
-                                        rows: ssMonitorRows,
-                                        statusText: ssMonitorStatus,
-                                        emptyMessage: ssEligible.length === 0
-                                            ? 'No eligible markets — enable categories or markets below.'
-                                            : 'Start Signal Seeker to begin the rotation.',
                                     }}
                                 />
                             </SortableCard>

@@ -595,7 +595,19 @@ export const createSignalSeekerController = (
                     emit();
                     const { profit, settledContract } = await awaitSettlement(result, contract);
                     if (destroyed) return;
-                    callbacks.publishSettledContract(settledContract ?? buildFallbackSettled(result, profit));
+                    callbacks.publishSettledContract({
+                        ...(settledContract ?? buildFallbackSettled(result, profit)),
+                        id: result.contract_id,
+                        contract_type: contract.contractType,
+                        shortcode: contract.contractType,
+                        underlying_symbol: symbol,
+                        display_name: displayName,
+                        is_sold: true,
+                        is_completed: true,
+                        buy_price: result.buy_price,
+                        payout: result.payout,
+                        profit,
+                    });
                     callbacks.journalResult(profit);
                     marketStatus = 'queued';
                     emit();
@@ -687,11 +699,39 @@ export const createSignalSeekerController = (
             callbacks.setActiveContract(null, true);
             waitingForSettlement = false;
 
+            // ── Canonical settled record → drawer (correction spec §4) ──
+            // The engine deliberately forwards only NON-terminal updates to
+            // onLiveUpdate; the standard tools emit the settled contract to
+            // the drawer from their onSettled (lab settlement path). Signal
+            // Seeker MUST do the same on EVERY path, or Transactions keeps
+            // the row open (is_completed false → profit 0) — the reported
+            // shadow records. The settled broker payload carries the entry/
+            // exit spots, sell time and terminal status the drawer renders.
+            const publishSettled = (): void => {
+                callbacks.publishSettledContract({
+                    ...(settledContract ?? buildFallbackSettled(result, profit)),
+                    id: result.contract_id,
+                    contract_type: contract.contractType,
+                    shortcode: contract.contractType,
+                    underlying_symbol: symbol,
+                    display_name: displayName,
+                    is_sold: true,
+                    is_completed: true,
+                    buy_price: result.buy_price,
+                    payout: result.payout,
+                    profit,
+                    transaction_ids: {
+                        ...((settledContract as Record<string, unknown> | null)?.transaction_ids ?? {}),
+                        ...(result.transaction_ids ?? {}),
+                    },
+                });
+            };
+
             // Stopped while the contract was open: track truthfully, no MM,
             // no transition, no next auto-buy (spec §8.2; the OUA-lane
             // convention: a broker-accepted order always reports its result).
             if (!canDispatch()) {
-                callbacks.publishSettledContract(settledContract ?? buildFallbackSettled(result, profit));
+                publishSettled();
                 callbacks.journalResult(profit);
                 marketStatus = 'queued';
                 emit();
@@ -702,12 +742,14 @@ export const createSignalSeekerController = (
             //    transition (spec §8.1 #6).
             callbacks.playSettlementSound(profit);
             callbacks.journalResult(profit);
+            publishSettled();
             const settleBalance = engine.getBalance();
             const settleConfig = engine.getConfig();
             const processed = engine.processResult(profit, settleConfig, engine.getSession(), settleBalance);
             const newSession = processed.session;
             newSession.isWaitingForSettlement = false;
             engine.commitSession(newSession);
+            record.profit = profit; // the REAL realized amount — never a 0.00 placeholder
             record.outcome = profit > 0 ? 'WIN' : 'LOSS';
             lastResult = { symbol, displayLabel: contract.displayLabel, outcome: record.outcome, profit };
             pauseAttempts = 0; // a full cycle completed — reset the backoff

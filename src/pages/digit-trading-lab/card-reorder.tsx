@@ -204,22 +204,23 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     signal_seeker: {
-        // The Signal Seeker tool's EXACT four cards (spec §1.2), in the
-        // mandated order: Market & Contract Configuration → Auto Market
-        // Monitor → Trade Settings → Start/Stop Control. The Start/Stop
-        // and Trade Settings cards arrive as the TradingPanel
-        // 'start-control' fragment wrapped by the lab.
+        // The Signal Seeker EXACT five-card layout (correction spec §1 —
+        // the final user decision, top to bottom): the pinned "Trading
+        // Lab" card renders above every movable card, then Trade Settings
+        // → Start/Stop Control → Market and Contract Configuration →
+        // Market Category. The Trade Settings and Start/Stop cards arrive
+        // as the TradingPanel 'start-control' fragment wrapped by the lab.
         defaults: [
-            'signal_config',
-            'auto_market_monitor',
             'trade_settings',
             'start_stop',
+            'signal_config',
+            'auto_market_monitor',
         ],
         titles: {
-            signal_config: 'Market & Contract Configuration',
-            auto_market_monitor: 'Auto Market Monitor',
             trade_settings: 'Trade Settings',
             start_stop: 'Start/Stop Control',
+            signal_config: 'Market and Contract Configuration',
+            auto_market_monitor: 'Market Category',
         },
     },
     rise_fall: {

@@ -122,6 +122,18 @@ type TAutoMarketMonitorCardProps = {
         statusText: string;
         emptyMessage: string;
     };
+    /**
+     * Scoped presentation mode (Signal Seeker only — correction spec §3).
+     * 'monitor' (default, every other tool): the full monitoring UI.
+     * 'category-selection': ONLY the four Market Category selectors with
+     * their individual market circles — no rankings, monitoring toggle,
+     * signal side, threshold or notifications are rendered, and the
+     * internal scan/notification effects never run. Selection state,
+     * callbacks and persistence behave EXACTLY as in monitor mode.
+     */
+    mode?: 'monitor' | 'category-selection';
+    /** Optional card title override (Signal Seeker renders "Market Category"). */
+    title?: string;
 };
 
 export const AutoMarketMonitorCard = ({
@@ -132,7 +144,10 @@ export const AutoMarketMonitorCard = ({
     selectedMarketSymbol,
     onSelectMarket,
     externalRanking,
+    mode = 'monitor',
+    title,
 }: TAutoMarketMonitorCardProps) => {
+    const isCategorySelection = mode === 'category-selection';
     const [helpOpen, setHelpOpen] = useState(false);
     const [internalRows, setInternalRows] = useState<AutoMarketMonitorRow[]>([]);
     const [statusText, setStatusText] = useState('OFF');
@@ -215,7 +230,7 @@ export const AutoMarketMonitorCard = ({
     // internal scan would double the stream load and could disagree with
     // the eligibility the automation actually trades on.)
     useEffect(() => {
-        if (externalRanking) {
+        if (externalRanking || isCategorySelection) {
             setInternalRows([]);
             return;
         }
@@ -446,7 +461,7 @@ export const AutoMarketMonitorCard = ({
             states.clear();
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [settings.enabled, selectedSymbolsKey, marketsKey, tickCount]);
+    }, [settings.enabled, selectedSymbolsKey, marketsKey, tickCount, isCategorySelection]);
 
     useEffect(() => {
         recalculateRef.current();
@@ -513,6 +528,9 @@ export const AutoMarketMonitorCard = ({
     }, []);
 
     useEffect(() => {
+        // Category-selection mode never announces anything — it renders no
+        // ranking rows and owns no subscriptions (Signal Seeker scoping).
+        if (isCategorySelection) return;
         if (!settings.enabled) {
             // OFF — forget the observation baseline and silence everything.
             prevAnnounceStateRef.current = new Map();
@@ -538,7 +556,7 @@ export const AutoMarketMonitorCard = ({
             sequencerRef.current = createMonitorNotificationSequencer(playbackRef.current);
         }
         sequencerRef.current.enqueue(batch);
-    }, [rows, settings.enabled, stopMonitorNotifications]);
+    }, [rows, settings.enabled, stopMonitorNotifications, isCategorySelection]);
 
     // A Signal Side change re-observes every market under the new scan
     // scope — a UI change, NOT a market disqualification, so the
@@ -552,6 +570,8 @@ export const AutoMarketMonitorCard = ({
 
     // Status line.
     useEffect(() => {
+        // Category-selection mode shows no status line (Signal Seeker scoping).
+        if (isCategorySelection) return;
         if (!settings.enabled) {
             setStatusText('OFF');
             return;
@@ -569,7 +589,7 @@ export const AutoMarketMonitorCard = ({
             `MONITORING · ${sideLabel} · ${liveCount} live · ${qualifiedCount} qualified` +
                 (samplingCount > 0 ? ` · ${samplingCount} sampling` : '')
         );
-    }, [rows, settings.enabled, settings.sideFilter]);
+    }, [rows, settings.enabled, settings.sideFilter, isCategorySelection]);
 
     // ── Selection helpers ───────────────────────────────────────────────
     const patchMarketGroup = (group: string, enabled: boolean) => {
@@ -616,13 +636,15 @@ export const AutoMarketMonitorCard = ({
 
     return (
         <CollapsibleCard
-            title='Auto Market Monitor'
-            subtitle={subtitle}
+            title={title ?? 'Auto Market Monitor'}
+            subtitle={isCategorySelection ? undefined : subtitle}
             defaultOpen={false}
             persistenceKey='digit_trading_lab_auto_market_monitor_open'
         >
             <div className='dtl__mm-body'>
                 <HintsBehindQuestion>
+                    {!isCategorySelection && (
+                    <>
                     {/* Master toggle — DISABLED by default; MONITOR-ONLY.
                         The toggle stands alone on its row; the Signal Side
                         dropdown lives in its own section below. */}
@@ -902,6 +924,9 @@ export const AutoMarketMonitorCard = ({
                         </div>
                     </div>
 
+                    </>
+                    )}
+
                     {/* Market categories — every group and market the
                         lab's scanners support, ALL selected by default. */}
                     <div className='dtl__mm-reset-heading'>
@@ -956,6 +981,8 @@ export const AutoMarketMonitorCard = ({
                         })}
                     </div>
 
+                    {!isCategorySelection && (
+                    <>
                     {/* Ranked market list — qualified first, lower qualifying
                         percentages = stronger. Click selects the market ONLY. */}
                     <div className='dtl__mm-reset-heading'>
@@ -1050,6 +1077,8 @@ export const AutoMarketMonitorCard = ({
                             Click a market to select it for your own Over/Under operations — the monitor never
                             executes, purchases or initiates trades.
                         </Text>
+                    )}
+                    </>
                     )}
                 </HintsBehindQuestion>
             </div>

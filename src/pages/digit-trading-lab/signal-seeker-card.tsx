@@ -1,18 +1,18 @@
 // ═══════════════════════════════════════════════════════════════════════
 // TRADING LAB — SIGNAL SEEKER WORKSPACE (UI)
 //
-// The Signal Seeker tool's OWN card: "Market & Contract Configuration"
-// (spec §6 — the first of EXACTLY four cards; the other three — Auto
-// Market Monitor, Trade Settings, Start/Stop Control — are rendered by
-// the lab around this workspace from the shared components).
+// Card 4 — "Market and Contract Configuration" (correction spec §2; the
+// exact five-card layout places it after the shared Trade Settings and
+// Start/Stop Control cards). It shows the LIVE state of the running
+// strategy: the rotation's active market, the concise contract currently
+// being purchased (`Over 1`, `Under 6` or `Over 2`), the rotation
+// position and the execution log with the REAL settled amounts.
 //
-// Every control here is TRUTHFUL and READ-ONLY: the market is chosen by
-// the automated rotation, the contract type + exclusive barrier are fixed
-// by the strategy phases (Over 1 / Under 6 / Over 2 — never a manual
-// selector), and the status badges change only on REAL subscription /
-// purchase / settlement events. Ticks to Analyse and Settlement Sounds
-// stay in the shared pinned "Trading Lab" configuration card — the
-// existing lab-level settings, reused verbatim (spec §6.3/§6.4).
+// Presentation-only by design (correction spec §2.1): the contract type,
+// exclusive barrier, API parameters and trade execution are unchanged —
+// the underlying strategy and settings remain exact. Ticks to Analyse and
+// Settlement Sounds live ONLY in the pinned "Trading Lab" card (never
+// duplicated here).
 // ═══════════════════════════════════════════════════════════════════════
 
 import React from 'react';
@@ -34,8 +34,6 @@ const STATUS_LABELS: Record<SignalSeekerMarketStatus, string> = {
     error: 'ERROR',
 };
 
-const OUTCOME_LABELS: Record<string, string> = { WIN: 'WIN', LOSS: 'LOSS' };
-
 const formatSignedProfit = (profit: number): string => `${profit >= 0 ? '+' : ''}${profit.toFixed(2)}`;
 
 const SignalSeekerStatusBadge = ({ snapshot }: { snapshot: SignalSeekerControllerSnapshot }) => {
@@ -52,14 +50,14 @@ const SignalSeekerStatusBadge = ({ snapshot }: { snapshot: SignalSeekerControlle
     );
 };
 
-const SignalSeekerTradeRow = ({ record }: { record: SignalSeekerTradeRecord }) => (
+const SignalSeekerTradeRow = ({ record, currency }: { record: SignalSeekerTradeRecord; currency: string }) => (
     <div className='dtl__ss-log-row'>
         <span className='dtl__ss-log-seq'>#{record.seq}</span>
         <span className='dtl__ss-log-main'>
             {record.displayLabel} · {record.displayName}
         </span>
         <span className='dtl__ss-log-meta'>
-            {record.stake.toFixed(2)} · {record.contractType} {record.barrier}
+            {record.stake.toFixed(2)} {currency} · {record.contractType} {record.barrier}
             {record.contractId ? ` · #${record.contractId}` : ''}
         </span>
         <span
@@ -68,24 +66,24 @@ const SignalSeekerTradeRow = ({ record }: { record: SignalSeekerTradeRecord }) =
                 'dtl__ss-log-outcome--loss': record.outcome === 'LOSS',
             })}
         >
-            {record.outcome
-                ? `${OUTCOME_LABELS[record.outcome]} ${formatSignedProfit(record.profit ?? 0)}`
-                : 'IN FLIGHT'}
+            {record.outcome ? `${record.outcome} ${formatSignedProfit(record.profit ?? 0)} ${currency}` : 'IN FLIGHT'}
         </span>
     </div>
 );
 
 export type SignalSeekerWorkspaceProps = {
     snapshot: SignalSeekerControllerSnapshot;
+    /** The account's currency — real amounts render with it. */
+    currency: string;
     wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
 };
 
 /**
- * Card 1 — Market & Contract Configuration. A pure function of the
+ * Card 4 — Market and Contract Configuration. A pure function of the
  * controller snapshot: no entry-condition controls, no barrier selector,
- * no manual contract override (spec §1.3, §6.2).
+ * no manual contract override.
  */
-const SignalSeekerWorkspace = ({ snapshot, wrapCard }: SignalSeekerWorkspaceProps) => {
+const SignalSeekerWorkspace = ({ snapshot, currency, wrapCard }: SignalSeekerWorkspaceProps) => {
     const contract = snapshot.contract;
     const marketLine = snapshot.marketSymbol
         ? `${snapshot.marketName ?? snapshot.marketSymbol} (${snapshot.marketSymbol})`
@@ -99,7 +97,7 @@ const SignalSeekerWorkspace = ({ snapshot, wrapCard }: SignalSeekerWorkspaceProp
 
     const card = (
         <CollapsibleCard
-            title='Market & Contract Configuration'
+            title='Market and Contract Configuration'
             subtitle='Signal Seeker — the rotation and the strategy phases own both selections'
             defaultOpen
             persistenceKey='digit_trading_lab_signal_seeker_config_open'
@@ -107,7 +105,7 @@ const SignalSeekerWorkspace = ({ snapshot, wrapCard }: SignalSeekerWorkspaceProp
             <div className='dtl__mm-body'>
                 <HintsBehindQuestion>
                     {/* Live status — changes on REAL subscription, purchase
-                        and settlement events only (spec §5.4). */}
+                        and settlement events only. */}
                     <div className='dtl__ss-status-row'>
                         <SignalSeekerStatusBadge snapshot={snapshot} />
                         {snapshot.lastDigit !== null && (
@@ -124,7 +122,7 @@ const SignalSeekerWorkspace = ({ snapshot, wrapCard }: SignalSeekerWorkspaceProp
                     )}
 
                     {/* Market — chosen by the automated rotation (read-only,
-                        synchronized with the Auto Market Monitor). */}
+                        synchronized with the Market Category card). */}
                     <div className='dtl__ss-field'>
                         <span className='dtl__mm-labelrow'>
                             <Text size='xs' color='less-prominent'>
@@ -132,7 +130,7 @@ const SignalSeekerWorkspace = ({ snapshot, wrapCard }: SignalSeekerWorkspaceProp
                             </Text>
                             <QuestionHint
                                 label='Market'
-                                text='Owned by the automated rotation. It starts on the first eligible selected market and advances one eligible market whenever the strategy requires it — the Auto Market Monitor highlights the currently subscribed market.'
+                                text='Owned by the automated rotation. It starts on the first eligible selected market and advances one eligible market whenever the strategy requires it.'
                             />
                         </span>
                         <Text size='s' color='prominent' className='dtl__ss-field-value'>
@@ -140,23 +138,22 @@ const SignalSeekerWorkspace = ({ snapshot, wrapCard }: SignalSeekerWorkspaceProp
                         </Text>
                     </div>
 
-                    {/* Contract Type — fixed by the strategy phase. No
-                        manual selection can override the sequence (spec
-                        §6.2): the label always shows the contract the NEXT
-                        purchase executes. */}
+                    {/* Contract — the contract CURRENTLY being purchased,
+                        identified concisely (correction spec §2): Over 1,
+                        Under 6 or Over 2. No barrier or winning-digit
+                        explanation — the strategy is fixed. */}
                     <div className='dtl__ss-field'>
                         <span className='dtl__mm-labelrow'>
                             <Text size='xs' color='less-prominent'>
-                                Contract Type
+                                Contract
                             </Text>
                             <QuestionHint
-                                label='Contract Type'
-                                text='Fixed by the Signal Seeker strategy phases: Over 1 (wins on digits 2–9), Under 6 (wins on digits 0–5) or Over 2 (wins on digits 3–9). Barriers are exclusive — a final digit equal to the barrier loses. The settled result reported by the provider decides the win or loss.'
+                                label='Contract'
+                                text='Fixed by the Signal Seeker strategy phases — Over 1, Under 6 or Over 2. The settled result reported by the provider decides the win or loss.'
                             />
                         </span>
                         <Text size='s' color='prominent' className='dtl__ss-field-value'>
-                            {contract ? `${contract.displayLabel} — barrier ${contract.barrier}` : '—'}
-                            {contract ? ` (wins on digits ${contract.winningDigits.join(', ')})` : ''}
+                            {contract ? contract.displayLabel : '—'}
                         </Text>
                     </div>
 
@@ -177,14 +174,9 @@ const SignalSeekerWorkspace = ({ snapshot, wrapCard }: SignalSeekerWorkspaceProp
                         </Text>
                     </div>
 
-                    <Text size='xxs' color='less-prominent'>
-                        Ticks to Analyse and Settlement Sounds stay in the pinned Trading Lab card above — the existing
-                        lab-level settings. The tick window powers the monitor display only; it never gates or delays a
-                        purchase.
-                    </Text>
-
-                    {/* Execution summary — ACTUAL purchased trades only
-                        (never a merely proposed or selected contract). */}
+                    {/* Execution — ACTUAL purchased trades only, with the
+                        REAL settled amounts from the provider (never a
+                        placeholder 0.00). */}
                     <div className='dtl__ss-log'>
                         <div className='dtl__mm-labelrow'>
                             <Text size='xs' color='prominent'>
@@ -192,14 +184,14 @@ const SignalSeekerWorkspace = ({ snapshot, wrapCard }: SignalSeekerWorkspaceProp
                             </Text>
                             <QuestionHint
                                 label='Execution'
-                                text='Every purchased contract of this run with its market, contract, barrier, stake and settled outcome. Statuses here come from confirmed purchase and settlement events reported by the provider only.'
+                                text='Every purchased contract of this run with its market, contract, stake and the settled result reported by the provider — pending trades show no final amount until the provider confirms settlement.'
                             />
                         </div>
                         {snapshot.recent.length === 0 ? (
                             <Text size='xxs' color='less-prominent'>
                                 No purchases yet in this run
                                 {snapshot.lastResult
-                                    ? ` — last settled: ${snapshot.lastResult.displayLabel} on ${snapshot.lastResult.symbol}: ${snapshot.lastResult.outcome} ${formatSignedProfit(snapshot.lastResult.profit)}`
+                                    ? ` — last settled: ${snapshot.lastResult.displayLabel} on ${snapshot.lastResult.symbol}: ${snapshot.lastResult.outcome} ${formatSignedProfit(snapshot.lastResult.profit)} ${currency}`
                                     : '.'}
                             </Text>
                         ) : (
@@ -208,6 +200,7 @@ const SignalSeekerWorkspace = ({ snapshot, wrapCard }: SignalSeekerWorkspaceProp
                                     <SignalSeekerTradeRow
                                         key={`${record.seq}-${record.contractId || 'pending'}`}
                                         record={record}
+                                        currency={currency}
                                     />
                                 ))}
                             </div>

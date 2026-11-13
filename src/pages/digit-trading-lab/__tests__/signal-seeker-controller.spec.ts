@@ -327,7 +327,7 @@ describe('Signal Seeker controller', () => {
             errorResult('Proposal failed: timeout'),
             errorResult('Proposal failed: timeout'),
             errorResult('Proposal failed: timeout'),
-            errorResult('Proposal failed: timeout'),
+            errorResult('Proposal failed: timeout')
         );
         local.controller.start();
         await local.flush();
@@ -561,6 +561,118 @@ describe('Signal Seeker controller', () => {
         expect(local.callbacks.journalPurchase).toHaveBeenCalled();
         await local.settleLast(-0.35);
         expect(local.callbacks.journalResult).toHaveBeenCalledWith(-0.35);
+        local.controller.stop();
+    });
+
+    // ─── Correction spec §2.2 — real settled P/L in the execution record ───
+    it('PNL-01/02/05: execution rows carry the REAL signed settled profit, per contract', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+
+        // Pending purchase: no outcome, no invented amount.
+        expect(local.lastSnapshot?.recent[0]).toMatchObject({ outcome: null, profit: null });
+
+        // Win fixture: purchase 1.00, payout 1.87 → realized +0.87.
+        await local.settleLast(0.87);
+        // After the settlement the sequencer is already awaiting the NEXT
+        // purchase (back-to-back), so the settled row sits deeper in the log.
+        const settledRows = () => local.lastSnapshot?.recent.filter(row => row.outcome !== null) ?? [];
+        // recent is newest-first — settledRows()[0] is the MOST RECENT settled row.
+        expect(settledRows()[0]).toMatchObject({
+            outcome: 'WIN',
+            profit: 0.87,
+            contractId: local.settlements[0].contractId,
+        });
+        expect(local.lastSnapshot?.lastResult).toMatchObject({ outcome: 'WIN', profit: 0.87 });
+
+        // Loss fixture: purchase 1.00, payout 0.00 → realized −1.00.
+        await local.settleLast(-1);
+        expect(settledRows()[0]).toMatchObject({ outcome: 'LOSS', profit: -1 });
+
+        // Each row maps to its own contract id — rapid rotation cannot mix results.
+        const ids = settledRows().map(row => row.contractId);
+        expect(new Set(ids).size).toBe(ids.length);
+        local.controller.stop();
+    });
+
+    it('PNL-03: a genuine zero P/L settlement is shown as a real zero (not hidden)', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        await local.settleLast(0); // break-even settlement
+        const settledRow = local.lastSnapshot?.recent.find(row => row.outcome !== null);
+        expect(settledRow).toMatchObject({ outcome: 'LOSS', profit: 0 });
+        local.controller.stop();
+    });
+
+    it('PNL-04: an open purchase never shows a final result or a fabricated amount', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+        expect(local.lastSnapshot?.recent[0]).toMatchObject({ outcome: null, profit: null });
+        expect(local.lastSnapshot?.waitingForSettlement).toBe(true);
+        expect(local.callbacks.publishSettledContract).not.toHaveBeenCalled();
+        local.controller.stop();
+    });
+
+    // ─── Correction spec §4 — drawer parity on the ACTIVE path ───
+    it('DRW-01/02/03: the settled contract reaches the drawer with complete financial fields', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        const purchase = local.purchases[0];
+        await local.settleLast(0.87);
+        expect(local.callbacks.publishSettledContract).toHaveBeenCalledTimes(1);
+        const settled = local.callbacks.publishSettledContract.mock.calls[0][0] as Record<string, unknown>;
+        expect(settled).toMatchObject({
+            id: local.settlements[0].contractId,
+            contract_type: 'DIGITOVER',
+            underlying_symbol: purchase.symbol,
+            is_sold: true,
+            is_completed: true,
+            buy_price: purchase.stake,
+            payout: purchase.stake * 2,
+            profit: 0.87,
+            status: 'sold',
+        });
+        // The Card 4 execution row and the drawer share the same settled profit.
+        const settledRow = local.lastSnapshot?.recent.find(row => row.outcome !== null);
+        expect(settledRow).toMatchObject({ outcome: 'WIN', profit: 0.87 });
+        local.controller.stop();
+    });
+
+    it('DRW-04: broker-provided entry/exit spots survive into the drawer payload', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        const entry = local.settlements[local.settlements.length - 1];
+        entry.onSettled(0.87, {
+            contract_id: entry.contractId,
+            profit: 0.87,
+            is_sold: 1,
+            status: 'sold',
+            entry_tick: 1234.51,
+            exit_tick: 1234.56,
+            sell_time: 1700000010,
+        });
+        await local.flush();
+        const settled = local.callbacks.publishSettledContract.mock.calls[0][0] as Record<string, unknown>;
+        expect(settled).toMatchObject({ entry_tick: 1234.51, exit_tick: 1234.56, sell_time: 1700000010, profit: 0.87 });
+        local.controller.stop();
+    });
+
+    it('DRW-08: duplicate settlement events emit the settled drawer payload exactly once', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+        const entry = local.settlements[local.settlements.length - 1];
+        entry.onSettled(0.35, { contract_id: entry.contractId, profit: 0.35, is_sold: 1, status: 'sold' });
+        entry.onSettled(0.35, { contract_id: entry.contractId, profit: 0.35, is_sold: 1, status: 'sold' });
+        await local.flush();
+        expect(local.callbacks.publishSettledContract).toHaveBeenCalledTimes(1);
+        expect(local.purchases).toHaveLength(2); // one transition → one next purchase, no extra
         local.controller.stop();
     });
 });
