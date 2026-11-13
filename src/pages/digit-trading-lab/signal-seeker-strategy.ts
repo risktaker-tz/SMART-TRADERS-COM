@@ -161,12 +161,13 @@ export function signalSeekerContractForBarrier(phase: SignalSeekerPhase, barrier
 }
 
 // ─── Prediction Barrier Settings (enhancement spec §2) ──────────────────
-// Four INDEPENDENT, user-editable prediction barriers — one per execution
-// stage. Stage identity is the PHASE (the transition table is keyed by
-// phase and never by barrier value); these settings change ONLY the digit
-// purchased at each stage. Contract sides are immutable: stages 1 and 3
-// are always Over, stages 2 and 4 always Under — even though stages 2 and
-// 4 share the default 6, they are separate settings, never one key.
+// Four INDEPENDENT, user-editable prediction settings — one per execution
+// stage, each with its own contract side (Over/Under) and exclusive
+// barrier digit. Stage identity is the PHASE (the transition table is
+// keyed by phase and never by barrier or side value); these settings
+// change ONLY the contract purchased at each stage. Even though stages 2
+// and 4 share the default 6 and the default side Under, they are separate
+// settings — editing one never touches the other.
 
 export type SignalSeekerStageKey =
     | 'stage_1_initial_over'
@@ -182,7 +183,9 @@ export const SIGNAL_SEEKER_STAGE_KEYS: SignalSeekerStageKey[] = [
     'stage_4_final_under',
 ];
 
-/** Immutable contract side per stage — never user-editable. */
+/** Default contract side per stage (Over, Under, Over, Under). Each side
+ * is independently user-selectable in the Prediction Barrier Settings
+ * card; these are the fallbacks used when no saved side exists. */
 export const SIGNAL_SEEKER_STAGE_SIDES: Record<SignalSeekerStageKey, 'over' | 'under'> = {
     stage_1_initial_over: 'over',
     stage_2_first_under: 'under',
@@ -224,9 +227,15 @@ export const signalSeekerBarrierIsValid = (side: 'over' | 'under', barrier: numb
 
 /** Sanitize a stored/corrupt/legacy barriers blob into a complete valid
  * setting: unknown stages fall back to their defaults, invalid values
- * (blank, noninteger, out of the side's accepted range) fall back to that
- * stage's default — a purchase is never constructed from an invalid digit. */
-export const normalizeSignalSeekerPredictionBarriers = (value: unknown): SignalSeekerPredictionBarriers => {
+ * (blank, noninteger, out of the stage's CURRENT side's accepted range)
+ * fall back to that stage's default — a purchase is never constructed
+ * from an invalid digit. `sides` defaults to the strategy defaults; pass
+ * the user's resolved sides so a digit is validated against the side it
+ * will actually be purchased with. */
+export const normalizeSignalSeekerPredictionBarriers = (
+    value: unknown,
+    sides: Record<SignalSeekerStageKey, 'over' | 'under'> = SIGNAL_SEEKER_STAGE_SIDES
+): SignalSeekerPredictionBarriers => {
     const source = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
     return Object.fromEntries(
         SIGNAL_SEEKER_STAGE_KEYS.map(stage => {
@@ -236,7 +245,7 @@ export const normalizeSignalSeekerPredictionBarriers = (value: unknown): SignalS
             const raw = source[stage];
             const numeric =
                 typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
-            const side = SIGNAL_SEEKER_STAGE_SIDES[stage];
+            const side = sides[stage];
             const barrier =
                 Number.isInteger(numeric) && signalSeekerBarrierIsValid(side, numeric)
                     ? numeric
@@ -249,3 +258,37 @@ export const normalizeSignalSeekerPredictionBarriers = (value: unknown): SignalS
 /** True when the given final last digit would win the given phase's contract. */
 export const isSignalSeekerWinningDigit = (phase: SignalSeekerPhase, finalDigit: number): boolean =>
     signalSeekerContractFor(phase).winningDigits.includes(finalDigit);
+
+/** The contract for an EXPLICIT side + barrier — the user's per-stage
+ * prediction setting (side and digit are independent settings). */
+export function signalSeekerContractForSide(side: 'over' | 'under', barrier: number): SignalSeekerContract {
+    return side === 'over'
+        ? {
+              contractType: 'DIGITOVER',
+              barrier: String(barrier),
+              displayLabel: `Over ${barrier}`,
+              winningDigits: signalSeekerOverWinningDigits(barrier),
+          }
+        : {
+              contractType: 'DIGITUNDER',
+              barrier: String(barrier),
+              displayLabel: `Under ${barrier}`,
+              winningDigits: signalSeekerUnderWinningDigits(barrier),
+          };
+}
+
+export type SignalSeekerPredictionSides = Record<SignalSeekerStageKey, 'over' | 'under'>;
+
+/** Sanitize a stored/corrupt/legacy sides blob into a complete valid
+ * setting: unknown stages fall back to their strategy defaults, anything
+ * other than 'over'/'under' falls back to that stage's default side. */
+export const normalizeSignalSeekerPredictionSides = (value: unknown): SignalSeekerPredictionSides => {
+    const source = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+    return Object.fromEntries(
+        SIGNAL_SEEKER_STAGE_KEYS.map(stage => {
+            const raw = source[stage];
+            const side = raw === 'over' || raw === 'under' ? raw : SIGNAL_SEEKER_STAGE_SIDES[stage];
+            return [stage, side];
+        })
+    ) as SignalSeekerPredictionSides;
+};

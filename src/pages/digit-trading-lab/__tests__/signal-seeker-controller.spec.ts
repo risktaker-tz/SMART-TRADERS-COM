@@ -47,6 +47,11 @@ const makeConfig = (overrides: Partial<ContractTypeConfig> = {}): ContractTypeCo
     purchaseDuration: 1,
     durationUnit: 't',
     ...overrides,
+    // The per-stage prediction settings are nested objects — each harness
+    // gets its OWN copy so a scenario mutating them (e.g. mid-run edits)
+    // can never leak into another harness through DEFAULT_CONFIG.
+    predictionBarriers: { ...DEFAULT_CONFIG.predictionBarriers, ...overrides.predictionBarriers },
+    predictionSides: { ...DEFAULT_CONFIG.predictionSides, ...overrides.predictionSides },
 });
 
 const makeSession = (config: ContractTypeConfig, balance = 1000): SessionState => ({
@@ -740,6 +745,70 @@ describe('Signal Seeker controller', () => {
         expect(local.purchases[2]).toMatchObject({ contractType: 'DIGITOVER', barrier: 3 });
         expect(local.lastSnapshot?.recent.find(row => row.seq === 1)?.displayLabel).toBe('Over 1'); // history intact
         expect(local.lastSnapshot?.recent.find(row => row.seq === 3)?.displayLabel).toBe('Over 3');
+        local.controller.stop();
+    });
+
+    it('SIDE-01: purchases use the USER contract type AND barrier per stage — routing unchanged', async () => {
+        const local = buildHarness({
+            predictionSides: {
+                stage_1_initial_over: 'under', // user flipped stage 1
+                stage_2_first_under: 'over', // user flipped stage 2
+                stage_3_recovery_over: 'under', // user flipped stage 3
+                stage_4_final_under: 'under',
+            },
+            predictionBarriers: {
+                stage_1_initial_over: 3,
+                stage_2_first_under: 5, // Over 5 — a VALID Over digit (0–8)
+                stage_3_recovery_over: 2,
+                stage_4_final_under: 7,
+            },
+        });
+        local.controller.start();
+        await local.flush();
+        const bought = (index: number) => [local.purchases[index].contractType, local.purchases[index].barrier];
+
+        // Stage 1 — the user's Under 3, NOT the default Over 1.
+        expect(bought(0)).toEqual(['DIGITUNDER', 3]);
+        expect(local.lastSnapshot?.recent[0]?.displayLabel).toBe('Under 3');
+
+        await local.settleLast(-1); // S1 LOSS → SAME market, stage 2 (EX-01 unchanged)
+        expect(bought(1)).toEqual(['DIGITOVER', 5]); // user's Over 5
+
+        await local.settleLast(0.5); // S2 WIN → next market, stage 1 (EX-02 unchanged)
+        expect(bought(2)).toEqual(['DIGITUNDER', 3]); // stage 1's own setting again
+
+        await local.settleLast(-1); // S1 LOSS → stage 2
+        await local.settleLast(-1); // S2 LOSS → next market, stage 3 (EX-02)
+        expect(bought(4)).toEqual(['DIGITUNDER', 2]); // user's Under 2
+
+        await local.settleLast(-1); // S3 LOSS → SAME market, stage 4 (EX-03 unchanged)
+        expect(bought(5)).toEqual(['DIGITUNDER', 7]); // user's Under 7
+
+        await local.settleLast(0.5); // S4 WIN → next market, stage 1 (EX-04 unchanged)
+        expect(bought(6)).toEqual(['DIGITUNDER', 3]);
+        local.controller.stop();
+    });
+
+    it('SIDE-02: a side edit while a purchase is open affects only FUTURE matching-stage purchases', async () => {
+        const local = buildHarness();
+        local.controller.start();
+        await local.flush();
+
+        // Purchase 1 with the DEFAULT stage-1 contract (Over 1).
+        expect(local.purchases[0]).toMatchObject({ contractType: 'DIGITOVER', barrier: 1 });
+
+        // The user flips stage 1 to Under (digit 1 is valid for Under too).
+        local.config.predictionSides.stage_1_initial_over = 'under';
+
+        // The open trade keeps its executed contract.
+        expect(local.lastSnapshot?.recent[0]).toMatchObject({ displayLabel: 'Over 1', outcome: null });
+
+        await local.settleLast(-1); // S1 LOSS → same market, stage 2 — edit did NOT reset the stage pointer
+        expect(local.purchases[1]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
+
+        await local.settleLast(0.5); // S2 WIN → next market, stage 1 → NOW Under 1
+        expect(local.purchases[2]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 1 });
+        expect(local.lastSnapshot?.recent.find(row => row.seq === 1)?.displayLabel).toBe('Over 1'); // history intact
         local.controller.stop();
     });
 });

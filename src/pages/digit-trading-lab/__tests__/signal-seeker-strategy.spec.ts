@@ -25,11 +25,13 @@ import {
 } from '../signal-seeker-strategy';
 import {
     normalizeSignalSeekerPredictionBarriers,
+    normalizeSignalSeekerPredictionSides,
     SIGNAL_SEEKER_DEFAULT_BARRIERS,
     SIGNAL_SEEKER_STAGE_KEYS,
     SIGNAL_SEEKER_STAGE_SIDES,
     signalSeekerBarrierIsValid,
     signalSeekerContractForBarrier,
+    signalSeekerContractForSide,
     signalSeekerStageForPhase,
 } from '../signal-seeker-strategy';
 
@@ -339,5 +341,61 @@ describe('prediction barriers — stage identity, sides, normalization', () => {
             stage_4_final_under: null,
         });
         expect(junk).toEqual(SIGNAL_SEEKER_DEFAULT_BARRIERS);
+    });
+});
+
+// ─── Per-stage contract sides (side-selection enhancement) ───
+describe('prediction sides — defaults, normalization, side-aware contracts', () => {
+    it('defaults remain Over/Under/Over/Under and sanitization is per-stage independent', () => {
+        expect(SIGNAL_SEEKER_STAGE_SIDES).toEqual({
+            stage_1_initial_over: 'over',
+            stage_2_first_under: 'under',
+            stage_3_recovery_over: 'over',
+            stage_4_final_under: 'under',
+        });
+        // Absent blob → all defaults.
+        expect(normalizeSignalSeekerPredictionSides(undefined)).toEqual(SIGNAL_SEEKER_STAGE_SIDES);
+        // Valid selections preserved; junk per stage falls back to ITS OWN default.
+        const mixed = normalizeSignalSeekerPredictionSides({
+            stage_1_initial_over: 'under', // user changed
+            stage_2_first_under: 'over', // user changed
+            stage_3_recovery_over: 'sideways', // junk → default over
+            stage_4_final_under: null, // junk → default under
+        });
+        expect(mixed).toEqual({
+            stage_1_initial_over: 'under',
+            stage_2_first_under: 'over',
+            stage_3_recovery_over: 'over',
+            stage_4_final_under: 'under',
+        });
+    });
+
+    it('builds the purchasable contract from an explicit side + digit', () => {
+        const under1 = signalSeekerContractForSide('under', 1);
+        expect(under1).toMatchObject({ contractType: 'DIGITUNDER', barrier: '1', displayLabel: 'Under 1' });
+        expect(under1.winningDigits).toEqual([0]);
+
+        const over8 = signalSeekerContractForSide('over', 8);
+        expect(over8).toMatchObject({ contractType: 'DIGITOVER', barrier: '8', displayLabel: 'Over 8' });
+        expect(over8.winningDigits).toEqual([9]);
+    });
+
+    it('validates each saved digit against ITS stage’s resolved side — not the strategy default side', () => {
+        // Stage 1 digit 0 with the default Over side: valid.
+        expect(
+            normalizeSignalSeekerPredictionBarriers({ stage_1_initial_over: 0 }, SIGNAL_SEEKER_STAGE_SIDES)
+        ).toMatchObject({ stage_1_initial_over: 0 });
+        // Same digit after the user moved stage 1 to Under: 0 is not a
+        // purchasable Under barrier → that stage's default (1).
+        expect(
+            normalizeSignalSeekerPredictionBarriers(
+                { stage_1_initial_over: 0 },
+                { ...SIGNAL_SEEKER_STAGE_SIDES, stage_1_initial_over: 'under' }
+            )
+        ).toMatchObject({ stage_1_initial_over: 1 });
+        // One-arg call keeps working (validates against the default sides).
+        expect(normalizeSignalSeekerPredictionBarriers({ stage_1_initial_over: 0 })).toMatchObject({
+            stage_1_initial_over: 0,
+        });
     });
 });

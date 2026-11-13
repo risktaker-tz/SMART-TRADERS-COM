@@ -366,9 +366,12 @@ import {
     type SignalSeekerControllerSnapshot,
 } from './signal-seeker-controller';
 import {
+    SIGNAL_SEEKER_DEFAULT_BARRIERS,
     SIGNAL_SEEKER_INITIAL_PHASE,
     normalizeSignalSeekerPredictionBarriers,
-    signalSeekerContractForBarrier,
+    normalizeSignalSeekerPredictionSides,
+    signalSeekerBarrierIsValid,
+    signalSeekerContractForSide,
 } from './signal-seeker-strategy';
 import {
     familyHasBarrierCard,
@@ -11902,14 +11905,16 @@ const DigitTradingLabInner = () => {
                         running: ssRunning,
                         pausedReason: null,
                         phase: SIGNAL_SEEKER_INITIAL_PHASE,
-                        // Idle display: the strategy's FIRST stage is
-                        // always the Over stage — shown with the user's
-                        // CURRENTLY COMMITTED stage-1 barrier (default 1),
-                        // never a hard-coded label.
-                        contract: signalSeekerContractForBarrier(
-                            SIGNAL_SEEKER_INITIAL_PHASE,
-                            normalizeSignalSeekerPredictionBarriers(configs.signal_seeker.predictionBarriers)
-                                .stage_1_initial_over
+                        // Idle display: the strategy's FIRST stage — shown
+                        // with the user's CURRENTLY COMMITTED stage-1 side
+                        // and barrier (defaults Over 1), never hard-coded.
+                        contract: signalSeekerContractForSide(
+                            normalizeSignalSeekerPredictionSides(configs.signal_seeker.predictionSides)
+                                .stage_1_initial_over,
+                            normalizeSignalSeekerPredictionBarriers(
+                                configs.signal_seeker.predictionBarriers,
+                                normalizeSignalSeekerPredictionSides(configs.signal_seeker.predictionSides)
+                            ).stage_1_initial_over
                         ),
                         marketSymbol: null,
                         marketName: null,
@@ -12013,7 +12018,28 @@ const DigitTradingLabInner = () => {
                                 purchase time — future matching-stage
                                 purchases only. */}
                             <SignalSeekerBarrierCard
+                                sides={configs.signal_seeker.predictionSides}
                                 barriers={configs.signal_seeker.predictionBarriers}
+                                onSideChange={(stage, side) => {
+                                    // Side switch is committed atomically with a
+                                    // digit fix-up ONLY when the current digit is
+                                    // outside the new side's range (Over 0–8 /
+                                    // Under 1–9) — otherwise the user's digit is
+                                    // kept. One updateConfig, no split commits.
+                                    const patch: Partial<ContractTypeConfig> = {
+                                        predictionSides: {
+                                            ...configs.signal_seeker.predictionSides,
+                                            [stage]: side,
+                                        },
+                                    };
+                                    if (!signalSeekerBarrierIsValid(side, configs.signal_seeker.predictionBarriers[stage])) {
+                                        patch.predictionBarriers = {
+                                            ...configs.signal_seeker.predictionBarriers,
+                                            [stage]: SIGNAL_SEEKER_DEFAULT_BARRIERS[stage],
+                                        };
+                                    }
+                                    updateConfig('signal_seeker', patch);
+                                }}
                                 onChange={(stage, digit) =>
                                     updateConfig('signal_seeker', {
                                         predictionBarriers: {

@@ -47,13 +47,14 @@ import {
     type SignalSeekerRotation,
 } from './signal-seeker-rotation';
 import {
+    normalizeSignalSeekerPredictionBarriers,
+    normalizeSignalSeekerPredictionSides,
     SIGNAL_SEEKER_INITIAL_PHASE,
     type SignalSeekerContract,
-    signalSeekerContractForBarrier,
-    signalSeekerStageForPhase,
-    normalizeSignalSeekerPredictionBarriers,
+    signalSeekerContractForSide,
     type SignalSeekerPhase,
     type SignalSeekerSettledResult,
+    signalSeekerStageForPhase,
     transitionSignalSeeker,
 } from './signal-seeker-strategy';
 
@@ -74,6 +75,7 @@ export type SignalSeekerTradeConfig = Pick<
     | 'durationUnit'
     | 'tickSpeed'
     | 'predictionBarriers'
+    | 'predictionSides'
 >;
 
 export type SignalSeekerPurchaseParams = {
@@ -280,8 +282,10 @@ export const createSignalSeekerController = (
         config: SignalSeekerTradeConfig,
         currentPhase: SignalSeekerPhase
     ): SignalSeekerContract => {
-        const barriers = normalizeSignalSeekerPredictionBarriers(config?.predictionBarriers);
-        return signalSeekerContractForBarrier(currentPhase, barriers[signalSeekerStageForPhase(currentPhase)]);
+        const stageKey = signalSeekerStageForPhase(currentPhase);
+        const sides = normalizeSignalSeekerPredictionSides(config?.predictionSides);
+        const barriers = normalizeSignalSeekerPredictionBarriers(config?.predictionBarriers, sides);
+        return signalSeekerContractForSide(sides[stageKey], barriers[stageKey]);
     };
 
     const buildSnapshot = (): SignalSeekerControllerSnapshot => {

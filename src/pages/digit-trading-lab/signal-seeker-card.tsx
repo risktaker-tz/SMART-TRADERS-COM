@@ -163,7 +163,7 @@ const SignalSeekerWorkspace = ({
                             </Text>
                             <QuestionHint
                                 label='Contract'
-                                text='Fixed by the Signal Seeker strategy phases — Over 1, Under 6 or Over 2. The settled result reported by the provider decides the win or loss.'
+                                text='Set per stage in Prediction Barrier Settings (Over/Under + digit). The stage sequence is fixed by the strategy phases; the settled result reported by the provider decides the win or loss.'
                             />
                         </span>
                         <Text size='s' color='prominent' className='dtl__ss-field-value'>

@@ -27,8 +27,11 @@ import {
 import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
 import {
     SIGNAL_SEEKER_DEFAULT_BARRIERS,
+    SIGNAL_SEEKER_STAGE_SIDES,
     normalizeSignalSeekerPredictionBarriers,
+    normalizeSignalSeekerPredictionSides,
     type SignalSeekerPredictionBarriers,
+    type SignalSeekerPredictionSides,
 } from './signal-seeker-strategy';
 import {
     AUTO_MARKET_MONITOR_THRESHOLD_DEFAULT,
@@ -332,10 +335,19 @@ export interface ContractTypeConfig {
      * barriers (enhancement spec §2): stage 1 Over (default 1), stage 2
      * Under (default 6), stage 3 Over (default 2), stage 4 Under
      * (default 6). Stage identity is the phase; the contract side is
-     * immutable per stage; only the digit is editable. Sanitized on every
-     * load (Over 0–8, Under 1–9; invalid → that stage's default).
+     * user-selectable per stage (see predictionSides); only the digit is
+     * editable here. Sanitized on every load (validated against the
+     * stage's resolved side: Over 0–8, Under 1–9; invalid → that stage's
+     * default).
      */
     predictionBarriers: SignalSeekerPredictionBarriers;
+    /**
+     * Signal Seeker only — the four INDEPENDENT per-stage contract sides
+     * ('over'/'under'), defaults Over/Under/Over/Under. Each stage's side
+     * is freely selectable in the Prediction Barrier Settings card and is
+     * used together with predictionBarriers for that stage's purchases.
+     */
+    predictionSides: SignalSeekerPredictionSides;
     // ─── Over & Under Automation ───
     // The Over & Under Automation tool's own strategy state — namespaced
     // under `ouAutomation*` so nothing is shared with the original
@@ -787,9 +799,11 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     autoMarketMonitorVoiceFound: true,
     autoMarketMonitorVoiceDisqualified: true,
     // Signal Seeker — the four per-stage prediction barriers at their
-    // approved defaults (Over 1, Under 6, Over 2, Under 6). Each stage is
-    // an independent setting; the sides are fixed by the strategy.
+    // approved defaults (Over 1, Under 6, Over 2, Under 6) and the four
+    // per-stage contract sides at their strategy defaults (Over, Under,
+    // Over, Under). Each stage's side and digit are independent settings.
     predictionBarriers: { ...SIGNAL_SEEKER_DEFAULT_BARRIERS },
+    predictionSides: { ...SIGNAL_SEEKER_STAGE_SIDES },
     // Over & Under Automation defaults — the user's strategy identity:
     // BUY OVER 3 using OVER 6 histogram data; BUY UNDER 6 using UNDER 3
     // histogram data; strict < 9.8% distribution gate first. Both stays
@@ -3858,6 +3872,11 @@ const mergeStoredConfig = (
         0,
         finiteStoredNumber(stored?.matchesScannerMinimumTolerance, 0.1),
     );
+    // Signal Seeker: resolve the per-stage sides FIRST so the barrier
+    // sanitization validates each digit against the side it will actually
+    // be purchased with (a saved Over digit stays valid when its stage is
+    // still Over and falls back to the stage default when the side moved).
+    const predictionSides = normalizeSignalSeekerPredictionSides(stored?.predictionSides);
     const matchesScannerTolerance = Math.max(
         matchesScannerMinimumTolerance,
         finiteStoredNumber(stored?.matchesScannerTolerance, 0.2),
@@ -3982,11 +4001,14 @@ const mergeStoredConfig = (
         // sound ids fall back to the documented defaults instead of ever
         // reaching the audio layer.
         autoMarketMonitorSoundAlerts: stored?.autoMarketMonitorSoundAlerts !== false,
-        // Signal Seeker per-stage prediction barriers — every stage is
-        // independently sanitized to its side's accepted digit range
-        // (Over 0–8, Under 1–9); blank/corrupt/out-of-range values fall
-        // back to that stage's default, never to another stage's value.
-        predictionBarriers: normalizeSignalSeekerPredictionBarriers(stored?.predictionBarriers),
+        // Signal Seeker per-stage prediction sides + barriers — every
+        // stage's side is sanitized to 'over'/'under' (anything else →
+        // that stage's strategy default side) and every stage's digit is
+        // independently sanitized against ITS OWN resolved side's accepted
+        // range (Over 0–8, Under 1–9); blank/corrupt/out-of-range values
+        // fall back to that stage's default, never to another stage's.
+        predictionSides: predictionSides,
+        predictionBarriers: normalizeSignalSeekerPredictionBarriers(stored?.predictionBarriers, predictionSides),
         autoMarketMonitorFoundSound: normalizeMonitorSoundId(
             stored?.autoMarketMonitorFoundSound,
             MONITOR_FOUND_SOUND_DEFAULT
