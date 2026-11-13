@@ -127,6 +127,9 @@ const SignalSeekerWorkspace = ({
                                 Last digit: <strong>{snapshot.lastDigit}</strong>
                             </span>
                         )}
+                        {snapshot.qualification && snapshot.qualification.state !== 'ready' && (
+                            <span className='dtl__ss-last-digit'>{snapshot.qualification.reason}</span>
+                        )}
                     </div>
                     {snapshot.pausedReason && (
                         <Text size='xxs' color='less-prominent' className='dtl__ss-paused-note'>

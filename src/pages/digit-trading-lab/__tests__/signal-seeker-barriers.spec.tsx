@@ -28,22 +28,30 @@ const renderCard = (
     overrides: {
         sides?: Record<string, TSide>;
         barriers?: Record<string, number>;
+        filterEnabled?: boolean;
+        resetBlocked?: boolean;
     } = {}
 ) => {
     const onSideChange = jest.fn();
     const onChange = jest.fn();
+    const onFilterChange = jest.fn();
+    const onReset = jest.fn();
     render(
         <SignalSeekerBarrierCard
             sides={{ ...SIGNAL_SEEKER_STAGE_SIDES, ...overrides.sides } as never}
             barriers={{ ...SIGNAL_SEEKER_DEFAULT_BARRIERS, ...overrides.barriers }}
             onSideChange={onSideChange}
             onChange={onChange}
+            filterEnabled={overrides.filterEnabled ?? true}
+            onFilterChange={onFilterChange}
+            onReset={onReset}
+            resetBlocked={overrides.resetBlocked ?? false}
             foldPersistenceKey='dtl_ss_fold::TEST::prediction_barriers'
         />
     );
     // Ship collapsed — unfold before querying the rows.
     fireEvent.click(screen.getByRole('button', { name: /expand prediction barrier settings/i }));
-    return { onSideChange, onChange };
+    return { onSideChange, onChange, onFilterChange, onReset };
 };
 
 const openDropdown = (trigger: Element | null): void => {
@@ -65,6 +73,10 @@ describe('Prediction Barrier Settings card', () => {
                 barriers={{ ...SIGNAL_SEEKER_DEFAULT_BARRIERS }}
                 onSideChange={() => undefined}
                 onChange={() => undefined}
+                filterEnabled
+                onFilterChange={() => undefined}
+                onReset={() => undefined}
+                resetBlocked={false}
                 foldPersistenceKey='dtl_ss_fold::TEST::prediction_barriers'
             />
         );
@@ -81,15 +93,27 @@ describe('Prediction Barrier Settings card', () => {
                 barriers={{ ...SIGNAL_SEEKER_DEFAULT_BARRIERS }}
                 onSideChange={() => undefined}
                 onChange={() => undefined}
+                filterEnabled
+                onFilterChange={() => undefined}
+                onReset={() => undefined}
+                resetBlocked={false}
                 foldPersistenceKey='dtl_ss_fold::TEST::prediction_barriers'
             />
         );
         fireEvent.click(screen.getByRole('button', { name: /expand prediction barrier settings/i }));
         const rows = Array.from(container.querySelectorAll('.dtl__ss-field'));
-        expect(rows).toHaveLength(4);
-        expect(rows.map(row => sideTriggerOf(row)?.textContent?.trim())).toEqual(['Over', 'Under', 'Over', 'Under']);
-        expect(rows.map(row => digitTriggerOf(row)?.textContent?.trim())).toEqual(['1', '6', '2', '6']);
-        const labels = rows.map(row => row.querySelector('.dtl__mm-labelrow')?.textContent ?? '');
+        // Four STAGE rows (each with its dropdown pair) + the filter row +
+        // the reset row.
+        const stageRows = rows.filter(row => row.querySelector('.dtl__ss-field-pair'));
+        expect(stageRows).toHaveLength(4);
+        expect(stageRows.map(row => sideTriggerOf(row)?.textContent?.trim())).toEqual([
+            'Over',
+            'Under',
+            'Over',
+            'Under',
+        ]);
+        expect(stageRows.map(row => digitTriggerOf(row)?.textContent?.trim())).toEqual(['1', '6', '2', '6']);
+        const labels = stageRows.map(row => row.querySelector('.dtl__mm-labelrow')?.textContent ?? '');
         expect(labels[0]).toContain('Stage 1');
         expect(labels[1]).toContain('Stage 2');
         expect(labels[2]).toContain('Stage 3');
@@ -178,6 +202,44 @@ describe('Prediction Barrier Settings card', () => {
         const rows = document.querySelectorAll('.dtl__ss-field');
         expect(rows[0].querySelector('.dtl__mm-labelrow')?.textContent).toContain('(default 1)');
         expect(rows[1].querySelector('.dtl__mm-labelrow')?.textContent).not.toContain('(default');
+    });
+
+    it('MF-UI: the Market Qualification Filter toggle sits below stage 4, ON by default, and commits only its own field', () => {
+        const { onFilterChange, onChange, onSideChange } = renderCard();
+        const rows = document.querySelectorAll('.dtl__ss-field');
+        expect(rows).toHaveLength(6); // 4 stage rows + filter row + reset row
+        const filterRow = rows[4];
+        expect(filterRow.textContent).toContain('Market Qualification Filter');
+        const checkbox = filterRow.querySelector('input[type="checkbox"]') as HTMLInputElement;
+        expect(checkbox.checked).toBe(true); // default ON
+        fireEvent.click(checkbox);
+        expect(onFilterChange).toHaveBeenCalledTimes(1);
+        expect(onFilterChange).toHaveBeenCalledWith(false);
+        expect(onChange).not.toHaveBeenCalled();
+        expect(onSideChange).not.toHaveBeenCalled();
+    });
+
+    it('RESET-UI: confirm flow — Reset (confirmed) calls onReset once; Cancel changes nothing', () => {
+        const { onReset } = renderCard();
+        fireEvent.click(screen.getByRole('button', { name: 'Reset to Defaults' }));
+        expect(screen.getByText('Restore Signal Seeker settings to defaults?')).toBeInTheDocument();
+        expect(onReset).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        expect(onReset).not.toHaveBeenCalled();
+        expect(screen.queryByText('Restore Signal Seeker settings to defaults?')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Reset to Defaults' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+        expect(onReset).toHaveBeenCalledTimes(1);
+    });
+
+    it('RESET-UI: while the bot runs, the confirm offers no reset — only "Stop Signal Seeker to reset."', () => {
+        const { onReset } = renderCard({ resetBlocked: true });
+        fireEvent.click(screen.getByRole('button', { name: 'Reset to Defaults' }));
+        expect(screen.getByText('Stop Signal Seeker to reset.')).toBeInTheDocument();
+        expect(screen.queryByText('Restore Signal Seeker settings to defaults?')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument();
+        expect(onReset).not.toHaveBeenCalled();
     });
 });
 

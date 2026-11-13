@@ -292,3 +292,94 @@ export const normalizeSignalSeekerPredictionSides = (value: unknown): SignalSeek
         })
     ) as SignalSeekerPredictionSides;
 };
+
+// ─── Market Qualification Filter (master spec §2) ───────────────────────
+// With the filter ON, the ACTUAL market intended for a purchase must
+// qualify on ITS OWN tick sample before the purchase may fire:
+//   1. every "required" digit's occurrence percentage over the analysis
+//      window is <= 9.8% (INCLUSIVE, compared on the unrounded value),
+//      and
+//   2. the last two CONSECUTIVE observed ticks of that market form the
+//      contract's required digit transition.
+// The required digits are the contract's LOSING digits — the rule the
+// established default rows share (Over 1 → 0,1; Over 2 → 0,1,2;
+// Under 6 → 6,7,8,9) — so it adapts to a customized barrier without
+// inventing a new strategy. The transition rules below reproduce the
+// established table EXACTLY for Over 1, Over 2 and Under 6.
+
+export const SIGNAL_SEEKER_QUALIFICATION_THRESHOLD = 9.8;
+
+export type SignalSeekerQualificationState = 'ready' | 'waiting' | 'blocked';
+
+export type SignalSeekerQualification = {
+    state: SignalSeekerQualificationState;
+    /** Short human reason for waiting/blocked states ('' when ready). */
+    reason: string;
+};
+
+/** The digits whose occurrence percentage the contract's qualification
+ * requires at or below the threshold: the losing digits (Over N → 0..N,
+ * Under N → N..9). */
+export const signalSeekerQualificationDigits = (side: 'over' | 'under', barrier: number): number[] => {
+    const digits: number[] = [];
+    if (side === 'over') {
+        for (let digit = 0; digit <= barrier; digit += 1) digits.push(digit);
+    } else {
+        for (let digit = barrier; digit <= 9; digit += 1) digits.push(digit);
+    }
+    return digits;
+};
+
+/** The required CONSECUTIVE last-digit transition for a contract: the
+ * established table (Over 1: 0/1 → 2..8; Over 2: 0/1 → 3..8; Under 6:
+ * 7/8 → 1..9) — Over entries land on winning digits below 9, Under
+ * entries land anywhere but 0, launched from the table's fixed zones. */
+export const signalSeekerTransitionRule = (
+    side: 'over' | 'under',
+    barrier: number
+): { from: number[]; to: number[] } => {
+    if (side === 'over') {
+        const to: number[] = [];
+        for (let digit = barrier + 1; digit <= 8; digit += 1) to.push(digit);
+        return { from: [0, 1], to };
+    }
+    const to: number[] = [];
+    for (let digit = 1; digit <= 9; digit += 1) to.push(digit);
+    return { from: [7, 8], to };
+};
+
+/** Evaluate one market's qualification for ONE contract. `percentages`
+ * are the market's OWN unrounded occurrence percentages (index = digit,
+ * 0–100), `sampleSize`/`requiredSample` the window's fill state, and
+ * `priorDigit`/`lastDigit` the market's last two CONSECUTIVE observed
+ * ticks. Missing/stale data NEVER qualifies (master spec test 12). */
+export const evaluateSignalSeekerQualification = (
+    side: 'over' | 'under',
+    barrier: number,
+    percentages: number[] | null,
+    sampleSize: number,
+    requiredSample: number,
+    priorDigit: number | null,
+    lastDigit: number | null
+): SignalSeekerQualification => {
+    if (!percentages || sampleSize < requiredSample || requiredSample < 1) {
+        return { state: 'waiting', reason: 'Analysis window not ready' };
+    }
+    if (priorDigit === null || lastDigit === null) {
+        return { state: 'waiting', reason: 'Waiting for consecutive ticks' };
+    }
+    const offending = signalSeekerQualificationDigits(side, barrier).find(
+        digit => (percentages[digit] ?? 100) > SIGNAL_SEEKER_QUALIFICATION_THRESHOLD
+    );
+    if (offending !== undefined) {
+        return {
+            state: 'blocked',
+            reason: `Digit ${offending} at ${(percentages[offending] ?? 0).toFixed(1)}%`,
+        };
+    }
+    const rule = signalSeekerTransitionRule(side, barrier);
+    if (!rule.from.includes(priorDigit) || !rule.to.includes(lastDigit)) {
+        return { state: 'waiting', reason: 'Waiting for digit transition' };
+    }
+    return { state: 'ready', reason: '' };
+};

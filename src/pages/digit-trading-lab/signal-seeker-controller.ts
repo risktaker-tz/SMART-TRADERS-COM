@@ -29,6 +29,7 @@
 //   • Risk limits are evaluated immediately before EVERY purchase.
 // ═══════════════════════════════════════════════════════════════════════
 
+import { appendOverUnderDigit } from './auto-market-monitor-engine';
 import type {
     ContractTypeConfig,
     DigitContractPurchaseResult,
@@ -47,12 +48,14 @@ import {
     type SignalSeekerRotation,
 } from './signal-seeker-rotation';
 import {
+    evaluateSignalSeekerQualification,
     normalizeSignalSeekerPredictionBarriers,
     normalizeSignalSeekerPredictionSides,
     SIGNAL_SEEKER_INITIAL_PHASE,
     type SignalSeekerContract,
     signalSeekerContractForSide,
     type SignalSeekerPhase,
+    type SignalSeekerQualification,
     type SignalSeekerSettledResult,
     signalSeekerStageForPhase,
     transitionSignalSeeker,
@@ -76,6 +79,7 @@ export type SignalSeekerTradeConfig = Pick<
     | 'tickSpeed'
     | 'predictionBarriers'
     | 'predictionSides'
+    | 'marketQualificationFilter'
 >;
 
 export type SignalSeekerPurchaseParams = {
@@ -127,6 +131,9 @@ export type SignalSeekerControllerSnapshot = {
     recent: SignalSeekerTradeRecord[];
     tickStatus: 'subscribed' | 'subscribing' | 'idle';
     lastDigit: number | null;
+    /** Market Qualification Filter (master spec §2) — null when the
+     * filter is OFF; otherwise the current market's gate state. */
+    qualification: SignalSeekerQualification | null;
 };
 
 /** Trading services the sequencer consumes (all injected — no direct I/O). */
@@ -143,6 +150,10 @@ export type SignalSeekerEngineDeps = {
     getEligibleMarkets(): { symbol: string; displayName: string }[];
     getMarketContractTypes(symbol: string): Promise<string[]>;
     openTickStream(symbol: string, onTick: (info: { digit: number | null; active: boolean }) => void): () => void;
+    /** ONE bounded tick-history seed for the ACTIVE market's analysis
+     * window (master spec §2 performance rules — no parallel history
+     * calls, no duplicate subscriptions). */
+    fetchRecentDigits(symbol: string, count: number): Promise<number[]>;
     calculateStake(config: SignalSeekerTradeConfig, session: SessionState, balance: number): number;
     processResult(
         profit: number,
@@ -253,6 +264,17 @@ export const createSignalSeekerController = (
     let purchaseInFlight = false;
     let lastDigit: number | null = null;
     let tickActive = false;
+    // ── Market Qualification Filter window (the ACTIVE market ONLY) ──
+    // The same rolling-window bookkeeping the shared scanners use: one
+    // bounded ticks_history seed at stream-open, then every owned tick
+    // appends. Never shared across markets — the window is reset each
+    // time the stream moves (master spec test 10).
+    let prevDigit: number | null = null;
+    let filterDigits: number[] = [];
+    let filterCounts = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let filterWindowSymbol = '';
+    let qualificationState: SignalSeekerQualification | null = null;
+    let lastEmittedQualification = '';
     let seq = 0;
     let lastResult: SignalSeekerControllerSnapshot['lastResult'] = null;
     const recent: SignalSeekerTradeRecord[] = [];
@@ -328,6 +350,7 @@ export const createSignalSeekerController = (
             recent: [...recent],
             tickStatus: tickActive ? 'subscribed' : markets.length && active ? 'subscribing' : 'idle',
             lastDigit,
+            qualification: qualificationState,
         };
     };
 
@@ -348,17 +371,42 @@ export const createSignalSeekerController = (
     };
 
     // ── Owned tick stream (the ACTIVE market only — never one per row) ──
+    const resetQualificationWindow = (symbol: string): void => {
+        filterDigits = [];
+        filterCounts = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        prevDigit = null;
+        filterWindowSymbol = symbol;
+        lastEmittedQualification = '';
+    };
+
     const ensureTickStream = (symbol: string): void => {
         closeTickStream?.();
         closeTickStream = null;
         tickActive = false;
         lastDigit = null;
+        resetQualificationWindow(symbol);
         if (!symbol || !canDispatch()) {
             emit();
             return;
         }
         marketStatus = 'active_subscribing';
         emit();
+        // ONE bounded history seed for the filter window (no parallel
+        // calls, no extra subscriptions — the live appends ride the
+        // stream this controller already owns). Stale seeds are dropped.
+        if (engine.getConfig().marketQualificationFilter) {
+            const window = Math.max(1, Math.round(engine.getTickWindow() || 1000));
+            void engine
+                .fetchRecentDigits(symbol, window)
+                .then(digits => {
+                    if (destroyed || !canDispatch() || filterWindowSymbol !== symbol) return;
+                    for (const digit of digits.slice(-window)) {
+                        if (digit !== null) appendOverUnderDigit(filterDigits, filterCounts, digit, window);
+                    }
+                    emitTickThrottled();
+                })
+                .catch(() => undefined);
+        }
         closeTickStream = engine.openTickStream(symbol, ({ digit, active: streamActive }) => {
             if (streamActive && !tickActive) {
                 tickActive = true;
@@ -368,8 +416,17 @@ export const createSignalSeekerController = (
                 tickActive = false;
                 emit();
             }
-            if (digit !== null && digit !== lastDigit) {
+            if (digit !== null) {
+                prevDigit = lastDigit;
                 lastDigit = digit;
+                if (engine.getConfig().marketQualificationFilter) {
+                    appendOverUnderDigit(
+                        filterDigits,
+                        filterCounts,
+                        digit,
+                        Math.max(1, Math.round(engine.getTickWindow() || 1000))
+                    );
+                }
                 emitTickThrottled();
             }
         });
@@ -549,6 +606,45 @@ export const createSignalSeekerController = (
                 continue;
             }
 
+            // Purchase-time barrier resolution (enhancement spec §2.4): the
+            // stage comes from the state machine; the DIGIT is read from
+            // the LATEST committed config for that stage — never a stale
+            // closure or default. An edit while a contract is open only
+            // affects future matching-stage purchases.
+            const contract = contractForPhase(config, phase);
+
+            // 4.5 Market Qualification Filter (master spec §2): with the
+            //     filter ON, the ACTUAL market intended for this purchase
+            //     must qualify on ITS OWN analysis-window percentages and
+            //     the contract's required consecutive digit transition
+            //     BEFORE any buy. Waiting here re-runs every existing
+            //     safeguard each pass (stops, deselection, availability)
+            //     and never falls back to blind trading. With the filter
+            //     OFF this block is skipped entirely — exact legacy flow.
+            qualificationState = null;
+            if (config.marketQualificationFilter) {
+                const sampleSize = filterDigits.length;
+                const percentages = filterCounts.map(count => (sampleSize > 0 ? (count * 100) / sampleSize : 0));
+                qualificationState = evaluateSignalSeekerQualification(
+                    contract.contractType === 'DIGITUNDER' ? 'under' : 'over',
+                    Number(contract.barrier),
+                    percentages,
+                    sampleSize,
+                    Math.max(1, Math.round(engine.getTickWindow() || 1000)),
+                    prevDigit,
+                    lastDigit
+                );
+                if (qualificationState.state !== 'ready') {
+                    const key = `${qualificationState.state}:${qualificationState.reason}`;
+                    if (key !== lastEmittedQualification) {
+                        lastEmittedQualification = key;
+                        emit();
+                    }
+                    await new Promise(resolve => setTimeout(resolve, 250));
+                    continue;
+                }
+            }
+
             // 5. Stake from the shared MM engine on the ONE tool session.
             const session = engine.getSession();
             const balance = engine.getBalance();
@@ -560,12 +656,6 @@ export const createSignalSeekerController = (
                 callbacks.requestStop('invalid stake');
                 return;
             }
-            // Purchase-time barrier resolution (enhancement spec §2.4): the
-            // stage comes from the state machine; the DIGIT is read from
-            // the LATEST committed config for that stage — never a stale
-            // closure or default. An edit while a contract is open only
-            // affects future matching-stage purchases.
-            const contract = contractForPhase(engine.getConfig(), phase);
             const currency = engine.getCurrency();
             const displayName = displayNameFor(symbol);
 
@@ -865,6 +955,8 @@ export const createSignalSeekerController = (
             pauseTimer = null;
         }
         pausedReason = null;
+        qualificationState = null;
+        lastEmittedQualification = '';
         closeOwnedStreams();
         marketStatus = 'queued';
         emit();

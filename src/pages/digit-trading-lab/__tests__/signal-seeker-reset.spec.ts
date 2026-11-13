@@ -1,0 +1,104 @@
+// ═══════════════════════════════════════════════════════════════════════
+// Signal Seeker "Reset to Defaults" (master spec §3) — pure primitives.
+// ═══════════════════════════════════════════════════════════════════════
+
+import { CARD_ORDER_STORAGE_KEY } from '../card-reorder';
+import { DEFAULT_CONFIG } from '../digit-trading-engine';
+import {
+    buildSignalSeekerDefaultConfig,
+    resetSignalSeekerCardOrder,
+    resetSignalSeekerFoldStates,
+} from '../signal-seeker-reset';
+
+afterEach(() => {
+    localStorage.clear();
+});
+
+describe('buildSignalSeekerDefaultConfig', () => {
+    it('returns the tool’s true baseline — stages Over 1 / Under 6 / Over 2 / Under 6, filter ON', () => {
+        const config = buildSignalSeekerDefaultConfig();
+        expect(config.predictionBarriers).toEqual({
+            stage_1_initial_over: 1,
+            stage_2_first_under: 6,
+            stage_3_recovery_over: 2,
+            stage_4_final_under: 6,
+        });
+        expect(config.predictionSides).toEqual({
+            stage_1_initial_over: 'over',
+            stage_2_first_under: 'under',
+            stage_3_recovery_over: 'over',
+            stage_4_final_under: 'under',
+        });
+        expect(config.marketQualificationFilter).toBe(true);
+    });
+
+    it('is a deep copy — mutating the result never touches DEFAULT_CONFIG', () => {
+        const config = buildSignalSeekerDefaultConfig();
+        config.predictionBarriers.stage_1_initial_over = 8;
+        config.predictionSides.stage_2_first_under = 'over';
+        expect(DEFAULT_CONFIG.predictionBarriers.stage_1_initial_over).toBe(1);
+        expect(DEFAULT_CONFIG.predictionSides.stage_2_first_under).toBe('under');
+    });
+});
+
+describe('resetSignalSeekerFoldStates', () => {
+    const BASE = 'dtl_ss_fold::VR123';
+
+    it('restores the §1 defaults for every known SS slot (both key shapes)', () => {
+        localStorage.setItem(`${BASE}::trading_lab`, '1');
+        localStorage.setItem(`${BASE}::signal_config`, '1');
+        localStorage.setItem(`${BASE}::market_category`, '1');
+        localStorage.setItem(`${BASE}::prediction_barriers`, '1');
+        localStorage.setItem(`${BASE}.trade_settings`, '0');
+        localStorage.setItem(`${BASE}.start_stop`, '0');
+
+        resetSignalSeekerFoldStates(BASE);
+
+        expect(localStorage.getItem(`${BASE}::trading_lab`)).toBe('0');
+        expect(localStorage.getItem(`${BASE}::signal_config`)).toBe('0');
+        expect(localStorage.getItem(`${BASE}::market_category`)).toBe('0');
+        expect(localStorage.getItem(`${BASE}::prediction_barriers`)).toBe('0');
+        expect(localStorage.getItem(`${BASE}.trade_settings`)).toBe('1');
+        expect(localStorage.getItem(`${BASE}.start_stop`)).toBe('1');
+    });
+
+    it('scopes to the base only — other users and other tools untouched', () => {
+        localStorage.setItem('dtl_ss_fold::OTHER::prediction_barriers', '1');
+        localStorage.setItem('unrelated_tool_key', 'keep');
+        localStorage.setItem(`${BASE}::unknown_slot`, '1');
+
+        resetSignalSeekerFoldStates(BASE);
+
+        expect(localStorage.getItem('dtl_ss_fold::OTHER::prediction_barriers')).toBe('1');
+        expect(localStorage.getItem('unrelated_tool_key')).toBe('keep');
+        // An unknown SS-only slot has no default to restore → removed so
+        // the card's first-use default applies again.
+        expect(localStorage.getItem(`${BASE}::unknown_slot`)).toBeNull();
+    });
+});
+
+describe('resetSignalSeekerCardOrder', () => {
+    it('removes only the Signal Seeker order views (per-user + legacy global)', () => {
+        localStorage.setItem(
+            CARD_ORDER_STORAGE_KEY,
+            JSON.stringify({
+                signal_seeker: ['start_stop', 'trade_settings'],
+                'signal_seeker::VR123': ['trade_settings', 'start_stop'],
+                over_under: ['analysis', 'trading'],
+            })
+        );
+
+        resetSignalSeekerCardOrder('VR123');
+
+        const stored = JSON.parse(localStorage.getItem(CARD_ORDER_STORAGE_KEY) ?? '{}');
+        expect(stored.signal_seeker).toBeUndefined();
+        expect(stored['signal_seeker::VR123']).toBeUndefined();
+        expect(stored.over_under).toEqual(['analysis', 'trading']); // other tools untouched
+    });
+
+    it('tolerates a missing or corrupt order blob without throwing', () => {
+        expect(() => resetSignalSeekerCardOrder('VR123')).not.toThrow();
+        localStorage.setItem(CARD_ORDER_STORAGE_KEY, 'not-json');
+        expect(() => resetSignalSeekerCardOrder('VR123')).not.toThrow();
+    });
+});

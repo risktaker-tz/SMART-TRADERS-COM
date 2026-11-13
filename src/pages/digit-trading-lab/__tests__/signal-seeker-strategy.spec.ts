@@ -24,15 +24,19 @@ import {
     transitionSignalSeeker,
 } from '../signal-seeker-strategy';
 import {
+    evaluateSignalSeekerQualification,
     normalizeSignalSeekerPredictionBarriers,
     normalizeSignalSeekerPredictionSides,
     SIGNAL_SEEKER_DEFAULT_BARRIERS,
+    SIGNAL_SEEKER_QUALIFICATION_THRESHOLD,
     SIGNAL_SEEKER_STAGE_KEYS,
     SIGNAL_SEEKER_STAGE_SIDES,
     signalSeekerBarrierIsValid,
     signalSeekerContractForBarrier,
     signalSeekerContractForSide,
+    signalSeekerQualificationDigits,
     signalSeekerStageForPhase,
+    signalSeekerTransitionRule,
 } from '../signal-seeker-strategy';
 
 // ─── The authoritative transition table (tests 01–09 outcomes) ───
@@ -397,5 +401,88 @@ describe('prediction sides — defaults, normalization, side-aware contracts', (
         expect(normalizeSignalSeekerPredictionBarriers({ stage_1_initial_over: 0 })).toMatchObject({
             stage_1_initial_over: 0,
         });
+    });
+});
+
+// ─── Market Qualification Filter rules (master spec §2) ───
+describe('market qualification rules', () => {
+    const window = (seed: number[]): { percentages: number[]; sampleSize: number } => {
+        const counts = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for (const digit of seed) counts[digit] += 1;
+        return { percentages: counts.map(count => (count * 100) / seed.length), sampleSize: seed.length };
+    };
+    const QUALIFIED_SEED = [...Array(990).fill(5), ...Array(5).fill(0), ...Array(5).fill(1)];
+
+    it('threshold is 9.8 and the required digits are the contract’s LOSING digits', () => {
+        expect(SIGNAL_SEEKER_QUALIFICATION_THRESHOLD).toBe(9.8);
+        expect(signalSeekerQualificationDigits('over', 1)).toEqual([0, 1]);
+        expect(signalSeekerQualificationDigits('over', 2)).toEqual([0, 1, 2]);
+        expect(signalSeekerQualificationDigits('under', 6)).toEqual([6, 7, 8, 9]);
+    });
+
+    it('reproduces the established transition table exactly', () => {
+        expect(signalSeekerTransitionRule('over', 1)).toEqual({ from: [0, 1], to: [2, 3, 4, 5, 6, 7, 8] });
+        expect(signalSeekerTransitionRule('over', 2)).toEqual({ from: [0, 1], to: [3, 4, 5, 6, 7, 8] });
+        expect(signalSeekerTransitionRule('under', 6)).toEqual({
+            from: [7, 8],
+            to: [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        });
+    });
+
+    it('MF-1 (Over 1): 0,1 <=9.8%; transition 0/1 → 2..8; 9 or invalid prior blocks', () => {
+        const { percentages, sampleSize } = window(QUALIFIED_SEED);
+        expect(evaluateSignalSeekerQualification('over', 1, percentages, sampleSize, 1000, 0, 3).state).toBe('ready');
+        expect(evaluateSignalSeekerQualification('over', 1, percentages, sampleSize, 1000, 1, 8).state).toBe('ready');
+        expect(evaluateSignalSeekerQualification('over', 1, percentages, sampleSize, 1000, 1, 9).state).toBe('waiting');
+        expect(evaluateSignalSeekerQualification('over', 1, percentages, sampleSize, 1000, 5, 3).state).toBe('waiting');
+        expect(evaluateSignalSeekerQualification('over', 1, percentages, sampleSize, 1000, 0, 1).state).toBe('waiting');
+    });
+
+    it('MF-2 (Over 2): 0,1,2 <=9.8%; transition 0/1 → 3..8; 2 and 9 block', () => {
+        const seed = [...Array(980).fill(5), ...Array(5).fill(0), ...Array(5).fill(1), ...Array(10).fill(2)];
+        const { percentages, sampleSize } = window(seed); // p2 = 1%
+        expect(evaluateSignalSeekerQualification('over', 2, percentages, sampleSize, 1000, 0, 3).state).toBe('ready');
+        expect(evaluateSignalSeekerQualification('over', 2, percentages, sampleSize, 1000, 0, 2).state).toBe('waiting'); // lands on 2
+        expect(evaluateSignalSeekerQualification('over', 2, percentages, sampleSize, 1000, 1, 9).state).toBe('waiting'); // lands on 9
+        // p2 above the threshold blocks regardless of the transition.
+        const bad = window([...Array(900).fill(5), ...Array(100).fill(2)]);
+        expect(evaluateSignalSeekerQualification('over', 2, bad.percentages, 1000, 1000, 0, 3).state).toBe('blocked');
+    });
+
+    it('MF-3 (Under 6): 6,7,8,9 <=9.8%; transition 7/8 → 1..9; 0 blocks', () => {
+        const seed = [
+            ...Array(950).fill(0),
+            ...Array(10).fill(6),
+            ...Array(10).fill(7),
+            ...Array(10).fill(8),
+            ...Array(20).fill(9),
+        ];
+        const { percentages, sampleSize } = window(seed);
+        expect(evaluateSignalSeekerQualification('under', 6, percentages, sampleSize, 1000, 7, 1).state).toBe('ready');
+        expect(evaluateSignalSeekerQualification('under', 6, percentages, sampleSize, 1000, 8, 9).state).toBe('ready');
+        expect(evaluateSignalSeekerQualification('under', 6, percentages, sampleSize, 1000, 8, 0).state).toBe('waiting'); // lands on 0
+        expect(evaluateSignalSeekerQualification('under', 6, percentages, sampleSize, 1000, 5, 1).state).toBe('waiting'); // prior not 7/8
+    });
+
+    it('MF-4: exactly 9.8% qualifies; anything above fails even when the UI would print 9.8%', () => {
+        const exact = window([...Array(902).fill(5), ...Array(98).fill(0)]); // p0 = 9.8 exactly
+        expect(evaluateSignalSeekerQualification('over', 1, exact.percentages, 1000, 1000, 0, 3).state).toBe('ready');
+        // 99/1000 = 9.9% — fails outright…
+        const nineNine = window([...Array(900).fill(5), ...Array(99).fill(0), 1]);
+        expect(evaluateSignalSeekerQualification('over', 1, nineNine.percentages, 1000, 1000, 0, 3).state).toBe('blocked');
+        // …and 9.802% (which a UI rounding to one decimal would PRINT as
+        // "9.8%") fails too — the comparison is on the unrounded value.
+        const above98Percentages = window(QUALIFIED_SEED).percentages.map((value, digit) =>
+            digit === 0 ? 9.802 : value
+        );
+        expect(evaluateSignalSeekerQualification('over', 1, above98Percentages, 1000, 1000, 0, 3).state).toBe('blocked');
+    });
+
+    it('MF-5: missing or stale analysis data NEVER qualifies', () => {
+        expect(evaluateSignalSeekerQualification('over', 1, null, 0, 1000, 0, 3).state).toBe('waiting');
+        const partial = window([5, 5, 5]);
+        expect(evaluateSignalSeekerQualification('over', 1, partial.percentages, 3, 1000, 0, 3).state).toBe('waiting');
+        expect(evaluateSignalSeekerQualification('over', 1, partial.percentages, 1000, 1000, null, 3).state).toBe('waiting');
+        expect(evaluateSignalSeekerQualification('over', 1, partial.percentages, 1000, 1000, 0, null).state).toBe('waiting');
     });
 });

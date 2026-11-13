@@ -6051,6 +6051,42 @@ body.dtl-card-dragging--active .dtl__sortable {
     }
 }
 
+// Prediction Barrier Settings: qualification-filter row + the Reset to
+// Defaults control at the bottom of the card.
+.dtl__ss-reset {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+
+    .dtl__ss-reset-button,
+    .dtl__ss-reset-confirm,
+    .dtl__ss-reset-cancel {
+        align-self: flex-start;
+        cursor: pointer;
+        border-radius: 0.25rem;
+        border: 1px solid var(--border-quiet);
+        background: transparent;
+        color: var(--text-less-prominent);
+        padding: 0.25rem 0.625rem;
+        font-size: var(--text-xxs-size, 0.6875rem);
+
+        &:hover {
+            color: var(--text-prominent);
+            border-color: var(--text-less-prominent);
+        }
+    }
+
+    .dtl__ss-reset-confirm {
+        color: #f87171;
+        border-color: #f87171;
+    }
+
+    .dtl__ss-reset-actions {
+        display: flex;
+        gap: 0.5rem;
+    }
+}
+
 .dtl__ss-log {
     margin-top: 0.5rem;
     display: flex;

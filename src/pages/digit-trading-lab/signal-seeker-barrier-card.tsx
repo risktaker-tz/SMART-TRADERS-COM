@@ -59,6 +59,14 @@ export type SignalSeekerBarrierCardProps = {
     onSideChange: (stage: SignalSeekerStageKey, side: 'over' | 'under') => void;
     /** Commit ONE stage's digit — never touches the other stages. */
     onChange: (stage: SignalSeekerStageKey, digit: number) => void;
+    /** Market Qualification Filter (master spec §2) — default ON. */
+    filterEnabled: boolean;
+    onFilterChange: (enabled: boolean) => void;
+    /** Reset to Defaults (master spec §3) — the lab confirms and guards;
+     * the card only renders the control and its inline confirm. */
+    onReset: () => void;
+    /** True while Signal Seeker is running — reset waits for a stop. */
+    resetBlocked: boolean;
     /** Per-user fold-state key (Signal Seeker presentation scoping).
      * Optional — omitted falls back to the card's defaultOpen. */
     foldPersistenceKey?: string;
@@ -70,9 +78,14 @@ const SignalSeekerBarrierCard = ({
     barriers,
     onSideChange,
     onChange,
+    filterEnabled,
+    onFilterChange,
+    onReset,
+    resetBlocked,
     foldPersistenceKey,
     wrapCard,
 }: SignalSeekerBarrierCardProps) => {
+    const [confirmingReset, setConfirmingReset] = React.useState(false);
     const card = (
         <CollapsibleCard
             title='Prediction Barrier Settings'
@@ -116,6 +129,67 @@ const SignalSeekerBarrierCard = ({
                         </div>
                     );
                 })}
+
+                {/* Market Qualification Filter — immediately after stage 4
+                    (master spec §2). OFF = exact legacy behavior. */}
+                <div className='dtl__ss-field'>
+                    <label className='dtl__strategy-auto-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={filterEnabled}
+                            onChange={event => onFilterChange(event.target.checked)}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Market Qualification Filter</span>
+                    </label>
+                </div>
+
+                {/* Reset to Defaults — bottom of the card (master spec §3).
+                    Two-step inline confirm; Cancel changes nothing; while
+                    the bot runs the reset waits for a stop. */}
+                <div className='dtl__ss-field dtl__ss-reset'>
+                    {confirmingReset && !resetBlocked ? (
+                        <>
+                            <Text size='xs' color='less-prominent'>
+                                Restore Signal Seeker settings to defaults?
+                            </Text>
+                            <div className='dtl__ss-reset-actions'>
+                                <button
+                                    type='button'
+                                    className='dtl__ss-reset-confirm'
+                                    onClick={() => {
+                                        setConfirmingReset(false);
+                                        onReset();
+                                    }}
+                                >
+                                    Reset
+                                </button>
+                                <button
+                                    type='button'
+                                    className='dtl__ss-reset-cancel'
+                                    onClick={() => setConfirmingReset(false)}
+                                >
+                                    Cancel
+                                </button>
+                            </div>
+                        </>
+                    ) : (
+                        <>
+                            <button
+                                type='button'
+                                className='dtl__ss-reset-button'
+                                onClick={() => setConfirmingReset(true)}
+                            >
+                                Reset to Defaults
+                            </button>
+                            {resetBlocked && confirmingReset && (
+                                <Text size='xs' color='less-prominent'>
+                                    Stop Signal Seeker to reset.
+                                </Text>
+                            )}
+                        </>
+                    )}
+                </div>
             </div>
         </CollapsibleCard>
     );

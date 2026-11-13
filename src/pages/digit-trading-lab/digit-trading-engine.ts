@@ -6,10 +6,7 @@
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { normalizeAutoMarketGroups } from '@/external/bot-skeleton/services/tradeEngine/utils/auto-market-groups';
 import { makeCopySourceTransactionId } from '@/services/copy-trading-service';
-import {
-    DEFAULT_OUP_ADVANCED_GAPS,
-    OupAdvancedGapConfig,
-} from './advanced-over-under-pro-tool-engine';
+import { DEFAULT_OUP_ADVANCED_GAPS, OupAdvancedGapConfig } from './advanced-over-under-pro-tool-engine';
 import {
     buildNewContractProposalRequest,
     CANCELLATION_OPTIONS,
@@ -70,21 +67,41 @@ export type DigitContractType =
     // DIGITOVER / DIGITUNDER contracts through the shared engine.
     | 'over_under_automation'
     | 'even_odd'
-    | 'matches_differs' | 'matches_tool' | 'differs_tool'
+    | 'matches_differs'
+    | 'matches_tool'
+    | 'differs_tool'
     // Signal Seeker — the lab-side rotation+sequencer tool directly below
     // the Differs Tool. Purchases ONLY the existing DIGITOVER /
     // DIGITUNDER contracts with strategy-fixed barriers (Over 1 / Under 6
     // / Over 2) through the shared engine — never a new broker code.
     | 'signal_seeker'
-    | 'rise_fall' | 'rise_fall_tool' | 'only_ups_downs' | 'strategy_builder'
-    | 'advanced_over_under_pro' | 'high_low_tick'
+    | 'rise_fall'
+    | 'rise_fall_tool'
+    | 'only_ups_downs'
+    | 'strategy_builder'
+    | 'advanced_over_under_pro'
+    | 'high_low_tick'
     // New contract families — independent cards, each with its own
     // execution state and contract-specific parameters. See
     // deriv-contract-catalog.ts for the verified Deriv API rules.
-    | 'multipliers' | 'touch_no_touch' | 'vanilla_options' | 'turbo_options'
-    | 'between_contracts' | 'in_out_contracts' | 'asian_options' | 'reset_call_put'
+    | 'multipliers'
+    | 'touch_no_touch'
+    | 'vanilla_options'
+    | 'turbo_options'
+    | 'between_contracts'
+    | 'in_out_contracts'
+    | 'asian_options'
+    | 'reset_call_put'
     | 'accumulators';
-export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'stake_list' | 'compound_win' | 'compound_loss' | 'cwr';
+export type MmType =
+    | 'none'
+    | 'martingale'
+    | 'add'
+    | 'percentage'
+    | 'stake_list'
+    | 'compound_win'
+    | 'compound_loss'
+    | 'cwr';
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
 export type ExecutionMode = 'conditions' | 'continuous' | 'continuous_recovery_analysis';
@@ -132,12 +149,37 @@ export type PurchaseTimingUnit = DurationUnit; // reuse same units (t/s/m/h/d)
 export type ActivationTrigger = 'loss' | 'win' | 'recovery_win' | 'drawdown' | 'total_trades' | 'profit_target';
 export type ResetStakeTrigger = 'win' | 'loss' | 'profit_gte';
 export type ResetStakeProfitMode = 'base_stake' | 'custom';
-export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs' | 'rise' | 'fall' | 'only_ups' | 'only_downs' | 'tick_high' | 'tick_low'
+export type PredictionSide =
+    | 'over'
+    | 'under'
+    | 'even'
+    | 'odd'
+    | 'matches'
+    | 'differs'
+    | 'rise'
+    | 'fall'
+    | 'only_ups'
+    | 'only_downs'
+    | 'tick_high'
+    | 'tick_low'
     // New contract families: the "prediction" IS the selected contract
     // side inside the family card (e.g. Multiplier Up / Multiplier Down).
-    | 'multup' | 'multdown' | 'touch' | 'notouch' | 'vanilla_call' | 'vanilla_put'
-    | 'turbo_long' | 'turbo_short' | 'ends_between' | 'stays_between'
-    | 'ends_out' | 'goes_out' | 'asian_up' | 'asian_down' | 'reset_call' | 'reset_put'
+    | 'multup'
+    | 'multdown'
+    | 'touch'
+    | 'notouch'
+    | 'vanilla_call'
+    | 'vanilla_put'
+    | 'turbo_long'
+    | 'turbo_short'
+    | 'ends_between'
+    | 'stays_between'
+    | 'ends_out'
+    | 'goes_out'
+    | 'asian_up'
+    | 'asian_down'
+    | 'reset_call'
+    | 'reset_put'
     | 'accumulator';
 export type StakeMode = 'fixed' | 'percentage';
 export type EntryCondition = 'none' | 'second_least_to_least';
@@ -158,7 +200,7 @@ export interface ContractTypeConfig {
     takeProfit: number;
     stopLoss: number;
     tradeLimit: number; // 0 keeps the session unlimited
-    purchaseDuration: number;   // ticks (1-10, default 1)
+    purchaseDuration: number; // ticks (1-10, default 1)
     durationUnit: DurationUnit;
     mmType: MmType;
     mmParam: number;
@@ -348,6 +390,14 @@ export interface ContractTypeConfig {
      * used together with predictionBarriers for that stage's purchases.
      */
     predictionSides: SignalSeekerPredictionSides;
+    /**
+     * Signal Seeker only — the Market Qualification Filter (master spec
+     * §2). Default ON: with it ON, the actual market must qualify on its
+     * own analysis-window digit percentages (<= 9.8% inclusive) and the
+     * contract's required consecutive digit transition before a purchase
+     * fires; with it OFF the tool executes exactly the legacy behavior.
+     */
+    marketQualificationFilter: boolean;
     // ─── Over & Under Automation ───
     // The Over & Under Automation tool's own strategy state — namespaced
     // under `ouAutomation*` so nothing is shared with the original
@@ -656,7 +706,7 @@ export const DEFAULT_ENTRY_POINT: FixedEntryPointConfig = {
 
 export const resolveParityEntryTrigger = (
     entryPoint: Pick<FixedEntryPointConfig, 'digitTrigger'>,
-    prediction: PredictionSide | null,
+    prediction: PredictionSide | null
 ): 'even' | 'odd' => {
     if (entryPoint.digitTrigger === 'even' || entryPoint.digitTrigger === 'odd') {
         return entryPoint.digitTrigger;
@@ -804,6 +854,9 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     // Over, Under). Each stage's side and digit are independent settings.
     predictionBarriers: { ...SIGNAL_SEEKER_DEFAULT_BARRIERS },
     predictionSides: { ...SIGNAL_SEEKER_STAGE_SIDES },
+    // Market Qualification Filter — ON unless the user explicitly saved
+    // an OFF choice (a saved OFF stays OFF until changed or reset).
+    marketQualificationFilter: true,
     // Over & Under Automation defaults — the user's strategy identity:
     // BUY OVER 3 using OVER 6 histogram data; BUY UNDER 6 using UNDER 3
     // histogram data; strict < 9.8% distribution gate first. Both stays
@@ -906,7 +959,11 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
 
 export const hasExecutionPrediction = (
     contractType: DigitContractType,
-    config: Pick<ContractTypeConfig, 'prediction' | 'oupScannerAutoExecute'> & { highLowTickHedging?: boolean; riseFallHedging?: boolean; overUnderHedging?: boolean }
+    config: Pick<ContractTypeConfig, 'prediction' | 'oupScannerAutoExecute'> & {
+        highLowTickHedging?: boolean;
+        riseFallHedging?: boolean;
+        overUnderHedging?: boolean;
+    }
 ): boolean =>
     contractType === 'strategy_builder' ||
     Boolean(config.prediction) ||
@@ -1007,8 +1064,7 @@ const PREDICTION_TO_CONTRACT: Record<PredictionSide, string> = {
 // Rise/Fall (CALL/PUT — price vs entry) or Higher/Lower (barrier-based).
 export const HIGH_LOW_TICK_DERIV_TYPES = new Set(['TICKHIGH', 'TICKLOW']);
 
-export const isHighLowTickDerivType = (contractType: string): boolean =>
-    HIGH_LOW_TICK_DERIV_TYPES.has(contractType);
+export const isHighLowTickDerivType = (contractType: string): boolean => HIGH_LOW_TICK_DERIV_TYPES.has(contractType);
 
 /**
  * Validate a High/Low Tick selection: the selected tick must be a positive
@@ -1018,7 +1074,11 @@ export const isHighLowTickDerivType = (contractType: string): boolean =>
  * validator for any additional per-market constraints.
  */
 export const isHighLowTickSelectionValid = (selectedTick: number, duration: number): boolean =>
-    Number.isInteger(selectedTick) && selectedTick >= 1 && Number.isInteger(duration) && duration >= 1 && selectedTick <= duration;
+    Number.isInteger(selectedTick) &&
+    selectedTick >= 1 &&
+    Number.isInteger(duration) &&
+    duration >= 1 &&
+    selectedTick <= duration;
 
 const NEEDS_BARRIER = new Set<string>(['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF']);
 
@@ -1028,43 +1088,80 @@ export const MM_TYPE_OPTIONS: { value: MmType; label: string; description: strin
     { value: 'martingale', label: 'Martingale', description: 'Multiply the base stake by X at each activation level' },
     { value: 'add', label: 'Add Fixed', description: 'Add X to the base stake at each activation level' },
     { value: 'percentage', label: '% of Balance', description: 'Use X% of current account balance as next stake' },
-    { value: 'stake_list', label: 'Stake List', description: 'Use configured stakes in sequence, one per activated trade — recycles after the last value, resets to basis per the reset rule' },
-    { value: 'compound_win', label: 'Compound Win+Stake', description: 'Add qualifying accumulated wins to the base stake' },
-    { value: 'compound_loss', label: 'Compound Loss+Stake', description: 'Add the active loss streak to the base stake, then reset after a win' },
-    { value: 'cwr', label: 'Compound Win + Recovery Reset', description: 'Compound winning cycles, recover after a loss, then reset cleanly to base stake' },
+    {
+        value: 'stake_list',
+        label: 'Stake List',
+        description:
+            'Use configured stakes in sequence, one per activated trade — recycles after the last value, resets to basis per the reset rule',
+    },
+    {
+        value: 'compound_win',
+        label: 'Compound Win+Stake',
+        description: 'Add qualifying accumulated wins to the base stake',
+    },
+    {
+        value: 'compound_loss',
+        label: 'Compound Loss+Stake',
+        description: 'Add the active loss streak to the base stake, then reset after a win',
+    },
+    {
+        value: 'cwr',
+        label: 'Compound Win + Recovery Reset',
+        description: 'Compound winning cycles, recover after a loss, then reset cleanly to base stake',
+    },
 ];
 
 export const CWR_RECOVERY_OPTIONS: { value: CwrRecoveryMode; label: string; description: string }[] = [
-    { value: 'none', label: 'None', description: 'Return to base stake during recovery without an additional progression' },
+    {
+        value: 'none',
+        label: 'None',
+        description: 'Return to base stake during recovery without an additional progression',
+    },
     { value: 'martingale', label: 'Martingale', description: 'Multiply the recovery stake after each recovery loss' },
     { value: 'add_fixed', label: 'Add Fixed', description: 'Add a fixed amount after each recovery loss' },
-    { value: 'percentage_balance', label: '% of Balance', description: 'Use a percentage of the available balance during recovery' },
+    {
+        value: 'percentage_balance',
+        label: '% of Balance',
+        description: 'Use a percentage of the available balance during recovery',
+    },
 ];
 
 export function getCwrRecoveryDefaultParam(mode: CwrRecoveryMode): number {
     switch (mode) {
-        case 'martingale': return 2;
-        case 'add_fixed': return 1;
-        case 'percentage_balance': return 0.1;
-        default: return 1;
+        case 'martingale':
+            return 2;
+        case 'add_fixed':
+            return 1;
+        case 'percentage_balance':
+            return 0.1;
+        default:
+            return 1;
     }
 }
 
 export function getCwrRecoveryParamLabel(mode: CwrRecoveryMode): string {
     switch (mode) {
-        case 'martingale': return 'Recovery Multiplier (X)';
-        case 'add_fixed': return 'Recovery Add Amount ($)';
-        case 'percentage_balance': return 'Recovery % of Balance';
-        default: return 'Recovery Value';
+        case 'martingale':
+            return 'Recovery Multiplier (X)';
+        case 'add_fixed':
+            return 'Recovery Add Amount ($)';
+        case 'percentage_balance':
+            return 'Recovery % of Balance';
+        default:
+            return 'Recovery Value';
     }
 }
 
 export function getCwrRecoveryParamHint(mode: CwrRecoveryMode): string {
     switch (mode) {
-        case 'martingale': return 'Multiply the active recovery stake after each recovery loss';
-        case 'add_fixed': return 'Add this amount to the active recovery stake after each recovery loss';
-        case 'percentage_balance': return 'Use this percentage of the available balance for each recovery trade';
-        default: return '';
+        case 'martingale':
+            return 'Multiply the active recovery stake after each recovery loss';
+        case 'add_fixed':
+            return 'Add this amount to the active recovery stake after each recovery loss';
+        case 'percentage_balance':
+            return 'Use this percentage of the available balance for each recovery trade';
+        default:
+            return '';
     }
 }
 
@@ -1079,23 +1176,35 @@ export const ACTIVATION_OPTIONS: { value: ActivationTrigger; label: string }[] =
 
 export function getMmParamLabel(mmType: MmType): string {
     switch (mmType) {
-        case 'martingale': return 'Multiplier (X)';
-        case 'add': return 'Add Amount (X)';
-        case 'percentage': return '% of Balance (X)';
-        case 'cwr': return 'Recovery Value';
-        case 'compound_win': return 'Mode';
-        case 'compound_loss': return 'Mode';
-        default: return 'Value';
+        case 'martingale':
+            return 'Multiplier (X)';
+        case 'add':
+            return 'Add Amount (X)';
+        case 'percentage':
+            return '% of Balance (X)';
+        case 'cwr':
+            return 'Recovery Value';
+        case 'compound_win':
+            return 'Mode';
+        case 'compound_loss':
+            return 'Mode';
+        default:
+            return 'Value';
     }
 }
 
 export function getMmParamHint(mmType: MmType): string {
     switch (mmType) {
-        case 'martingale': return 'e.g. 2 means double the stake';
-        case 'add': return 'e.g. 0.35 adds $0.35 to stake';
-        case 'percentage': return 'e.g. 2 means 2% of balance';
-        case 'cwr': return 'Configured by the selected recovery strategy';
-        default: return '';
+        case 'martingale':
+            return 'e.g. 2 means double the stake';
+        case 'add':
+            return 'e.g. 0.35 adds $0.35 to stake';
+        case 'percentage':
+            return 'e.g. 2 means 2% of balance';
+        case 'cwr':
+            return 'Configured by the selected recovery strategy';
+        default:
+            return '';
     }
 }
 
@@ -1105,11 +1214,16 @@ export function getMmDescription(mmType: MmType): string {
 
 export function getMmDefaultParam(mmType: MmType): number {
     switch (mmType) {
-        case 'martingale': return 2;
-        case 'add': return 1;
-        case 'percentage': return 10;
-        case 'cwr': return 2;
-        default: return 1;
+        case 'martingale':
+            return 2;
+        case 'add':
+            return 1;
+        case 'percentage':
+            return 10;
+        case 'cwr':
+            return 2;
+        default:
+            return 1;
     }
 }
 
@@ -1124,16 +1238,33 @@ export function getMmDefaultParam(mmType: MmType): number {
 //               settle in the background and never block the next purchase
 //               (the default bot's fastTickExecutionEnabled behavior).
 export const TICK_SPEED_OPTIONS: { value: TickSpeed; label: string; description: string }[] = [
-    { value: 'normal', label: 'Normal', description: 'Wait for the settlement of each trade, then pause 1.2 seconds before the next execution' },
-    { value: 'medium', label: 'Medium', description: 'Re-enter the instant each trade settles — zero pause, one trade at a time (balanced between Normal and Fast Tick)' },
-    { value: 'fast', label: 'Fast Tick', description: 'Take the next trade at the beginning of every new tick — settlements never block the next purchase' },
+    {
+        value: 'normal',
+        label: 'Normal',
+        description: 'Wait for the settlement of each trade, then pause 1.2 seconds before the next execution',
+    },
+    {
+        value: 'medium',
+        label: 'Medium',
+        description:
+            'Re-enter the instant each trade settles — zero pause, one trade at a time (balanced between Normal and Fast Tick)',
+    },
+    {
+        value: 'fast',
+        label: 'Fast Tick',
+        description:
+            'Take the next trade at the beginning of every new tick — settlements never block the next purchase',
+    },
 ];
 
 export function getTickDelay(speed: TickSpeed): number {
     switch (speed) {
-        case 'fast': return 0;     // Fast mode is driven by websocket ticks.
-        case 'medium': return 0;   // Medium re-enters the instant a trade settles.
-        default: return 1200;
+        case 'fast':
+            return 0; // Fast mode is driven by websocket ticks.
+        case 'medium':
+            return 0; // Medium re-enters the instant a trade settles.
+        default:
+            return 1200;
     }
 }
 
@@ -1149,7 +1280,7 @@ export function shouldUseChartFastTickDriver(
     contractType: DigitContractType,
     strategyAutoMarkets: boolean,
     hasLockedStrategyMarket: boolean,
-    hasDedicatedStrategyStream: boolean,
+    hasDedicatedStrategyStream: boolean
 ): boolean {
     if (contractType !== 'strategy_builder') return true;
     if (hasDedicatedStrategyStream) return false;
@@ -1159,7 +1290,7 @@ export function shouldUseChartFastTickDriver(
 
 export function getPreferredAutoMarketCandidateIndex<T extends { symbol: string }>(
     candidates: T[],
-    previousSymbol: string | null,
+    previousSymbol: string | null
 ): number {
     if (!candidates.length) return -1;
     if (!previousSymbol) return 0;
@@ -1169,7 +1300,7 @@ export function getPreferredAutoMarketCandidateIndex<T extends { symbol: string 
 
 export function rotateAutoMarketsAfterSymbol<T extends { symbol: string }>(
     markets: T[],
-    previousSymbol: string | null,
+    previousSymbol: string | null
 ): T[] {
     if (markets.length < 2 || !previousSymbol) return [...markets];
     const previousIndex = markets.findIndex(market => market.symbol === previousSymbol);
@@ -1180,9 +1311,12 @@ export function rotateAutoMarketsAfterSymbol<T extends { symbol: string }>(
 
 export function getSettlementPollInterval(speed: TickSpeed): number {
     switch (speed) {
-        case 'fast': return 200;   // Fast polling for fast tick mode
-        case 'medium': return 300; // Faster polling for medium
-        default: return 1500;
+        case 'fast':
+            return 200; // Fast polling for fast tick mode
+        case 'medium':
+            return 300; // Faster polling for medium
+        default:
+            return 1500;
     }
 }
 
@@ -1201,7 +1335,11 @@ export const STAKE_MODE_OPTIONS: { value: StakeMode; label: string; description:
 
 export const ENTRY_CONDITION_OPTIONS: { value: EntryCondition; label: string; description: string }[] = [
     { value: 'none', label: 'None (Immediate)', description: 'Trade every cycle without conditions' },
-    { value: 'second_least_to_least', label: '2nd Least → Least Digit', description: 'Wait for the second-least digit to become least after a 2-point distribution drop' },
+    {
+        value: 'second_least_to_least',
+        label: '2nd Least → Least Digit',
+        description: 'Wait for the second-least digit to become least after a 2-point distribution drop',
+    },
 ];
 
 // Duration limits specific to the Rise and Fall Tool's Trade Settings.
@@ -1210,11 +1348,11 @@ export const ENTRY_CONDITION_OPTIONS: { value: EntryCondition; label: string; de
 // uses its own limits per the user's specification:
 //   Ticks: 1-10, Seconds: 5-59, Minutes: 1-59, Hours: 1-23, Days: 1-365
 const RISE_FALL_TOOL_DURATION_LIMITS: Record<DurationUnit, { min: number; max: number }> = {
-    't': { min: 1, max: 10 },
-    's': { min: 5, max: 59 },
-    'm': { min: 1, max: 59 },
-    'h': { min: 1, max: 23 },
-    'd': { min: 1, max: 365 },
+    t: { min: 1, max: 10 },
+    s: { min: 5, max: 59 },
+    m: { min: 1, max: 59 },
+    h: { min: 1, max: 23 },
+    d: { min: 1, max: 365 },
 };
 
 export function getDurationLimits(ct: DigitContractType, unit?: DurationUnit): { min: number; max: number } {
@@ -1255,11 +1393,16 @@ export function computeExpiryEpoch(buyTimeEpoch: number, duration: number, durat
     if (durationUnit === 't') return null; // ticks — server determines expiry
     const buyMoment = buyTimeEpoch;
     switch (durationUnit) {
-        case 's': return buyMoment + duration;
-        case 'm': return buyMoment + duration * 60;
-        case 'h': return buyMoment + duration * 3600;
-        case 'd': return buyMoment + duration * 86400;
-        default: return null;
+        case 's':
+            return buyMoment + duration;
+        case 'm':
+            return buyMoment + duration * 60;
+        case 'h':
+            return buyMoment + duration * 3600;
+        case 'd':
+            return buyMoment + duration * 86400;
+        default:
+            return null;
     }
 }
 
@@ -1288,7 +1431,7 @@ export function calculateCwrNextStake(
     config: ContractTypeConfig,
     session: SessionState,
     event: CwrStakeEvent,
-    currentBalance = 0,
+    currentBalance = 0
 ): number {
     const effectiveBase = getEffectiveBaseStake(config, currentBalance);
     const recoveryParam = config.cwrRecoveryMultiplier;
@@ -1297,8 +1440,8 @@ export function calculateCwrNextStake(
 
     switch (event) {
         case 'compound_win':
-            nextStake = (session.cwrCompoundedStake || session.currentStake || effectiveBase)
-                + Math.max(0, session.lastProfit);
+            nextStake =
+                (session.cwrCompoundedStake || session.currentStake || effectiveBase) + Math.max(0, session.lastProfit);
             break;
         case 'enter_recovery':
         case 'escalate_recovery':
@@ -1310,7 +1453,7 @@ export function calculateCwrNextStake(
                     nextStake = effectiveBase + Math.max(0.01, recoveryParam) * recoveryLevel;
                     break;
                 case 'percentage_balance':
-                    nextStake = currentBalance * Math.min(100, Math.max(0.01, recoveryParam)) / 100;
+                    nextStake = (currentBalance * Math.min(100, Math.max(0.01, recoveryParam))) / 100;
                     break;
                 default:
                     nextStake = effectiveBase;
@@ -1325,10 +1468,7 @@ export function calculateCwrNextStake(
     return roundStake(Math.max(0.35, nextStake));
 }
 
-export function getResetStakeProfitThreshold(
-    config: ContractTypeConfig,
-    currentBalance = 0,
-): number {
+export function getResetStakeProfitThreshold(config: ContractTypeConfig, currentBalance = 0): number {
     return config.resetStakeProfitMode === 'custom'
         ? Math.max(0.01, Math.abs(config.resetStakeProfitThreshold || 0.35))
         : Math.max(0.01, getEffectiveBaseStake(config, currentBalance));
@@ -1338,10 +1478,7 @@ function getCyclePnl(session: SessionState): number {
     return Math.round((session.sessionPnl - (session.mmCycleStartPnl ?? 0)) * 100) / 100;
 }
 
-function isCwrRecoveryActivationReached(
-    config: ContractTypeConfig,
-    session: SessionState,
-): boolean {
+function isCwrRecoveryActivationReached(config: ContractTypeConfig, session: SessionState): boolean {
     const trigger = config.activationTrigger || 'loss';
     const count = Math.max(1, Math.floor(config.activationCount || 1));
     const cyclePnl = getCyclePnl(session);
@@ -1365,34 +1502,35 @@ function isCwrRecoveryActivationReached(
     }
 }
 
-export function calculateNextStake(
-    config: ContractTypeConfig,
-    session: SessionState,
-    currentBalance: number,
-): number {
+export function calculateNextStake(config: ContractTypeConfig, session: SessionState, currentBalance: number): number {
     const { mmType, mmParam, activationTrigger, activationCount } = config;
     const {
-        consecutiveLosses, consecutiveWins, consecutiveWinProfit,
-        isRecoveryMode, recoveryWins, lossStreakAccumulatedLoss,
+        consecutiveLosses,
+        consecutiveWins,
+        consecutiveWinProfit,
+        isRecoveryMode,
+        recoveryWins,
+        lossStreakAccumulatedLoss,
     } = session;
 
     // Compute the effective base stake (before MM)
     const effectiveBase = getEffectiveBaseStake(config, currentBalance);
 
     if (mmType === 'cwr') {
-        return session.totalTrades === 0
-            ? roundStake(effectiveBase)
-            : roundStake(Math.max(0.35, session.currentStake));
+        return session.totalTrades === 0 ? roundStake(effectiveBase) : roundStake(Math.max(0.35, session.currentStake));
     }
 
     // Check activation: only apply MM if activation condition is met
     const activationLevel = getActivationLevel(
-        activationTrigger, activationCount,
-        consecutiveLosses, consecutiveWins,
-        isRecoveryMode, recoveryWins,
+        activationTrigger,
+        activationCount,
+        consecutiveLosses,
+        consecutiveWins,
+        isRecoveryMode,
+        recoveryWins,
         session.sessionPnl - (session.mmCycleStartPnl ?? 0),
         session.totalTrades - (session.mmCycleStartTrades ?? 0),
-        session.mmActiveTrades,
+        session.mmActiveTrades
     );
 
     if (activationLevel === 0 || mmType === 'none') return roundStake(effectiveBase);
@@ -1417,23 +1555,23 @@ export function calculateNextStake(
     // and scale up by recovery level (how many recovery trades have passed)
     const nextStake = isRecoveryMode
         ? applyMmFromBase(
-            mmType,
-            mmParam,
-            effectiveBase,
-            currentBalance,
-            consecutiveWinProfit,
-            lossStreakAccumulatedLoss,
-            activationLevel,
-        )
+              mmType,
+              mmParam,
+              effectiveBase,
+              currentBalance,
+              consecutiveWinProfit,
+              lossStreakAccumulatedLoss,
+              activationLevel
+          )
         : applyMmFormula(
-            mmType,
-            mmParam,
-            effectiveBase,
-            currentBalance,
-            consecutiveWinProfit,
-            lossStreakAccumulatedLoss,
-            activationLevel,
-        );
+              mmType,
+              mmParam,
+              effectiveBase,
+              currentBalance,
+              consecutiveWinProfit,
+              lossStreakAccumulatedLoss,
+              activationLevel
+          );
 
     return roundStake(Math.max(0.35, nextStake));
 }
@@ -1487,7 +1625,7 @@ export function calculateOupRiskFullRecoveryStake(
     config: ContractTypeConfig,
     session: SessionState,
     currentBalance: number,
-    recoveryTradeCount: number = 0,
+    recoveryTradeCount: number = 0
 ): number {
     const baseStake = getEffectiveBaseStake(config, currentBalance);
     const mmType = config.oupRiskFullRecoveryMmType;
@@ -1539,7 +1677,7 @@ function getActivationLevel(
     recoveryWins: number,
     sessionPnl: number,
     totalTrades: number,
-    mmActiveTrades: number,
+    mmActiveTrades: number
 ): number {
     if (!trigger) return 0;
 
@@ -1558,11 +1696,14 @@ function getActivationLevel(
         }
         default: {
             const threshold = Math.max(1, Math.floor(count || 1));
-            const qualifyingRuns = trigger === 'loss'
-                ? consecutiveLosses
-                : trigger === 'win'
-                    ? consecutiveWins
-                    : isRecoveryMode ? recoveryWins : 0;
+            const qualifyingRuns =
+                trigger === 'loss'
+                    ? consecutiveLosses
+                    : trigger === 'win'
+                      ? consecutiveWins
+                      : isRecoveryMode
+                        ? recoveryWins
+                        : 0;
             return qualifyingRuns < threshold ? 0 : qualifyingRuns - threshold + 1;
         }
     }
@@ -1580,20 +1721,12 @@ function applyMmFromBase(
     currentBalance: number,
     lastProfit: number,
     accumulatedLoss: number,
-    recoveryLevel: number,
+    recoveryLevel: number
 ): number {
     // recoveryLevel is the number of completed recovery wins.
     // The NEXT stake is computed by applying MM (recoveryLevel) times from base.
     // This gives a clean progression: base → base*M → base*M*M → ...
-    return applyMmFormula(
-        mmType,
-        mmParam,
-        baseStake,
-        currentBalance,
-        lastProfit,
-        accumulatedLoss,
-        recoveryLevel,
-    );
+    return applyMmFormula(mmType, mmParam, baseStake, currentBalance, lastProfit, accumulatedLoss, recoveryLevel);
 }
 
 function applyMmFormula(
@@ -1603,7 +1736,7 @@ function applyMmFormula(
     currentBalance: number,
     lastProfit: number,
     accumulatedLoss: number,
-    activationLevel: number,
+    activationLevel: number
 ): number {
     switch (mmType) {
         case 'martingale':
@@ -1647,10 +1780,7 @@ export interface SessionRiskStopEvaluation {
  * the winner. The hedge is a win only when the total settled P&L of
  * BOTH legs is positive, regardless of leg order or settlement order.
  */
-export function evaluateSessionRiskStops(
-    config: ContractTypeConfig,
-    session: SessionState,
-): SessionRiskStopEvaluation {
+export function evaluateSessionRiskStops(config: ContractTypeConfig, session: SessionState): SessionRiskStopEvaluation {
     if (config.takeProfit > 0 && session.sessionPnl >= config.takeProfit) {
         return { shouldStop: true, stopReason: 'Take Profit reached' };
     }
@@ -1663,11 +1793,7 @@ export function evaluateSessionRiskStops(
     return { shouldStop: false, stopReason: null };
 }
 
-function resetMoneyManagementCycle(
-    session: SessionState,
-    config: ContractTypeConfig,
-    currentBalance: number,
-): void {
+function resetMoneyManagementCycle(session: SessionState, config: ContractTypeConfig, currentBalance: number): void {
     session.consecutiveLosses = 0;
     session.consecutiveWins = 0;
     session.consecutiveWinProfit = 0;
@@ -1693,7 +1819,7 @@ function processCwrTradeResult(
     profit: number,
     config: ContractTypeConfig,
     session: SessionState,
-    currentBalance: number,
+    currentBalance: number
 ): TradeResultUpdate {
     const newSession = { ...session };
     const isWin = profit > 0;
@@ -1717,9 +1843,7 @@ function processCwrTradeResult(
         newSession.consecutiveLosses += 1;
         newSession.consecutiveWins = 0;
         newSession.consecutiveWinProfit = 0;
-        newSession.lossStreakAccumulatedLoss = roundStake(
-            newSession.lossStreakAccumulatedLoss + Math.abs(profit),
-        );
+        newSession.lossStreakAccumulatedLoss = roundStake(newSession.lossStreakAccumulatedLoss + Math.abs(profit));
         newSession.recoveryWins = 0;
 
         if (wasRecoveryMode) {
@@ -1736,7 +1860,13 @@ function processCwrTradeResult(
 
     const riskStops = evaluateSessionRiskStops(config, newSession);
     if (riskStops.shouldStop) {
-        return { session: newSession, shouldStop: true, stopReason: riskStops.stopReason, nextStake: config.baseStake, mmCycleJustReset };
+        return {
+            session: newSession,
+            shouldStop: true,
+            stopReason: riskStops.stopReason,
+            nextStake: config.baseStake,
+            mmCycleJustReset,
+        };
     }
 
     if (config.resetStakeEnabled) {
@@ -1752,9 +1882,10 @@ function processCwrTradeResult(
                 newSession.mmResetWins = 0;
             }
             const resetCount = Math.max(1, Math.floor(config.resetStakeCount || 1));
-            reachedReset = config.resetStakeTrigger === 'loss'
-                ? newSession.mmResetLosses >= resetCount
-                : newSession.mmResetWins >= resetCount;
+            reachedReset =
+                config.resetStakeTrigger === 'loss'
+                    ? newSession.mmResetLosses >= resetCount
+                    : newSession.mmResetWins >= resetCount;
         }
 
         if (reachedReset) {
@@ -1772,9 +1903,8 @@ function processCwrTradeResult(
             newSession.currentStake = calculateCwrNextStake(config, newSession, 'compound_win', currentBalance);
             newSession.cwrCompoundedStake = newSession.currentStake;
         } else {
-            newSession.currentStake = newSession.cwrCompoundedStake
-                || session.currentStake
-                || getEffectiveBaseStake(config, currentBalance);
+            newSession.currentStake =
+                newSession.cwrCompoundedStake || session.currentStake || getEffectiveBaseStake(config, currentBalance);
         }
     }
 
@@ -1791,7 +1921,7 @@ export function processTradeResult(
     profit: number,
     config: ContractTypeConfig,
     session: SessionState,
-    currentBalance = 0,
+    currentBalance = 0
 ): TradeResultUpdate {
     if (config.mmType === 'cwr') {
         return processCwrTradeResult(profit, config, session, currentBalance);
@@ -1800,17 +1930,19 @@ export function processTradeResult(
     const newSession = { ...session };
     const isWin = profit > 0;
     let mmCycleJustReset = false;
-    const wasMoneyManagementActive = config.mmType !== 'none' && getActivationLevel(
-        config.activationTrigger,
-        config.activationCount,
-        session.consecutiveLosses,
-        session.consecutiveWins,
-        session.isRecoveryMode,
-        session.recoveryWins,
-        session.sessionPnl - (session.mmCycleStartPnl ?? 0),
-        session.totalTrades - (session.mmCycleStartTrades ?? 0),
-        session.mmActiveTrades,
-    ) > 0;
+    const wasMoneyManagementActive =
+        config.mmType !== 'none' &&
+        getActivationLevel(
+            config.activationTrigger,
+            config.activationCount,
+            session.consecutiveLosses,
+            session.consecutiveWins,
+            session.isRecoveryMode,
+            session.recoveryWins,
+            session.sessionPnl - (session.mmCycleStartPnl ?? 0),
+            session.totalTrades - (session.mmCycleStartTrades ?? 0),
+            session.mmActiveTrades
+        ) > 0;
 
     newSession.totalTrades += 1;
     newSession.sessionPnl = Math.round((newSession.sessionPnl + profit) * 100) / 100;
@@ -1856,9 +1988,8 @@ export function processTradeResult(
         newSession.consecutiveLosses += 1;
         newSession.consecutiveWins = 0;
         newSession.consecutiveWinProfit = 0;
-        newSession.lossStreakAccumulatedLoss = Math.round(
-            (newSession.lossStreakAccumulatedLoss + Math.abs(profit)) * 100,
-        ) / 100;
+        newSession.lossStreakAccumulatedLoss =
+            Math.round((newSession.lossStreakAccumulatedLoss + Math.abs(profit)) * 100) / 100;
         if (newSession.recoveryCompleted) newSession.recoveryCompleted = false;
         if (newSession.isRecoveryMode) newSession.recoveryWins = 0;
     }
@@ -1868,17 +1999,19 @@ export function processTradeResult(
     // activation state calculateNextStake saw at purchase time). Advance
     // BEFORE the reset block so resetMoneyManagementCycle still wins and
     // zeroes the position whenever the reset rule fires at this settlement.
-    if (
-        config.mmType === 'stake_list'
-        && wasMoneyManagementActive
-        && parseStakeList(config.stakeList).length > 0
-    ) {
+    if (config.mmType === 'stake_list' && wasMoneyManagementActive && parseStakeList(config.stakeList).length > 0) {
         newSession.stakeListPosition = (session.stakeListPosition || 0) + 1;
     }
 
     const riskStops = evaluateSessionRiskStops(config, newSession);
     if (riskStops.shouldStop) {
-        return { session: newSession, shouldStop: true, stopReason: riskStops.stopReason, nextStake: config.baseStake, mmCycleJustReset };
+        return {
+            session: newSession,
+            shouldStop: true,
+            stopReason: riskStops.stopReason,
+            nextStake: config.baseStake,
+            mmCycleJustReset,
+        };
     }
 
     const cyclePnl = getCyclePnl(newSession);
@@ -1892,10 +2025,11 @@ export function processTradeResult(
         newSession.mmActiveTrades = 0;
     }
 
-    const profitResetReached = config.resetStakeEnabled
-        && config.resetStakeTrigger === 'profit_gte'
-        && !newSession.isRecoveryMode
-        && cyclePnl >= getResetStakeProfitThreshold(config, currentBalance);
+    const profitResetReached =
+        config.resetStakeEnabled &&
+        config.resetStakeTrigger === 'profit_gte' &&
+        !newSession.isRecoveryMode &&
+        cyclePnl >= getResetStakeProfitThreshold(config, currentBalance);
     if (config.resetStakeEnabled && config.resetStakeTrigger !== 'profit_gte' && wasMoneyManagementActive) {
         if (isWin) {
             newSession.mmResetWins = (newSession.mmResetWins ?? 0) + 1;
@@ -1905,9 +2039,10 @@ export function processTradeResult(
             newSession.mmResetWins = 0;
         }
         const resetCount = Math.max(1, Math.floor(config.resetStakeCount || 1));
-        const reachedReset = config.resetStakeTrigger === 'loss'
-            ? newSession.mmResetLosses >= resetCount
-            : newSession.mmResetWins >= resetCount;
+        const reachedReset =
+            config.resetStakeTrigger === 'loss'
+                ? newSession.mmResetLosses >= resetCount
+                : newSession.mmResetWins >= resetCount;
         if (reachedReset) {
             resetMoneyManagementCycle(newSession, config, currentBalance);
             mmCycleJustReset = true;
@@ -1947,7 +2082,7 @@ export function processHedgeTradeResult(
     combinedProfit: number,
     config: ContractTypeConfig,
     session: SessionState,
-    currentBalance = 0,
+    currentBalance = 0
 ): TradeResultUpdate {
     if (combinedProfit !== 0) {
         return processTradeResult(combinedProfit, config, session, currentBalance);
@@ -1970,7 +2105,13 @@ export function processHedgeTradeResult(
 
     const breakEvenRiskStops = evaluateSessionRiskStops(config, newSession);
     if (breakEvenRiskStops.shouldStop) {
-        return { session: newSession, shouldStop: true, stopReason: breakEvenRiskStops.stopReason, nextStake: config.baseStake, mmCycleJustReset };
+        return {
+            session: newSession,
+            shouldStop: true,
+            stopReason: breakEvenRiskStops.stopReason,
+            nextStake: config.baseStake,
+            mmCycleJustReset,
+        };
     }
 
     const cyclePnl = getCyclePnl(newSession);
@@ -1984,10 +2125,11 @@ export function processHedgeTradeResult(
         newSession.mmActiveTrades = 0;
     }
 
-    const profitResetReached = config.resetStakeEnabled
-        && config.resetStakeTrigger === 'profit_gte'
-        && !newSession.isRecoveryMode
-        && cyclePnl >= getResetStakeProfitThreshold(config, currentBalance);
+    const profitResetReached =
+        config.resetStakeEnabled &&
+        config.resetStakeTrigger === 'profit_gte' &&
+        !newSession.isRecoveryMode &&
+        cyclePnl >= getResetStakeProfitThreshold(config, currentBalance);
     if (profitResetReached) {
         resetMoneyManagementCycle(newSession, config, currentBalance);
         mmCycleJustReset = true;
@@ -2050,7 +2192,7 @@ export interface RiseFallHedgeDecision {
  */
 export function createRiseFallHedgeLegSessions(
     config: ContractTypeConfig,
-    currentBalance: number,
+    currentBalance: number
 ): RiseFallHedgeLegSessions {
     const freshLeg = (): SessionState => ({
         ...DEFAULT_SESSION,
@@ -2069,17 +2211,14 @@ export function createRiseFallHedgeLegSessions(
 export function getRiseFallHedgeLegStake(
     config: ContractTypeConfig,
     legSession: SessionState,
-    currentBalance: number,
+    currentBalance: number
 ): number {
     return config.stakeMode === 'percentage' && config.mmType === 'none'
         ? calculateNextStake(config, legSession, currentBalance)
         : legSession.currentStake;
 }
 
-function freshRiseFallHedgeLeg(
-    config: ContractTypeConfig,
-    currentBalance: number,
-): SessionState {
+function freshRiseFallHedgeLeg(config: ContractTypeConfig, currentBalance: number): SessionState {
     return {
         ...DEFAULT_SESSION,
         isRunning: true,
@@ -2097,7 +2236,7 @@ function advanceRiseFallHedgeLeg(
     profit: number,
     config: ContractTypeConfig,
     previous: SessionState,
-    currentBalance: number,
+    currentBalance: number
 ): SessionState {
     const processed = processTradeResult(profit, config, previous, currentBalance);
     const next = processed.session;
@@ -2116,7 +2255,7 @@ function advanceRiseFallHedgeLeg(
 function breakEvenRiseFallHedgeLeg(
     config: ContractTypeConfig,
     previous: SessionState,
-    currentBalance: number,
+    currentBalance: number
 ): SessionState {
     const next = { ...previous };
     next.totalTrades += 1;
@@ -2163,7 +2302,7 @@ export function processRiseFallHedgeResult(
     fallProfit: number,
     config: ContractTypeConfig,
     previousLegs: RiseFallHedgeLegSessions,
-    currentBalance = 0,
+    currentBalance = 0
 ): RiseFallHedgeDecision {
     const combinedPnl = roundStake(riseProfit + fallProfit);
 
@@ -2220,22 +2359,24 @@ export function processRiseFallHedgeResult(
 export function formatRiseFallHedgeLog(
     riseProfit: number,
     fallProfit: number,
-    decision: RiseFallHedgeDecision,
+    decision: RiseFallHedgeDecision
 ): string {
     const legResult = (profit: number): string => (profit > 0 ? 'WIN' : profit < 0 ? 'LOSS' : 'DRAW');
     const signed = (value: number): string => `${value >= 0 ? '+' : ''}${value.toFixed(2)}`;
-    const recovery = decision.riseRecovery && decision.fallRecovery
-        ? 'RISE + FALL'
-        : decision.riseRecovery
-            ? 'RISE ONLY'
-            : decision.fallRecovery
+    const recovery =
+        decision.riseRecovery && decision.fallRecovery
+            ? 'RISE + FALL'
+            : decision.riseRecovery
+              ? 'RISE ONLY'
+              : decision.fallRecovery
                 ? 'FALL ONLY'
                 : 'NONE';
-    const result = decision.outcome === 'PROFITABLE'
-        ? 'PROFITABLE HEDGE'
-        : decision.outcome === 'BREAK_EVEN'
-            ? 'BREAK-EVEN HEDGE'
-            : 'NEGATIVE HEDGE';
+    const result =
+        decision.outcome === 'PROFITABLE'
+            ? 'PROFITABLE HEDGE'
+            : decision.outcome === 'BREAK_EVEN'
+              ? 'BREAK-EVEN HEDGE'
+              : 'NEGATIVE HEDGE';
     return `Rise + Fall Hedge — Rise: ${legResult(riseProfit)} (${signed(riseProfit)}) | Fall: ${legResult(fallProfit)} (${signed(fallProfit)}) | Combined P&L: ${signed(decision.combinedPnl)} | Result: ${result} | Recovery: ${recovery}`;
 }
 
@@ -2283,7 +2424,7 @@ export interface OverUnderHedgeDecision {
  */
 export function createOverUnderHedgeLegSessions(
     config: ContractTypeConfig,
-    currentBalance: number,
+    currentBalance: number
 ): OverUnderHedgeLegSessions {
     const legs = createRiseFallHedgeLegSessions(config, currentBalance);
     return { over: legs.rise, under: legs.fall };
@@ -2298,7 +2439,7 @@ export function createOverUnderHedgeLegSessions(
 export function getOverUnderHedgeLegStake(
     config: ContractTypeConfig,
     legSession: SessionState,
-    currentBalance: number,
+    currentBalance: number
 ): number {
     return getRiseFallHedgeLegStake(config, legSession, currentBalance);
 }
@@ -2315,14 +2456,14 @@ export function processOverUnderHedgeResult(
     underProfit: number,
     config: ContractTypeConfig,
     previousLegs: OverUnderHedgeLegSessions,
-    currentBalance = 0,
+    currentBalance = 0
 ): OverUnderHedgeDecision {
     const decision = processRiseFallHedgeResult(
         overProfit,
         underProfit,
         config,
         { rise: previousLegs.over, fall: previousLegs.under },
-        currentBalance,
+        currentBalance
     );
     return {
         overSession: decision.riseSession,
@@ -2341,22 +2482,24 @@ export function processOverUnderHedgeResult(
 export function formatOverUnderHedgeLog(
     overProfit: number,
     underProfit: number,
-    decision: OverUnderHedgeDecision,
+    decision: OverUnderHedgeDecision
 ): string {
     const legResult = (profit: number): string => (profit > 0 ? 'WIN' : profit < 0 ? 'LOSS' : 'DRAW');
     const signed = (value: number): string => `${value >= 0 ? '+' : ''}${value.toFixed(2)}`;
-    const recovery = decision.overRecovery && decision.underRecovery
-        ? 'OVER + UNDER'
-        : decision.overRecovery
-            ? 'OVER ONLY'
-            : decision.underRecovery
+    const recovery =
+        decision.overRecovery && decision.underRecovery
+            ? 'OVER + UNDER'
+            : decision.overRecovery
+              ? 'OVER ONLY'
+              : decision.underRecovery
                 ? 'UNDER ONLY'
                 : 'NONE';
-    const result = decision.outcome === 'PROFITABLE'
-        ? 'PROFITABLE HEDGE'
-        : decision.outcome === 'BREAK_EVEN'
-            ? 'BREAK-EVEN HEDGE'
-            : 'NEGATIVE HEDGE';
+    const result =
+        decision.outcome === 'PROFITABLE'
+            ? 'PROFITABLE HEDGE'
+            : decision.outcome === 'BREAK_EVEN'
+              ? 'BREAK-EVEN HEDGE'
+              : 'NEGATIVE HEDGE';
     return `Over + Under Hedge — Over: ${legResult(overProfit)} (${signed(overProfit)}) | Under: ${legResult(underProfit)} (${signed(underProfit)}) | Combined P&L: ${signed(decision.combinedPnl)} | Result: ${result} | Recovery: ${recovery}`;
 }
 
@@ -2400,7 +2543,7 @@ export interface EvenOddHedgeDecision {
  */
 export function createEvenOddHedgeLegSessions(
     config: ContractTypeConfig,
-    currentBalance: number,
+    currentBalance: number
 ): EvenOddHedgeLegSessions {
     const legs = createRiseFallHedgeLegSessions(config, currentBalance);
     return { even: legs.rise, odd: legs.fall };
@@ -2415,7 +2558,7 @@ export function createEvenOddHedgeLegSessions(
 export function getEvenOddHedgeLegStake(
     config: ContractTypeConfig,
     legSession: SessionState,
-    currentBalance: number,
+    currentBalance: number
 ): number {
     return getRiseFallHedgeLegStake(config, legSession, currentBalance);
 }
@@ -2432,14 +2575,14 @@ export function processEvenOddHedgeResult(
     oddProfit: number,
     config: ContractTypeConfig,
     previousLegs: EvenOddHedgeLegSessions,
-    currentBalance = 0,
+    currentBalance = 0
 ): EvenOddHedgeDecision {
     const decision = processRiseFallHedgeResult(
         evenProfit,
         oddProfit,
         config,
         { rise: previousLegs.even, fall: previousLegs.odd },
-        currentBalance,
+        currentBalance
     );
     return {
         evenSession: decision.riseSession,
@@ -2455,25 +2598,23 @@ export function processEvenOddHedgeResult(
  * Single auditable journal line for a settled Even + Odd hedge —
  * the Even/Odd sibling of formatRiseFallHedgeLog.
  */
-export function formatEvenOddHedgeLog(
-    evenProfit: number,
-    oddProfit: number,
-    decision: EvenOddHedgeDecision,
-): string {
+export function formatEvenOddHedgeLog(evenProfit: number, oddProfit: number, decision: EvenOddHedgeDecision): string {
     const legResult = (profit: number): string => (profit > 0 ? 'WIN' : profit < 0 ? 'LOSS' : 'DRAW');
     const signed = (value: number): string => `${value >= 0 ? '+' : ''}${value.toFixed(2)}`;
-    const recovery = decision.evenRecovery && decision.oddRecovery
-        ? 'EVEN + ODD'
-        : decision.evenRecovery
-            ? 'EVEN ONLY'
-            : decision.oddRecovery
+    const recovery =
+        decision.evenRecovery && decision.oddRecovery
+            ? 'EVEN + ODD'
+            : decision.evenRecovery
+              ? 'EVEN ONLY'
+              : decision.oddRecovery
                 ? 'ODD ONLY'
                 : 'NONE';
-    const result = decision.outcome === 'PROFITABLE'
-        ? 'PROFITABLE HEDGE'
-        : decision.outcome === 'BREAK_EVEN'
-            ? 'BREAK-EVEN HEDGE'
-            : 'NEGATIVE HEDGE';
+    const result =
+        decision.outcome === 'PROFITABLE'
+            ? 'PROFITABLE HEDGE'
+            : decision.outcome === 'BREAK_EVEN'
+              ? 'BREAK-EVEN HEDGE'
+              : 'NEGATIVE HEDGE';
     return `Even + Odd Hedge — Even: ${legResult(evenProfit)} (${signed(evenProfit)}) | Odd: ${legResult(oddProfit)} (${signed(oddProfit)}) | Combined P&L: ${signed(decision.combinedPnl)} | Result: ${result} | Recovery: ${recovery}`;
 }
 
@@ -2499,10 +2640,9 @@ export interface BarrierCountEvaluation {
 export function getTrailingBarrierRunLength(
     digits: number[],
     direction: BarrierCountDirection,
-    barrier: number,
+    barrier: number
 ): number {
-    const qualifies = (digit: number): boolean =>
-        direction === 'above' ? digit > barrier : digit < barrier;
+    const qualifies = (digit: number): boolean => (direction === 'above' ? digit > barrier : digit < barrier);
     let run = 0;
     for (let index = digits.length - 1; index >= 0 && qualifies(digits[index]); index -= 1) {
         run += 1;
@@ -2531,7 +2671,7 @@ export function getTrailingBarrierRunLength(
  */
 export function checkBarrierCountCondition(
     digits: number[],
-    settings: BarrierCountTriggerSettings,
+    settings: BarrierCountTriggerSettings
 ): BarrierCountEvaluation {
     const required = Math.max(1, Math.floor(settings.required || 1));
     if (!digits.length) return { matched: false, qualifyingCount: 0 };
@@ -2543,20 +2683,15 @@ export function checkBarrierCountCondition(
 
     // 'or_more': an ongoing run never qualifies — only a completed (broken-out) one can.
     const latestDigit = digits[digits.length - 1];
-    const latestQualifies = settings.direction === 'above'
-        ? latestDigit > settings.barrier
-        : latestDigit < settings.barrier;
+    const latestQualifies =
+        settings.direction === 'above' ? latestDigit > settings.barrier : latestDigit < settings.barrier;
     if (latestQualifies) {
         return {
             matched: false,
             qualifyingCount: getTrailingBarrierRunLength(digits, settings.direction, settings.barrier),
         };
     }
-    const completedRun = getTrailingBarrierRunLength(
-        digits.slice(0, -1),
-        settings.direction,
-        settings.barrier,
-    );
+    const completedRun = getTrailingBarrierRunLength(digits.slice(0, -1), settings.direction, settings.barrier);
     return { matched: completedRun >= required, qualifyingCount: completedRun };
 }
 
@@ -2596,7 +2731,7 @@ function rankDigitsByCount(counts: number[]): { digit: number; count: number }[]
 export function checkSecondLeastToLeastCondition(
     digits: number[],
     windowSize: number,
-    prevSnapshot: DigitDistributionSnapshot | null,
+    prevSnapshot: DigitDistributionSnapshot | null
 ): { triggered: boolean; barrier: number; newSnapshot: DigitDistributionSnapshot } {
     const counts = computeDigitCounts(digits, windowSize);
     const ranked = rankDigitsByCount(counts);
@@ -2680,7 +2815,8 @@ export function isNoReturnProposalError(message: string): boolean {
 }
 
 export function shouldRetryPurchaseAttempt(error: string): boolean {
-    return error.startsWith('Proposal failed:') ||
+    return (
+        error.startsWith('Proposal failed:') ||
         error.startsWith('Proposal rejected:') ||
         error === 'No proposal response' ||
         error === 'No proposal ID received' ||
@@ -2688,20 +2824,24 @@ export function shouldRetryPurchaseAttempt(error: string): boolean {
         // from an answered API call — no contract was created — so re-purchasing
         // from a fresh proposal can never duplicate one. Network-ambiguous buy
         // failures ('Buy failed: …') deliberately stay non-retryable.
-        error.startsWith('Buy rejected:') && isUnknownContractProposalError(error);
+        (error.startsWith('Buy rejected:') && isUnknownContractProposalError(error))
+    );
 }
 
 /**
  * Return open synthetic-market candidates. Exact Matches/Differs support is
  * verified asynchronously by discoverDigitMarkets() using contracts_for.
  */
-function filterDigitMarketCandidates(symbols: Array<Record<string, unknown>>): { symbol: string; display_name: string }[] {
+function filterDigitMarketCandidates(
+    symbols: Array<Record<string, unknown>>
+): { symbol: string; display_name: string }[] {
     return symbols
-        .filter((s: any) =>
-            s.symbol &&
-            typeof s.symbol === 'string' &&
-            (s.market === 'synthetic_index' || s.market_display_name === 'Derived') &&
-            s.exchange_is_open !== 0
+        .filter(
+            (s: any) =>
+                s.symbol &&
+                typeof s.symbol === 'string' &&
+                (s.market === 'synthetic_index' || s.market_display_name === 'Derived') &&
+                s.exchange_is_open !== 0
         )
         .map((s: any) => ({
             symbol: s.symbol,
@@ -2731,11 +2871,13 @@ export async function getMarketContractTypes(symbol: string): Promise<string[]> 
     const request = (async () => {
         try {
             const response: any = await api_base.api?.send({ contracts_for: symbol });
-            const contractTypes = Array.from(new Set<string>(
-                (response?.contracts_for?.available ?? [])
-                    .map((contract: any) => String(contract?.contract_type || ''))
-                    .filter(Boolean),
-            ));
+            const contractTypes = Array.from(
+                new Set<string>(
+                    (response?.contracts_for?.available ?? [])
+                        .map((contract: any) => String(contract?.contract_type || ''))
+                        .filter(Boolean)
+                )
+            );
             marketContractTypesCache.set(symbol, contractTypes);
             return contractTypes;
         } catch {
@@ -2752,7 +2894,11 @@ export async function getMarketContractTypes(symbol: string): Promise<string[]> 
 async function resolveMarketCandidates(): Promise<{ symbol: string; display_name: string }[]> {
     if (!api_base?.api) return getDigitMarkets();
     if (!api_base.active_symbols?.length && api_base.active_symbols_promise) {
-        try { await api_base.active_symbols_promise; } catch { /* use any available symbols */ }
+        try {
+            await api_base.active_symbols_promise;
+        } catch {
+            /* use any available symbols */
+        }
     }
 
     let candidates = getDigitMarkets();
@@ -2760,14 +2906,19 @@ async function resolveMarketCandidates(): Promise<{ symbol: string; display_name
         try {
             const response: any = await api_base.api.send({ active_symbols: 'brief' });
             candidates = filterDigitMarketCandidates(response?.active_symbols ?? []);
-        } catch { /* return an empty supported-market list */ }
+        } catch {
+            /* return an empty supported-market list */
+        }
     }
     return candidates;
 }
 
 export async function discoverDigitMarkets(): Promise<{ symbol: string; display_name: string }[]> {
     const candidates = await resolveMarketCandidates();
-    const cacheKey = candidates.map(market => market.symbol).sort().join('|');
+    const cacheKey = candidates
+        .map(market => market.symbol)
+        .sort()
+        .join('|');
     if (cacheKey === digitMarketsCacheKey && digitMarketsCache.length) return digitMarketsCache;
     if (digitMarketsPromise && cacheKey === digitMarketsCacheKey) return digitMarketsPromise;
 
@@ -2778,11 +2929,15 @@ export async function discoverDigitMarkets(): Promise<{ symbol: string; display_
 
         for (let index = 0; index < candidates.length; index += concurrency) {
             const batch = candidates.slice(index, index + concurrency);
-            const results = await Promise.all(batch.map(async market => {
-                const types = new Set(await getMarketContractTypes(market.symbol));
-                return types.has('DIGITMATCH') && types.has('DIGITDIFF') ? market : null;
-            }));
-            supported.push(...results.filter((market): market is { symbol: string; display_name: string } => Boolean(market)));
+            const results = await Promise.all(
+                batch.map(async market => {
+                    const types = new Set(await getMarketContractTypes(market.symbol));
+                    return types.has('DIGITMATCH') && types.has('DIGITDIFF') ? market : null;
+                })
+            );
+            supported.push(
+                ...results.filter((market): market is { symbol: string; display_name: string } => Boolean(market))
+            );
         }
 
         digitMarketsCache = supported;
@@ -2807,12 +2962,14 @@ export async function discoverStrategyMarkets(actions: PredictionSide[]): Promis
 
     for (let index = 0; index < candidates.length; index += concurrency) {
         const batch = candidates.slice(index, index + concurrency);
-        const results = await Promise.all(batch.map(async market => {
-            const contractTypes = await getMarketContractTypes(market.symbol);
-            return contractTypes.some(contractType => requiredTypes.has(contractType))
-                ? { ...market, contractTypes }
-                : null;
-        }));
+        const results = await Promise.all(
+            batch.map(async market => {
+                const contractTypes = await getMarketContractTypes(market.symbol);
+                return contractTypes.some(contractType => requiredTypes.has(contractType))
+                    ? { ...market, contractTypes }
+                    : null;
+            })
+        );
         supported.push(...results.filter((market): market is StrategyMarketSupport => Boolean(market)));
     }
 
@@ -2842,7 +2999,10 @@ let highLowTickMarketsPromise: Promise<{ symbol: string; display_name: string }[
  */
 export async function discoverHighLowTickMarkets(): Promise<{ symbol: string; display_name: string }[]> {
     const candidates = await resolveMarketCandidates();
-    const cacheKey = candidates.map(market => market.symbol).sort().join('|');
+    const cacheKey = candidates
+        .map(market => market.symbol)
+        .sort()
+        .join('|');
     if (cacheKey === highLowTickMarketsCacheKey && highLowTickMarketsCache.length) return highLowTickMarketsCache;
     if (highLowTickMarketsPromise && cacheKey === highLowTickMarketsCacheKey) return highLowTickMarketsPromise;
 
@@ -2853,11 +3013,15 @@ export async function discoverHighLowTickMarkets(): Promise<{ symbol: string; di
 
         for (let index = 0; index < candidates.length; index += concurrency) {
             const batch = candidates.slice(index, index + concurrency);
-            const results = await Promise.all(batch.map(async market => {
-                const types = new Set(await getMarketContractTypes(market.symbol));
-                return types.has('TICKHIGH') || types.has('TICKLOW') ? market : null;
-            }));
-            supported.push(...results.filter((market): market is { symbol: string; display_name: string } => Boolean(market)));
+            const results = await Promise.all(
+                batch.map(async market => {
+                    const types = new Set(await getMarketContractTypes(market.symbol));
+                    return types.has('TICKHIGH') || types.has('TICKLOW') ? market : null;
+                })
+            );
+            supported.push(
+                ...results.filter((market): market is { symbol: string; display_name: string } => Boolean(market))
+            );
         }
 
         highLowTickMarketsCache = supported;
@@ -2916,7 +3080,11 @@ export interface PurchaseExecutionControl {
 export function isPurchaseExecutionActive(control: PurchaseExecutionControl = {}): boolean {
     if (control.signal?.aborted) return false;
     if (!control.shouldContinue) return true;
-    try { return control.shouldContinue(); } catch { return false; }
+    try {
+        return control.shouldContinue();
+    } catch {
+        return false;
+    }
 }
 
 export function waitForPurchaseRetry(delay: number, control: PurchaseExecutionControl = {}): Promise<boolean> {
@@ -2999,7 +3167,11 @@ const evictStaleHotProposalStreams = (protectedKeys: Set<string>): void => {
         stream.waiters.clear();
         stream.messageSubscription?.unsubscribe?.();
         if (stream.subscriptionId && api_base?.api) {
-            try { api_base.api.send({ forget: stream.subscriptionId }); } catch { /* best-effort */ }
+            try {
+                api_base.api.send({ forget: stream.subscriptionId });
+            } catch {
+                /* best-effort */
+            }
         }
     }
 };
@@ -3036,15 +3208,18 @@ function makeProposalRequest(params: DigitContractPurchaseParams, subscribe = fa
     if (isNewContractDerivType(params.contractType) && params.newContractExtras) {
         const side = getSideForDerivType(params.contractType);
         if (side) {
-            return buildNewContractProposalRequest({
-                symbol: params.symbol,
-                currency: params.currency,
-                stake: params.stake,
-                side,
-                duration: params.duration,
-                durationUnit: params.durationUnit || 't',
-                extras: params.newContractExtras,
-            }, subscribe);
+            return buildNewContractProposalRequest(
+                {
+                    symbol: params.symbol,
+                    currency: params.currency,
+                    stake: params.stake,
+                    side,
+                    duration: params.duration,
+                    durationUnit: params.durationUnit || 't',
+                    extras: params.newContractExtras,
+                },
+                subscribe
+            );
         }
     }
     const proposalReq: Record<string, unknown> = {
@@ -3098,7 +3273,7 @@ function publishHotProposal(stream: HotProposalStream, proposal: HotProposal | n
 
 async function initializeHotProposalStream(
     params: DigitContractPurchaseParams,
-    stream: HotProposalStream,
+    stream: HotProposalStream
 ): Promise<HotProposal | null> {
     if (!api_base?.api) return null;
     const subscriptionApi = api_base.api;
@@ -3115,11 +3290,12 @@ async function initializeHotProposalStream(
     stream.subscriptionId = response?.subscription?.id ?? null;
     const initial = normalizeProposal(response, params.stake);
     publishHotProposal(stream, initial);
-    stream.messageSubscription = subscriptionApi.onMessage?.()?.subscribe(({ data }: { data: any }) => {
-        if (data?.msg_type !== 'proposal' || !data?.proposal) return;
-        if (stream.subscriptionId && data?.subscription?.id !== stream.subscriptionId) return;
-        publishHotProposal(stream, normalizeProposal(data, params.stake));
-    }) ?? null;
+    stream.messageSubscription =
+        subscriptionApi.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+            if (data?.msg_type !== 'proposal' || !data?.proposal) return;
+            if (stream.subscriptionId && data?.subscription?.id !== stream.subscriptionId) return;
+            publishHotProposal(stream, normalizeProposal(data, params.stake));
+        }) ?? null;
     return initial;
 }
 
@@ -3137,7 +3313,11 @@ function rearmQuietHotProposalStream(stream: HotProposalStream, params: DigitCon
     stream.messageSubscription?.unsubscribe?.();
     stream.messageSubscription = null;
     if (deadSubscriptionId && api_base?.api) {
-        try { api_base.api.send({ forget: deadSubscriptionId }); } catch { /* best-effort */ }
+        try {
+            api_base.api.send({ forget: deadSubscriptionId });
+        } catch {
+            /* best-effort */
+        }
     }
     stream.initializing = initializeHotProposalStream(params, stream)
         .catch(() => null)
@@ -3202,7 +3382,11 @@ export function clearHotProposalSubscriptions(): void {
         stream.waiters.clear();
         stream.messageSubscription?.unsubscribe?.();
         if (stream.subscriptionId && api_base?.api) {
-            try { api_base.api.send({ forget: stream.subscriptionId }); } catch { /* best-effort */ }
+            try {
+                api_base.api.send({ forget: stream.subscriptionId });
+            } catch {
+                /* best-effort */
+            }
         }
     });
     hotProposalStreams.clear();
@@ -3225,7 +3409,8 @@ const toCopyTradingParameters = (proposalRequest: Record<string, unknown>): Reco
 /** Keep quoted Lab buys on the trader's direct WebSocket connection. */
 const sendLabPurchase = (request: Record<string, unknown>) => {
     const api = api_base.api;
-    const direct = (api as unknown as { sendLabPurchase?: (request: Record<string, unknown>) => Promise<unknown> }).sendLabPurchase;
+    const direct = (api as unknown as { sendLabPurchase?: (request: Record<string, unknown>) => Promise<unknown> })
+        .sendLabPurchase;
     return direct ? direct.call(api, request) : api.send(request);
 };
 
@@ -3233,7 +3418,9 @@ const dispatchCopyTradeMirroring = (contractParameters: Record<string, unknown>,
     try {
         if (!contractParameters || !sourceTransactionId) return;
         void import('@/services/copy-trading-service')
-            .then(({ notifyCopyTradingPurchase }) => notifyCopyTradingPurchase(contractParameters, sourceTransactionId, { independentTrader: true }))
+            .then(({ notifyCopyTradingPurchase }) =>
+                notifyCopyTradingPurchase(contractParameters, sourceTransactionId, { independentTrader: true })
+            )
             .catch(() => undefined);
     } catch {
         // Copy mirroring must never disturb trade execution.
@@ -3273,12 +3460,19 @@ export const dispatchCopyTradeJournalSync = (): void => {
 
 export async function purchaseDigitContract(
     params: DigitContractPurchaseParams,
-    control: PurchaseExecutionControl = {},
+    control: PurchaseExecutionControl = {}
 ): Promise<DigitContractPurchaseResult | null> {
     if (!isPurchaseExecutionActive(control)) {
-        return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before proposal' };
+        return {
+            contract_id: '',
+            buy_price: 0,
+            payout: 0,
+            balance_after: 0,
+            error: 'Purchase cancelled before proposal',
+        };
     }
-    if (!api_base?.api) return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'API not connected' };
+    if (!api_base?.api)
+        return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'API not connected' };
 
     const purchaseApi = api_base.api;
 
@@ -3291,7 +3485,13 @@ export async function purchaseDigitContract(
     try {
         const hotProposal = control.useHotProposal ? await takeHotProposal(params) : null;
         if (!isPurchaseExecutionActive(control)) {
-            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before proposal' };
+            return {
+                contract_id: '',
+                buy_price: 0,
+                payout: 0,
+                balance_after: 0,
+                error: 'Purchase cancelled before proposal',
+            };
         }
         let proposalResp: any;
         if (hotProposal) {
@@ -3300,11 +3500,23 @@ export async function purchaseDigitContract(
             proposalResp = await api_base.api.send(proposalReq);
         }
         if (!isPurchaseExecutionActive(control)) {
-            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before buy' };
+            return {
+                contract_id: '',
+                buy_price: 0,
+                payout: 0,
+                balance_after: 0,
+                error: 'Purchase cancelled before buy',
+            };
         }
         if (proposalResp?.error) {
             const errMsg = proposalResp.error.message || proposalResp.error.code || 'Proposal rejected';
-            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Proposal rejected: ${String(errMsg)}` };
+            return {
+                contract_id: '',
+                buy_price: 0,
+                payout: 0,
+                balance_after: 0,
+                error: `Proposal rejected: ${String(errMsg)}`,
+            };
         }
         if (proposalResp?.proposal) {
             proposalId = proposalResp.proposal.id;
@@ -3319,7 +3531,14 @@ export async function purchaseDigitContract(
             details = e.message || details;
         } else if (e && typeof e === 'object') {
             const obj = e as Record<string, unknown>;
-            details = (obj.message as string) || (obj.code as string) || (typeof obj.error === 'object' ? ((obj.error as Record<string, unknown>)?.message as string) : undefined) || (obj.error as string) || details;
+            details =
+                (obj.message as string) ||
+                (obj.code as string) ||
+                (typeof obj.error === 'object'
+                    ? ((obj.error as Record<string, unknown>)?.message as string)
+                    : undefined) ||
+                (obj.error as string) ||
+                details;
         } else if (typeof e === 'string') {
             details = e;
         }
@@ -3363,11 +3582,23 @@ export async function purchaseDigitContract(
             const freshProposal: any = await api_base.api.send(proposalReq);
             if (!isPurchaseExecutionActive(control)) {
                 abortCopyTradeMirroring(copySourceId);
-                return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before buy' };
+                return {
+                    contract_id: '',
+                    buy_price: 0,
+                    payout: 0,
+                    balance_after: 0,
+                    error: 'Purchase cancelled before buy',
+                };
             }
             if (freshProposal?.error) {
                 abortCopyTradeMirroring(copySourceId);
-                return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Proposal rejected: ${String(freshProposal.error.message || freshProposal.error.code || 'Proposal rejected')}` };
+                return {
+                    contract_id: '',
+                    buy_price: 0,
+                    payout: 0,
+                    balance_after: 0,
+                    error: `Proposal rejected: ${String(freshProposal.error.message || freshProposal.error.code || 'Proposal rejected')}`,
+                };
             }
             if (freshProposal?.proposal?.id) {
                 response = await sendLabPurchase({
@@ -3379,13 +3610,23 @@ export async function purchaseDigitContract(
         if (response?.error) {
             const errMsg = response.error.message || response.error.code || 'Purchase failed';
             abortCopyTradeMirroring(copySourceId);
-            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Buy rejected: ${String(errMsg)}` };
+            return {
+                contract_id: '',
+                buy_price: 0,
+                payout: 0,
+                balance_after: 0,
+                error: `Buy rejected: ${String(errMsg)}`,
+            };
         }
         if (response?.buy) {
             if (control.useHotProposal && isPurchaseExecutionActive(control) && api_base.api === purchaseApi) {
                 // Only accepted normal buys warm their next quote. A cache
                 // failure must never hide the authoritative purchase receipt.
-                try { primeHotProposalStream(params); } catch { /* optional read only */ }
+                try {
+                    primeHotProposalStream(params);
+                } catch {
+                    /* optional read only */
+                }
             }
             // Only accepted trader purchases may fan out; never await copying.
             dispatchCopyTradeMirroring(copyParameters, copySourceId);
@@ -3395,7 +3636,9 @@ export async function purchaseDigitContract(
                 payout: parseFloat(response.buy.payout) || 0,
                 balance_after: parseFloat(response.buy.balance_after) || 0,
                 buy_time: response.buy.buy_time,
-                transaction_ids: response.buy.transaction_ids ? { buy: parseInt(response.buy.transaction_ids.buy) } : undefined,
+                transaction_ids: response.buy.transaction_ids
+                    ? { buy: parseInt(response.buy.transaction_ids.buy) }
+                    : undefined,
             };
         }
         abortCopyTradeMirroring(copySourceId);
@@ -3406,7 +3649,14 @@ export async function purchaseDigitContract(
             details = e.message || details;
         } else if (e && typeof e === 'object') {
             const obj = e as Record<string, unknown>;
-            details = (obj.message as string) || (obj.code as string) || (typeof obj.error === 'object' ? ((obj.error as Record<string, unknown>)?.message as string) : undefined) || (obj.error as string) || details;
+            details =
+                (obj.message as string) ||
+                (obj.code as string) ||
+                (typeof obj.error === 'object'
+                    ? ((obj.error as Record<string, unknown>)?.message as string)
+                    : undefined) ||
+                (obj.error as string) ||
+                details;
         } else if (typeof e === 'string') {
             details = e;
         }
@@ -3470,7 +3720,11 @@ const reviveSettlementConnection = (reason: string): boolean => {
 /** Race a settlement read against a hard timeout so a hung (zombie) socket counts as a failed read instead of waiting forever. */
 const sendWithReadTimeout = async (request: Record<string, unknown>): Promise<Record<string, any> | null> => {
     if (!api_base?.api) return null;
-    if (api_base.api?.connection && typeof WebSocket !== 'undefined' && api_base.api.connection.readyState !== WebSocket.OPEN) {
+    if (
+        api_base.api?.connection &&
+        typeof WebSocket !== 'undefined' &&
+        api_base.api.connection.readyState !== WebSocket.OPEN
+    ) {
         throw new Error('socket-not-open');
     }
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -3509,16 +3763,20 @@ export function subscribeToContractSettlement(
     pollInterval: number = 1500,
     onLiveUpdate?: (contractData: Record<string, unknown>) => void,
     expectedSettleEpoch?: number | null,
-    options: { completeOnExpiry?: boolean; refreshOnExpiry?: boolean; refreshOnSale?: boolean; traceTiming?: boolean } = {},
+    options: {
+        completeOnExpiry?: boolean;
+        refreshOnExpiry?: boolean;
+        refreshOnSale?: boolean;
+        traceTiming?: boolean;
+    } = {}
 ): { unsubscribe: () => void } {
     // Batch purchases keep IDs as strings for UI identity, but Deriv's
     // proposal_open_contract schema requires an INTEGER on the wire.
     // Passing the string rejected every hedge subscribe/poll and caused
     // the reconnect loop while its purchased cards stayed at Tick 0.
     const numericContractId = Number(contractId);
-    const requestContractId = Number.isSafeInteger(numericContractId) && numericContractId > 0
-        ? numericContractId
-        : contractId;
+    const requestContractId =
+        Number.isSafeInteger(numericContractId) && numericContractId > 0 ? numericContractId : contractId;
     let active = true;
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -3542,8 +3800,12 @@ export function subscribeToContractSettlement(
         timingEvents += 1;
         // Deliberately exclude contract/account IDs, tokens, prices and P&L.
         try {
-            console.info(`[DigitLab settlement timing] ${JSON.stringify({ event, elapsedMs: Date.now() - timingStartedAt, state })}`);
-        } catch { /* Diagnostics must never affect a purchased contract. */ }
+            console.info(
+                `[DigitLab settlement timing] ${JSON.stringify({ event, elapsedMs: Date.now() - timingStartedAt, state })}`
+            );
+        } catch {
+            /* Diagnostics must never affect a purchased contract. */
+        }
     };
     traceTiming('watch-started');
 
@@ -3553,7 +3815,9 @@ export function subscribeToContractSettlement(
         if (!subscription) return;
         try {
             void Promise.resolve(subscription.api?.send({ forget: subscription.id })).catch(() => undefined);
-        } catch { /* The old socket may already be closed. */ }
+        } catch {
+            /* The old socket may already be closed. */
+        }
     };
 
     const resolve = (profit: number, contractData: Record<string, unknown> | null) => {
@@ -3645,29 +3909,38 @@ export function subscribeToContractSettlement(
         const listenerApi = currentApi;
         try {
             msgSub?.unsubscribe?.();
-        } catch { /* previous stream already gone */ }
-        msgSub = currentApi?.onMessage()?.subscribe((msg: any) => {
-            if (!active || settled) return;
-            // Reuse the existing account stream. A matching ledger sell is
-            // a prompt to READ the final snapshot, never an inferred P&L.
-            // Only normal callers opt in; hedge subscriptions stay unchanged.
-            if (options.traceTiming || options.refreshOnSale) {
-                const data = msg?.data || msg;
-                const transaction = data?.transaction;
-                if (data?.msg_type === 'transaction' && transaction?.action === 'sell'
-                    && String(transaction.contract_id) === String(contractId)) {
-                    traceTiming('sale-notified', `amountAvailable:${Number.isFinite(parseFloat(transaction.amount))}`);
-                    if (options.refreshOnSale && listenerApi === api_base?.api && !saleRefreshRequested) {
-                        saleRefreshRequested = true;
-                        expiryRefreshPending = true;
-                        requestExpiryRefresh();
+        } catch {
+            /* previous stream already gone */
+        }
+        msgSub =
+            currentApi?.onMessage()?.subscribe((msg: any) => {
+                if (!active || settled) return;
+                // Reuse the existing account stream. A matching ledger sell is
+                // a prompt to READ the final snapshot, never an inferred P&L.
+                // Only normal callers opt in; hedge subscriptions stay unchanged.
+                if (options.traceTiming || options.refreshOnSale) {
+                    const data = msg?.data || msg;
+                    const transaction = data?.transaction;
+                    if (
+                        data?.msg_type === 'transaction' &&
+                        transaction?.action === 'sell' &&
+                        String(transaction.contract_id) === String(contractId)
+                    ) {
+                        traceTiming(
+                            'sale-notified',
+                            `amountAvailable:${Number.isFinite(parseFloat(transaction.amount))}`
+                        );
+                        if (options.refreshOnSale && listenerApi === api_base?.api && !saleRefreshRequested) {
+                            saleRefreshRequested = true;
+                            expiryRefreshPending = true;
+                            requestExpiryRefresh();
+                        }
                     }
                 }
-            }
-            const contract = extractContract(msg);
-            if (!contract) return;
-            handleContractUpdate(contract, 'push');
-        }) ?? null;
+                const contract = extractContract(msg);
+                if (!contract) return;
+                handleContractUpdate(contract, 'push');
+            }) ?? null;
     };
     bindPushListener();
 
@@ -3720,8 +3993,9 @@ export function subscribeToContractSettlement(
         }
         if (pollInFlight) return;
         pollInFlight = true;
-        const backstopDue = Number.isFinite(expectedSettleEpoch)
-            && Date.now() > (expectedSettleEpoch as number) * 1000 + SETTLEMENT_EXPIRY_GRACE_MS;
+        const backstopDue =
+            Number.isFinite(expectedSettleEpoch) &&
+            Date.now() > (expectedSettleEpoch as number) * 1000 + SETTLEMENT_EXPIRY_GRACE_MS;
         if (backstopDue && pollTimerPeriod !== SETTLEMENT_BACKSTOP_POLL_MS) {
             // Tighten the cadence once the settlement is overdue.
             pollTimerPeriod = SETTLEMENT_BACKSTOP_POLL_MS;
@@ -3753,8 +4027,11 @@ export function subscribeToContractSettlement(
                 // A healthy socket does not prove this contract's push
                 // stream is delivering. Refresh ONLY the stream we own
                 // after prolonged silence, retrieving its latest snapshot.
-                if (ownedSubscription && Date.now() - Math.max(lastContractUpdateAt, lastStreamRefreshAt)
-                    >= SETTLEMENT_SILENT_STREAM_REFRESH_MS) {
+                if (
+                    ownedSubscription &&
+                    Date.now() - Math.max(lastContractUpdateAt, lastStreamRefreshAt) >=
+                        SETTLEMENT_SILENT_STREAM_REFRESH_MS
+                ) {
                     lastStreamRefreshAt = Date.now();
                     forgetOwnedSubscription();
                     void doSubscribe();
@@ -3784,7 +4061,9 @@ export function subscribeToContractSettlement(
         // read is revival-worthy; healthy reads never trigger anything.
         const revivalThreshold = backstopDue ? 1 : SETTLEMENT_FAILURE_REVIVAL_THRESHOLD;
         if (consecutiveFailures >= revivalThreshold) {
-            const revived = reviveSettlementConnection(`contract ${contractId} settlement reads failing (${consecutiveFailures} in a row${backstopDue ? ', past expiry' : ''})`);
+            const revived = reviveSettlementConnection(
+                `contract ${contractId} settlement reads failing (${consecutiveFailures} in a row${backstopDue ? ', past expiry' : ''})`
+            );
             if (revived) {
                 consecutiveFailures = 0;
                 bindPushListener();
@@ -3831,47 +4110,50 @@ const finiteStoredNumber = (value: unknown, fallback: number): number => {
 
 const mergeStoredConfig = (
     stored?: Partial<ContractTypeConfig>,
-    defaults: Partial<ContractTypeConfig> = {},
+    defaults: Partial<ContractTypeConfig> = {}
 ): ContractTypeConfig => {
-    const legacy = stored as (Omit<Partial<ContractTypeConfig>, 'mmType' | 'resetStakeTrigger'> & {
-        mmType?: MmType | 'compound_win_recovery';
-        resetStakeTrigger?: ResetStakeTrigger | 'profit_target';
-        compoundWinRecoveryMode?: CwrRecoveryMode;
-        compoundWinRecoveryParam?: number;
-    }) | undefined;
-    const migratedProfitReset = legacy?.resetStakeTrigger === 'profit_target'
-        ? {
-            resetStakeTrigger: 'profit_gte' as ResetStakeTrigger,
-            resetStakeProfitMode: 'custom' as ResetStakeProfitMode,
-            resetStakeProfitThreshold: Math.max(0.01, legacy.resetStakeCount || 0.35),
-        }
-        : {};
+    const legacy = stored as
+        | (Omit<Partial<ContractTypeConfig>, 'mmType' | 'resetStakeTrigger'> & {
+              mmType?: MmType | 'compound_win_recovery';
+              resetStakeTrigger?: ResetStakeTrigger | 'profit_target';
+              compoundWinRecoveryMode?: CwrRecoveryMode;
+              compoundWinRecoveryParam?: number;
+          })
+        | undefined;
+    const migratedProfitReset =
+        legacy?.resetStakeTrigger === 'profit_target'
+            ? {
+                  resetStakeTrigger: 'profit_gte' as ResetStakeTrigger,
+                  resetStakeProfitMode: 'custom' as ResetStakeProfitMode,
+                  resetStakeProfitThreshold: Math.max(0.01, legacy.resetStakeCount || 0.35),
+              }
+            : {};
     const isLegacyCwr = legacy?.mmType === 'compound_win_recovery';
     const isCurrentCwr = legacy?.mmType === 'cwr';
     const migratedCwr = isLegacyCwr
         ? {
-            mmType: 'cwr' as MmType,
-            cwrRecoveryMode: legacy.compoundWinRecoveryMode || 'none',
-            cwrRecoveryMultiplier: legacy.compoundWinRecoveryParam || 2,
-        }
+              mmType: 'cwr' as MmType,
+              cwrRecoveryMode: legacy.compoundWinRecoveryMode || 'none',
+              cwrRecoveryMultiplier: legacy.compoundWinRecoveryParam || 2,
+          }
         : {};
-    const migratedCwrActivation = (isLegacyCwr || isCurrentCwr) && !legacy?.activationTrigger
-        ? { activationTrigger: 'loss' as ActivationTrigger }
-        : {};
+    const migratedCwrActivation =
+        (isLegacyCwr || isCurrentCwr) && !legacy?.activationTrigger
+            ? { activationTrigger: 'loss' as ActivationTrigger }
+            : {};
     // General MM activation migration: if a non-none MM mode is active but
     // activationTrigger was never set (null/undefined), default to 'loss'.
     // This fixes the case where stored configs have mmType='martingale' with
     // activationTrigger=null, causing calculateNextStake to always return base.
     const resolvedMmType = migratedCwr.mmType ?? legacy?.mmType ?? defaults.mmType;
-    const migratedMmActivation = !migratedCwrActivation.activationTrigger
-        && resolvedMmType && resolvedMmType !== 'none'
-        && !legacy?.activationTrigger
-        ? { activationTrigger: 'loss' as ActivationTrigger }
-        : {};
-    const matchesScannerMinimumTolerance = Math.max(
-        0,
-        finiteStoredNumber(stored?.matchesScannerMinimumTolerance, 0.1),
-    );
+    const migratedMmActivation =
+        !migratedCwrActivation.activationTrigger &&
+        resolvedMmType &&
+        resolvedMmType !== 'none' &&
+        !legacy?.activationTrigger
+            ? { activationTrigger: 'loss' as ActivationTrigger }
+            : {};
+    const matchesScannerMinimumTolerance = Math.max(0, finiteStoredNumber(stored?.matchesScannerMinimumTolerance, 0.1));
     // Signal Seeker: resolve the per-stage sides FIRST so the barrier
     // sanitization validates each digit against the side it will actually
     // be purchased with (a saved Over digit stays valid when its stage is
@@ -3879,7 +4161,7 @@ const mergeStoredConfig = (
     const predictionSides = normalizeSignalSeekerPredictionSides(stored?.predictionSides);
     const matchesScannerTolerance = Math.max(
         matchesScannerMinimumTolerance,
-        finiteStoredNumber(stored?.matchesScannerTolerance, 0.2),
+        finiteStoredNumber(stored?.matchesScannerTolerance, 0.2)
     );
     return {
         ...DEFAULT_CONFIG,
@@ -3934,54 +4216,90 @@ const mergeStoredConfig = (
         oupScannerMarkets: normalizeMatchesScannerMarkets(stored?.oupScannerMarkets),
         oupOverBarrier: Math.min(8, Math.max(0, Math.round(finiteStoredNumber(stored?.oupOverBarrier, 2)))),
         oupUnderBarrier: Math.min(9, Math.max(1, Math.round(finiteStoredNumber(stored?.oupUnderBarrier, 7)))),
-        oupDirection: stored?.oupDirection === 'over' || stored?.oupDirection === 'under'
-            ? stored.oupDirection
-            : 'both',
+        oupDirection:
+            stored?.oupDirection === 'over' || stored?.oupDirection === 'under' ? stored.oupDirection : 'both',
         oupRiskFullRecovery: stored?.oupRiskFullRecovery === true,
-        oupRiskFullRecoveryMmType: stored?.oupRiskFullRecoveryMmType === 'martingale'
-            || stored?.oupRiskFullRecoveryMmType === 'add'
-            || stored?.oupRiskFullRecoveryMmType === 'percentage'
-            || stored?.oupRiskFullRecoveryMmType === 'compound_loss'
+        oupRiskFullRecoveryMmType:
+            stored?.oupRiskFullRecoveryMmType === 'martingale' ||
+            stored?.oupRiskFullRecoveryMmType === 'add' ||
+            stored?.oupRiskFullRecoveryMmType === 'percentage' ||
+            stored?.oupRiskFullRecoveryMmType === 'compound_loss'
                 ? stored.oupRiskFullRecoveryMmType
                 : 'none',
         oupRiskFullRecoveryMmParam: finiteStoredNumber(stored?.oupRiskFullRecoveryMmParam, 1.3),
         oupIgnoreLosingMarket: stored?.oupIgnoreLosingMarket === true,
-        oupIgnoreLosingMarketMode: stored?.oupIgnoreLosingMarketMode === 'aggressive'
-            ? 'aggressive'
-            : 'normal',
-        oupIgnoreLosingMarketCycles: Math.max(1, Math.round(finiteStoredNumber(stored?.oupIgnoreLosingMarketCycles, 3))),
+        oupIgnoreLosingMarketMode: stored?.oupIgnoreLosingMarketMode === 'aggressive' ? 'aggressive' : 'normal',
+        oupIgnoreLosingMarketCycles: Math.max(
+            1,
+            Math.round(finiteStoredNumber(stored?.oupIgnoreLosingMarketCycles, 3))
+        ),
         oupOppositeRecovery: stored?.oupOppositeRecovery === true,
-        oupOppositeRecoveryThreshold: Math.max(1, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryThreshold, 2))),
-        oupOppositeRecoveryOverBarrier: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryOverBarrier, 4)))),
-        oupOppositeRecoveryUnderBarrier: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryUnderBarrier, 5)))),
-        oupOppositeRecoveryMaxTrades: Math.max(1, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryMaxTrades, 2))),
+        oupOppositeRecoveryThreshold: Math.max(
+            1,
+            Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryThreshold, 2))
+        ),
+        oupOppositeRecoveryOverBarrier: Math.min(
+            9,
+            Math.max(0, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryOverBarrier, 4)))
+        ),
+        oupOppositeRecoveryUnderBarrier: Math.min(
+            9,
+            Math.max(0, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryUnderBarrier, 5)))
+        ),
+        oupOppositeRecoveryMaxTrades: Math.max(
+            1,
+            Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryMaxTrades, 2))
+        ),
         // High/Low Tick — the selected tick is a positive 1-based tick
         // position inside the tick-duration window. Cross-window validity
         // (selectedTick ≤ duration) is enforced by the trade-time check
         // `isHighLowTickSelectionValid` and the proposal error handling.
-        highLowTickSelectedTick: Math.max(1, Math.round(finiteStoredNumber(stored?.highLowTickSelectedTick, defaults.highLowTickSelectedTick ?? 5))),
+        highLowTickSelectedTick: Math.max(
+            1,
+            Math.round(finiteStoredNumber(stored?.highLowTickSelectedTick, defaults.highLowTickSelectedTick ?? 5))
+        ),
         // Hedging stays opt-in: only an explicit `true` re-enables it —
         // missing, falsy or malformed stored values all resolve to OFF.
         highLowTickHedging: stored?.highLowTickHedging === true,
         highLowTickHedgeCountdown: stored?.highLowTickHedgeCountdown !== false,
-        highLowTickHedgeCountdownValue: Math.min(60, Math.max(0, Math.round(finiteStoredNumber(stored?.highLowTickHedgeCountdownValue, 5)))),
-        highLowTickHedgeCountdownUnit: (stored?.highLowTickHedgeCountdownUnit === 't' || stored?.highLowTickHedgeCountdownUnit === 'm' || stored?.highLowTickHedgeCountdownUnit === 'h')
-            ? stored.highLowTickHedgeCountdownUnit : 's',
+        highLowTickHedgeCountdownValue: Math.min(
+            60,
+            Math.max(0, Math.round(finiteStoredNumber(stored?.highLowTickHedgeCountdownValue, 5)))
+        ),
+        highLowTickHedgeCountdownUnit:
+            stored?.highLowTickHedgeCountdownUnit === 't' ||
+            stored?.highLowTickHedgeCountdownUnit === 'm' ||
+            stored?.highLowTickHedgeCountdownUnit === 'h'
+                ? stored.highLowTickHedgeCountdownUnit
+                : 's',
         // Rise + Fall Hedging stays opt-in exactly like the High/Low Tick
         // hedge: only an explicit `true` re-enables it — missing, falsy or
         // malformed stored values all resolve to OFF. The hedge countdown
         // is likewise opt-in: only an explicit `true` keeps it ON.
         riseFallHedging: stored?.riseFallHedging === true,
         riseFallHedgeCountdown: stored?.riseFallHedgeCountdown === true,
-        riseFallHedgeCountdownValue: Math.min(60, Math.max(0, Math.round(finiteStoredNumber(stored?.riseFallHedgeCountdownValue, 5)))),
-        riseFallHedgeCountdownUnit: (stored?.riseFallHedgeCountdownUnit === 't' || stored?.riseFallHedgeCountdownUnit === 'm' || stored?.riseFallHedgeCountdownUnit === 'h')
-            ? stored.riseFallHedgeCountdownUnit : 's',
+        riseFallHedgeCountdownValue: Math.min(
+            60,
+            Math.max(0, Math.round(finiteStoredNumber(stored?.riseFallHedgeCountdownValue, 5)))
+        ),
+        riseFallHedgeCountdownUnit:
+            stored?.riseFallHedgeCountdownUnit === 't' ||
+            stored?.riseFallHedgeCountdownUnit === 'm' ||
+            stored?.riseFallHedgeCountdownUnit === 'h'
+                ? stored.riseFallHedgeCountdownUnit
+                : 's',
         // Over + Under Hedging stays opt-in exactly like the other
         // hedges: only an explicit `true` re-enables it. Barriers clamp
         // to the Deriv-accepted ranges — DIGITOVER 0–8, DIGITUNDER 1–9.
         overUnderHedging: stored?.overUnderHedging === true,
-        overUnderHedgeOverBarrier: Math.min(8, Math.max(0, Math.round(finiteStoredNumber(stored?.overUnderHedgeOverBarrier, 5)))),
-        overUnderHedgeUnderBarrier: Math.min(9, Math.max(1, Math.round(finiteStoredNumber(stored?.overUnderHedgeUnderBarrier, 4)))),
+        overUnderHedgeOverBarrier: Math.min(
+            8,
+            Math.max(0, Math.round(finiteStoredNumber(stored?.overUnderHedgeOverBarrier, 5)))
+        ),
+        overUnderHedgeUnderBarrier: Math.min(
+            9,
+            Math.max(1, Math.round(finiteStoredNumber(stored?.overUnderHedgeUnderBarrier, 4)))
+        ),
         // Even + Odd Hedging stays opt-in exactly like the other hedges:
         // only an explicit `true` re-enables it — missing, falsy or
         // malformed stored values all resolve to OFF.
@@ -4009,6 +4327,8 @@ const mergeStoredConfig = (
         // fall back to that stage's default, never to another stage's.
         predictionSides: predictionSides,
         predictionBarriers: normalizeSignalSeekerPredictionBarriers(stored?.predictionBarriers, predictionSides),
+        // Default ON; only an explicit stored false keeps it OFF.
+        marketQualificationFilter: stored?.marketQualificationFilter !== false,
         autoMarketMonitorFoundSound: normalizeMonitorSoundId(
             stored?.autoMarketMonitorFoundSound,
             MONITOR_FOUND_SOUND_DEFAULT
@@ -4025,14 +4345,30 @@ const mergeStoredConfig = (
         // DIGITOVER 0–8 / DIGITUNDER 1–9 ranges; the threshold keeps two
         // decimals; the scanner defaults ON (explicit false disables).
         ouAutomationBothEnabled: stored?.ouAutomationBothEnabled === true,
-        ouAutomationOverPrediction: Math.min(8, Math.max(0, Math.round(finiteStoredNumber(stored?.ouAutomationOverPrediction, 3)))),
-        ouAutomationUnderPrediction: Math.min(9, Math.max(1, Math.round(finiteStoredNumber(stored?.ouAutomationUnderPrediction, 6)))),
-        ouAutomationOverDataBarrier: Math.min(8, Math.max(0, Math.round(finiteStoredNumber(stored?.ouAutomationOverDataBarrier, 6)))),
-        ouAutomationUnderDataBarrier: Math.min(9, Math.max(1, Math.round(finiteStoredNumber(stored?.ouAutomationUnderDataBarrier, 3)))),
+        ouAutomationOverPrediction: Math.min(
+            8,
+            Math.max(0, Math.round(finiteStoredNumber(stored?.ouAutomationOverPrediction, 3)))
+        ),
+        ouAutomationUnderPrediction: Math.min(
+            9,
+            Math.max(1, Math.round(finiteStoredNumber(stored?.ouAutomationUnderPrediction, 6)))
+        ),
+        ouAutomationOverDataBarrier: Math.min(
+            8,
+            Math.max(0, Math.round(finiteStoredNumber(stored?.ouAutomationOverDataBarrier, 6)))
+        ),
+        ouAutomationUnderDataBarrier: Math.min(
+            9,
+            Math.max(1, Math.round(finiteStoredNumber(stored?.ouAutomationUnderDataBarrier, 3)))
+        ),
         ouAutomationThreshold: normalizeOuaThreshold(stored?.ouAutomationThreshold),
-        ouAutomationPredictionMinimum: Math.min(100, Math.max(0,
-            finiteStoredNumber(stored?.ouAutomationPredictionMinimum, DEFAULT_CONFIG.ouAutomationPredictionMinimum)
-        )),
+        ouAutomationPredictionMinimum: Math.min(
+            100,
+            Math.max(
+                0,
+                finiteStoredNumber(stored?.ouAutomationPredictionMinimum, DEFAULT_CONFIG.ouAutomationPredictionMinimum)
+            )
+        ),
         ouAutomationEqualityTolerance: normalizeOuaEqualityTolerance(stored?.ouAutomationEqualityTolerance),
         ouAutomationPullbacks: stored?.ouAutomationPullbacks === 1 ? 1 : OUA_PULLBACKS_DEFAULT,
         ouAutomationScannerEnabled: stored?.ouAutomationScannerEnabled !== false,
@@ -4040,70 +4376,132 @@ const mergeStoredConfig = (
         ouAutomationMarkets: normalizeOuaMarketSelection(stored?.ouAutomationMarkets),
         ouAutomationPanelSettings: normalizeOuaPanelSettings(stored?.ouAutomationPanelSettings),
         trendScannerEnabled: stored?.trendScannerEnabled === true,
-        trendScannerTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerTimeframe as string) ? stored?.trendScannerTimeframe : '1h') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
-        trendScannerDirection: (stored?.trendScannerDirection === 'bullish' || stored?.trendScannerDirection === 'bearish') ? stored.trendScannerDirection : 'both',
+        trendScannerTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerTimeframe as string)
+            ? stored?.trendScannerTimeframe
+            : '1h') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
+        trendScannerDirection:
+            stored?.trendScannerDirection === 'bullish' || stored?.trendScannerDirection === 'bearish'
+                ? stored.trendScannerDirection
+                : 'both',
         trendScannerEMA: stored?.trendScannerEMA !== false,
         trendScannerBB: stored?.trendScannerBB !== false,
         trendScannerCandleConfirmation: stored?.trendScannerCandleConfirmation !== false,
-        trendScannerConfirmationCount: Math.max(1, Math.round(finiteStoredNumber(stored?.trendScannerConfirmationCount, 3))),
-        trendScannerConfirmationTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerConfirmationTimeframe as string) ? stored?.trendScannerConfirmationTimeframe : '1m') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
+        trendScannerConfirmationCount: Math.max(
+            1,
+            Math.round(finiteStoredNumber(stored?.trendScannerConfirmationCount, 3))
+        ),
+        trendScannerConfirmationTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(
+            stored?.trendScannerConfirmationTimeframe as string
+        )
+            ? stored?.trendScannerConfirmationTimeframe
+            : '1m') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
         trendScannerAutoExecute: stored?.trendScannerAutoExecute === true,
         // Rise/Fall Trend Identifier — persisted exactly like the Auto
         // Market Trend Scanner fields: explicit-true opt-in, timeframe
         // whitelist, direction whitelist, confirmation components default
         // ON, confirmation count clamped to at least 1.
         riseFallTrendIdentifierEnabled: stored?.riseFallTrendIdentifierEnabled === true,
-        riseFallTrendIdentifierTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.riseFallTrendIdentifierTimeframe as string) ? stored?.riseFallTrendIdentifierTimeframe : '1h') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
-        riseFallTrendIdentifierDirection: (stored?.riseFallTrendIdentifierDirection === 'bullish' || stored?.riseFallTrendIdentifierDirection === 'bearish') ? stored.riseFallTrendIdentifierDirection : 'both',
+        riseFallTrendIdentifierTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(
+            stored?.riseFallTrendIdentifierTimeframe as string
+        )
+            ? stored?.riseFallTrendIdentifierTimeframe
+            : '1h') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
+        riseFallTrendIdentifierDirection:
+            stored?.riseFallTrendIdentifierDirection === 'bullish' ||
+            stored?.riseFallTrendIdentifierDirection === 'bearish'
+                ? stored.riseFallTrendIdentifierDirection
+                : 'both',
         riseFallTrendIdentifierEMA: stored?.riseFallTrendIdentifierEMA !== false,
         riseFallTrendIdentifierBB: stored?.riseFallTrendIdentifierBB !== false,
         riseFallTrendIdentifierCandleConfirmation: stored?.riseFallTrendIdentifierCandleConfirmation !== false,
-        riseFallTrendIdentifierConfirmationCount: Math.max(1, Math.round(finiteStoredNumber(stored?.riseFallTrendIdentifierConfirmationCount, 3))),
-        riseFallTrendIdentifierConfirmationTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.riseFallTrendIdentifierConfirmationTimeframe as string) ? stored?.riseFallTrendIdentifierConfirmationTimeframe : '1m') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
+        riseFallTrendIdentifierConfirmationCount: Math.max(
+            1,
+            Math.round(finiteStoredNumber(stored?.riseFallTrendIdentifierConfirmationCount, 3))
+        ),
+        riseFallTrendIdentifierConfirmationTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(
+            stored?.riseFallTrendIdentifierConfirmationTimeframe as string
+        )
+            ? stored?.riseFallTrendIdentifierConfirmationTimeframe
+            : '1m') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
         // Editable indicator values — normalized with the Advanced Candle
         // Master clamps: periods are integers of at least 2, deviation is a
         // decimal of at least 0.1.
-        riseFallTrendIdentifierEmaPeriod: Math.max(2, Math.round(finiteStoredNumber(stored?.riseFallTrendIdentifierEmaPeriod, 14))),
-        riseFallTrendIdentifierBbPeriod: Math.max(2, Math.round(finiteStoredNumber(stored?.riseFallTrendIdentifierBbPeriod, 20))),
-        riseFallTrendIdentifierBbDeviation: Math.max(0.1, finiteStoredNumber(stored?.riseFallTrendIdentifierBbDeviation, 2)),
+        riseFallTrendIdentifierEmaPeriod: Math.max(
+            2,
+            Math.round(finiteStoredNumber(stored?.riseFallTrendIdentifierEmaPeriod, 14))
+        ),
+        riseFallTrendIdentifierBbPeriod: Math.max(
+            2,
+            Math.round(finiteStoredNumber(stored?.riseFallTrendIdentifierBbPeriod, 20))
+        ),
+        riseFallTrendIdentifierBbDeviation: Math.max(
+            0.1,
+            finiteStoredNumber(stored?.riseFallTrendIdentifierBbDeviation, 2)
+        ),
         // New contract families — unsafe stored values resolve to the
         // verified defaults (never propagated into a proposal request).
         // Offsets re-validate through the catalog parser; optional-chaining
         // keeps undefined / malformed stored values on the default path.
-        barrierUpper: isValidBarrierOffset(`${stored?.barrierUpper ?? ''}`) ? `${stored?.barrierUpper}` : DEFAULT_CONFIG.barrierUpper,
-        barrierLower: isValidBarrierOffset(`${stored?.barrierLower ?? ''}`) ? `${stored?.barrierLower}` : DEFAULT_CONFIG.barrierLower,
+        barrierUpper: isValidBarrierOffset(`${stored?.barrierUpper ?? ''}`)
+            ? `${stored?.barrierUpper}`
+            : DEFAULT_CONFIG.barrierUpper,
+        barrierLower: isValidBarrierOffset(`${stored?.barrierLower ?? ''}`)
+            ? `${stored?.barrierLower}`
+            : DEFAULT_CONFIG.barrierLower,
         barrierUpperCustom: stored?.barrierUpperCustom === true,
         barrierLowerCustom: stored?.barrierLowerCustom === true,
-        barrierTouch: isValidBarrierOffset(`${stored?.barrierTouch ?? ''}`) ? `${stored?.barrierTouch}` : DEFAULT_CONFIG.barrierTouch,
+        barrierTouch: isValidBarrierOffset(`${stored?.barrierTouch ?? ''}`)
+            ? `${stored?.barrierTouch}`
+            : DEFAULT_CONFIG.barrierTouch,
         barrierTouchCustom: stored?.barrierTouchCustom === true,
-        vanillaStrike: isValidBarrierOffset(`${stored?.vanillaStrike ?? ''}`) ? `${stored?.vanillaStrike}` : DEFAULT_CONFIG.vanillaStrike,
+        vanillaStrike: isValidBarrierOffset(`${stored?.vanillaStrike ?? ''}`)
+            ? `${stored?.vanillaStrike}`
+            : DEFAULT_CONFIG.vanillaStrike,
         vanillaStrikeCustom: stored?.vanillaStrikeCustom === true,
-        turboBarrier: isValidBarrierOffset(`${stored?.turboBarrier ?? ''}`) ? `${stored?.turboBarrier}` : DEFAULT_CONFIG.turboBarrier,
+        turboBarrier: isValidBarrierOffset(`${stored?.turboBarrier ?? ''}`)
+            ? `${stored?.turboBarrier}`
+            : DEFAULT_CONFIG.turboBarrier,
         turboBarrierCustom: stored?.turboBarrierCustom === true,
-        multiplier: MULTIPLIER_CHOICES.includes(Number(stored?.multiplier) as never) ? Number(stored?.multiplier) : DEFAULT_CONFIG.multiplier,
+        multiplier: MULTIPLIER_CHOICES.includes(Number(stored?.multiplier) as never)
+            ? Number(stored?.multiplier)
+            : DEFAULT_CONFIG.multiplier,
         multiplierLimitOrderEnabled: stored?.multiplierLimitOrderEnabled === true,
-        multiplierTakeProfit: Math.max(0, finiteStoredNumber(stored?.multiplierTakeProfit, DEFAULT_CONFIG.multiplierTakeProfit)),
-        multiplierStopLoss: Math.max(0, finiteStoredNumber(stored?.multiplierStopLoss, DEFAULT_CONFIG.multiplierStopLoss)),
-        multiplierCancellation: (CANCELLATION_OPTIONS as readonly string[]).includes(String(stored?.multiplierCancellation))
+        multiplierTakeProfit: Math.max(
+            0,
+            finiteStoredNumber(stored?.multiplierTakeProfit, DEFAULT_CONFIG.multiplierTakeProfit)
+        ),
+        multiplierStopLoss: Math.max(
+            0,
+            finiteStoredNumber(stored?.multiplierStopLoss, DEFAULT_CONFIG.multiplierStopLoss)
+        ),
+        multiplierCancellation: (CANCELLATION_OPTIONS as readonly string[]).includes(
+            String(stored?.multiplierCancellation)
+        )
             ? (stored?.multiplierCancellation as CancellationOption)
             : 'none',
         // Accumulators — only growth rates that are exact per-tick
         // fractions in the API's verified band are restored; anything
         // else falls back to the 3% default. Take-profit mirrors the
         // multiplier limit-order persistence rules.
-        accumulatorGrowthRate: Number.isFinite(Number(stored?.accumulatorGrowthRate))
-            && Number(stored?.accumulatorGrowthRate) >= 0.001 && Number(stored?.accumulatorGrowthRate) <= 0.05
-            ? Number(stored?.accumulatorGrowthRate)
-            : DEFAULT_CONFIG.accumulatorGrowthRate,
+        accumulatorGrowthRate:
+            Number.isFinite(Number(stored?.accumulatorGrowthRate)) &&
+            Number(stored?.accumulatorGrowthRate) >= 0.001 &&
+            Number(stored?.accumulatorGrowthRate) <= 0.05
+                ? Number(stored?.accumulatorGrowthRate)
+                : DEFAULT_CONFIG.accumulatorGrowthRate,
         accumulatorTakeProfitEnabled: stored?.accumulatorTakeProfitEnabled === true,
-        accumulatorTakeProfit: Math.max(0, finiteStoredNumber(stored?.accumulatorTakeProfit, DEFAULT_CONFIG.accumulatorTakeProfit)),
+        accumulatorTakeProfit: Math.max(
+            0,
+            finiteStoredNumber(stored?.accumulatorTakeProfit, DEFAULT_CONFIG.accumulatorTakeProfit)
+        ),
         // Stake List — the comma-separated sequence is persisted verbatim
         // (the user's order is the feature). Only a genuinely missing or
         // non-string stored value falls back to the default list; invalid
         // ENTRIES inside the string are filtered at parse time.
-        stakeList: typeof stored?.stakeList === 'string' && stored.stakeList.trim()
-            ? stored.stakeList
-            : DEFAULT_CONFIG.stakeList,
+        stakeList:
+            typeof stored?.stakeList === 'string' && stored.stakeList.trim()
+                ? stored.stakeList
+                : DEFAULT_CONFIG.stakeList,
     };
 };
 
@@ -4123,10 +4521,12 @@ function normalizeOupAdvancedGaps(stored: unknown): OupAdvancedGapConfig[] {
     const normalizeSide = (side: any, defaultBoundary: number) => ({
         enabled: side?.enabled !== false,
         maxGap: Math.max(0, finiteStoredNumber(side?.maxGap, 0.3)),
-        directionCheck: side?.directionCheck === 'above' || side?.directionCheck === 'below'
-            ? side.directionCheck
-            : 'none',
-        directionBoundary: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(side?.directionBoundary, defaultBoundary)))),
+        directionCheck:
+            side?.directionCheck === 'above' || side?.directionCheck === 'below' ? side.directionCheck : 'none',
+        directionBoundary: Math.min(
+            9,
+            Math.max(0, Math.round(finiteStoredNumber(side?.directionBoundary, defaultBoundary)))
+        ),
     });
     const result: OupAdvancedGapConfig[] = stored.map((entry: any, i: number) => ({
         over: normalizeSide(entry?.over, 4),
@@ -4227,8 +4627,11 @@ export function applyTradingLabDefaultsV3(): void {
         if (typeof blob !== 'object' || blob === null || Array.isArray(blob)) return;
         if (blob[DEFAULTS_MIGRATION_V3_MARKER] === true) return;
         const accumulators = blob.accumulators;
-        if (typeof accumulators === 'object' && accumulators !== null
-            && accumulators.accumulatorGrowthRate === OLD_ACCUMULATOR_GROWTH_DEFAULT) {
+        if (
+            typeof accumulators === 'object' &&
+            accumulators !== null &&
+            accumulators.accumulatorGrowthRate === OLD_ACCUMULATOR_GROWTH_DEFAULT
+        ) {
             accumulators.accumulatorGrowthRate = DEFAULT_CONFIG.accumulatorGrowthRate;
         }
         blob[DEFAULTS_MIGRATION_V3_MARKER] = true;
@@ -4262,18 +4665,45 @@ const NEW_FAMILY_CONFIG_DEFAULTS: Record<NewContractFamily, Partial<ContractType
 };
 
 const NEW_FAMILY_CONFIG_ENTRIES = (
-    stored: Partial<Record<string, unknown>> | undefined,
+    stored: Partial<Record<string, unknown>> | undefined
 ): Pick<Record<DigitContractType, ContractTypeConfig>, NewContractFamily> => ({
-    multipliers: mergeStoredConfig(stored?.multipliers as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.multipliers),
-    touch_no_touch: mergeStoredConfig(stored?.touch_no_touch as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.touch_no_touch),
-    vanilla_options: mergeStoredConfig(stored?.vanilla_options as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.vanilla_options),
-    turbo_options: mergeStoredConfig(stored?.turbo_options as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.turbo_options),
-    between_contracts: mergeStoredConfig(stored?.between_contracts as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.between_contracts),
-    in_out_contracts: mergeStoredConfig(stored?.in_out_contracts as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.in_out_contracts),
-    asian_options: mergeStoredConfig(stored?.asian_options as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.asian_options),
-    reset_call_put: mergeStoredConfig(stored?.reset_call_put as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.reset_call_put),
+    multipliers: mergeStoredConfig(
+        stored?.multipliers as Partial<ContractTypeConfig> | undefined,
+        NEW_FAMILY_CONFIG_DEFAULTS.multipliers
+    ),
+    touch_no_touch: mergeStoredConfig(
+        stored?.touch_no_touch as Partial<ContractTypeConfig> | undefined,
+        NEW_FAMILY_CONFIG_DEFAULTS.touch_no_touch
+    ),
+    vanilla_options: mergeStoredConfig(
+        stored?.vanilla_options as Partial<ContractTypeConfig> | undefined,
+        NEW_FAMILY_CONFIG_DEFAULTS.vanilla_options
+    ),
+    turbo_options: mergeStoredConfig(
+        stored?.turbo_options as Partial<ContractTypeConfig> | undefined,
+        NEW_FAMILY_CONFIG_DEFAULTS.turbo_options
+    ),
+    between_contracts: mergeStoredConfig(
+        stored?.between_contracts as Partial<ContractTypeConfig> | undefined,
+        NEW_FAMILY_CONFIG_DEFAULTS.between_contracts
+    ),
+    in_out_contracts: mergeStoredConfig(
+        stored?.in_out_contracts as Partial<ContractTypeConfig> | undefined,
+        NEW_FAMILY_CONFIG_DEFAULTS.in_out_contracts
+    ),
+    asian_options: mergeStoredConfig(
+        stored?.asian_options as Partial<ContractTypeConfig> | undefined,
+        NEW_FAMILY_CONFIG_DEFAULTS.asian_options
+    ),
+    reset_call_put: mergeStoredConfig(
+        stored?.reset_call_put as Partial<ContractTypeConfig> | undefined,
+        NEW_FAMILY_CONFIG_DEFAULTS.reset_call_put
+    ),
     accumulators: (() => {
-        const accumulatorConfig = mergeStoredConfig(stored?.accumulators as Partial<ContractTypeConfig> | undefined, NEW_FAMILY_CONFIG_DEFAULTS.accumulators);
+        const accumulatorConfig = mergeStoredConfig(
+            stored?.accumulators as Partial<ContractTypeConfig> | undefined,
+            NEW_FAMILY_CONFIG_DEFAULTS.accumulators
+        );
         // Accumulators carry NO money management — the zip-faithful
         // control set is the growth rate + optional take-profit (the
         // Accumulator Settings card) and the stake (Trade Settings).
@@ -4292,44 +4722,67 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
         applyTradingLabDefaultsV2();
         applyTradingLabDefaultsV3();
         const raw = localStorage.getItem(STORAGE_KEY);
-        if (!raw) return {
-            over_under: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
-            over_under_automation: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
-            even_odd: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
-            matches_differs: mergeStoredConfig(),
-            matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
-            differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
-            signal_seeker: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
-            advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
-            rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' }),
-            rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
-            only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
-            high_low_tick: mergeStoredConfig(undefined, {
-                prediction: 'tick_high',
-                // Default tick duration is 5 (was 10). The selected tick
-                // is also 5, so the default market trades the full
-                // 5-tick window with the selected tick at the last
-                // position. Users can still adjust the duration up to
-                // 10 ticks in the UI.
-                purchaseDuration: 5,
-                durationUnit: 't',
-                highLowTickSelectedTick: 5,
-            }),
-            strategy_builder: mergeStoredConfig(),
-            ...NEW_FAMILY_CONFIG_ENTRIES(undefined),
-        };
+        if (!raw)
+            return {
+                over_under: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
+                over_under_automation: mergeStoredConfig(undefined, {
+                    prediction: 'over',
+                    executionMode: 'continuous',
+                }),
+                even_odd: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
+                matches_differs: mergeStoredConfig(),
+                matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
+                differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
+                signal_seeker: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
+                advanced_over_under_pro: mergeStoredConfig(undefined, {
+                    prediction: 'over',
+                    executionMode: 'continuous',
+                }),
+                rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' }),
+                rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
+                only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
+                high_low_tick: mergeStoredConfig(undefined, {
+                    prediction: 'tick_high',
+                    // Default tick duration is 5 (was 10). The selected tick
+                    // is also 5, so the default market trades the full
+                    // 5-tick window with the selected tick at the last
+                    // position. Users can still adjust the duration up to
+                    // 10 ticks in the UI.
+                    purchaseDuration: 5,
+                    durationUnit: 't',
+                    highLowTickSelectedTick: 5,
+                }),
+                strategy_builder: mergeStoredConfig(),
+                ...NEW_FAMILY_CONFIG_ENTRIES(undefined),
+            };
         const parsed = JSON.parse(raw) as StoredConfig;
         return {
             over_under: mergeStoredConfig(parsed.over_under, { executionMode: 'continuous' }),
-            over_under_automation: mergeStoredConfig(parsed.over_under_automation, { prediction: 'over', executionMode: 'continuous' }),
+            over_under_automation: mergeStoredConfig(parsed.over_under_automation, {
+                prediction: 'over',
+                executionMode: 'continuous',
+            }),
             even_odd: mergeStoredConfig(parsed.even_odd, { executionMode: 'continuous' }),
             matches_differs: mergeStoredConfig(parsed.matches_differs),
-            matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches', executionMode: 'continuous' }),
-            differs_tool: mergeStoredConfig(parsed.differs_tool, { prediction: 'differs', executionMode: 'continuous' }),
+            matches_tool: mergeStoredConfig(parsed.matches_tool, {
+                prediction: 'matches',
+                executionMode: 'continuous',
+            }),
+            differs_tool: mergeStoredConfig(parsed.differs_tool, {
+                prediction: 'differs',
+                executionMode: 'continuous',
+            }),
             signal_seeker: mergeStoredConfig(parsed.signal_seeker, { executionMode: 'continuous' }),
-            advanced_over_under_pro: mergeStoredConfig(parsed.advanced_over_under_pro, { prediction: 'over', executionMode: 'continuous' }),
+            advanced_over_under_pro: mergeStoredConfig(parsed.advanced_over_under_pro, {
+                prediction: 'over',
+                executionMode: 'continuous',
+            }),
             rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 1, executionMode: 'continuous' }),
-            rise_fall_tool: { ...mergeStoredConfig(parsed.rise_fall_tool, { purchaseDuration: 1, durationUnit: 'm' }), purchaseDuration: 1, durationUnit: 'm' as DurationUnit },
+            rise_fall_tool: {
+                ...mergeStoredConfig(parsed.rise_fall_tool, { purchaseDuration: 1, durationUnit: 'm' }),
+                purchaseDuration: 1,
+                durationUnit: 'm' as DurationUnit,
+            },
             only_ups_downs: mergeStoredConfig(parsed.only_ups_downs, { purchaseDuration: 2 }),
             // High/Low Tick is a tick-duration contract: durationUnit is
             // always forced to 't' (never seconds/minutes), mirroring how
@@ -4382,45 +4835,77 @@ export function saveConfig(contractType: DigitContractType, config: ContractType
         all[contractType] = config;
         const existingRaw = localStorage.getItem(STORAGE_KEY);
         let existing: Record<string, unknown> = {};
-        try { existing = JSON.parse(existingRaw || '{}'); } catch { /* empty */ }
+        try {
+            existing = JSON.parse(existingRaw || '{}');
+        } catch {
+            /* empty */
+        }
         localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...existing, ...all }));
-    } catch { /* silent */ }
+    } catch {
+        /* silent */
+    }
 }
 
-export function saveAnalysisPrefs(data: { contractType: DigitContractType; tickCount: number; barrier: number; barrierMode?: BarrierMode; barrierRank?: string; settlementSoundsEnabled?: boolean }): void {
+export function saveAnalysisPrefs(data: {
+    contractType: DigitContractType;
+    tickCount: number;
+    barrier: number;
+    barrierMode?: BarrierMode;
+    barrierRank?: string;
+    settlementSoundsEnabled?: boolean;
+}): void {
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
         let existing: Record<string, unknown> = {};
-        try { existing = JSON.parse(raw || '{}'); } catch { /* empty */ }
+        try {
+            existing = JSON.parse(raw || '{}');
+        } catch {
+            /* empty */
+        }
         localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...existing, ...data }));
-    } catch { /* silent */ }
+    } catch {
+        /* silent */
+    }
 }
 
 // Validate every hedge leg before sending all buy requests together. This
 // prevents a known-invalid leg from leaving the user with a partial hedge.
 export async function purchaseDigitContractsBatch(
     params: DigitContractPurchaseParams[],
-    control: PurchaseExecutionControl = {},
+    control: PurchaseExecutionControl = {}
 ): Promise<DigitContractPurchaseResult[]> {
     if (!params.length) return [];
     if (!isPurchaseExecutionActive(control)) {
-        return params.map(() => ({ contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Hedge purchase cancelled before proposal' }));
+        return params.map(() => ({
+            contract_id: '',
+            buy_price: 0,
+            payout: 0,
+            balance_after: 0,
+            error: 'Hedge purchase cancelled before proposal',
+        }));
     }
     if (!api_base?.api) {
-        return params.map(() => ({ contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'API not connected' }));
+        return params.map(() => ({
+            contract_id: '',
+            buy_price: 0,
+            payout: 0,
+            balance_after: 0,
+            error: 'API not connected',
+        }));
     }
 
     const reference = params[0];
-    const hasMixedTiming = params.some(item =>
-        item.symbol !== reference.symbol ||
-        item.currency !== reference.currency ||
-        item.duration !== reference.duration ||
-        (item.durationUnit || 't') !== (reference.durationUnit || 't') ||
-        // High/Low Tick hedge legs must also share the selected tick so
-        // both legs settle on the same exit tick — a mismatched tick would
-        // silently break the same-entry/same-exit hedge invariant.
-        (isHighLowTickDerivType(item.contractType) &&
-            (item.selectedTick ?? 0) !== (reference.selectedTick ?? 0)));
+    const hasMixedTiming = params.some(
+        item =>
+            item.symbol !== reference.symbol ||
+            item.currency !== reference.currency ||
+            item.duration !== reference.duration ||
+            (item.durationUnit || 't') !== (reference.durationUnit || 't') ||
+            // High/Low Tick hedge legs must also share the selected tick so
+            // both legs settle on the same exit tick — a mismatched tick would
+            // silently break the same-entry/same-exit hedge invariant.
+            (isHighLowTickDerivType(item.contractType) && (item.selectedTick ?? 0) !== (reference.selectedTick ?? 0))
+    );
     if (hasMixedTiming) {
         return params.map(() => ({
             contract_id: '',
@@ -4431,29 +4916,33 @@ export async function purchaseDigitContractsBatch(
         }));
     }
 
-    const proposals = await Promise.all(params.map(async item => {
-        if (!isPurchaseExecutionActive(control)) return { error: 'Hedge purchase cancelled before proposal' };
-        // Shared request builder — byte-identical to the single-contract
-        // proposal shape for every contract type, including the
-        // High/Low Tick legs (underlying_symbol + selected_tick, never a
-        // parallel `symbol` field).
-        const request = makeProposalRequest(item);
-        try {
-            const response: any = await api_base.api.send(request);
-            if (!isPurchaseExecutionActive(control)) return { error: 'Hedge purchase cancelled before buy' };
-            if (response?.error || !response?.proposal?.id) {
-                return { error: String(response?.error?.message || response?.error?.code || 'No proposal response') };
+    const proposals = await Promise.all(
+        params.map(async item => {
+            if (!isPurchaseExecutionActive(control)) return { error: 'Hedge purchase cancelled before proposal' };
+            // Shared request builder — byte-identical to the single-contract
+            // proposal shape for every contract type, including the
+            // High/Low Tick legs (underlying_symbol + selected_tick, never a
+            // parallel `symbol` field).
+            const request = makeProposalRequest(item);
+            try {
+                const response: any = await api_base.api.send(request);
+                if (!isPurchaseExecutionActive(control)) return { error: 'Hedge purchase cancelled before buy' };
+                if (response?.error || !response?.proposal?.id) {
+                    return {
+                        error: String(response?.error?.message || response?.error?.code || 'No proposal response'),
+                    };
+                }
+                return {
+                    proposalId: String(response.proposal.id),
+                    askPrice: parseFloat(response.proposal.ask_price) || item.stake,
+                    // Each hedge leg mirrors with ITS OWN contract parameters.
+                    copyParameters: toCopyTradingParameters(request),
+                };
+            } catch (error: unknown) {
+                return { error: error instanceof Error ? error.message : 'Proposal network error' };
             }
-            return {
-                proposalId: String(response.proposal.id),
-                askPrice: parseFloat(response.proposal.ask_price) || item.stake,
-                // Each hedge leg mirrors with ITS OWN contract parameters.
-                copyParameters: toCopyTradingParameters(request),
-            };
-        } catch (error: unknown) {
-            return { error: error instanceof Error ? error.message : 'Proposal network error' };
-        }
-    }));
+        })
+    );
 
     const invalidProposal = proposals.find(proposal => 'error' in proposal);
     if (invalidProposal && 'error' in invalidProposal) {
@@ -4476,51 +4965,64 @@ export async function purchaseDigitContractsBatch(
         }));
     }
 
-    return Promise.all(proposals.map(async (proposal, index) => {
-        if (!('proposalId' in proposal)) {
-            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Hedge proposal unavailable' };
-        }
-        if (!isPurchaseExecutionActive(control)) {
-            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Hedge purchase cancelled before buy' };
-        }
-        // Each leg buys directly; only accepted legs are mirrored, without awaiting copying.
-        const legCopyParameters =
-            (proposal as { copyParameters?: Record<string, unknown> }).copyParameters || {};
-        const legCopySourceId = makeCopySourceTransactionId();
-        try {
-            const response: any = await sendLabPurchase({ buy: proposal.proposalId, price: proposal.askPrice });
-            if (response?.error || !response?.buy || !response.buy.contract_id) {
-                abortCopyTradeMirroring(legCopySourceId);
+    return Promise.all(
+        proposals.map(async (proposal, index) => {
+            if (!('proposalId' in proposal)) {
                 return {
                     contract_id: '',
                     buy_price: 0,
                     payout: 0,
                     balance_after: 0,
-                    error: `Hedge buy failed: ${String(response?.error?.message || response?.error?.code || 'No buy response')}`,
+                    error: 'Hedge proposal unavailable',
                 };
             }
-            // Copy accepted legs independently without blocking trader execution.
-            dispatchCopyTradeMirroring(legCopyParameters, legCopySourceId);
-            return {
-                contract_id: String(response.buy.contract_id),
-                buy_price: parseFloat(response.buy.buy_price) || params[index].stake,
-                payout: parseFloat(response.buy.payout) || 0,
-                balance_after: parseFloat(response.buy.balance_after) || 0,
-                buy_time: response.buy.buy_time,
-                transaction_ids: response.buy.transaction_ids
-                    ? { buy: parseInt(response.buy.transaction_ids.buy) }
-                    : undefined,
-            };
-        } catch (error: unknown) {
-            return {
-                contract_id: '',
-                buy_price: 0,
-                payout: 0,
-                balance_after: 0,
-                error: `Hedge buy failed: ${error instanceof Error ? error.message : 'Network error'}`,
-            };
-        }
-    })).then((results: DigitContractPurchaseResult[]) => {
+            if (!isPurchaseExecutionActive(control)) {
+                return {
+                    contract_id: '',
+                    buy_price: 0,
+                    payout: 0,
+                    balance_after: 0,
+                    error: 'Hedge purchase cancelled before buy',
+                };
+            }
+            // Each leg buys directly; only accepted legs are mirrored, without awaiting copying.
+            const legCopyParameters = (proposal as { copyParameters?: Record<string, unknown> }).copyParameters || {};
+            const legCopySourceId = makeCopySourceTransactionId();
+            try {
+                const response: any = await sendLabPurchase({ buy: proposal.proposalId, price: proposal.askPrice });
+                if (response?.error || !response?.buy || !response.buy.contract_id) {
+                    abortCopyTradeMirroring(legCopySourceId);
+                    return {
+                        contract_id: '',
+                        buy_price: 0,
+                        payout: 0,
+                        balance_after: 0,
+                        error: `Hedge buy failed: ${String(response?.error?.message || response?.error?.code || 'No buy response')}`,
+                    };
+                }
+                // Copy accepted legs independently without blocking trader execution.
+                dispatchCopyTradeMirroring(legCopyParameters, legCopySourceId);
+                return {
+                    contract_id: String(response.buy.contract_id),
+                    buy_price: parseFloat(response.buy.buy_price) || params[index].stake,
+                    payout: parseFloat(response.buy.payout) || 0,
+                    balance_after: parseFloat(response.buy.balance_after) || 0,
+                    buy_time: response.buy.buy_time,
+                    transaction_ids: response.buy.transaction_ids
+                        ? { buy: parseInt(response.buy.transaction_ids.buy) }
+                        : undefined,
+                };
+            } catch (error: unknown) {
+                return {
+                    contract_id: '',
+                    buy_price: 0,
+                    payout: 0,
+                    balance_after: 0,
+                    error: `Hedge buy failed: ${error instanceof Error ? error.message : 'Network error'}`,
+                };
+            }
+        })
+    ).then((results: DigitContractPurchaseResult[]) => {
         // ── Purchased legs are REAL MONEY — they are never rewritten into
         // errors. An earlier revision marked an entire batch as an error
         // when the broker acknowledged the legs with different buy_time
