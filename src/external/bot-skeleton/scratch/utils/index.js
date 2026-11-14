@@ -34,6 +34,7 @@ const purchase_block_types = [
     'purchase_even_odd_streak_hedge_strategy',
     'purchase_outer_zone_over_under_recovery_strategy',
     'purchase_digit_over_under',
+    'volatility_rotation_entry',
 ];
 
 const normal_trade_options_block_types = ['trade_definition_tradeoptions', 'trade_definition_stable_tradeoptions'];

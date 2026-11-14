@@ -4,3 +4,4 @@ import './candle_open_entry';
 import './hedge_pair';
 import './ask_price';
 import './payout';
+import './volatility_rotation';

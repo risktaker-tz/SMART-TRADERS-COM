@@ -127,6 +127,10 @@ const Interpreter = () => {
         const { getTicksInterface, alert, prompt, sleep, console: custom_console } = bot_interface;
         const ticks_interface = getTicksInterface;
 
+        for (const name of ['getVolatilityRotationSymbols', 'switchVolatilityRotationMarket']) {
+            ticks_interface[name] = bot_interface[name];
+        }
+
         js_interpreter.setProperty(scope, 'console', js_interpreter.nativeToPseudo(custom_console));
         js_interpreter.setProperty(scope, 'alert', js_interpreter.nativeToPseudo(alert));
         js_interpreter.setProperty(scope, 'prompt', js_interpreter.nativeToPseudo(prompt));

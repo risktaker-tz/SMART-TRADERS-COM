@@ -22,6 +22,7 @@ import {
     advancedScanOuterZoneHedgeMarkets,
     advancedScanMarketGroupQuality,
     advancedScanMarkets,
+    getAdvancedMarketGroupSymbols,
     getAdvancedBestMarketFound,
     getAdvancedBestMarketName,
     getAdvancedBestMarketReason,
@@ -209,6 +210,32 @@ const getBotInterface = tradeEngine => {
         getAdvancedQualityScanDetails: () => getAdvancedQualityScanDetails(tradeEngine),
         getAdvancedLatestRfTicks: (count, symbol) => getAdvancedLatestRfTicks(tradeEngine, count, symbol),
         getAdvancedLatestDigits: (count, symbol) => getAdvancedLatestDigits(tradeEngine, count, symbol),
+        getVolatilityRotationSymbols: async () =>
+            JSON.stringify(
+                [
+                    ...new Set(
+                        (await getAdvancedMarketGroupSymbols('digit_supported_indices'))
+                            .map(market => market.symbol)
+                            .filter(symbol => /^(?:R_\d+|1HZ\d+V)$/i.test(symbol))
+                    ),
+                ].sort()
+            ),
+        switchVolatilityRotationMarket: async symbol => {
+            if (!/^(?:R_\d+|1HZ\d+V)$/i.test(symbol)) return false;
+            tradeEngine.options = { ...tradeEngine.options, symbol };
+            tradeEngine.tradeOptions = { ...tradeEngine.tradeOptions, symbol };
+            await tradeEngine.watchTicks(symbol);
+            return true;
+        },
+        getVolatilityRotationTick: () => {
+            const tick = tradeEngine.getCachedLastTickRaw();
+            const digits = tradeEngine.getCachedLastDigitList();
+            return JSON.stringify({
+                epoch: Number(tick?.epoch || 0),
+                digit: digits[digits.length - 1],
+                symbol: tradeEngine.symbol,
+            });
+        },
         switchToAdvancedMarket: symbol => switchToAdvancedMarket(tradeEngine, symbol),
         switchToAdvancedBestMarket: () => switchToAdvancedBestMarket(tradeEngine),
         resetAdvancedDigitZoneHedgeSignals: () => resetAdvancedDigitZoneHedgeSignals(tradeEngine),
