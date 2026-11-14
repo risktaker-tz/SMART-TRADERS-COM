@@ -17,6 +17,7 @@ import {
     discoverStrategyMarkets,
     getHotProposalKey,
     getLastDigitForSymbol,
+    getMarketContractTypes,
     getPreferredAutoMarketCandidateIndex,
     getSettlementSoundId,
     getTickDelay,
@@ -1692,6 +1693,36 @@ describe('Trading Lab supported-market discovery', () => {
 
         expect(markets.map(market => market.symbol)).toEqual(['JD10']);
         expect(markets[0].contractTypes).toContain('CALL');
+    });
+
+    it('EXE-01 (§9): a transient contracts_for failure is cached only briefly — the market retries after the negative window and recovers', async () => {
+        jest.useFakeTimers();
+        const mockedApiBase = api_base as unknown as { api: { send: jest.Mock } };
+        let failed = false;
+        mockedApiBase.api = {
+            send: jest.fn(() => {
+                if (!failed) {
+                    // One transient failure: the bot started before the
+                    // contracts_for data was ready (or a reconnect gap).
+                    failed = true;
+                    return Promise.resolve({ error: { code: 'RateLimit' } });
+                }
+                return Promise.resolve({
+                    contracts_for: {
+                        available: [{ contract_type: 'DIGITOVER' }, { contract_type: 'DIGITUNDER' }],
+                    },
+                });
+            }),
+        };
+        const symbol = 'EXE01-negative-ttl'; // module-level cache — unique to this test
+
+        expect(await getMarketContractTypes(symbol)).toEqual([]); // failure → empty, cached briefly
+        expect(await getMarketContractTypes(symbol)).toEqual([]); // still inside the negative window
+        await jest.advanceTimersByTimeAsync(16_000); // the negative window expires
+        expect(await getMarketContractTypes(symbol)).toEqual(['DIGITOVER', 'DIGITUNDER']); // retried, recovered
+        expect(await getMarketContractTypes(symbol)).toEqual(['DIGITOVER', 'DIGITUNDER']); // cached now
+        expect(mockedApiBase.api.send).toHaveBeenCalledTimes(2); // the last call served from cache
+        jest.useRealTimers();
     });
 
     it('uses each market pip precision when extracting its last digit', () => {

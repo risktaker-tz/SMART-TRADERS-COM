@@ -609,6 +609,268 @@ describe('Signal Seeker controller', () => {
         local.controller.stop();
     }, 40000);
 
+    // ─── EXECUTION RELIABILITY REPAIR (reference-commit investigation
+    // ─── d9bbb232..HEAD): the silent no-purchase root causes and their
+    // ─── deterministic reproductions ───
+    it('AV-01 (§8-C/§8-D): a transient contracts_for failure at startup can NEVER permanently exclude markets — the run waits RUNNING, self-heals and purchases', async () => {
+        const local = buildHarness();
+        // Simulate the bot starting BEFORE the contracts_for data is
+        // ready: every availability query fails while the gap lasts (the
+        // pre-repair code cached these failures forever — the exact
+        // silent no-purchase regression).
+        local.unavailable.push('A', 'B', 'C', 'D', 'E');
+        local.controller.start();
+        await local.flush();
+        await jest.advanceTimersByTimeAsync(2000);
+        expect(local.purchases).toHaveLength(0); // nothing scannable yet
+        expect(local.lastSnapshot?.running).toBe(true); // a RUNNING wait — never a silent death
+
+        // The transient cause clears; after the negative-result TTL (30 s)
+        // the markets re-join the scan automatically and Stage 1 executes.
+        local.unavailable.length = 0;
+        // The bounded pause backoff retries at +5 s/+15 s/+35 s (5 s base,
+        // doubling) — advance past the third retry so the TTL-expired
+        // re-query heals the availability cache and the scan proceeds.
+        await jest.advanceTimersByTimeAsync(70_000);
+        await local.flush();
+        expect(local.purchases.length).toBeGreaterThanOrEqual(1);
+        expect(local.purchases[0]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 2 });
+        local.controller.stop();
+    });
+
+    it('LOOP-01 (§9): an unexpected sequencer rejection NEVER kills execution silently — it surfaces as a paused run and the bounded backoff recovers it', async () => {
+        const local = buildHarness();
+        // One transient rejection on the first SCAN fetch (call 2 — call 1
+        // is the tick-stream window seed). The pre-repair code stopped the
+        // loop silently here while the UI kept showing "running".
+        const fetchCalls: string[] = [];
+        (local.deps.fetchRecentDigits as jest.Mock).mockImplementation(async (symbol: string) => {
+            fetchCalls.push(symbol);
+            if (fetchCalls.length === 2) throw new Error('transient socket drop');
+            return [...(local.seedBySymbol[symbol] ?? DEFAULT_SS_SEED)];
+        });
+        local.controller.start();
+        await local.flush();
+        expect(local.callbacks.notify).toHaveBeenCalledWith(
+            expect.stringContaining('Unexpected execution error'),
+            'signal_seeker_paused'
+        );
+        // The existing bounded backoff retries the loop; the transient
+        // cause is gone (only call 2 rejected) and Stage 1 executes.
+        await jest.advanceTimersByTimeAsync(12_000);
+        await local.flush();
+        expect(local.purchases[0]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 2 });
+        expect(local.lastSnapshot?.running).toBe(true);
+        local.controller.stop();
+    });
+
+    it('PROMPT-01 (§10): recovery executes on the ALREADY-MAINTAINED scan statistics — no extra pre-order fetch of the winner', async () => {
+        jest.useRealTimers();
+        const local = buildHarness();
+        local.controller.start();
+        await local.waitForPurchases(1);
+        await local.settleLast(-0.5);
+        await local.waitForPurchases(2);
+        // The Stage-2 winner appears in the fetch log exactly TWICE: the
+        // Stage-1 scan fetch + the owned tick-stream window seed for the
+        // newly-active market. The Stage-2 pass itself reused the fresh
+        // cache and bought WITHOUT a scan fetch of its own — the removed
+        // pre-order revalidation would have added a THIRD sequential
+        // round-trip right before the order.
+        expect(local.seedCalls.filter(entry => entry === local.purchases[1].symbol)).toHaveLength(2);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 6 });
+        local.controller.stop();
+    }, 30000);
+
+    it('WAIT-01 (§9): the recovery wait is DIFFERENTIATED — analysis windows filling vs. the best unqualified average — and resumes automatically', async () => {
+        jest.useRealTimers();
+        const local = buildHarness();
+        local.controller.start();
+        await local.waitForPurchases(1);
+        // Every OTHER market's analysis window is not ready (short samples).
+        for (const symbol of ['B', 'C', 'D', 'E']) local.seedBySymbol[symbol] = Array(100).fill(5);
+        await local.waitMs(1100); // scan cache goes stale → the next pass refetches
+        await local.settleLast(-0.35);
+        await local.waitMs(400);
+        expect(local.purchases).toHaveLength(1);
+        expect(local.lastSnapshot?.qualification?.reason).toContain('analysis windows still filling');
+
+        // Data ready but NOTHING qualifies (Under 6 averages 25%) → the
+        // wait surfaces the best unqualified average; still RUNNING.
+        for (const symbol of ['B', 'C', 'D', 'E']) {
+            local.seedBySymbol[symbol] = [
+                ...Array(250).fill(6),
+                ...Array(250).fill(7),
+                ...Array(250).fill(8),
+                ...Array(250).fill(9),
+            ];
+        }
+        await local.waitMs(1100);
+        await local.waitMs(400);
+        expect(local.purchases).toHaveLength(1);
+        expect(local.lastSnapshot?.qualification?.reason).toContain('best average');
+        expect(local.lastSnapshot?.running).toBe(true);
+
+        // A qualified market appears → the run resumes by itself.
+        for (const symbol of ['B', 'C', 'D', 'E']) delete local.seedBySymbol[symbol];
+        await local.waitMs(1100);
+        await local.waitForPurchases(2);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 6 });
+        local.controller.stop();
+    }, 45000);
+
+    it('STOP-REC (§12): a manual Stop during a recovery-stage wait exits cleanly — no purchase, no stale locks', async () => {
+        jest.useRealTimers();
+        const local = buildHarness();
+        local.controller.start();
+        await local.waitForPurchases(1);
+        for (const symbol of ['B', 'C', 'D', 'E']) {
+            local.seedBySymbol[symbol] = [
+                ...Array(250).fill(6),
+                ...Array(250).fill(7),
+                ...Array(250).fill(8),
+                ...Array(250).fill(9),
+            ];
+        }
+        await local.waitMs(1100);
+        await local.settleLast(-0.35);
+        await local.waitMs(600); // Stage 2 is waiting (nothing qualifies)
+        expect(local.purchases).toHaveLength(1);
+        local.controller.stop();
+        await local.waitMs(300);
+        expect(local.purchases).toHaveLength(1); // the stop prevented the recovery purchase
+        expect(local.lastSnapshot?.running).toBe(false);
+    }, 30000);
+
+    it('RESTART-CYCLE (§12): a restart after a completed Stage-4 cycle begins a FRESH Stage 1 with no stale locks and no duplicate purchases', async () => {
+        jest.useRealTimers();
+        const local = buildHarness();
+        local.controller.start();
+        // Full cycle on the default seeds: A O2 → B O2 → C O2 → D U6 →
+        // E O2 → A U6 (the S4 win completes the cycle back to Stage 1).
+        const settles = [0.35, 0.35, -0.35, -0.7, -1.4];
+        for (let index = 0; index < settles.length; index += 1) {
+            await local.waitForPurchases(index + 1);
+            await local.settleLast(settles[index]);
+        }
+        await local.waitForPurchases(6);
+        expect(local.purchases[5]).toMatchObject({ symbol: 'A', contractType: 'DIGITUNDER', barrier: 6 });
+        // Make every OTHER market fail ALL FOUR Stage-1 candidates: the
+        // losing digits 0/1/2 (Over 1 and Over 2) and 7/8/9 (Under 7 AND
+        // Under 8) all sit at 15% — every average above its gate → after
+        // the S4 win the fresh Stage-1 scan WAITS: no purchase is open,
+        // a clean stop point.
+        for (const symbol of ['B', 'C', 'D', 'E']) {
+            local.seedBySymbol[symbol] = [
+                ...Array(150).fill(0),
+                ...Array(150).fill(1),
+                ...Array(150).fill(2),
+                ...Array(25).fill(3),
+                ...Array(25).fill(4),
+                ...Array(25).fill(5),
+                ...Array(25).fill(6),
+                ...Array(150).fill(7),
+                ...Array(150).fill(8),
+                ...Array(150).fill(9),
+            ];
+        }
+        await local.waitMs(1100); // scan cache goes stale
+        await local.settleLast(2.8); // S4 WIN → the cycle completes
+        await local.waitMs(600);
+        expect(local.lastSnapshot?.phase).toBe('NORMAL_OVER_1');
+        expect(local.purchases).toHaveLength(6); // waiting — never an unqualified purchase
+        local.controller.stop(); // stopped while IDLE (no owned settlement)
+        await local.waitMs(200);
+        const purchasesBefore = local.purchases.length;
+        expect(purchasesBefore).toBe(6);
+        local.controller.start();
+        // The default sample returns → the fresh Stage-1 scan qualifies B.
+        for (const symbol of ['B', 'C', 'D', 'E']) delete local.seedBySymbol[symbol];
+        await local.waitMs(1100);
+        await local.waitForPurchases(7);
+        // Exactly ONE new purchase: a fresh Stage-1 scan. §9.3 — a run's
+        // FIRST purchase carries no previous-market restriction (the
+        // rotation record is scoped to the run), so the scan may re-select
+        // the strongest qualified market from scratch: A Over 2, series A.
+        expect(local.purchases).toHaveLength(7);
+        expect(local.lastSnapshot?.phase).toBe('NORMAL_OVER_1');
+        expect(local.lastSnapshot?.series).toBe('A');
+        expect(local.purchases[6]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 2 });
+        local.controller.stop();
+    }, 45000);
+
+    it('REC-05 (§5): Stage 3 chooses Over 2 even when Stage 1 selected Under — and Stage 4 follows the ACTUAL Stage 3 side (Under 6)', async () => {
+        jest.useRealTimers();
+        const local = buildHarness();
+        // p0 = 12% caps Over 2 out on every market; Under 7 averages
+        // 9.333% — Stage 1 selects the UNDER side of series B on A.
+        const profileP = [
+            ...Array(120).fill(0),
+            ...Array(50).fill(1),
+            ...Array(50).fill(2),
+            ...Array(50).fill(3),
+            ...Array(150).fill(4),
+            ...Array(150).fill(5),
+            ...Array(150).fill(6),
+            ...Array(80).fill(7),
+            ...Array(100).fill(8),
+            ...Array(100).fill(9),
+        ];
+        for (const symbol of ['A', 'B', 'C']) local.seedBySymbol[symbol] = profileP;
+        local.controller.start();
+        await local.waitForPurchases(1);
+        expect(local.purchases[0]).toMatchObject({ symbol: 'A', contractType: 'DIGITUNDER', barrier: 7 });
+        expect(local.lastSnapshot?.series).toBe('B');
+
+        // S1 LOSS → Stage 2 = the series' Over 3 on a different market
+        // (both average 6.75; cyclic after A → B).
+        await local.settleLast(-0.5);
+        await local.waitForPurchases(2);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 3 });
+
+        // S2 LOSS → introduce C's profile (Over 2 average 5.0, the
+        // strongest side; Under 7 blocked there at 15%) → Stage 3
+        // evaluates BOTH sides independently of the Stage-1 direction
+        // and picks the OVER side.
+        local.seedBySymbol.C = [
+            ...Array(50).fill(0),
+            ...Array(50).fill(1),
+            ...Array(50).fill(2),
+            ...Array(100).fill(3),
+            ...Array(100).fill(4),
+            ...Array(100).fill(5),
+            ...Array(100).fill(6),
+            ...Array(90).fill(7),
+            ...Array(180).fill(8),
+            ...Array(180).fill(9),
+        ];
+        await local.waitMs(1100); // scan cache goes stale
+        await local.settleLast(-0.7);
+        await local.waitForPurchases(3);
+        expect(local.purchases[2]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', barrier: 2 });
+        expect(local.lastSnapshot?.series).toBe('A'); // rebounded to the OVER side
+
+        // S3 LOSS → Stage 4 follows the ACTUAL Stage 3 side (series A →
+        // Under 6): introduce B's profile (Under 6 average 7.0).
+        local.seedBySymbol.B = [
+            ...Array(120).fill(0),
+            ...Array(50).fill(1),
+            ...Array(50).fill(2),
+            ...Array(100).fill(3),
+            ...Array(200).fill(4),
+            ...Array(200).fill(5),
+            ...Array(50).fill(6),
+            ...Array(50).fill(7),
+            ...Array(90).fill(8),
+            ...Array(90).fill(9),
+        ];
+        await local.waitMs(1100); // scan cache goes stale
+        await local.settleLast(-1.4);
+        await local.waitForPurchases(4);
+        expect(local.purchases[3]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 6 });
+        local.controller.stop();
+    }, 45000);
+
     // ─── Test 10: next purchase only after prior final settlement ───
     it('test 10: never purchases again before the owned contract settles', async () => {
         const local = buildHarness();

@@ -344,7 +344,14 @@ export const createSignalSeekerController = (
     let seq = 0;
     let lastResult: SignalSeekerControllerSnapshot['lastResult'] = null;
     const recent: SignalSeekerTradeRecord[] = [];
+    /** §9 — availability cache. Broker-CONFIRMED availability persists
+     * for the session; a NEGATIVE result (a transient contracts_for
+     * failure, an API/reconnect gap) expires after 30 s so one hiccup
+     * can never permanently exclude a market from every scan — the
+     * silent no-purchase failure this repair removes. */
+    const AVAILABILITY_NEGATIVE_TTL_MS = 30_000;
     const availabilityCache = new Map<string, boolean>();
+    const availabilityCheckedAt = new Map<string, number>();
     const settlementUnsubs = new Set<() => void>();
     let closeTickStream: (() => void) | null = null;
     let tickEmitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -609,7 +616,11 @@ export const createSignalSeekerController = (
         const queue: SignalSeekerQueueEntry[] = markets.length
             ? buildSignalSeekerQueue(markets, currentIndex, displayNameFor, symbol => {
                   if (symbol === currentSignalSeekerMarket(rotation!)) return marketStatus;
-                  if (availabilityCache.get(symbol) === false) return 'unavailable';
+                  if (
+                      availabilityCache.get(symbol) === false &&
+                      Date.now() - (availabilityCheckedAt.get(symbol) ?? 0) <= AVAILABILITY_NEGATIVE_TTL_MS
+                  )
+                      return 'unavailable';
                   return 'queued';
               })
             : [];
@@ -739,7 +750,13 @@ export const createSignalSeekerController = (
     // ── Availability (per-run cache; the engine's contracts_for cache backs it) ──
     const isMarketAvailable = async (symbol: string): Promise<boolean> => {
         const cached = availabilityCache.get(symbol);
-        if (cached !== undefined) return cached;
+        if (cached !== undefined) {
+            // Positives persist; negatives expire so the market re-joins
+            // the scan automatically once the transient cause clears.
+            if (cached || Date.now() - (availabilityCheckedAt.get(symbol) ?? 0) <= AVAILABILITY_NEGATIVE_TTL_MS) {
+                return cached;
+            }
+        }
         let available = false;
         try {
             const types = await engine.getMarketContractTypes(symbol);
@@ -748,6 +765,7 @@ export const createSignalSeekerController = (
             available = false;
         }
         availabilityCache.set(symbol, available);
+        availabilityCheckedAt.set(symbol, Date.now());
         return available;
     };
 
@@ -828,6 +846,15 @@ export const createSignalSeekerController = (
     };
 
     // ── Pause (bounded backoff; never spins, never a synthetic loss) ──
+    /** §9 — an UNEXPECTED rejection inside the sequencer loop must
+     * NEVER kill execution silently (the loop is fired with `void`):
+     * surface it as a paused run — notify + emit + the existing bounded
+     * backoff retry — so the user sees it and the run recovers on its
+     * own when the transient cause clears. */
+    const reportLoopFailure = (error: unknown, run: number): void => {
+        if (destroyed || runId !== run) return;
+        pause(`Unexpected execution error: ${error instanceof Error ? error.message : String(error)}`, run);
+    };
     const pause = (reason: string, run: number): void => {
         if (!canDispatch()) return;
         pausedReason = reason;
@@ -845,7 +872,7 @@ export const createSignalSeekerController = (
             pauseTimer = null;
             if (!canDispatch() || runId !== run) return;
             pausedReason = null;
-            void runLoop();
+            void runLoop().catch((error: unknown) => reportLoopFailure(error, run));
         }, delay);
     };
 
@@ -1260,11 +1287,15 @@ export const createSignalSeekerController = (
                 // confirmation). When NOTHING qualifies the run stays
                 // RUNNING and keeps monitoring — it never pauses, never
                 // buys unqualified, and executes automatically the moment
-                // a valid different market qualifies. The winner is
-                // revalidated against a FRESH same-market sample right
-                // before the order (§8.3.4). Every consecutive trade uses
-                // a different market (§9.2 below enforces it at purchase
-                // time too).
+                // a valid different market qualifies. The purchase uses
+                // the scan statistics ALREADY MAINTAINED (<=1 s old and
+                // fully qualified) — no extra pre-order fetch: the v2
+                // reference executed the moment its live window
+                // qualified, and an additional sequential round-trip only
+                // delayed recovery trades (§10). Stage 1's §8.3.4
+                // fresh-sample revalidation is signal-seeking and stays
+                // untouched. Every consecutive trade uses a different
+                // market (§9.2 below enforces it at purchase time too).
                 const recoveryStage = signalSeekerStageForPhase(phase);
                 const stageLabel =
                     recoveryStage === 'stage_2_first_under'
@@ -1277,72 +1308,78 @@ export const createSignalSeekerController = (
                 const lastMarket = lastPurchase?.market ?? null;
                 const scannable = eligibleSymbols.filter(entry => !lastMarket || entry !== lastMarket);
                 if (!(await ensureOffScanFresh(config, scannable, requiredSample))) return;
-                const collectRecovery = (): SignalSeekerOffStage1Candidate[] =>
-                    scannable.flatMap(scanned => {
+                // §10 — the scan evaluates every candidate against its
+                // tier gate and reports WHY nothing qualified, so the run
+                // can differentiate a data wait from a qualification wait
+                // (§9) instead of one opaque label.
+                const scanRecovery = (): {
+                    qualified: SignalSeekerOffStage1Candidate[];
+                    dataPending: number;
+                    blockedCount: number;
+                    bestAverage: number | null;
+                } => {
+                    const qualified: SignalSeekerOffStage1Candidate[] = [];
+                    let dataPending = 0;
+                    let blockedCount = 0;
+                    let bestAverage: number | null = null;
+                    for (const scanned of scannable) {
                         const cached = offScanCache.get(scanned);
-                        if (!cached) return [];
-                        return offRecoveryCandidatesFor(config, scanned, recoveryStage, series, phase)
-                            .map(original => {
-                                const evaluated = evaluateOffCandidate(
-                                    original,
-                                    config,
-                                    cached.percentages,
-                                    cached.sampleSize,
-                                    requiredSample
-                                );
-                                return {
-                                    ...evaluated.candidate,
-                                    qualified: evaluated.qualification.state === 'ready',
-                                    average:
-                                        evaluated.qualification.state === 'ready'
-                                            ? evaluated.candidate.average
-                                            : Number.POSITIVE_INFINITY,
-                                };
-                            })
-                            .filter(entry => entry.qualified);
-                    });
-                let winner = selectSignalSeekerOffStage1(collectRecovery(), eligibleSymbols, lastMarket);
-                // §8.3.4 revalidation — a FRESH same-market sample
-                // immediately before the order; on failure remove the
-                // candidate and recompute the selection from current data.
-                while (winner) {
-                    const fresh = await engine.fetchRecentDigits(winner.market, requiredSample);
-                    if (!loopActive()) return;
-                    const { percentages, sampleSize } = percentagesFromSample(fresh);
-                    const revalidated = evaluateOffCandidate(winner, config, percentages, sampleSize, requiredSample);
-                    if (revalidated.qualification.state === 'ready') break;
-                    offScanCache.set(winner.market, {
-                        at: Date.now(),
-                        percentages,
-                        sampleSize,
-                        candidates: offStage1CandidatesFor(config, winner.market).map(original => {
+                        if (!cached) continue;
+                        for (const original of offRecoveryCandidatesFor(
+                            config,
+                            scanned,
+                            recoveryStage,
+                            series,
+                            phase
+                        )) {
                             const evaluated = evaluateOffCandidate(
                                 original,
                                 config,
-                                percentages,
-                                sampleSize,
+                                cached.percentages,
+                                cached.sampleSize,
                                 requiredSample
                             );
-                            return {
-                                ...evaluated.candidate,
-                                qualified: evaluated.qualification.state === 'ready',
-                                average:
-                                    evaluated.qualification.state === 'ready'
-                                        ? evaluated.candidate.average
-                                        : Number.POSITIVE_INFINITY,
-                            };
-                        }),
-                    });
-                    winner = selectSignalSeekerOffStage1(collectRecovery(), eligibleSymbols, lastMarket);
-                }
+                            if (evaluated.qualification.state === 'waiting') {
+                                dataPending += 1;
+                                continue;
+                            }
+                            if (evaluated.qualification.state === 'ready') {
+                                qualified.push({
+                                    ...evaluated.candidate,
+                                    qualified: true,
+                                    average: evaluated.candidate.average,
+                                });
+                                continue;
+                            }
+                            blockedCount += 1;
+                            if (bestAverage === null || evaluated.candidate.average < bestAverage) {
+                                bestAverage = evaluated.candidate.average;
+                            }
+                        }
+                    }
+                    return { qualified, dataPending, blockedCount, bestAverage };
+                };
+                const { qualified, dataPending, blockedCount, bestAverage } = scanRecovery();
+                const winner = selectSignalSeekerOffStage1(qualified, eligibleSymbols, lastMarket);
                 if (!winner) {
                     // No qualified DIFFERENT market yet: remain RUNNING,
                     // keep every selected market under monitoring, and
                     // execute automatically when one qualifies. Never
                     // lower a threshold, never pause, never buy unqualified.
+                    // §9 — the wait is DIFFERENTIATED and honest: when every
+                    // scanned candidate still lacks a full analysis window
+                    // the run reports a DATA wait; otherwise it surfaces
+                    // the strongest unqualified average so the user sees
+                    // how far the best market is from qualifying.
+                    const waitSuffix =
+                        qualified.length === 0 && blockedCount === 0 && dataPending > 0
+                            ? ' — analysis windows still filling'
+                            : bestAverage !== null
+                              ? ` — best average ${bestAverage.toFixed(2)}%`
+                              : '';
                     qualificationState = {
                         state: 'waiting',
-                        reason: `Waiting for a qualified ${stageLabel} market`,
+                        reason: `Waiting for a qualified ${stageLabel} market${waitSuffix}`,
                     };
                     const key = `${qualificationState.state}:${qualificationState.reason}`;
                     if (key !== lastEmittedQualification) {
@@ -1793,7 +1830,8 @@ export const createSignalSeekerController = (
         runId += 1;
         active = true;
         emit();
-        void runLoop();
+        const run = runId;
+        void runLoop().catch((error: unknown) => reportLoopFailure(error, run));
     };
 
     const stop = (): void => {

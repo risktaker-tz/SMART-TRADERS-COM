@@ -2943,13 +2943,28 @@ let digitMarketsCacheKey = '';
 let digitMarketsCache: { symbol: string; display_name: string }[] = [];
 let digitMarketsPromise: Promise<{ symbol: string; display_name: string }[]> | null = null;
 const marketContractTypesCache = new Map<string, string[]>();
+const marketContractTypesCachedAt = new Map<string, number>();
+// An EMPTY contracts_for result is cached only briefly: discovery tools
+// keep their API-call budgeting (no hammering a throttled bootstrap),
+// while a transient failure can never exclude a market FOREVER — the
+// silent no-purchase regression this window removes.
+const MARKET_CONTRACT_TYPES_NEGATIVE_TTL_MS = 15_000;
 const marketContractTypesPromises = new Map<string, Promise<string[]>>();
 
 // Exported for the new contract families' availability discovery
 // (Live Barrier Updates cards + Start gating query contracts_for).
 export async function getMarketContractTypes(symbol: string): Promise<string[]> {
     const cached = marketContractTypesCache.get(symbol);
-    if (cached) return cached;
+    if (cached) {
+        // Confirmed lists persist; EMPTY results expire after the short
+        // negative window so the next caller retries the market.
+        if (
+            cached.length ||
+            Date.now() - (marketContractTypesCachedAt.get(symbol) ?? 0) <= MARKET_CONTRACT_TYPES_NEGATIVE_TTL_MS
+        ) {
+            return cached;
+        }
+    }
     const pending = marketContractTypesPromises.get(symbol);
     if (pending) return pending;
 
@@ -2964,6 +2979,7 @@ export async function getMarketContractTypes(symbol: string): Promise<string[]> 
                 )
             );
             marketContractTypesCache.set(symbol, contractTypes);
+            marketContractTypesCachedAt.set(symbol, Date.now());
             return contractTypes;
         } catch {
             return [];
