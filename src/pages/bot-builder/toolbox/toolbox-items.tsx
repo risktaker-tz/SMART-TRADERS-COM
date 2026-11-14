@@ -329,430 +329,430 @@ export const ToolboxItems = () =>
                 </Block>
             </Category>
             {ENABLE_EXPERIMENTAL_HEDGING_TOOLBOX && (
-                <Category id='hedging' name={localize('Hedging')}>
-                    <Category id='hedging_over_under' name={localize('Over/Under hedge')}>
-                        <Block type='purchase_over_under_hedge'>
-                            <Value name='UNDER_BARRIER'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>4</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='OVER_BARRIER'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>5</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='TOTAL_STAKE'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>1</Field>
-                                </Shadow>
-                            </Value>
-                        </Block>
-                        <Block type='volatility_rotation_entry' />
-                        <Block type='purchase_digit_over_under'>
-                            <Field name='CONTRACT_TYPE'>DIGITUNDER</Field>
-                            <Value name='BARRIER'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>7</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='STAKE'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>1</Field>
-                                </Shadow>
-                            </Value>
-                        </Block>
-                        <Block type='purchase_outer_zone_over_under_recovery_strategy'>
-                            <Value name='UNDER_BARRIER'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>8</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='UNDER_STAKE'>
-                                <Shadow type='variables_get'>
-                                    <Field name='VAR'>outer_under_stake</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='OVER_BARRIER'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>1</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='OVER_STAKE'>
-                                <Shadow type='variables_get'>
-                                    <Field name='VAR'>outer_over_stake</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='GROUP'>
-                                <Shadow type='advanced_market_group'>
-                                    <Field name='GROUP'>digit_supported_indices</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='MAX_MARKETS'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>64</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='HISTORY_COUNT'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>1000</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='RANK_COUNT'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>3</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='BATCH_SIZE'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>64</Field>
-                                </Shadow>
-                            </Value>
-                        </Block>
-                        <Block type='hedge_pair_event_title' />
-                        <Block type='hedge_pair_event_details' />
-                        <Block type='hedge_result_is'>
-                            <Field name='HEDGE_RESULT'>loss</Field>
-                        </Block>
-                        <Block type='hedge_profit_loss' />
-                        <Block type='hedge_completed' />
-                        <Block type='hedge_partially_placed' />
-                        <Block type='hedge_reset_result' />
-                    </Category>
-                    <Category id='hedging_digit_zone' name={localize('Digit zone / rank hedge')}>
-                        <DigitListBlock />
-                        <Block type='hedge_last_digits_in_list'>
-                            <Value name='COUNT'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>2</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='DIGITS'>
-                                <DigitListBlock />
-                            </Value>
-                        </Block>
-                        <Block type='hedge_digit_breakout_from_list'>
-                            <Value name='COUNT'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>2</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='WATCHED_DIGITS'>
-                                <DigitListBlock />
-                            </Value>
-                            <Field name='BREAKOUT_MODE'>any</Field>
-                            <Value name='BREAKOUT_DIGITS'>
-                                <DigitListBlock values={[3, 6]} />
-                            </Value>
-                        </Block>
-                        <Block type='hedge_digit_zone_notifications'>
-                            <Statement name='ON_MONITORING'>
-                                <Block type='notify'>
-                                    <Field name='NOTIFICATION_TYPE'>info</Field>
-                                    <Field name='NOTIFICATION_SOUND'>silent</Field>
-                                    <Value name='MESSAGE'>
-                                        <Block type='hedge_digit_zone_event_details' />
-                                    </Value>
-                                </Block>
-                            </Statement>
-                            <Statement name='ON_ARMED'>
-                                <Block type='notify'>
-                                    <Field name='NOTIFICATION_TYPE'>info</Field>
-                                    <Field name='NOTIFICATION_SOUND'>silent</Field>
-                                    <Value name='MESSAGE'>
-                                        <Block type='hedge_digit_zone_event_details' />
-                                    </Value>
-                                </Block>
-                            </Statement>
-                            <Statement name='ON_BREAKOUT'>
-                                <Block type='notify'>
-                                    <Field name='NOTIFICATION_TYPE'>success</Field>
-                                    <Field name='NOTIFICATION_SOUND'>silent</Field>
-                                    <Value name='MESSAGE'>
-                                        <Block type='hedge_digit_zone_event_details' />
-                                    </Value>
-                                </Block>
-                            </Statement>
-                            <Statement name='ON_IGNORED'>
-                                <Block type='notify'>
-                                    <Field name='NOTIFICATION_TYPE'>warn</Field>
-                                    <Field name='NOTIFICATION_SOUND'>silent</Field>
-                                    <Value name='MESSAGE'>
-                                        <Block type='hedge_digit_zone_event_details' />
-                                    </Value>
-                                </Block>
-                            </Statement>
-                        </Block>
-                        <Block type='hedge_notify_latest_digit_chain'>
-                            <Value name='COUNT'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>10</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='TITLE'>
-                                <Shadow type='text'>
-                                    <Field name='TEXT'>Monitoring digit pattern</Field>
-                                </Shadow>
-                            </Value>
-                        </Block>
-                        <Block type='hedge_digit_zone_event_title' />
-                        <Block type='hedge_digit_zone_event_details' />
-                        <Block type='hedge_digit_zone_setup_digits' />
-                        <Block type='hedge_digit_zone_latest_digits' />
-                        <Block type='hedge_digit_zone_watched_digits' />
-                        <Block type='hedge_digit_zone_breakout_digit' />
-                        <Block type='hedge_digit_zone_allowed_breakout_digits' />
-                        <Block type='hedge_breakout_digit_in_list'>
-                            <Value name='DIGITS'>
-                                <DigitListBlock values={[3, 6]} />
-                            </Value>
-                        </Block>
-                        <Block type='hedge_digits_in_distribution_rank'>
-                            <Value name='DIGITS'>
-                                <DigitListBlock />
-                            </Value>
-                            <Field name='MATCH_MODE'>is_not</Field>
-                            <Field name='RANK_MODE'>top</Field>
-                            <Value name='RANK_COUNT'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>3</Field>
-                                </Shadow>
-                            </Value>
-                        </Block>
-                        <Block type='hedge_breakout_in_distribution_rank'>
-                            <Field name='MATCH_MODE'>is</Field>
-                            <Field name='RANK_MODE'>top</Field>
-                            <Value name='RANK_COUNT'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>3</Field>
-                                </Shadow>
-                            </Value>
-                        </Block>
-                        <Block type='hedge_reset_digit_breakout' />
-                    </Category>
-                    <Category id='hedging_digit_match' name={localize('Multi-prediction hedge')}>
-                        <Block type='purchase_digit_match_hedge'>
-                            <Mutation items='5' />
-                            <Value name='PREDICTION0'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>3</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='PREDICTION1'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>4</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='PREDICTION2'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>5</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='PREDICTION3'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>6</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='PREDICTION4'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>7</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='STAKE_PER_PREDICTION'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>0.35</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='DURATION'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>1</Field>
-                                </Shadow>
-                            </Value>
-                            <Field name='DURATION_UNIT'>t</Field>
-                        </Block>
-                        <Block type='hedge_pair_event_title' />
-                        <Block type='hedge_pair_event_details' />
-                        <Block type='hedge_result_is'>
-                            <Field name='HEDGE_RESULT'>loss</Field>
-                        </Block>
-                        <Block type='hedge_profit_loss' />
-                        <Block type='hedge_completed' />
-                        <Block type='hedge_partially_placed' />
-                        <Block type='hedge_reset_result' />
-                    </Category>
-                    <Category id='hedging_only_runs' name={localize('Only Ups/Only Downs hedge')}>
-                        <Block type='bollinger_ma_runs_hedge_signal'>
-                            <Field name='VARIABLE'>only_runs_hedge_signal</Field>
-                            <Field name='MODE'>both</Field>
-                            <Field name='TIMEFRAME'>default</Field>
-                            <Field name='APPLY_TO'>close</Field>
-                            <Value name='PERIOD'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>10</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='DEVIATION'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>0.9</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='SHIFT'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>0</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='MA_PERIOD'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>14</Field>
-                                </Shadow>
-                            </Value>
-                            <Field name='MA_APPLY_TO'>close</Field>
-                            <Value name='PULLBACK_TICKS'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>3</Field>
-                                </Shadow>
-                            </Value>
-                        </Block>
-                        <Block type='purchase_only_runs_hedge'>
-                            <Value name='DURATION_TICKS'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>2</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='TOTAL_STAKE'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>1</Field>
-                                </Shadow>
-                            </Value>
-                        </Block>
-                        <Block type='bollinger_ma_runs_hedge_event_title' />
-                        <Block type='bollinger_ma_runs_hedge_latest_ticks' />
-                        <Block type='hedge_pair_event_title' />
-                        <Block type='hedge_pair_event_details' />
-                        <Block type='hedge_result_is'>
-                            <Field name='HEDGE_RESULT'>loss</Field>
-                        </Block>
-                        <Block type='hedge_profit_loss' />
-                        <Block type='hedge_completed' />
-                        <Block type='hedge_partially_placed' />
-                        <Block type='hedge_reset_result' />
-                    </Category>
-                    <Category id='hedging_dual_timed' name={localize('Timed contract hedge')}>
-                        <Block type='hedge_trade_type_value'>
-                            <Field name='TRADE_TYPE'>callput</Field>
-                        </Block>
-                        <HedgeContractTypeBlock tradeType='callput' contractType='CALL' />
-                        <Block type='hedge_contract_type_is'>
-                            <Value name='CONTRACT'>
-                                <HedgeContractTypeBlock tradeType='callput' contractType='CALL' />
-                            </Value>
-                            <Field name='TRADE_TYPE'>callput</Field>
-                            <Field name='CONTRACT_TYPE'>CALL</Field>
-                        </Block>
-                        <Block type='purchase_dual_timed_hedge'>
-                            <Value name='CONTRACT_A'>
-                                <HedgeContractTypeBlock tradeType='callput' contractType='CALL' />
-                            </Value>
-                            <Value name='DURATION_A'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>2</Field>
-                                </Shadow>
-                            </Value>
-                            <Field name='DURATION_UNIT_A'>t</Field>
-                            <Value name='CONTRACT_B'>
-                                <HedgeContractTypeBlock tradeType='callput' contractType='PUT' />
-                            </Value>
-                            <Value name='DURATION_B'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>2</Field>
-                                </Shadow>
-                            </Value>
-                            <Field name='DURATION_UNIT_B'>t</Field>
-                            <Value name='TOTAL_STAKE'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>1</Field>
-                                </Shadow>
-                            </Value>
-                        </Block>
-                        <Block type='hedge_pair_event_title' />
-                        <Block type='hedge_pair_event_details' />
-                    </Category>
-                    <Category id='hedging_single_barrier' name={localize('Single-barrier hedge')}>
-                        <HedgeContractTypeBlock tradeType='digits' contractType='DIGITUNDER' />
-                        <Block type='purchase_dual_single_barrier_hedge'>
-                            <Value name='CONTRACT_A'>
-                                <HedgeContractTypeBlock tradeType='digits' contractType='DIGITUNDER' />
-                            </Value>
-                            <Value name='BARRIER_A'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>4</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='DURATION_A'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>1</Field>
-                                </Shadow>
-                            </Value>
-                            <Field name='DURATION_UNIT_A'>t</Field>
-                            <Value name='CONTRACT_B'>
-                                <HedgeContractTypeBlock tradeType='digits' contractType='DIGITOVER' />
-                            </Value>
-                            <Value name='BARRIER_B'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>5</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='DURATION_B'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>1</Field>
-                                </Shadow>
-                            </Value>
-                            <Field name='DURATION_UNIT_B'>t</Field>
-                            <Value name='TOTAL_STAKE'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>1</Field>
-                                </Shadow>
-                            </Value>
-                        </Block>
-                        <Block type='hedge_pair_event_title' />
-                        <Block type='hedge_pair_event_details' />
-                    </Category>
-                    <Category id='hedging_symmetric_barrier' name={localize('Symmetric barrier hedge')}>
-                        <HedgeContractTypeBlock tradeType='inout' contractType='EXPIRYRANGE' />
-                        <Block type='purchase_dual_symmetric_barrier_hedge'>
-                            <Value name='CONTRACT_A'>
-                                <HedgeContractTypeBlock tradeType='inout' contractType='EXPIRYRANGE' />
-                            </Value>
-                            <Value name='CONTRACT_B'>
-                                <HedgeContractTypeBlock tradeType='inout' contractType='EXPIRYMISS' />
-                            </Value>
-                            <Value name='POSITIVE_BARRIER'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>1</Field>
-                                </Shadow>
-                            </Value>
-                            <Value name='DURATION_A'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>5</Field>
-                                </Shadow>
-                            </Value>
-                            <Field name='DURATION_UNIT_A'>t</Field>
-                            <Value name='DURATION_B'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>5</Field>
-                                </Shadow>
-                            </Value>
-                            <Field name='DURATION_UNIT_B'>t</Field>
-                            <Value name='TOTAL_STAKE'>
-                                <Shadow type='math_number'>
-                                    <Field name='NUM'>1</Field>
-                                </Shadow>
-                            </Value>
-                        </Block>
-                        <Block type='hedge_pair_event_title' />
-                        <Block type='hedge_pair_event_details' />
-                    </Category>
+            <Category id='hedging' name={localize('Hedging')}>
+                <Category id='hedging_over_under' name={localize('Over/Under hedge')}>
+                    <Block type='purchase_over_under_hedge'>
+                        <Value name='UNDER_BARRIER'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>4</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='OVER_BARRIER'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>5</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='TOTAL_STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='volatility_rotation_entry' />
+                    <Block type='purchase_digit_over_under'>
+                        <Field name='CONTRACT_TYPE'>DIGITUNDER</Field>
+                        <Value name='BARRIER'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>7</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='purchase_outer_zone_over_under_recovery_strategy'>
+                        <Value name='UNDER_BARRIER'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>8</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='UNDER_STAKE'>
+                            <Shadow type='variables_get'>
+                                <Field name='VAR'>outer_under_stake</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='OVER_BARRIER'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='OVER_STAKE'>
+                            <Shadow type='variables_get'>
+                                <Field name='VAR'>outer_over_stake</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='GROUP'>
+                            <Shadow type='advanced_market_group'>
+                                <Field name='GROUP'>digit_supported_indices</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='MAX_MARKETS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>64</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='HISTORY_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1000</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='RANK_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>3</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='BATCH_SIZE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>64</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='hedge_pair_event_title' />
+                    <Block type='hedge_pair_event_details' />
+                    <Block type='hedge_result_is'>
+                        <Field name='HEDGE_RESULT'>loss</Field>
+                    </Block>
+                    <Block type='hedge_profit_loss' />
+                    <Block type='hedge_completed' />
+                    <Block type='hedge_partially_placed' />
+                    <Block type='hedge_reset_result' />
                 </Category>
+                <Category id='hedging_digit_zone' name={localize('Digit zone / rank hedge')}>
+                    <DigitListBlock />
+                    <Block type='hedge_last_digits_in_list'>
+                    <Value name='COUNT'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>2</Field>
+                        </Shadow>
+                    </Value>
+                    <Value name='DIGITS'>
+                        <DigitListBlock />
+                    </Value>
+                </Block>
+                <Block type='hedge_digit_breakout_from_list'>
+                    <Value name='COUNT'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>2</Field>
+                        </Shadow>
+                    </Value>
+                    <Value name='WATCHED_DIGITS'>
+                        <DigitListBlock />
+                    </Value>
+                    <Field name='BREAKOUT_MODE'>any</Field>
+                    <Value name='BREAKOUT_DIGITS'>
+                        <DigitListBlock values={[3, 6]} />
+                    </Value>
+                </Block>
+                <Block type='hedge_digit_zone_notifications'>
+                    <Statement name='ON_MONITORING'>
+                        <Block type='notify'>
+                            <Field name='NOTIFICATION_TYPE'>info</Field>
+                            <Field name='NOTIFICATION_SOUND'>silent</Field>
+                            <Value name='MESSAGE'>
+                                <Block type='hedge_digit_zone_event_details' />
+                            </Value>
+                        </Block>
+                    </Statement>
+                    <Statement name='ON_ARMED'>
+                        <Block type='notify'>
+                            <Field name='NOTIFICATION_TYPE'>info</Field>
+                            <Field name='NOTIFICATION_SOUND'>silent</Field>
+                            <Value name='MESSAGE'>
+                                <Block type='hedge_digit_zone_event_details' />
+                            </Value>
+                        </Block>
+                    </Statement>
+                    <Statement name='ON_BREAKOUT'>
+                        <Block type='notify'>
+                            <Field name='NOTIFICATION_TYPE'>success</Field>
+                            <Field name='NOTIFICATION_SOUND'>silent</Field>
+                            <Value name='MESSAGE'>
+                                <Block type='hedge_digit_zone_event_details' />
+                            </Value>
+                        </Block>
+                    </Statement>
+                    <Statement name='ON_IGNORED'>
+                        <Block type='notify'>
+                            <Field name='NOTIFICATION_TYPE'>warn</Field>
+                            <Field name='NOTIFICATION_SOUND'>silent</Field>
+                            <Value name='MESSAGE'>
+                                <Block type='hedge_digit_zone_event_details' />
+                            </Value>
+                        </Block>
+                    </Statement>
+                </Block>
+                <Block type='hedge_notify_latest_digit_chain'>
+                    <Value name='COUNT'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>10</Field>
+                        </Shadow>
+                    </Value>
+                    <Value name='TITLE'>
+                        <Shadow type='text'>
+                            <Field name='TEXT'>Monitoring digit pattern</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
+                <Block type='hedge_digit_zone_event_title' />
+                <Block type='hedge_digit_zone_event_details' />
+                <Block type='hedge_digit_zone_setup_digits' />
+                <Block type='hedge_digit_zone_latest_digits' />
+                <Block type='hedge_digit_zone_watched_digits' />
+                <Block type='hedge_digit_zone_breakout_digit' />
+                <Block type='hedge_digit_zone_allowed_breakout_digits' />
+                <Block type='hedge_breakout_digit_in_list'>
+                    <Value name='DIGITS'>
+                        <DigitListBlock values={[3, 6]} />
+                    </Value>
+                </Block>
+                <Block type='hedge_digits_in_distribution_rank'>
+                    <Value name='DIGITS'>
+                        <DigitListBlock />
+                    </Value>
+                    <Field name='MATCH_MODE'>is_not</Field>
+                    <Field name='RANK_MODE'>top</Field>
+                    <Value name='RANK_COUNT'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>3</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
+                <Block type='hedge_breakout_in_distribution_rank'>
+                    <Field name='MATCH_MODE'>is</Field>
+                    <Field name='RANK_MODE'>top</Field>
+                    <Value name='RANK_COUNT'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>3</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
+                    <Block type='hedge_reset_digit_breakout' />
+                </Category>
+                <Category id='hedging_digit_match' name={localize('Multi-prediction hedge')}>
+                    <Block type='purchase_digit_match_hedge'>
+                        <Mutation items='5' />
+                        <Value name='PREDICTION0'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>3</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='PREDICTION1'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>4</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='PREDICTION2'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>5</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='PREDICTION3'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>6</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='PREDICTION4'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>7</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='STAKE_PER_PREDICTION'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0.35</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DURATION'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Field name='DURATION_UNIT'>t</Field>
+                    </Block>
+                    <Block type='hedge_pair_event_title' />
+                    <Block type='hedge_pair_event_details' />
+                    <Block type='hedge_result_is'>
+                        <Field name='HEDGE_RESULT'>loss</Field>
+                    </Block>
+                    <Block type='hedge_profit_loss' />
+                    <Block type='hedge_completed' />
+                    <Block type='hedge_partially_placed' />
+                    <Block type='hedge_reset_result' />
+                </Category>
+                <Category id='hedging_only_runs' name={localize('Only Ups/Only Downs hedge')}>
+                    <Block type='bollinger_ma_runs_hedge_signal'>
+                        <Field name='VARIABLE'>only_runs_hedge_signal</Field>
+                        <Field name='MODE'>both</Field>
+                        <Field name='TIMEFRAME'>default</Field>
+                        <Field name='APPLY_TO'>close</Field>
+                        <Value name='PERIOD'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>10</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DEVIATION'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0.9</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='SHIFT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='MA_PERIOD'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>14</Field>
+                            </Shadow>
+                        </Value>
+                        <Field name='MA_APPLY_TO'>close</Field>
+                        <Value name='PULLBACK_TICKS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>3</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='purchase_only_runs_hedge'>
+                        <Value name='DURATION_TICKS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>2</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='TOTAL_STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='bollinger_ma_runs_hedge_event_title' />
+                    <Block type='bollinger_ma_runs_hedge_latest_ticks' />
+                    <Block type='hedge_pair_event_title' />
+                    <Block type='hedge_pair_event_details' />
+                    <Block type='hedge_result_is'>
+                        <Field name='HEDGE_RESULT'>loss</Field>
+                    </Block>
+                    <Block type='hedge_profit_loss' />
+                    <Block type='hedge_completed' />
+                    <Block type='hedge_partially_placed' />
+                    <Block type='hedge_reset_result' />
+                </Category>
+                <Category id='hedging_dual_timed' name={localize('Timed contract hedge')}>
+                    <Block type='hedge_trade_type_value'>
+                        <Field name='TRADE_TYPE'>callput</Field>
+                    </Block>
+                    <HedgeContractTypeBlock tradeType='callput' contractType='CALL' />
+                    <Block type='hedge_contract_type_is'>
+                        <Value name='CONTRACT'>
+                            <HedgeContractTypeBlock tradeType='callput' contractType='CALL' />
+                        </Value>
+                        <Field name='TRADE_TYPE'>callput</Field>
+                        <Field name='CONTRACT_TYPE'>CALL</Field>
+                    </Block>
+                    <Block type='purchase_dual_timed_hedge'>
+                        <Value name='CONTRACT_A'>
+                            <HedgeContractTypeBlock tradeType='callput' contractType='CALL' />
+                        </Value>
+                        <Value name='DURATION_A'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>2</Field>
+                            </Shadow>
+                        </Value>
+                        <Field name='DURATION_UNIT_A'>t</Field>
+                        <Value name='CONTRACT_B'>
+                            <HedgeContractTypeBlock tradeType='callput' contractType='PUT' />
+                        </Value>
+                        <Value name='DURATION_B'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>2</Field>
+                            </Shadow>
+                        </Value>
+                        <Field name='DURATION_UNIT_B'>t</Field>
+                        <Value name='TOTAL_STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='hedge_pair_event_title' />
+                    <Block type='hedge_pair_event_details' />
+                </Category>
+                <Category id='hedging_single_barrier' name={localize('Single-barrier hedge')}>
+                    <HedgeContractTypeBlock tradeType='digits' contractType='DIGITUNDER' />
+                    <Block type='purchase_dual_single_barrier_hedge'>
+                        <Value name='CONTRACT_A'>
+                            <HedgeContractTypeBlock tradeType='digits' contractType='DIGITUNDER' />
+                        </Value>
+                        <Value name='BARRIER_A'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>4</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DURATION_A'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Field name='DURATION_UNIT_A'>t</Field>
+                        <Value name='CONTRACT_B'>
+                            <HedgeContractTypeBlock tradeType='digits' contractType='DIGITOVER' />
+                        </Value>
+                        <Value name='BARRIER_B'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>5</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DURATION_B'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Field name='DURATION_UNIT_B'>t</Field>
+                        <Value name='TOTAL_STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='hedge_pair_event_title' />
+                    <Block type='hedge_pair_event_details' />
+                </Category>
+                <Category id='hedging_symmetric_barrier' name={localize('Symmetric barrier hedge')}>
+                    <HedgeContractTypeBlock tradeType='inout' contractType='EXPIRYRANGE' />
+                    <Block type='purchase_dual_symmetric_barrier_hedge'>
+                        <Value name='CONTRACT_A'>
+                            <HedgeContractTypeBlock tradeType='inout' contractType='EXPIRYRANGE' />
+                        </Value>
+                        <Value name='CONTRACT_B'>
+                            <HedgeContractTypeBlock tradeType='inout' contractType='EXPIRYMISS' />
+                        </Value>
+                        <Value name='POSITIVE_BARRIER'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DURATION_A'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>5</Field>
+                            </Shadow>
+                        </Value>
+                        <Field name='DURATION_UNIT_A'>t</Field>
+                        <Value name='DURATION_B'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>5</Field>
+                            </Shadow>
+                        </Value>
+                        <Field name='DURATION_UNIT_B'>t</Field>
+                        <Value name='TOTAL_STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='hedge_pair_event_title' />
+                    <Block type='hedge_pair_event_details' />
+                </Category>
+            </Category>
             )}
             <Category id='advanced_market' name={localize('Advanced')}>
                 <Category id='advanced_money_management' name={localize('Money management')}>
@@ -1318,14 +1318,10 @@ export const ToolboxItems = () =>
                 <Block type='after_purchase' />
                 <Block type='volatility_rotation_settlement'>
                     <Value name='TP'>
-                        <Shadow type='math_number'>
-                            <Field name='NUM'>5</Field>
-                        </Shadow>
+                        <Shadow type='math_number'><Field name='NUM'>5</Field></Shadow>
                     </Value>
                     <Value name='SL'>
-                        <Shadow type='math_number'>
-                            <Field name='NUM'>5</Field>
-                        </Shadow>
+                        <Shadow type='math_number'><Field name='NUM'>5</Field></Shadow>
                     </Value>
                 </Block>
                 <Block type='trade_again' />
