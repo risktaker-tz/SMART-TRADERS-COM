@@ -64,6 +64,7 @@ import {
     type SignalSeekerOffStage1Candidate,
     type SignalSeekerOffThresholds,
     type SignalSeekerPhase,
+    type SignalSeekerStageKey,
     type SignalSeekerQualification,
     type SignalSeekerSeries,
     signalSeekerSeriesDefaults,
@@ -403,7 +404,10 @@ export const createSignalSeekerController = (
      * most once per rescan window — no redundant polling (§10). Cleared
      * on every new run. */
     const OFF_SCAN_STALE_MS = 1000;
-    const offScanCache = new Map<string, { at: number; candidates: SignalSeekerOffStage1Candidate[] }>();
+    const offScanCache = new Map<
+        string,
+        { at: number; percentages: number[]; sampleSize: number; candidates: SignalSeekerOffStage1Candidate[] }
+    >();
     // Fingerprint of every saved setting the §8 gates read — a committed
     // edit (barrier, side, threshold) invalidates the cached candidate
     // evaluations immediately, so the next scan uses LIVE config (§8.3.1).
@@ -530,6 +534,51 @@ export const createSignalSeekerController = (
                 ? losing.reduce((sum, digit) => sum + (percentages[digit] ?? 0), 0) / losing.length
                 : Number.POSITIVE_INFINITY;
         return { candidate: { ...candidate, average }, qualification };
+    };
+
+    /** RECOVERY SPEC — the recovery-stage candidates for ONE market.
+     * Stage 2 and Stage 4 scan the recovery series' OWN contract (Stage
+     * 2 = the series Stage 1 locked; Stage 4 = the series whose side
+     * Stage 3 actually executed) against the STANDARD tier — the
+     * losing-digit average <= that series' saved standard maximum
+     * (default 10%). Stage 3 evaluates BOTH series' Stage 3 contracts
+     * INDEPENDENTLY — Over 2 (series A) and Under 7 (series B), each
+     * with its own saved enhanced thresholds (average <= 9.8%, every
+     * losing digit <= 10%) and the user-customized side/barrier — so
+     * the strongest currently qualified side wins regardless of the
+     * Stage-1 direction. */
+    const offRecoveryCandidatesFor = (
+        config: SignalSeekerTradeConfig,
+        market: string,
+        stage: SignalSeekerStageKey,
+        recoverySeries: SignalSeekerSeries | null,
+        currentPhase: SignalSeekerPhase
+    ): SignalSeekerOffStage1Candidate[] => {
+        if (stage === 'stage_3_recovery_over') {
+            return (['A', 'B'] as const).map(activeSeries => {
+                const stageContract = contractForSeriesStage(config, activeSeries, currentPhase);
+                return {
+                    series: activeSeries,
+                    tier: 'enhanced' as const,
+                    side: stageContract.contractType === 'DIGITUNDER' ? ('under' as const) : ('over' as const),
+                    barrier: Number(stageContract.barrier),
+                    market,
+                    average: 0,
+                };
+            });
+        }
+        if (!recoverySeries) return [];
+        const stageContract = contractForSeriesStage(config, recoverySeries, currentPhase);
+        return [
+            {
+                series: recoverySeries,
+                tier: 'standard' as const,
+                side: stageContract.contractType === 'DIGITUNDER' ? ('under' as const) : ('over' as const),
+                barrier: Number(stageContract.barrier),
+                market,
+                average: 0,
+            },
+        ];
     };
 
     /** §5 — the SAVED Filter-ON per-digit threshold for the active
@@ -858,6 +907,61 @@ export const createSignalSeekerController = (
         // blocked by them either.
         const myRun = runId;
         const loopActive = (): boolean => canDispatch() && myRun === runId;
+        /** §8 shared scan refresh — ONE fetch per selected market per
+         * rescan window, cached together with the market's OWN window
+         * percentages so the Stage-1 selection AND the recovery-stage
+         * scans reuse the same independent per-market data (statistics
+         * are never combined across markets; the engine's own
+         * rate-limited fetcher and subscriptions do the polling).
+         * Returns false when the run ended. */
+        const ensureOffScanFresh = async (
+            activeConfig: SignalSeekerTradeConfig,
+            scannable: string[],
+            requiredSample: number
+        ): Promise<boolean> => {
+            const now = Date.now();
+            const fingerprint = offScanConfigKey(activeConfig);
+            if (fingerprint !== offScanConfigFingerprint) {
+                // A committed settings edit — every cached evaluation
+                // is stale; recompute from the current config.
+                offScanConfigFingerprint = fingerprint;
+                offScanCache.clear();
+            }
+            for (const scanned of scannable) {
+                // Only AVAILABLE markets take part in any selection
+                // (unavailable ones are skipped without a loss, exactly
+                // like the pre-purchase check).
+                if (!(await isMarketAvailable(scanned))) continue;
+                const cached = offScanCache.get(scanned);
+                if (cached && now - cached.at <= OFF_SCAN_STALE_MS) continue;
+                const sample = await engine.fetchRecentDigits(scanned, requiredSample);
+                if (!loopActive()) return false;
+                const { percentages, sampleSize } = percentagesFromSample(sample);
+                offScanCache.set(scanned, {
+                    at: now,
+                    percentages,
+                    sampleSize,
+                    candidates: offStage1CandidatesFor(activeConfig, scanned).map(original => {
+                        const evaluated = evaluateOffCandidate(
+                            original,
+                            activeConfig,
+                            percentages,
+                            sampleSize,
+                            requiredSample
+                        );
+                        return {
+                            ...evaluated.candidate,
+                            qualified: evaluated.qualification.state === 'ready',
+                            average:
+                                evaluated.qualification.state === 'ready'
+                                    ? evaluated.candidate.average
+                                    : Number.POSITIVE_INFINITY,
+                        };
+                    }),
+                });
+            }
+            return true;
+        };
         while (loopActive()) {
             const config = engine.getConfig();
 
@@ -1052,45 +1156,7 @@ export const createSignalSeekerController = (
                 const eligibleSymbols = engine.getEligibleMarkets().map(entry => entry.symbol);
                 const lastMarket = lastPurchase?.market ?? null;
                 const scannable = eligibleSymbols.filter(entry => !lastMarket || entry !== lastMarket);
-                const now = Date.now();
-                const fingerprint = offScanConfigKey(config);
-                if (fingerprint !== offScanConfigFingerprint) {
-                    // A committed settings edit — every cached evaluation
-                    // is stale; recompute from the current config.
-                    offScanConfigFingerprint = fingerprint;
-                    offScanCache.clear();
-                }
-                for (const scanned of scannable) {
-                    // §8.3/§8.5 — only AVAILABLE markets take part in the
-                    // Stage 1 selection (unavailable ones are skipped
-                    // without a loss, exactly like the pre-purchase check).
-                    if (!(await isMarketAvailable(scanned))) continue;
-                    const cached = offScanCache.get(scanned);
-                    if (cached && now - cached.at <= OFF_SCAN_STALE_MS) continue;
-                    const sample = await engine.fetchRecentDigits(scanned, requiredSample);
-                    if (!loopActive()) return;
-                    const { percentages, sampleSize } = percentagesFromSample(sample);
-                    offScanCache.set(scanned, {
-                        at: now,
-                        candidates: offStage1CandidatesFor(config, scanned).map(original => {
-                            const evaluated = evaluateOffCandidate(
-                                original,
-                                config,
-                                percentages,
-                                sampleSize,
-                                requiredSample
-                            );
-                            return {
-                                ...evaluated.candidate,
-                                qualified: evaluated.qualification.state === 'ready',
-                                average:
-                                    evaluated.qualification.state === 'ready'
-                                        ? evaluated.candidate.average
-                                        : Number.POSITIVE_INFINITY,
-                            };
-                        }),
-                    });
-                }
+                if (!(await ensureOffScanFresh(config, scannable, requiredSample))) return;
                 const collectQualified = (): SignalSeekerOffStage1Candidate[] =>
                     scannable.flatMap(scanned =>
                         (offScanCache.get(scanned)?.candidates ?? []).filter(entry => entry.qualified)
@@ -1108,6 +1174,8 @@ export const createSignalSeekerController = (
                     if (revalidated.qualification.state === 'ready') break;
                     offScanCache.set(winner.market, {
                         at: Date.now(),
+                        percentages,
+                        sampleSize,
                         candidates: offStage1CandidatesFor(config, winner.market).map(original => {
                             const evaluated = evaluateOffCandidate(
                                 original,
@@ -1165,35 +1233,117 @@ export const createSignalSeekerController = (
                 gateScanStage = null;
                 gateScanCount = 0;
                 qualificationState = { state: 'ready', reason: '' };
-            } else if (signalSeekerStageForPhase(phase) === 'stage_3_recovery_over') {
-                // §8.4 + RECOVERY EXECUTION FIX — Filter-OFF STAGE 3: the
-                // LOCKED series' actual Stage 3 contract (Over 2 / Under 7)
-                // against the ENHANCED tier gate — the losing-digit average
-                // <= 9.8% AND no individual losing digit > 10% (the series'
-                // SAVED thresholds), NO pointer. The market's OWN live
-                // window decides; a blocked market sends the rotation
-                // searching (same pacing as the filter-ON scan) — never
-                // executing blind, never reusing the last market (§9.2
-                // below), and when nothing qualifies the run keeps
-                // monitoring without an unqualified purchase.
-                const offSampleSize = filterDigits.length;
-                const offPercentages = filterCounts.map(count =>
-                    offSampleSize > 0 ? (count * 100) / offSampleSize : 0
-                );
-                const offEvaluation = evaluateSignalSeekerOffQualification(
-                    contract!.contractType === 'DIGITUNDER' ? 'under' : 'over',
-                    Number(contract!.barrier),
-                    offPercentages,
-                    offSampleSize,
-                    Math.max(1, Math.round(engine.getTickWindow() || 1000)),
-                    signalSeekerOffGateFor('enhanced', offThresholdsFor(config, series!))
-                );
-                if (offEvaluation.state !== 'ready') {
-                    qualificationState = offEvaluation;
-                    if (offEvaluation.state === 'blocked') {
-                        await advanceGateScan(myRun);
-                        if (!loopActive()) return;
-                    }
+            } else {
+                // RECOVERY SPEC — Filter-OFF STAGES 2/3/4: the FAST
+                // QUALIFIED RECOVERY SCAN. Immediately after the confirmed
+                // loss, scan every OTHER eligible selected market (never
+                // the immediately preceding purchased market) on its OWN
+                // independently maintained digit distribution and pick the
+                // STRONGEST currently qualified candidate:
+                //   Stage 2 — the recovery series' OWN Stage 2 contract
+                //     (Over series → Under 6; Under series → Over 3; the
+                //     user's saved side/barrier), qualified when the
+                //     relevant digit percentage average <= the series'
+                //     saved standard maximum (default 10%).
+                //   Stage 3 — BOTH Stage 3 sides evaluated independently:
+                //     Over 2 (series A) and Under 7 (series B), each on
+                //     its own saved enhanced gate (average <= 9.8%, every
+                //     losing digit <= 10%) — the winning side REBINDS the
+                //     recovery series so Stage 4 follows the side that
+                //     actually executed, never the Stage-1 direction.
+                //   Stage 4 — the rebound series' Stage 4 contract
+                //     (Stage 3 Over 2 loss → Under 6; Stage 3 Under 7 loss
+                //     → Over 3) with the same fast standard-tier scan.
+                // Lower qualifying averages execute first; the best
+                // available candidate is taken immediately (no waiting for
+                // a possibly better one, no pointer breakouts, no extra
+                // confirmation). When NOTHING qualifies the run stays
+                // RUNNING and keeps monitoring — it never pauses, never
+                // buys unqualified, and executes automatically the moment
+                // a valid different market qualifies. The winner is
+                // revalidated against a FRESH same-market sample right
+                // before the order (§8.3.4). Every consecutive trade uses
+                // a different market (§9.2 below enforces it at purchase
+                // time too).
+                const recoveryStage = signalSeekerStageForPhase(phase);
+                const stageLabel =
+                    recoveryStage === 'stage_2_first_under'
+                        ? 'Stage 2'
+                        : recoveryStage === 'stage_3_recovery_over'
+                          ? 'Stage 3'
+                          : 'Stage 4';
+                const requiredSample = Math.max(1, Math.round(engine.getTickWindow() || 1000));
+                const eligibleSymbols = engine.getEligibleMarkets().map(entry => entry.symbol);
+                const lastMarket = lastPurchase?.market ?? null;
+                const scannable = eligibleSymbols.filter(entry => !lastMarket || entry !== lastMarket);
+                if (!(await ensureOffScanFresh(config, scannable, requiredSample))) return;
+                const collectRecovery = (): SignalSeekerOffStage1Candidate[] =>
+                    scannable.flatMap(scanned => {
+                        const cached = offScanCache.get(scanned);
+                        if (!cached) return [];
+                        return offRecoveryCandidatesFor(config, scanned, recoveryStage, series, phase)
+                            .map(original => {
+                                const evaluated = evaluateOffCandidate(
+                                    original,
+                                    config,
+                                    cached.percentages,
+                                    cached.sampleSize,
+                                    requiredSample
+                                );
+                                return {
+                                    ...evaluated.candidate,
+                                    qualified: evaluated.qualification.state === 'ready',
+                                    average:
+                                        evaluated.qualification.state === 'ready'
+                                            ? evaluated.candidate.average
+                                            : Number.POSITIVE_INFINITY,
+                                };
+                            })
+                            .filter(entry => entry.qualified);
+                    });
+                let winner = selectSignalSeekerOffStage1(collectRecovery(), eligibleSymbols, lastMarket);
+                // §8.3.4 revalidation — a FRESH same-market sample
+                // immediately before the order; on failure remove the
+                // candidate and recompute the selection from current data.
+                while (winner) {
+                    const fresh = await engine.fetchRecentDigits(winner.market, requiredSample);
+                    if (!loopActive()) return;
+                    const { percentages, sampleSize } = percentagesFromSample(fresh);
+                    const revalidated = evaluateOffCandidate(winner, config, percentages, sampleSize, requiredSample);
+                    if (revalidated.qualification.state === 'ready') break;
+                    offScanCache.set(winner.market, {
+                        at: Date.now(),
+                        percentages,
+                        sampleSize,
+                        candidates: offStage1CandidatesFor(config, winner.market).map(original => {
+                            const evaluated = evaluateOffCandidate(
+                                original,
+                                config,
+                                percentages,
+                                sampleSize,
+                                requiredSample
+                            );
+                            return {
+                                ...evaluated.candidate,
+                                qualified: evaluated.qualification.state === 'ready',
+                                average:
+                                    evaluated.qualification.state === 'ready'
+                                        ? evaluated.candidate.average
+                                        : Number.POSITIVE_INFINITY,
+                            };
+                        }),
+                    });
+                    winner = selectSignalSeekerOffStage1(collectRecovery(), eligibleSymbols, lastMarket);
+                }
+                if (!winner) {
+                    // No qualified DIFFERENT market yet: remain RUNNING,
+                    // keep every selected market under monitoring, and
+                    // execute automatically when one qualifies. Never
+                    // lower a threshold, never pause, never buy unqualified.
+                    qualificationState = {
+                        state: 'waiting',
+                        reason: `Waiting for a qualified ${stageLabel} market`,
+                    };
                     const key = `${qualificationState.state}:${qualificationState.reason}`;
                     if (key !== lastEmittedQualification) {
                         lastEmittedQualification = key;
@@ -1202,24 +1352,30 @@ export const createSignalSeekerController = (
                     await new Promise(resolve => setTimeout(resolve, 250));
                     continue;
                 }
+                // Stage 3 REBINDS the recovery series to the side that
+                // actually qualified strongest — Stage 4 then follows the
+                // EXECUTED side (Over 2 → Under 6; Under 7 → Over 3).
+                // Stages 2/4 keep their inherited series. This changes
+                // ONLY the series binding: the stage progression, the
+                // transition table and Stage 1 itself are untouched.
+                if (recoveryStage === 'stage_3_recovery_over') {
+                    series = winner.series;
+                }
+                contract = signalSeekerContractForSide(winner.side, winner.barrier);
+                const winnerIndex = eligibleSymbols.indexOf(winner.market);
+                if (rotation && winnerIndex >= 0) {
+                    if (!rotation.markets.includes(winner.market)) refreshRotationFromSelection();
+                    const syncedIndex = rotation ? rotation.markets.indexOf(winner.market) : -1;
+                    if (rotation && syncedIndex >= 0) rotation = withSignalSeekerIndex(rotation, syncedIndex);
+                }
+                ensureTickStream(winner.market);
+                // The pass-local symbol tracks the jump — the §9.2
+                // purchase-time check below evaluates the market the
+                // purchase will ACTUALLY use.
+                symbol = winner.market;
                 gateScanStage = null;
                 gateScanCount = 0;
                 qualificationState = { state: 'ready', reason: '' };
-            } else {
-                // RECOVERY EXECUTION FIX — Filter-OFF STAGES 2/4: IMMEDIATE
-                // recovery. The confirmed Stage-1/Stage-3 loss alone
-                // activates the series' Stage 2/4 contract (Over series →
-                // Under 6; Under series → Over 3) on the EXACT market that
-                // just lost: NO percentage analysis, NO digit qualification,
-                // NO window wait, NO market search, NO rotation
-                // restriction. The purchase fires as soon as the previous
-                // settlement is verified and the trading API permits the
-                // next order — the mandatory safeguards above and below
-                // (settlement lock, MM, TP/SL/limits, availability,
-                // purchase retry burst) still apply.
-                gateScanStage = null;
-                gateScanCount = 0;
-                qualificationState = null;
             }
             if (!contract) {
                 // Unreachable: the filter-OFF path always has a locked
@@ -1231,20 +1387,15 @@ export const createSignalSeekerController = (
 
             // 4.6 §9 rotation — enforced at PURCHASE TIME so every path
             // (fresh passes, post-settlement, pause retries) obeys it:
-            //   Filter OFF (§9.2 + RECOVERY EXECUTION FIX): a purchase may
-            //   never repeat the most recently purchased market at STAGE 1
-            //   (dynamic selection) and STAGE 3 (strict qualification on a
-            //   different market) — the IMMEDIATE recovery stages (2 and
-            //   4) deliberately REPEAT the previous stage's exact market.
+            //   Filter OFF (§9.2): NO purchase — Stage 1 through Stage 4 —
+            //   may repeat the most recently purchased market; the
+            //   recovery scans already exclude it and select the strongest
+            //   qualifying DIFFERENT market, and this check remains as the
+            //   final safety net.
             //   Filter ON (§9.1): the same market may serve the OPPOSITE
             //   direction only (the gate already skips blocked candidates).
             const purchaseDirection = contract.contractType === 'DIGITUNDER' ? 'under' : 'over';
-            const recoveryRotationExempt =
-                !config.marketQualificationFilter &&
-                signalSeekerStageForPhase(phase) !== 'stage_1_initial_over' &&
-                signalSeekerStageForPhase(phase) !== 'stage_3_recovery_over';
             const rotationBlocked =
-                !recoveryRotationExempt &&
                 lastPurchase !== null &&
                 symbol === lastPurchase.market &&
                 (!config.marketQualificationFilter || purchaseDirection === lastPurchase.direction);
@@ -1523,11 +1674,13 @@ export const createSignalSeekerController = (
             // §9 rotation — the IMMEDIATE next purchase is evaluated
             // against the last-purchase record (never reset by settlement,
             // win/loss, series change, stage change or cycle completion):
-            //   Filter OFF (§9.2 + RECOVERY EXECUTION FIX): the rotation
-            //   moves ONLY into STAGE 3 — the immediate recovery stages
-            //   (2 and 4) execute on the SAME market that just lost, and a
-            //   fresh Stage 1 is handled by the §8.3 scan (which excludes
-            //   the last purchased market) plus the §9.2 check below.
+            //   Filter OFF (recovery spec): NO post-settlement rotation
+            //   move is imposed — the recovery scan itself selects the
+            //   next market (the strongest qualifying one that is NOT the
+            //   immediately preceding purchase), so a temporary lack of
+            //   qualifying markets leaves the run RUNNING and monitoring
+            //   instead of pausing, and a single selected market simply
+            //   waits. Stage 1's own scan handles its exclusion.
             //   Filter ON (§9.1): the same market may serve the OPPOSITE
             //   direction only; the same direction moves on even if the
             //   barrier differs.
@@ -1536,12 +1689,13 @@ export const createSignalSeekerController = (
             const intendedMarket = currentSignalSeekerMarket(rotation!) ?? '';
             const rotationForcesMove =
                 lastPurchase !== null &&
-                (settleConfig.marketQualificationFilter
-                    ? !action.advanceMarket &&
-                      intendedMarket === lastPurchase.market &&
-                      nextDirection === lastPurchase.direction
-                    : signalSeekerStageForPhase(phase) === 'stage_3_recovery_over');
-            const marketMoved = action.advanceMarket || (!action.advanceMarket && rotationForcesMove);
+                settleConfig.marketQualificationFilter === true &&
+                !action.advanceMarket &&
+                intendedMarket === lastPurchase.market &&
+                nextDirection === lastPurchase.direction;
+            const marketMoved = settleConfig.marketQualificationFilter
+                ? action.advanceMarket || (!action.advanceMarket && rotationForcesMove)
+                : false;
             record.advanced = marketMoved;
             if (marketMoved) {
                 const advanceError = await advanceToNextAvailable();
@@ -1551,9 +1705,11 @@ export const createSignalSeekerController = (
                     pause(advanceError, myRun);
                     return;
                 }
-            } else if (!(await isMarketAvailable(intendedMarket))) {
-                // The same-market target vanished (rare): skip it without a
-                // loss or phase change, exactly like the pre-purchase check.
+            } else if (settleConfig.marketQualificationFilter && !(await isMarketAvailable(intendedMarket))) {
+                // (Filter ON only — under Filter OFF the recovery scan
+                // checks availability for every candidate.) The same-market
+                // target vanished (rare): skip it without a loss or phase
+                // change, exactly like the pre-purchase check.
                 if (!loopActive()) return;
                 const advanceError = await advanceToNextAvailable();
                 if (!loopActive()) return;

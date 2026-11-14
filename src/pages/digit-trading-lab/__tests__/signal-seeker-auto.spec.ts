@@ -363,19 +363,19 @@ describe('Signal Seeker Auto — dual series', () => {
         await local.waitForPurchases(2);
         expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 7 });
 
-        // S1 LOSS → the series STAYS B and Stage 2 = Over 3 executes
-        // IMMEDIATELY on the SAME market B (recovery fix) — never Stage
-        // 3's Under 7, never another market.
+        // S1 LOSS → the series STAYS B and Stage 2 = Over 3 fast-scans
+        // the OTHER markets (never the preceding purchase B): A and C
+        // both average 6.75 <= 10, cyclic-first after B → C Over 3.
         await local.settleLast(-0.5);
         await local.waitForPurchases(3);
-        expect(local.purchases[2]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 3 });
+        expect(local.purchases[2]).toMatchObject({ symbol: 'C', contractType: 'DIGITOVER', barrier: 3 });
         expect(local.lastSnapshot?.series).toBe('B');
         expect(local.lastSnapshot?.phase).toBe('FIRST_UNDER_6'); // stage 2 identity
 
-        // S2 WIN → fresh Stage 1 again (enhanced tier, scan excludes B → C).
+        // S2 WIN → fresh Stage 1 again (enhanced tier, scan excludes C → A).
         await local.settleLast(0.5);
         await local.waitForPurchases(4);
-        expect(local.purchases[3]).toMatchObject({ symbol: 'C', contractType: 'DIGITUNDER', barrier: 7 });
+        expect(local.purchases[3]).toMatchObject({ symbol: 'A', contractType: 'DIGITUNDER', barrier: 7 });
         local.controller.stop();
     }, 30000);
 
