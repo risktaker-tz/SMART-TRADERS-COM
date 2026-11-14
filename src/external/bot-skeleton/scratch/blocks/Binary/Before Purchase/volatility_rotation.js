@@ -15,11 +15,7 @@ Blockly.Blocks.volatility_rotation_entry = {
 Blockly.Blocks.volatility_rotation_settlement = {
     init() {
         this.jsonInit({
-            message0: 'Advance Volatility rotation on settlement · take profit %1 · stop loss %2',
-            args0: [
-                { type: 'input_value', name: 'TP', check: 'Number' },
-                { type: 'input_value', name: 'SL', check: 'Number' },
-            ],
+            message0: 'Advance Volatility rotation on settlement',
             previousStatement: null,
             category: Blockly.Categories.After_Purchase,
             colour: Blockly.Colours.Special1.colour,
@@ -52,14 +48,19 @@ if (rotation.bound !== market) {
 }
 if (rotation.phase < 3) {
     var tick = JSON.parse(Bot.getVolatilityRotationTick());
-    var target = over ? '0–' + (barrier - 1) : (barrier + 1) + '–9';
+    var pair = tick.symbol === market && tick.pair ? tick.pair.join(' · ') : '';
+    var qualified = rotation.streak >= 2;
     if (rotation.announced !== label || (tick.symbol === market && tick.epoch > rotation.epoch)) {
-        Bot.notify({message: label + ' | Watch ' + target + ' | Digit ' +
-            (typeof tick.digit === 'number' ? tick.digit : '—'), sound: 'silent', replace_key: 'volatility-rotation:scan'});
+        var inZone = over ? tick.digit < barrier : tick.digit > barrier;
+        var pairQualified = tick.symbol === market && tick.epoch > rotation.epoch && rotation.streak >= 1 && inZone;
+        Bot.notify({message: label + ' | Last two: ' + (pair || 'Waiting for ticks') +
+            (pairQualified ? ' | Qualified' : ''),
+            className: pairQualified ? 'journal__text--success journal__text--live-chain' : 'journal__text--live-chain',
+            sound: 'silent', replace_key: 'volatility-rotation:scan'});
         rotation.announced = label;
     }
     if (tick.symbol !== market || tick.epoch <= rotation.epoch || typeof tick.digit !== 'number') {
-        rotation.tickKey = Bot.waitForNextTick(rotation.tickKey || '');
+        Bot.waitForNextTick(tick.key || '');
         return;
     }
     rotation.epoch = tick.epoch;
@@ -67,7 +68,7 @@ if (rotation.phase < 3) {
         rotation.streak++;
         return;
     }
-    var ready = rotation.streak >= 2 && (over ? tick.digit > barrier && tick.digit < 9 : tick.digit < barrier && tick.digit > 0);
+    var ready = qualified && (over ? tick.digit > barrier && tick.digit < 9 : tick.digit < barrier && tick.digit > 0);
     rotation.streak = 0;
     if (!ready) return;
 }
@@ -86,7 +87,9 @@ if (typeof window.BinaryBotVolatilityRotation === 'undefined' || !window.BinaryB
 var rotation = window.BinaryBotVolatilityRotation;
 rotation.placed = false;
 var total = Number(Bot.getTotalProfit(false));
-if ((${tp} > 0 && total >= ${tp}) || (${sl} > 0 && total <= -${sl})) {
+var takeProfit = typeof Bot.take_profit_threshold === 'number' ? Bot.take_profit_threshold : ${tp};
+var stopLoss = typeof Bot.stop_loss_threshold === 'number' ? Bot.stop_loss_threshold : ${sl};
+if ((takeProfit > 0 && total >= takeProfit) || (stopLoss > 0 && total <= -stopLoss)) {
     Bot.notify({message: 'Volatility rotation | ' + (total >= 0 ? 'Take profit' : 'Stop loss') + ' reached', sound: 'silent'});
     Bot.isTradeAgain(false);
     return false;

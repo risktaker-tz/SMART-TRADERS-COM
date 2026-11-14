@@ -4,7 +4,7 @@
       <block type="trade_definition_market" id="market_rotation" deletable="false" movable="false">
         <field name="MARKET_LIST">synthetic_index</field>
         <field name="SUBMARKET_LIST">random_index</field>
-        <field name="SYMBOL_LIST">R_100</field>
+        <field name="SYMBOL_LIST">1HZ10V</field>
         <next>
           <block type="trade_definition_tradetype" id="tradetype_rotation" deletable="false" movable="false">
             <field name="TRADETYPECAT_LIST">digits</field>
@@ -36,17 +36,33 @@
     <statement name="INITIALIZATION">
       <block type="money_set_base_stake">
         <value name="AMOUNT"><shadow type="math_number"><field name="NUM">1</field></shadow></value>
-        <next><block type="money_management_config"><field name="SYSTEM">martingale</field><field name="TRIGGER">loss</field><field name="TRIGGER_COUNT">1</field><field name="PARAMETER">2</field></block></next>
+        <next>
+          <block type="take_profit_level">
+            <value name="TAKE_PROFIT_AMOUNT"><shadow type="math_number"><field name="NUM">5</field></shadow></value>
+            <next>
+              <block type="stop_loss_level">
+                <value name="STOP_LOSS_AMOUNT"><shadow type="math_number"><field name="NUM">5</field></shadow></value>
+                <next>
+                  <block type="money_management_config">
+                    <field name="SYSTEM">martingale</field>
+                    <field name="TRIGGER">loss</field>
+                    <field name="TRIGGER_COUNT">1</field>
+                    <field name="PARAMETER">2</field>
+                  </block>
+                </next>
+              </block>
+            </next>
+          </block>
+        </next>
       </block>
     </statement>
     <statement name="SUBMARKET">
       <block type="trade_definition_tradeoptions" id="volatility_rotation_options">
-        <mutation has_first_barrier="true" has_second_barrier="false" has_prediction="false"></mutation>
+        <mutation volatility_rotation_prediction="true" has_first_barrier="false" has_second_barrier="false" has_prediction="false"></mutation>
         <field name="DURATIONTYPE_LIST">t</field>
         <field name="CURRENCY_LIST">USD</field>
         <value name="DURATION"><shadow type="math_number"><field name="NUM">1</field></shadow></value>
         <value name="AMOUNT"><block type="money_current_stake" /></value>
-        <value name="PREDICTION"><shadow type="math_number"><field name="NUM">2</field></shadow></value>
       </block>
     </statement>
   </block>
@@ -56,10 +72,7 @@
   <block type="during_purchase" id="volatility_rotation_during" x="530" y="0" />
   <block type="after_purchase" id="volatility_rotation_after" x="530" y="250">
     <statement name="AFTERPURCHASE_STACK">
-      <block type="volatility_rotation_settlement">
-        <value name="TP"><shadow type="math_number"><field name="NUM">5</field></shadow></value>
-        <value name="SL"><shadow type="math_number"><field name="NUM">5</field></shadow></value>
-      </block>
+      <block type="volatility_rotation_settlement" />
     </statement>
   </block>
 </xml>

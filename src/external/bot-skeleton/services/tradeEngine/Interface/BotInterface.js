@@ -1,5 +1,6 @@
 import { observer as globalObserver } from '../../../utils/observer';
 import { api_base } from '../../api/api-base';
+import ApiHelpers from '../../api/api-helpers';
 import {
     bollingerBreakoutRecoverySignal,
     bollingerMaRunsHedgeSignal,
@@ -210,21 +211,20 @@ const getBotInterface = tradeEngine => {
         getAdvancedQualityScanDetails: () => getAdvancedQualityScanDetails(tradeEngine),
         getAdvancedLatestRfTicks: (count, symbol) => getAdvancedLatestRfTicks(tradeEngine, count, symbol),
         getAdvancedLatestDigits: (count, symbol) => getAdvancedLatestDigits(tradeEngine, count, symbol),
-        getVolatilityRotationSymbols: async () =>
-            JSON.stringify(
-                [
-                    ...new Set(
-                        (await getAdvancedMarketGroupSymbols('digit_supported_indices'))
-                            .map(market => market.symbol)
-                            .filter(symbol => /^(?:R_\d+|1HZ\d+V)$/i.test(symbol))
-                    ),
-                ].sort()
-            ),
+        getVolatilityRotationSymbols: async () => {
+            const available = new Set(
+                (await getAdvancedMarketGroupSymbols('digit_supported_indices')).map(market => market.symbol)
+            );
+            const options = ApiHelpers.instance?.active_symbols?.getSymbolDropdownOptions('random_index') ?? [];
+            return JSON.stringify(options.map(([, symbol]) => symbol).filter(symbol => available.has(symbol)));
+        },
         switchVolatilityRotationMarket: async symbol => {
             if (!/^(?:R_\d+|1HZ\d+V)$/i.test(symbol)) return false;
             tradeEngine.options = { ...tradeEngine.options, symbol };
             tradeEngine.tradeOptions = { ...tradeEngine.tradeOptions, symbol };
-            await tradeEngine.watchTicks(symbol);
+            if (tradeEngine.symbol !== symbol || !tradeEngine.checkTicksPromiseExists()) {
+                await tradeEngine.watchTicks(symbol);
+            }
             return true;
         },
         getVolatilityRotationTick: () => {
@@ -232,7 +232,9 @@ const getBotInterface = tradeEngine => {
             const digits = tradeEngine.getCachedLastDigitList();
             return JSON.stringify({
                 epoch: Number(tick?.epoch || 0),
+                key: tick?.epoch ? String(Math.floor(Number(tick.epoch))) + ":" + (tick.quote ?? "") : "",
                 digit: digits[digits.length - 1],
+                pair: digits.slice(-2),
                 symbol: tradeEngine.symbol,
             });
         },

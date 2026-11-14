@@ -561,6 +561,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         }
     },
     createPredictionInput(prediction_range) {
+        if (this.volatilityRotationOwnsPrediction_) return;
         runIrreversibleEvents(() => {
             const has_prediction = prediction_range.length > 0;
             if (!this.getInput('PREDICTION_LABEL')) {
@@ -2450,13 +2451,14 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             });
     },
     updatePredictionInput(should_use_default_value) {
+        if (this.volatilityRotationOwnsPrediction_) return;
         const { contracts_for } = ApiHelpers?.instance ?? {};
         if (!contracts_for) return;
 
         contracts_for.getPredictionRange(this.selected_symbol, this.selected_trade_type).then(prediction_range => {
             this.createPredictionInput(prediction_range);
 
-            if (prediction_range.length > 0) {
+            if (prediction_range.length > 0 && this.getInput('PREDICTION')) {
                 const prediction_input = this.getInput('PREDICTION');
                 const { connection } = prediction_input;
 
@@ -2496,6 +2498,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         }
     },
     domToMutation(xmlElement) {
+        this.volatilityRotationOwnsPrediction_ = xmlElement.getAttribute('volatility_rotation_prediction') === 'true';
         const has_first_barrier = xmlElement.getAttribute('has_first_barrier') === 'true';
         const has_second_barrier = xmlElement.getAttribute('has_second_barrier') === 'true';
         const has_prediction = xmlElement.getAttribute('has_prediction') === 'true';
@@ -2526,6 +2529,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
     mutationToDom() {
         const container = document.createElement('mutation');
 
+        if (this.volatilityRotationOwnsPrediction_) container.setAttribute('volatility_rotation_prediction', 'true');
         container.setAttribute('has_first_barrier', !!this.getInput('BARRIEROFFSET'));
         container.setAttribute('has_second_barrier', !!this.getInput('SECONDBARRIEROFFSET'));
         container.setAttribute('has_prediction', !!this.getInput('PREDICTION'));
