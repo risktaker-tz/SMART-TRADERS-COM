@@ -12788,7 +12788,7 @@ const DigitTradingLabInner = () => {
                                 setSettlementSoundsEnabled={setSettlementSoundsEnabled}
                                 mdEntryCondition={configs.matches_differs.entryCondition}
                                 foldPersistenceKey={ssFoldKey('trading_lab')}
-                                foldDefaultOpen={contractType === 'signal_seeker' ? false : undefined}
+                                foldDefaultOpen={true}
                             />
                         </SortableCard>
 

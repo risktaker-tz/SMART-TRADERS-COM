@@ -23,9 +23,13 @@ import { type ContractTypeConfig, DEFAULT_CONFIG } from './digit-trading-engine'
 export const buildSignalSeekerDefaultConfig = (): ContractTypeConfig =>
     JSON.parse(JSON.stringify(DEFAULT_CONFIG)) as ContractTypeConfig;
 
-/** The §1 first-use fold defaults, keyed by the card slot suffix. */
+/** The first-use fold defaults, keyed by the card slot suffix. Storage
+ * convention matches CollapsibleCard: '1' = open, '0' = folded. The
+ * pinned "Trading Lab" card OPENS by default (user decision — it is the
+ * view's first card); every other card stays folded by default and every
+ * card can always be folded/unfolded by the user. */
 const FOLD_DEFAULTS: Record<string, string> = {
-    trading_lab: '0',
+    trading_lab: '1',
     signal_config: '0',
     market_category: '0',
     prediction_barriers: '0',

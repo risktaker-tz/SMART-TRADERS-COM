@@ -85,8 +85,8 @@ describe('buildSignalSeekerDefaultConfig', () => {
 describe('resetSignalSeekerFoldStates', () => {
     const BASE = 'dtl_ss_fold::VR123';
 
-    it('restores the §1 defaults for every known SS slot (both key shapes)', () => {
-        localStorage.setItem(`${BASE}::trading_lab`, '1');
+    it('restores the documented defaults for every known SS slot (both key shapes)', () => {
+        localStorage.setItem(`${BASE}::trading_lab`, '0');
         localStorage.setItem(`${BASE}::signal_config`, '1');
         localStorage.setItem(`${BASE}::market_category`, '1');
         localStorage.setItem(`${BASE}::prediction_barriers`, '1');
@@ -95,8 +95,31 @@ describe('resetSignalSeekerFoldStates', () => {
 
         resetSignalSeekerFoldStates(BASE);
 
-        expect(localStorage.getItem(`${BASE}::trading_lab`)).toBe('0');
+        expect(localStorage.getItem(`${BASE}::trading_lab`)).toBe('1');
         expect(localStorage.getItem(`${BASE}::signal_config`)).toBe('0');
+        expect(localStorage.getItem(`${BASE}::market_category`)).toBe('0');
+        expect(localStorage.getItem(`${BASE}::prediction_barriers`)).toBe('0');
+        expect(localStorage.getItem(`${BASE}.trade_settings`)).toBe('1');
+        expect(localStorage.getItem(`${BASE}.start_stop`)).toBe('1');
+    });
+
+    it('the pinned Trading Lab card OPENS by default — every other card keeps its default and each stays user-foldable', () => {
+        // Storage convention matches CollapsibleCard: '1' = open,
+        // '0' = folded. The user decision: the Signal Seeker view's FIRST
+        // card (the pinned "Trading Lab" ConfigSection) opens on first
+        // use and after "Reset to Defaults"; a user who folds it keeps
+        // their choice (the stored value always wins over the default).
+        localStorage.setItem(`${BASE}::trading_lab`, '0');
+        localStorage.setItem(`${BASE}::signal_config`, '1');
+        localStorage.setItem(`${BASE}::market_category`, '0');
+        localStorage.setItem(`${BASE}::prediction_barriers`, '1');
+        localStorage.setItem(`${BASE}.trade_settings`, '0');
+        localStorage.setItem(`${BASE}.start_stop`, '0');
+
+        resetSignalSeekerFoldStates(BASE);
+
+        expect(localStorage.getItem(`${BASE}::trading_lab`)).toBe('1'); // open by default
+        expect(localStorage.getItem(`${BASE}::signal_config`)).toBe('0'); // folded by default
         expect(localStorage.getItem(`${BASE}::market_category`)).toBe('0');
         expect(localStorage.getItem(`${BASE}::prediction_barriers`)).toBe('0');
         expect(localStorage.getItem(`${BASE}.trade_settings`)).toBe('1');
