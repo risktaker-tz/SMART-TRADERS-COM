@@ -11541,6 +11541,106 @@ const DigitTradingLabInner = () => {
         []
     );
 
+    const openSignalSeekerMarketWindow = useCallback(
+        (symbol: string, count: number, onWindow: (digits: readonly number[], observedAt: number) => void) => {
+            const api = api_base.api;
+            if (!api) return () => undefined;
+
+            let active = true;
+            let disconnected = false;
+            let id: string | null = null;
+            let lastEpoch: number | null = null;
+            let digits: number[] | null = null;
+            let precision = -1;
+            const buffered: Array<{ quote: number | string; epoch: number }> = [];
+            const forget = (subscription: string | null) => {
+                if (subscription)
+                    void Promise.resolve()
+                        .then(() => api.send({ forget: subscription }))
+                        .catch(() => undefined);
+            };
+            const accept = (tick: { quote: number | string; epoch: number }) => {
+                if (tick.epoch <= (lastEpoch ?? 0)) return;
+                if (!digits) {
+                    if (buffered.length === count) buffered.shift();
+                    buffered.push(tick);
+                    return;
+                }
+                const digit = extractRawDigit(tick.quote, precision);
+                if (digit === null) return;
+                lastEpoch = tick.epoch;
+                digits = [...digits.slice(Math.max(0, digits.length - count + 1)), digit];
+                onWindow(digits, tick.epoch * 1000);
+            };
+            const listener = api
+                .onMessage?.()
+                ?.subscribe(
+                    ({
+                        data,
+                    }: {
+                        data: Parameters<typeof readOuaOwnedTick>[0] & { error?: unknown; forget?: unknown };
+                    }) => {
+                        if (!active || disconnected || api_base.api !== api) return;
+                        if (id && data?.subscription?.id === id && (data.error || data.forget)) {
+                            disconnected = true;
+                            onWindow([], 0);
+                            return;
+                        }
+                        const tick = readOuaOwnedTick(data, symbol, id, lastEpoch);
+                        if (tick) accept(tick);
+                    }
+                );
+            const connection = connectionStatus$.subscribe(status => {
+                if (status !== CONNECTION_STATUS.CLOSED) return;
+                disconnected = true;
+                onWindow([], 0);
+            });
+            void (async () => {
+                try {
+                    const subscription = await api.send({ ticks: symbol, subscribe: 1 });
+                    const subscriptionId = subscription?.subscription?.id ?? null;
+                    if (!active || disconnected || api_base.api !== api) {
+                        forget(subscriptionId);
+                        return;
+                    }
+                    if (!subscriptionId || subscription.error) return;
+                    id = subscriptionId;
+                    const first = readOuaOwnedTick(subscription, symbol, id, null);
+                    if (first) accept(first);
+                    const response = await api.send({ ticks_history: symbol, count, end: 'latest', style: 'ticks' });
+                    if (!active || disconnected || api_base.api !== api || !response?.history || response.error) return;
+                    const rawPrecision =
+                        response.pip_size ??
+                        response.history.pip_size ??
+                        (api_base.pip_sizes as Record<string, number> | undefined)?.[symbol];
+                    precision = Number(rawPrecision);
+                    if (rawPrecision == null || !Number.isInteger(precision) || precision < 0 || precision > 100)
+                        return;
+                    const history = readOuaHistory(
+                        response.history.prices ?? [],
+                        response.history.times ?? [],
+                        count,
+                        quote => extractRawDigit(quote, precision)
+                    );
+                    digits = history.digits;
+                    lastEpoch = history.lastEpoch;
+                    buffered.sort((a, b) => a.epoch - b.epoch).forEach(accept);
+                    buffered.length = 0;
+                    if (lastEpoch !== null) onWindow(digits, lastEpoch * 1000);
+                } catch {
+                    // The controller watchdog retries a stream that never becomes ready.
+                }
+            })();
+            return () => {
+                active = false;
+                listener?.unsubscribe();
+                connection.unsubscribe();
+                forget(id);
+            };
+        },
+        []
+    );
+
     // ONE bounded ticks_history seed for the Signal Seeker Market
     // shared scanners (master spec §2: no
     // parallel history calls, no duplicate subscriptions — the live
@@ -11598,6 +11698,7 @@ const DigitTradingLabInner = () => {
                 getEligibleMarkets: getSignalSeekerEligibleMarkets,
                 getMarketContractTypes,
                 openTickStream: openSignalSeekerTickStream,
+                openMarketWindow: openSignalSeekerMarketWindow,
                 fetchRecentDigits: fetchSignalSeekerRecentDigits,
                 calculateStake: calculateNextStake,
                 processResult: processTradeResult,

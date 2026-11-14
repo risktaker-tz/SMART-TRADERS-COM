@@ -29,6 +29,8 @@
 //   • Risk limits are evaluated immediately before EVERY purchase.
 // ═══════════════════════════════════════════════════════════════════════
 
+import { LIVE_FEED_STALE_AFTER_MS, LIVE_FEED_WATCHDOG_INTERVAL_MS } from '@/utils/live-feed-health';
+
 import type {
     ContractTypeConfig,
     DigitContractPurchaseResult,
@@ -176,6 +178,11 @@ export type SignalSeekerEngineDeps = {
     /** ONE bounded tick-history seed for the ACTIVE market's analysis
      * window (master spec §2 performance rules — no parallel history
      * calls, no duplicate subscriptions). */
+    openMarketWindow?(
+        symbol: string,
+        count: number,
+        onWindow: (digits: readonly number[], observedAt: number) => void
+    ): () => void;
     fetchRecentDigits(symbol: string, count: number): Promise<number[]>;
     calculateStake(config: SignalSeekerTradeConfig, session: SessionState, balance: number): number;
     processResult(
@@ -402,7 +409,13 @@ export const createSignalSeekerController = (
     const OFF_SCAN_STALE_MS = 1000;
     const offScanCache = new Map<
         string,
-        { at: number; percentages: number[]; sampleSize: number; candidates: SignalSeekerOffStage1Candidate[] }
+        {
+            at: number;
+            percentages: number[];
+            sampleSize: number;
+            liveDigits?: readonly number[];
+            candidates: SignalSeekerOffStage1Candidate[];
+        }
     >();
     // Fingerprint of every saved setting the §8 gates read — a committed
     // edit (barrier, side, threshold) invalidates the cached candidate
@@ -427,7 +440,7 @@ export const createSignalSeekerController = (
         ]);
 
     /** Unrounded per-digit percentages from a market's OWN tick sample (§8.1). */
-    const percentagesFromSample = (digits: number[]): { percentages: number[]; sampleSize: number } => {
+    const percentagesFromSample = (digits: readonly number[]): { percentages: number[]; sampleSize: number } => {
         const window = Math.max(1, Math.round(engine.getTickWindow() || 1000));
         const recent = digits.slice(-window);
         const counts = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -714,6 +727,12 @@ export const createSignalSeekerController = (
     // Selection display data only: the stage qualification itself runs on
     // each market's OWN independently fetched tick sample (the §8 scan).
     const ensureTickStream = (symbol: string): void => {
+        if (engine.openMarketWindow) {
+            const window = marketWindows.get(symbol);
+            tickActive = isCurrentWindow(symbol);
+            lastDigit = window?.digits[window.digits.length - 1] ?? null;
+            return;
+        }
         closeTickStream?.();
         closeTickStream = null;
         tickActive = false;
@@ -923,6 +942,8 @@ export const createSignalSeekerController = (
         // blocked by them either.
         const myRun = runId;
         const loopActive = (): boolean => canDispatch() && myRun === runId;
+        const waitForCandidate = () =>
+            engine.openMarketWindow ? waitForMarket() : new Promise<void>(resolve => setTimeout(resolve, 250));
         /** §8 shared scan refresh — ONE fetch per selected market per
          * rescan window, cached together with the market's OWN window
          * percentages so the Stage-1 selection AND the recovery-stage
@@ -947,18 +968,32 @@ export const createSignalSeekerController = (
                 // Only AVAILABLE markets take part in any selection
                 // (unavailable ones are skipped without a loss, exactly
                 // like the pre-purchase check).
-                if (!(await isMarketAvailable(scanned))) continue;
+                const available = engine.openMarketWindow
+                    ? marketWindows.get(scanned)?.available
+                    : await isMarketAvailable(scanned);
+                if (!available) {
+                    offScanCache.delete(scanned);
+                    continue;
+                }
                 const cached = offScanCache.get(scanned);
-                if (cached && now - cached.at <= OFF_SCAN_STALE_MS) continue;
-                const sample = await boundScanRead(
-                    'tick history',
-                    engine.fetchRecentDigits(scanned, requiredSample),
-                    () => [] as number[]
-                );
+                if (!engine.openMarketWindow && cached && now - cached.at <= OFF_SCAN_STALE_MS) continue;
+                const window = marketWindows.get(scanned);
+                if (engine.openMarketWindow && !isCurrentWindow(scanned)) {
+                    offScanCache.delete(scanned);
+                    continue;
+                }
+                const sample = window
+                    ? window.digits
+                    : await boundScanRead(
+                          'tick history',
+                          engine.fetchRecentDigits(scanned, requiredSample),
+                          () => [] as number[]
+                      );
                 if (!loopActive()) return false;
                 const { percentages, sampleSize } = percentagesFromSample(sample);
                 offScanCache.set(scanned, {
-                    at: now,
+                    at: Date.now(),
+                    liveDigits: window?.digits,
                     percentages,
                     sampleSize,
                     candidates: offStage1CandidatesFor(activeConfig, scanned).map(original => {
@@ -983,6 +1018,7 @@ export const createSignalSeekerController = (
             return true;
         };
         while (loopActive()) {
+            refreshMarketWindows();
             const config = engine.getConfig();
 
             // 1. Risk limits immediately before EVERY purchase (spec §7).
@@ -1029,7 +1065,7 @@ export const createSignalSeekerController = (
             // 4. Verify the market supports the exact digit contracts before
             //    attempting purchase (spec §5.1) — skip unavailable markets
             //    WITHOUT a loss or a phase change (spec test 13).
-            if (!(await isMarketAvailable(symbol))) {
+            if (!engine.openMarketWindow && !(await isMarketAvailable(symbol))) {
                 if (!loopActive()) return;
                 const skipReason = await advanceToNextAvailable();
                 if (!loopActive()) return;
@@ -1049,6 +1085,7 @@ export const createSignalSeekerController = (
             // filter ON the series is not locked yet (null): the gate below
             // assesses BOTH series' Stage 1 contracts and the first ready
             // signal locks the series for the whole recovery cycle (§10).
+            let selectedCandidate: SignalSeekerOffStage1Candidate | undefined;
             let contract: SignalSeekerContract | null = series ? contractForSeriesStage(config, series, phase) : null;
 
             // 4.5 THE ONE CONSISTENT PERCENTAGE QUALIFICATION (dual-series
@@ -1087,7 +1124,7 @@ export const createSignalSeekerController = (
                 // sample immediately before the order; on failure remove it
                 // and recompute the selection from current data — never the
                 // blind runner-up.
-                while (winner) {
+                while (winner && !engine.openMarketWindow) {
                     const fresh = await boundScanRead(
                         'tick history',
                         engine.fetchRecentDigits(winner.market, requiredSample),
@@ -1141,7 +1178,7 @@ export const createSignalSeekerController = (
                         lastEmittedQualification = key;
                         emit();
                     }
-                    await new Promise(resolve => setTimeout(resolve, 250));
+                    await waitForCandidate();
                     continue;
                 }
                 // Lock the winner's series and jump the rotation to its
@@ -1149,6 +1186,7 @@ export const createSignalSeekerController = (
                 // The rotation is re-synced first: the user's selection may
                 // have changed since it was built (§14.8 auto-resume).
                 series = winner.series;
+                selectedCandidate = winner;
                 contract = signalSeekerContractForSide(winner.side, winner.barrier);
                 const winnerIndex = eligibleSymbols.indexOf(winner.market);
                 if (rotation && winnerIndex >= 0) {
@@ -1289,7 +1327,7 @@ export const createSignalSeekerController = (
                         lastEmittedQualification = key;
                         emit();
                     }
-                    await new Promise(resolve => setTimeout(resolve, 250));
+                    await waitForCandidate();
                     continue;
                 }
                 // Stage 3 REBINDS the recovery series to the side that
@@ -1299,8 +1337,9 @@ export const createSignalSeekerController = (
                 // ONLY the series binding: the stage progression, the
                 // transition table and Stage 1 itself are untouched.
                 if (recoveryStage === 'stage_3_recovery_over') {
-                    series = winner.series;
+                    series = winner.side === 'over' ? 'A' : 'B';
                 }
+                selectedCandidate = winner;
                 contract = signalSeekerContractForSide(winner.side, winner.barrier);
                 const winnerIndex = eligibleSymbols.indexOf(winner.market);
                 if (rotation && winnerIndex >= 0) {
@@ -1352,6 +1391,32 @@ export const createSignalSeekerController = (
                 continue;
             }
 
+            const liveSnapshot = offScanCache.get(symbol)?.liveDigits;
+            const isSelectionCurrent = () => {
+                if (
+                    !loopActive() ||
+                    engine.getConfig() !== config ||
+                    !engine.getEligibleMarkets().some(market => market.symbol === symbol)
+                )
+                    return false;
+                if (!engine.openMarketWindow) return true;
+                const window = marketWindows.get(symbol);
+                if (
+                    !window?.available ||
+                    !isCurrentWindow(symbol) ||
+                    !selectedCandidate ||
+                    monitorCount !== Math.max(1, Math.round(engine.getTickWindow() || 1000))
+                )
+                    return false;
+                if (liveSnapshot === window.digits) return true;
+                const { percentages, sampleSize } = percentagesFromSample(window.digits);
+                return (
+                    evaluateOffCandidate(selectedCandidate, config, percentages, sampleSize, monitorCount).qualification
+                        .state === 'ready'
+                );
+            };
+            if (!isSelectionCurrent()) continue;
+
             const session = engine.getSession();
             if (engine.evaluateStops(config, session).shouldStop) continue;
 
@@ -1373,7 +1438,7 @@ export const createSignalSeekerController = (
             marketStatus = 'active_trading';
             emit();
             callbacks.setPurchaseInFlight(true);
-            const control: SignalSeekerPurchaseControl = { shouldContinue: loopActive, signal: engine.signal };
+            const control: SignalSeekerPurchaseControl = { shouldContinue: isSelectionCurrent, signal: engine.signal };
             const record: SignalSeekerTradeRecord = {
                 seq: ++seq,
                 symbol,
@@ -1392,7 +1457,7 @@ export const createSignalSeekerController = (
             let result: DigitContractPurchaseResult | null = null;
             let lastError = '';
             for (let attempt = 1; attempt <= PURCHASE_MAX_ATTEMPTS; attempt += 1) {
-                if (!loopActive()) break;
+                if (!isSelectionCurrent()) break;
                 result = await engine.purchase(
                     {
                         symbol,
@@ -1458,6 +1523,7 @@ export const createSignalSeekerController = (
                     callbacks.requestStop('purchase status unknown');
                     return;
                 }
+                if (!isSelectionCurrent()) continue;
                 if (isDefinitiveSignalSeekerPurchaseError(lastError)) {
                     callbacks.reportError(`Signal Seeker stopped — purchase rejected: ${lastError}`);
                     callbacks.requestStop(lastError);
@@ -1672,6 +1738,91 @@ export const createSignalSeekerController = (
         is_completed: true,
     });
 
+    const marketWindows = new Map<
+        string,
+        {
+            digits: readonly number[];
+            observedAt: number;
+            startedAt: number;
+            available: boolean | undefined;
+            close: () => void;
+        }
+    >();
+    let monitorTimer: ReturnType<typeof setInterval> | undefined;
+    const lastWindowAttempt = new Map<string, number>();
+    let monitorCount = 0;
+    let wakeSelection: (() => void) | undefined;
+
+    const waitForMarket = (): Promise<void> =>
+        new Promise(resolve => {
+            const timer = setTimeout(finish, 250);
+            function finish() {
+                clearTimeout(timer);
+                if (wakeSelection === finish) wakeSelection = undefined;
+                resolve();
+            }
+            wakeSelection = finish;
+        });
+
+    const refreshMarketWindows = (): void => {
+        if (!engine.openMarketWindow || !canDispatch()) return;
+        const count = Math.max(1, Math.round(engine.getTickWindow() || 1000));
+        const selected = new Set(engine.getEligibleMarkets().map(entry => entry.symbol));
+        const now = Date.now();
+        for (const [symbol, window] of marketWindows) {
+            if (
+                count === monitorCount &&
+                selected.has(symbol) &&
+                (window.available !== false || now - window.startedAt < AVAILABILITY_NEGATIVE_TTL_MS) &&
+                now - (window.observedAt || window.startedAt) < LIVE_FEED_STALE_AFTER_MS
+            )
+                continue;
+            marketWindows.delete(symbol);
+            window.close();
+        }
+        monitorCount = count;
+        // Bound concurrent bootstrap work to the history adapter's existing three slots.
+        let pending = [...marketWindows.values()].filter(
+            window => !window.observedAt || window.available === undefined
+        ).length;
+        const ordered = [...selected].sort((a, b) => (lastWindowAttempt.get(a) ?? 0) - (lastWindowAttempt.get(b) ?? 0));
+        for (const symbol of ordered) {
+            if (pending >= 3) break;
+            if (marketWindows.has(symbol)) continue;
+            const window = {
+                digits: [] as readonly number[],
+                observedAt: 0,
+                startedAt: now,
+                available: undefined as boolean | undefined,
+                close: () => {},
+            };
+            marketWindows.set(symbol, window);
+            lastWindowAttempt.set(symbol, now);
+            pending += 1;
+            void isMarketAvailable(symbol).then(available => {
+                if (marketWindows.get(symbol) !== window) return;
+                window.available = available;
+                wakeSelection?.();
+            });
+            window.close = engine.openMarketWindow(symbol, count, (digits, observedAt) => {
+                if (!canDispatch() || marketWindows.get(symbol) !== window) return;
+                window.digits = digits;
+                window.observedAt = observedAt;
+                if (rotation && currentSignalSeekerMarket(rotation) === symbol) {
+                    tickActive = !!observedAt;
+                    lastDigit = digits[digits.length - 1] ?? null;
+                    emitTickThrottled();
+                }
+                wakeSelection?.();
+            });
+        }
+    };
+
+    const isCurrentWindow = (symbol: string): boolean => {
+        const window = marketWindows.get(symbol);
+        return !!window?.observedAt && Date.now() - window.observedAt < LIVE_FEED_STALE_AFTER_MS;
+    };
+
     // ── Public controls ──
     const start = (): void => {
         if (destroyed || active) return;
@@ -1694,6 +1845,7 @@ export const createSignalSeekerController = (
         offScanCache.clear();
         runId += 1;
         active = true;
+        if (engine.openMarketWindow) monitorTimer = setInterval(refreshMarketWindows, LIVE_FEED_WATCHDOG_INTERVAL_MS);
         emit();
         const run = runId;
         void runLoop().catch((error: unknown) => reportLoopFailure(error, run));
@@ -1703,6 +1855,13 @@ export const createSignalSeekerController = (
         // Stop prevents every NEW purchase promptly; an owned open contract
         // keeps its settlement subscription (self-completes, no next buy).
         active = false;
+        clearInterval(monitorTimer);
+        monitorTimer = undefined;
+        const windows = [...marketWindows.values()];
+        marketWindows.clear();
+        lastWindowAttempt.clear();
+        windows.forEach(window => window.close());
+        wakeSelection?.();
         if (pauseTimer) {
             clearTimeout(pauseTimer);
             pauseTimer = null;

@@ -690,6 +690,70 @@ describe('Signal Seeker controller', () => {
         local.controller.stop();
     });
 
+    it('ranks independent live windows without waiting for a stalled market and keeps them open through settlement', async () => {
+        const local = buildHarness({}, ['A', 'B', 'C']);
+        const update = new Map<string, (digits: readonly number[], observedAt: number) => void>();
+        const closes: jest.Mock[] = [];
+        local.deps.openMarketWindow = (symbol, count, listener) => {
+            expect(count).toBe(1000);
+            update.set(symbol, listener);
+            const close = jest.fn();
+            closes.push(close);
+            return close;
+        };
+        local.controller.start();
+        await local.flush();
+        update.get('B')!(DEFAULT_SS_SEED, Date.now());
+        update.get('C')!(
+            [
+                ...Array(70).fill(0),
+                ...Array(70).fill(1),
+                ...Array(70).fill(2),
+                ...Array(460).fill(5),
+                ...Array(110).fill(7),
+                ...Array(110).fill(8),
+                ...Array(110).fill(9),
+            ],
+            Date.now()
+        );
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+        expect(local.purchases[0]).toMatchObject({ symbol: 'C', barrier: 2 });
+        update.get('B')!(DEFAULT_SS_SEED, Date.now());
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+        await local.settleLast(-0.5);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 6 });
+        expect(local.seedCalls).toHaveLength(0);
+        local.controller.stop();
+        expect(closes).toHaveLength(3);
+        closes.forEach(close => expect(close).toHaveBeenCalledTimes(1));
+    });
+
+    it('rejects stale and superseded live windows after the watchdog renews a stream', async () => {
+        const local = buildHarness({}, ['A']);
+        const listeners: Array<(digits: readonly number[], observedAt: number) => void> = [];
+        local.deps.openMarketWindow = (_symbol, _count, listener) => {
+            listeners.push(listener);
+            return jest.fn();
+        };
+        local.controller.start();
+        await local.flush();
+        listeners[0](DEFAULT_SS_SEED, Date.now() - 20_000);
+        await local.flush();
+        expect(local.purchases).toHaveLength(0);
+
+        await jest.advanceTimersByTimeAsync(5000);
+        expect(listeners).toHaveLength(2);
+        listeners[0](DEFAULT_SS_SEED, Date.now());
+        await local.flush();
+        expect(local.purchases).toHaveLength(0);
+        listeners[1](DEFAULT_SS_SEED, Date.now());
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+        local.controller.stop();
+    });
+
     it('PROMPT-01 (§10): recovery executes on the ALREADY-MAINTAINED scan statistics — no extra pre-order fetch of the winner', async () => {
         jest.useRealTimers();
         const local = buildHarness();
@@ -1429,7 +1493,7 @@ describe('Signal Seeker controller', () => {
 
         await local.settleLast(-1); // S3 LOSS → a DIFFERENT market, stage 4 (§9.2)
         await local.waitForPurchases(6);
-        expect(bought(5)).toEqual(['DIGITUNDER', 7]); // user's Under 7
+        expect(bought(5)).toEqual(['DIGITOVER', 3]); // Stage 3 executed Under, so Stage 4 uses Series B.
 
         await local.settleLast(0.5); // S4 WIN → next market, stage 1 (EX-04 unchanged)
         await local.waitForPurchases(7);
