@@ -218,6 +218,15 @@ export type SignalSeekerEngineDeps = {
         expectedSettleEpoch?: number | null,
         options?: Record<string, unknown>
     ): { unsubscribe: () => void };
+    /** The hard read budget for the scan-time market-data reads
+     * (ticks_history / contracts_for) — the settlement transport's
+     * established zombie-socket protection applied to the scan path.
+     * Defaults to the transport's 8 s budget. */
+    scanReadTimeoutMs?: number;
+    /** The app's standard connection revival (api_base.init(true)) —
+     * invoked after repeated bounded scan-read failures so one zombie
+     * socket can never park the execution loop forever. */
+    reviveConnection?: (reason: string) => void;
 };
 
 /** Lab emitters the sequencer calls (all injected — no direct DOM/store access). */
@@ -244,6 +253,23 @@ const PAUSE_MAX_DELAY_MS = 60_000;
 const SETTLEMENT_POLL_FAST_MS = 1_000;
 const SETTLEMENT_POLL_MS = 3_000;
 const RECENT_LIMIT = 30;
+
+// ── Scan-read transport budget ──
+// The execution loop awaits ticks_history seeds/refreshes and
+// contracts_for availability checks between purchases. A half-open
+// ("zombie") socket keeps readyState OPEN while a read waits FOREVER —
+// the exact failure mode the settlement transport documents and bounds
+// (8 s hard read budget, 3 consecutive failures → revival). The scan
+// reads ride the SAME shared socket; without the same bound, ONE hung
+// read after a settlement parks the whole sequencer silently while the
+// run still shows RUNNING (the Stage 1-loss → Stage 2 deadlock). Every
+// scan read is raced against the same hard budget; consecutive failures
+// revive the connection through the app's standard reconnect path
+// (rate-limited) and the wait is surfaced honestly (spec §5/§7/§8/§12).
+const SIGNAL_SEEKER_SCAN_READ_TIMEOUT_MS = 8_000;
+const SIGNAL_SEEKER_SCAN_READ_FAILURES_TO_REVIVE = 3;
+const SIGNAL_SEEKER_SCAN_REVIVAL_MIN_INTERVAL_MS = 5_000;
+const SCAN_STREAM_REBIND_DELAY_MS = 2_000;
 
 /**
  * Errors that must never be retried and never treated as a paused market
@@ -671,6 +697,78 @@ export const createSignalSeekerController = (
         }, 500);
     };
 
+    // ── Bounded scan reads (the loop's own zombie-socket protection) ──
+    // Race every scan-time market-data read against the hard budget. A
+    // timeout is counted; the caller receives the safe transient answer
+    // (empty sample / unavailable) so the loop keeps cycling and the
+    // scan reports an honest DATA wait instead of parking forever.
+    // Consecutive timeouts surface the stall once and then revive the
+    // connection through the app's standard reconnect path — the same
+    // protection the settlement transport applies to its own reads.
+    let scanReadFailures = 0;
+    let scanStallNotified = false;
+    let lastScanRevivalAt = 0;
+    let scanRebindTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const boundScanRead = async <T>(label: string, read: Promise<T>, onTimeout: () => T): Promise<T> => {
+        const budget = Math.max(1, Math.round(engine.scanReadTimeoutMs ?? SIGNAL_SEEKER_SCAN_READ_TIMEOUT_MS));
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        try {
+            const timeout = new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`scan read timeout: ${label}`)), budget);
+            });
+            const value = await Promise.race([read, timeout]);
+            scanReadFailures = 0; // a healthy read resets the streak
+            if (scanStallNotified) {
+                scanStallNotified = false;
+                emit();
+            }
+            return value;
+        } catch (error) {
+            if (!(error instanceof Error) || !error.message.startsWith('scan read timeout:')) {
+                throw error; // a real fast reject — the caller's handler treats it as transient
+            }
+            scanReadFailures += 1;
+            if (!scanStallNotified) {
+                scanStallNotified = true;
+                callbacks.notify(
+                    'Signal Seeker — a market data read timed out; the run keeps monitoring and revives the connection if it persists.',
+                    'signal_seeker_data_stall'
+                );
+                emit();
+            }
+            if (scanReadFailures >= SIGNAL_SEEKER_SCAN_READ_FAILURES_TO_REVIVE) {
+                scanReadFailures = 0;
+                const now = Date.now();
+                if (now - lastScanRevivalAt >= SIGNAL_SEEKER_SCAN_REVIVAL_MIN_INTERVAL_MS) {
+                    lastScanRevivalAt = now;
+                    callbacks.notify(
+                        'Signal Seeker — market data stopped responding; reviving the connection.',
+                        'signal_seeker_data_revival'
+                    );
+                    try {
+                        engine.reviveConnection?.(`scan read timeout: ${label}`);
+                    } catch {
+                        /* revival is best-effort — the bounded reads keep retrying */
+                    }
+                    // The revival replaces the api instance the owned tick
+                    // stream's listener is welded to (the settlement
+                    // transport re-binds for the same reason) — re-open
+                    // the current market's stream once init settles.
+                    if (scanRebindTimer) clearTimeout(scanRebindTimer);
+                    scanRebindTimer = setTimeout(() => {
+                        scanRebindTimer = null;
+                        if (!canDispatch()) return;
+                        ensureTickStream(rotation ? (currentSignalSeekerMarket(rotation) ?? '') : '');
+                    }, SCAN_STREAM_REBIND_DELAY_MS);
+                }
+            }
+            return onTimeout();
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    };
+
     // ── Owned tick stream (the ACTIVE market only — never one per row) ──
     const resetQualificationWindow = (symbol: string): void => {
         filterDigits = [];
@@ -700,8 +798,13 @@ export const createSignalSeekerController = (
         // losing-digit averages of the SAME market-isolated window.
         {
             const window = Math.max(1, Math.round(engine.getTickWindow() || 1000));
-            void engine
-                .fetchRecentDigits(symbol, window)
+            // The append rides the RAW read — byte-identical timing to the
+            // pre-repair chain (the next loop pass must never read an empty
+            // window because the hang detector's wrapper added microtask
+            // hops). boundScanRead runs in PARALLEL as the hang detector:
+            // a zombie socket can no longer strand the seed silently.
+            const seed = engine.fetchRecentDigits(symbol, window);
+            void seed
                 .then(digits => {
                     if (destroyed || !canDispatch() || filterWindowSymbol !== symbol) return;
                     for (const digit of digits.slice(-window)) {
@@ -710,6 +813,7 @@ export const createSignalSeekerController = (
                     emitTickThrottled();
                 })
                 .catch(() => undefined);
+            void boundScanRead('tick history', seed, () => [] as number[]).catch(() => undefined);
         }
         closeTickStream = engine.openTickStream(symbol, ({ digit, active: streamActive }) => {
             if (streamActive && !tickActive) {
@@ -759,7 +863,11 @@ export const createSignalSeekerController = (
         }
         let available = false;
         try {
-            const types = await engine.getMarketContractTypes(symbol);
+            const types = await boundScanRead(
+                'contracts_for',
+                engine.getMarketContractTypes(symbol),
+                () => [] as string[]
+            );
             available = types.includes('DIGITOVER') && types.includes('DIGITUNDER');
         } catch {
             available = false;
@@ -961,7 +1069,11 @@ export const createSignalSeekerController = (
                 if (!(await isMarketAvailable(scanned))) continue;
                 const cached = offScanCache.get(scanned);
                 if (cached && now - cached.at <= OFF_SCAN_STALE_MS) continue;
-                const sample = await engine.fetchRecentDigits(scanned, requiredSample);
+                const sample = await boundScanRead(
+                    'tick history',
+                    engine.fetchRecentDigits(scanned, requiredSample),
+                    () => [] as number[]
+                );
                 if (!loopActive()) return false;
                 const { percentages, sampleSize } = percentagesFromSample(sample);
                 offScanCache.set(scanned, {
@@ -1194,8 +1306,19 @@ export const createSignalSeekerController = (
                 // and recompute the selection from current data — never the
                 // blind runner-up.
                 while (winner) {
-                    const fresh = await engine.fetchRecentDigits(winner.market, requiredSample);
+                    const fresh = await boundScanRead(
+                        'tick history',
+                        engine.fetchRecentDigits(winner.market, requiredSample),
+                        () => null as number[] | null
+                    );
                     if (!loopActive()) return;
+                    if (!fresh) {
+                        // The revalidation read hung — NEVER order on the
+                        // cached sample: drop to the honest wait below and
+                        // let the next pass rescan with fresh data.
+                        winner = null;
+                        break;
+                    }
                     const { percentages, sampleSize } = percentagesFromSample(fresh);
                     const revalidated = evaluateOffCandidate(winner, config, percentages, sampleSize, requiredSample);
                     if (revalidated.qualification.state === 'ready') break;
@@ -1853,6 +1976,12 @@ export const createSignalSeekerController = (
             clearTimeout(pauseTimer);
             pauseTimer = null;
         }
+        if (scanRebindTimer) {
+            clearTimeout(scanRebindTimer);
+            scanRebindTimer = null;
+        }
+        scanReadFailures = 0;
+        scanStallNotified = false;
         pausedReason = null;
         qualificationState = null;
         lastEmittedQualification = '';

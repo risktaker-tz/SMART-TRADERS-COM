@@ -11618,6 +11618,22 @@ const DigitTradingLabInner = () => {
                 shouldRetryPurchase: shouldRetryPurchaseAttempt,
                 computeExpiry: computeExpiryEpoch,
                 subscribeSettlement: subscribeToContractSettlement,
+                reviveConnection: reason => {
+                    // The app's standard reconnect path — the SAME mechanism
+                    // the settlement transport uses after its own failed-read
+                    // threshold. One zombie socket can never park the Signal
+                    // Seeker's execution loop forever (the bounded scan reads
+                    // keep the loop cycling until this re-initializes the
+                    // shared connection).
+                    try {
+                        console.warn(
+                            `[DigitLab] Signal Seeker scan revival — re-initializing the connection (${reason}).`
+                        );
+                        void Promise.resolve(api_base.init(true)).catch(() => undefined);
+                    } catch {
+                        /* best-effort — the bounded reads keep retrying */
+                    }
+                },
             },
             {
                 setPurchaseInFlight: inFlight => {

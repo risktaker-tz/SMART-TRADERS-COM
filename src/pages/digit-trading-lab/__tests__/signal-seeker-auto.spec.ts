@@ -644,4 +644,93 @@ describe('Signal Seeker Auto — dual series', () => {
         expect(local.lastSnapshot?.pausedReason).toBeNull();
         local.controller.stop();
     });
+
+    // ═══ Zombie-socket scan reads (execution-reliability spec §5/§7/§8) ═══
+    // The settlement transport already documents the failure mode: a
+    // half-open socket keeps readyState OPEN while every read waits
+    // forever. The Stage 2 scan's data reads (ticks_history,
+    // contracts_for) ride the SAME socket — a hung read after a
+    // confirmed Stage 1 loss must never park the loop silently while
+    // the run still shows RUNNING (the reported Stage 2 deadlock).
+    it('AUTO-HANG-01 (§7/§8): a hung tick-history read after a Stage 1 loss cannot park the Stage 2 scan — bounded reads, surfaced wait, revival, automatic recovery', async () => {
+        jest.useRealTimers();
+        (Math.random as jest.Mock).mockReturnValue(0);
+        const local = buildHarness({}, ['A', 'B']);
+        local.deps.scanReadTimeoutMs = 150;
+        const revive = jest.fn();
+        local.deps.reviveConnection = revive;
+        local.controller.start();
+        await local.flush();
+        await local.waitForPurchases(1);
+        expect(local.purchases[0]).toMatchObject({ symbol: 'A' });
+        // Let the ≤1 s scan cache go stale — in production the contract
+        // settles seconds after the buy, so the first Stage 2 pass must
+        // actually REFETCH (this is the hung read; a fresh cache would
+        // pre-empt it).
+        await local.waitMs(1200);
+
+        // Stage 1 LOSS confirmed → Stage 2 activates. The socket is now a
+        // zombie: every ticks_history read hangs forever.
+        let historyHung = true;
+        (local.deps.fetchRecentDigits as jest.Mock).mockImplementation(async () => {
+            if (historyHung) return new Promise<number[]>(() => undefined);
+            return [...DEFAULT_SS_SEED];
+        });
+        await local.settleLast(-0.5);
+
+        // The stall is surfaced honestly (never silent), the connection
+        // revival fires after the bounded failures, and once the socket
+        // answers again the Stage 2 recovery purchase happens WITHOUT
+        // any user action (continuous execution, §8).
+        const deadline = Date.now() + 10000;
+        while (Date.now() < deadline && revive.mock.calls.length === 0) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        expect(revive).toHaveBeenCalled();
+        expect(local.callbacks.notify).toHaveBeenCalledWith(
+            expect.stringMatching(/timed out|reviving/i),
+            expect.any(String)
+        );
+        expect(local.lastSnapshot?.running).toBe(true);
+        expect(local.purchases).toHaveLength(1); // nothing unqualified was bought while waiting
+
+        historyHung = false; // the revived connection answers again
+        await local.waitForPurchases(2, 8000);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 6 });
+        expect(local.lastSnapshot?.phase).toBe('FIRST_UNDER_6');
+
+        // The full cycle continues: Stage 2 WIN → fresh Stage 1 purchase.
+        await local.settleLast(0.5);
+        await local.waitForPurchases(3, 8000);
+        expect(local.purchases[2]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER' });
+        local.controller.stop();
+    }, 25000);
+
+    it('AUTO-HANG-02 (§5.1/§7): a hung contracts_for read on one market is skipped — the other selected markets keep trading', async () => {
+        jest.useRealTimers();
+        (Math.random as jest.Mock).mockReturnValue(0);
+        const local = buildHarness({}, ['A', 'B']);
+        local.deps.scanReadTimeoutMs = 150;
+        local.controller.start();
+        await local.flush();
+        await local.waitForPurchases(1);
+        expect(local.purchases[0]).toMatchObject({ symbol: 'A' });
+
+        // A NEW market becomes eligible mid-run (uncached — its
+        // contracts_for read has never run) and its read hangs forever.
+        local.markets.push({ symbol: 'C', displayName: 'Market C' });
+        (local.deps.getMarketContractTypes as jest.Mock).mockImplementation(async (symbol: string) => {
+            if (symbol === 'C') return new Promise<string[]>(() => undefined);
+            return ['DIGITOVER', 'DIGITUNDER', 'DIGITEVEN', 'DIGITODD'];
+        });
+        await local.settleLast(-0.5);
+
+        // Stage 2 must trade the OTHER qualifying market (B) — the hung
+        // availability read on C is bounded and skipped, never a silent
+        // park of the whole loop.
+        await local.waitForPurchases(2, 8000);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 6 });
+        expect(local.lastSnapshot?.running).toBe(true);
+        local.controller.stop();
+    }, 25000);
 });
