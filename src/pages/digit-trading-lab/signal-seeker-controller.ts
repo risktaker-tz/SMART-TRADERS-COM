@@ -1448,8 +1448,19 @@ export const createSignalSeekerController = (
                 continue; // re-enter on the new market — full safeguards re-run
             }
 
-            // 5. Stake from the shared MM engine on the ONE tool session.
+            // A scan can outlive a settings edit or market deselection.
+            // Re-enter selection before sending an order from the old snapshot.
+            if (!loopActive()) return;
+            if (engine.getConfig() !== config) continue;
+            if (!engine.getEligibleMarkets().some(market => market.symbol === symbol)) {
+                refreshRotationFromSelection();
+                continue;
+            }
+
             const session = engine.getSession();
+            if (engine.evaluateStops(config, session).shouldStop) continue;
+
+            // 5. Stake from the shared MM engine on the ONE tool session.
             const balance = engine.getBalance();
             const stake = stakeForTrade(config, session, balance);
             if (!(stake > 0)) {

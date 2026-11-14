@@ -664,6 +664,35 @@ describe('Signal Seeker controller', () => {
         local.controller.stop();
     });
 
+    it('does not buy a recovery contract on a market deselected during its history request', async () => {
+        const local = buildHarness({}, ['A', 'B']);
+        local.controller.start();
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+        await jest.advanceTimersByTimeAsync(1001);
+
+        let resolveHistory!: (digits: number[]) => void;
+        const history = new Promise<number[]>(resolve => {
+            resolveHistory = resolve;
+        });
+        (local.deps.fetchRecentDigits as jest.Mock).mockImplementation(async (symbol: string) =>
+            symbol === 'B' ? history : DEFAULT_SS_SEED
+        );
+        await local.settleLast(-0.5);
+        local.markets.splice(1, 1);
+        resolveHistory(DEFAULT_SS_SEED);
+        await local.flush();
+
+        expect(local.purchases).toHaveLength(1);
+        expect(local.lastSnapshot?.running).toBe(true);
+        local.markets.push({ symbol: 'C', displayName: 'Market C' });
+        await jest.advanceTimersByTimeAsync(250);
+        await local.flush();
+        expect(local.purchases).toHaveLength(2);
+        expect(local.purchases[1]).toMatchObject({ symbol: 'C', contractType: 'DIGITUNDER', barrier: 6 });
+        local.controller.stop();
+    });
+
     it('PROMPT-01 (§10): recovery executes on the ALREADY-MAINTAINED scan statistics — no extra pre-order fetch of the winner', async () => {
         jest.useRealTimers();
         const local = buildHarness();
