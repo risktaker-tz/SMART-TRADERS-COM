@@ -1,10 +1,8 @@
-export function createVolatilityRotationFeed(api, symbol, getPrecision, isCurrent, rankDigits = false) {
+export function createVolatilityRotationFeed(api, symbol, getPrecision, isCurrent) {
     let subscriptionId;
     let active = true;
     let sample = { symbol, epoch: 0, pair: [] };
     let waiter;
-    const digits = [];
-    const counts = Array(10).fill(0);
     const socket = api.connection;
 
     const forget = id => {
@@ -37,17 +35,6 @@ export function createVolatilityRotationFeed(api, symbol, getPrecision, isCurren
 
         const digit = Number(quote.toFixed(precision).slice(-1));
         sample = { symbol, epoch, digit, pair: [...sample.pair.slice(-1), digit] };
-        if (rankDigits) {
-            digits.push(digit);
-            counts[digit]++;
-            if (digits.length > 100) counts[digits.shift()]--;
-            sample.mostFrequent = counts
-                .map((count, value) => ({ count, value }))
-                .filter(item => item.count > 0)
-                .sort((a, b) => b.count - a.count || a.value - b.value)
-                .slice(0, 3)
-                .map(item => item.value);
-        }
         waiter?.(true);
     };
     const listener = api.onMessage().subscribe(({ data }) => accept(data));

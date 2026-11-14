@@ -36,23 +36,6 @@ rotationPredictions.forEach(({ name, label, barrier, min, max }) => {
     };
 });
 
-Blockly.Blocks.volatility_rotation_frequency_filter = {
-    init() {
-        this.jsonInit({
-            message0: 'Filter by the 3 most frequent digits %1',
-            args0: [{ type: 'field_checkbox', name: 'ENABLED', checked: false }],
-            previousStatement: null,
-            nextStatement: null,
-            category: Blockly.Categories.Trade_Definition,
-            colour: Blockly.Colours.Base.colour,
-        });
-    },
-    restricted_parents: ['trade_definition'],
-};
-
-generator.forBlock.volatility_rotation_frequency_filter = block =>
-    'window.BinaryBotVolatilityFrequencyFilter = ' + (block.getFieldValue('ENABLED') === 'TRUE') + ';\n';
-
 Blockly.Blocks.volatility_rotation_entry = {
     init() {
         this.jsonInit({
@@ -101,7 +84,7 @@ var barrier = Object.prototype.hasOwnProperty.call(predictions, predictionKey)
     : ${JSON.stringify(Object.fromEntries(rotationPredictions.map(({ name, barrier }) => [name, barrier])))}[predictionKey];
 var label = market + ' | P' + rotation.phase + ' ' + (over ? 'Over ' : 'Under ') + barrier;
 if (rotation.bound !== market) {
-    if (!Bot.switchVolatilityRotationMarket(market, window.BinaryBotVolatilityFrequencyFilter === true)) throw new Error('Could not bind Volatility market.');
+    if (!Bot.switchVolatilityRotationMarket(market)) throw new Error('Could not bind Volatility market.');
     rotation.bound = market;
     rotation.epoch = 0;
 }
@@ -132,33 +115,6 @@ if (rotation.phase < 3) {
     var ready = qualified && (over ? tick.digit > barrier && tick.digit < 9 : tick.digit < barrier && tick.digit > 0);
     rotation.streak = 0;
     if (!ready) return;
-}
-if (window.BinaryBotVolatilityFrequencyFilter === true) {
-    var frequencyTick = rotation.phase === 3 ? JSON.parse(Bot.getVolatilityRotationTick()) : tick;
-    var mostFrequent = frequencyTick.symbol === market ? frequencyTick.mostFrequent : null;
-    if (!mostFrequent || mostFrequent.length < 3) {
-        if (!Bot.waitForVolatilityRotationTick(frequencyTick.epoch || 0)) {
-            throw new Error('Volatility rotation lost its live market feed.');
-        }
-        return;
-    }
-    var blocked = mostFrequent.some(function(digit) { return over ? digit <= barrier : digit >= barrier; });
-    if (blocked) {
-        Bot.notify({message: label + ' | Skipped: top digits ' + mostFrequent.join(' · '), sound: 'silent'});
-        var filterNext = (rotation.index + 1) % rotation.symbols.length;
-        if (rotation.phase === 2) {
-            rotation.wrapPending = rotation.wrapPending || filterNext === 0;
-        } else {
-            if (filterNext === 0 || rotation.wrapPending) rotation.under = !rotation.under;
-            rotation.phase = 1;
-            rotation.wrapPending = false;
-        }
-        rotation.index = filterNext;
-        rotation.streak = 0;
-        rotation.announced = '';
-        rotation.epoch = frequencyTick.epoch;
-        return;
-    }
 }
 Bot.notify({message: label + (rotation.phase === 3 ? ' | Final recovery' : ' | Breakout ' + tick.digit), sound: 'silent'});
 Bot.purchaseDigitOverUnder({contractType: over ? 'DIGITOVER' : 'DIGITUNDER', barrier: barrier, stake: Bot.getManagedStake()});

@@ -15,7 +15,6 @@ function setup(cycling, losses = []) {
     };
     let bound;
     let tick = {};
-    let ranks;
     const bot = {
         getVolatilityRotationSymbols: () => JSON.stringify(['1HZ10V', 'R_10']),
         switchVolatilityRotationMarket: jest.fn(symbol => {
@@ -41,13 +40,12 @@ function setup(cycling, losses = []) {
     return {
         bot,
         state,
-        rank: values => { ranks = values; },
         step: () => enter(state, bot),
         finish: () => settle(state, bot),
         push(...digits) {
             let previous;
             digits.forEach(digit => {
-                tick = { symbol: bound, digit, mostFrequent: ranks, epoch: ++epoch, pair: previous === undefined ? [digit] : [previous, digit] };
+                tick = { symbol: bound, digit, epoch: ++epoch, pair: previous === undefined ? [digit] : [previous, digit] };
                 previous = digit;
                 enter(state, bot);
             });
@@ -61,7 +59,7 @@ it('uses the next market after purchase and flips to Under only after the select
     rotation.push(0, 1, 3);
     expect(rotation.finish()).toBe(true);
     rotation.step();
-    expect(rotation.bot.switchVolatilityRotationMarket.mock.calls).toEqual([['1HZ10V', false], ['R_10', false]]);
+    expect(rotation.bot.switchVolatilityRotationMarket.mock.calls).toEqual([['1HZ10V'], ['R_10']]);
     expect(rotation.bot.notify.mock.calls.at(-1)[0].message).toContain('R_10 | P1 Over 2 | Last two: Waiting for ticks');
     rotation.push(1, 0);
     expect(rotation.bot.notify.mock.calls.at(-1)[0].message).toContain('Last two: 1 · 0 | Qualified');
@@ -87,7 +85,7 @@ it('stays on the starting market when unchecked and preserves both loss recovery
     rotation.step();
     expect(rotation.bot.purchaseDigitOverUnder.mock.calls.map(([{ contractType, barrier }]) => [contractType, barrier]))
         .toEqual([['DIGITOVER', 2], ['DIGITOVER', 3], ['DIGITUNDER', 5]]);
-    expect(rotation.bot.switchVolatilityRotationMarket.mock.calls).toEqual([['1HZ10V', false]]);
+    expect(rotation.bot.switchVolatilityRotationMarket.mock.calls).toEqual([['1HZ10V']]);
     rotation.finish();
     expect(rotation.state.BinaryBotVolatilityRotation.under).toBe(true);
 });
@@ -110,24 +108,4 @@ it('uses Run Once predictions for the breakout and each Over recovery order', ()
     rotation.step();
     expect(rotation.bot.purchaseDigitOverUnder.mock.calls.map(([order]) => [order.contractType, order.barrier]))
         .toEqual([['DIGITOVER', 4], ['DIGITOVER', 5], ['DIGITUNDER', 7]]);
-});
-
-it('skips on either inclusive barrier and trades only when the enabled filter passes', () => {
-    const rotation = setup(true);
-    rotation.state.BinaryBotVolatilityFrequencyFilter = true;
-    rotation.step();
-    rotation.rank([5, 2, 4]);
-    rotation.push(0, 1, 3);
-    expect(rotation.bot.purchaseDigitOverUnder).not.toHaveBeenCalled();
-    rotation.step();
-    rotation.rank([5, 4, 6]);
-    rotation.push(0, 1, 3);
-    expect(rotation.bot.purchaseDigitOverUnder).toHaveBeenCalledTimes(1);
-    rotation.finish();
-    rotation.step();
-    rotation.rank([1, 2, 7]);
-    rotation.push(8, 9, 6);
-    expect(rotation.bot.purchaseDigitOverUnder).toHaveBeenCalledTimes(1);
-    rotation.step();
-    expect(rotation.bot.switchVolatilityRotationMarket).toHaveBeenLastCalledWith('R_10', true);
 });

@@ -219,7 +219,7 @@ const getBotInterface = tradeEngine => {
             const options = ApiHelpers.instance?.active_symbols?.getSymbolDropdownOptions('random_index') ?? [];
             return JSON.stringify(options.map(([, symbol]) => symbol).filter(symbol => available.has(symbol)));
         },
-        switchVolatilityRotationMarket: async (symbol, rankDigits) => {
+        switchVolatilityRotationMarket: async symbol => {
             if (!/^(?:R_\d+|1HZ\d+V)$/i.test(symbol)) return false;
             const api = api_base.api;
             if (api?.connection?.readyState !== 1 || tradeEngine.isRuntimeMonitorStopped()) return false;
@@ -233,8 +233,7 @@ const getBotInterface = tradeEngine => {
                     tradeEngine.volatilityRotationFeed === feed &&
                     tradeEngine.getRuntimeSessionId() === session &&
                     !tradeEngine.isRuntimeMonitorStopped() &&
-                    api_base.api === api,
-                rankDigits === true
+                    api_base.api === api
             );
             tradeEngine.volatilityRotationFeed = feed;
             if (!(await feed.start()) || tradeEngine.volatilityRotationFeed !== feed) return false;

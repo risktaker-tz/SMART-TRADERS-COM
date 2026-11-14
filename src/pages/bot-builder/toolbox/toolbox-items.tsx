@@ -145,7 +145,6 @@ export const ToolboxItems = () =>
                         </Block>
                     </Statement>
                 </Block>
-                <Block type='volatility_rotation_frequency_filter' />
                 <Block type='volatility_rotation_over_entry_prediction' />
                 <Block type='volatility_rotation_over_recovery_prediction' />
                 <Block type='volatility_rotation_over_final_prediction' />
