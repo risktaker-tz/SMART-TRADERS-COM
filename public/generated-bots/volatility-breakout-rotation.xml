@@ -62,12 +62,17 @@
                                       <block type="volatility_rotation_under_final_prediction">
                                         <field name="BARRIER">4</field>
                                         <next>
-                                          <block type="money_management_config">
-                                                              <field name="SYSTEM">martingale</field>
-                                                              <field name="TRIGGER">loss</field>
-                                                              <field name="TRIGGER_COUNT">1</field>
-                                                              <field name="PARAMETER">2</field>
-                                                            </block>
+                                          <block type="volatility_rotation_frequency_filter">
+                                            <field name="ENABLED">FALSE</field>
+                                            <next>
+                                              <block type="money_management_config">
+                                                <field name="SYSTEM">martingale</field>
+                                                <field name="TRIGGER">loss</field>
+                                                <field name="TRIGGER_COUNT">1</field>
+                                                <field name="PARAMETER">2</field>
+                                              </block>
+                                            </next>
+                                          </block>
                                         </next>
                                       </block>
                                     </next>

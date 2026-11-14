@@ -55,3 +55,15 @@ it('cancels a pending tick wait when the feed is stopped', async () => {
     await expect(pending).resolves.toBe(false);
     expect(feed.read().pair).toEqual([]);
 });
+
+it('ranks only current-market ticks and evicts digits outside the 100-tick window', async () => {
+    const api = createApi();
+    const feed = createVolatilityRotationFeed(api, 'R_10', () => 2, () => true, true);
+    await feed.start();
+    const push = (digit, index) => api.push(marketTick('R_10', 'stream-R_10', 101 + index, 100 + digit / 100));
+    [9, 9, 1, 2, 2, 2].forEach(push);
+    expect(feed.read().mostFrequent).toEqual([2, 9, 1]);
+    for (let index = 6; index < 106; index++) push(4 + index % 3, index);
+    expect(feed.read().mostFrequent).toEqual([4, 5, 6]);
+    feed.stop();
+});
