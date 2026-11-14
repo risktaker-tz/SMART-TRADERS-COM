@@ -3,7 +3,7 @@
 // (correction spec §1/§3; enhancement spec §1 six-card order + migration).
 // ═══════════════════════════════════════════════════════════════════════
 
-import { CARD_REGISTRY, sanitizeCardOrder,TRADING_PANEL_SLOT_IDS } from '../card-reorder';
+import { CARD_REGISTRY, sanitizeCardOrder, TRADING_PANEL_SLOT_IDS } from '../card-reorder';
 import { buildSignalSeekerQueue } from '../signal-seeker-monitor';
 
 describe('Signal Seeker six-card layout (enhancement spec §1)', () => {

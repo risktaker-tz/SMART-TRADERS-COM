@@ -46,9 +46,6 @@ const makeConfig = (overrides: Partial<ContractTypeConfig> = {}): ContractTypeCo
     tradeLimit: 0,
     purchaseDuration: 1,
     durationUnit: 't',
-    // Legacy behavior for the pre-filter scenarios (the filter scenarios
-    // explicitly opt in with marketQualificationFilter: true).
-    marketQualificationFilter: false,
     ...overrides,
     // The per-stage prediction settings are nested objects — each harness
     // gets its OWN copy so a scenario mutating them (e.g. mid-run edits)
@@ -320,7 +317,7 @@ describe('Signal Seeker controller', () => {
     });
 
     // ─── The §4.3 walkthrough end-to-end through the controller
-    // ─── (recovery optimization: filter OFF — every recovery stage
+    // ─── (recovery optimization: every recovery stage
     // ─── fast-scans the OTHER markets and buys the strongest qualified
     // ─── one; Stage 3 evaluates BOTH sides independently) ───
     it('§4.3 walkthrough: A WIN, B WIN, C LOSS→D Under 6 LOSS→E Over 2 LOSS→A Under 6 → B Over 2', async () => {
@@ -700,13 +697,14 @@ describe('Signal Seeker controller', () => {
         await local.waitForPurchases(1);
         await local.settleLast(-0.5);
         await local.waitForPurchases(2);
-        // The Stage-2 winner appears in the fetch log exactly TWICE: the
-        // Stage-1 scan fetch + the owned tick-stream window seed for the
-        // newly-active market. The Stage-2 pass itself reused the fresh
-        // cache and bought WITHOUT a scan fetch of its own — the removed
-        // pre-order revalidation would have added a THIRD sequential
+        // The Stage-2 winner appears in the fetch log exactly ONCE: the
+        // Stage-1 scan fetch that built its ALREADY-MAINTAINED cache
+        // (the owned tick stream no longer fetches any window seed — the
+        // filter's analysis window is gone). The Stage-2 pass reused the
+        // fresh cache and bought WITHOUT a scan fetch of its own — a
+        // pre-order revalidation would have added a SECOND sequential
         // round-trip right before the order.
-        expect(local.seedCalls.filter(entry => entry === local.purchases[1].symbol)).toHaveLength(2);
+        expect(local.seedCalls.filter(entry => entry === local.purchases[1].symbol)).toHaveLength(1);
         expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 6 });
         local.controller.stop();
     }, 30000);
@@ -1307,7 +1305,7 @@ describe('Signal Seeker controller', () => {
     // ─── Enhancement spec §2 — prediction barrier settings ───
     it('BR-06/BR-07 + EX-01..04: the full cycle purchases the USER barriers and keeps the exact routing', async () => {
         const local = buildHarness({
-            // §2.2 — Stage 1's USER contract under Filter OFF is the
+            // §2.2 — Stage 1's USER contract is the
             // ENHANCED candidate: Over 3 (avg 9.5 <= 9.8 on this sample;
             // the raised cap 11 admits the 10.7 digit). Stages 2-4 keep
             // their own user barriers.
@@ -1466,15 +1464,34 @@ describe('Signal Seeker controller', () => {
 
     // ── Market Qualification Filter (master spec §2) ──
     // Window helpers: 1000-tick seeds over the analysis window.
-    const seedFor = (rare: number[], rareEach: number): number[] => {
-        const seed = Array.from({ length: 1000 - rare.length * rareEach }, () => 5);
-        for (const digit of rare) for (let index = 0; index < rareEach; index += 1) seed.push(digit);
+    /** A FAIR 10%-per-digit 1000-tick window with explicit per-digit counts
+     * (the remainder spreads evenly over digits without an explicit count).
+     * Unlike seedFor, the untouched digits stay at ~10% — averages can be
+     * reasoned about exactly. */
+    const fairWith = (extras: Record<number, number>): number[] => {
+        const counts = Array.from({ length: 10 }, () => 0);
+        let assigned = 0;
+        for (let digit = 0; digit < 10; digit += 1) {
+            counts[digit] = extras[digit] ?? 0;
+            assigned += counts[digit];
+        }
+        const free = Array.from({ length: 10 }, (_, digit) => digit).filter(digit => extras[digit] === undefined);
+        const rest = 1000 - assigned;
+        const each = Math.floor(rest / free.length);
+        free.forEach(digit => {
+            counts[digit] += each;
+        });
+        counts[free[0]] += rest - each * free.length;
+        const seed: number[] = [];
+        counts.forEach((count, digit) => {
+            for (let index = 0; index < count; index += 1) seed.push(digit);
+        });
         return seed;
     };
 
-    it('FILTER-01 (v2 §8): filter OFF is GATED — the deterministic §8.3 scan qualifies and selects before any purchase', async () => {
-        jest.useRealTimers(); // the gate's 250ms waits need wall-clock time
-        const local = buildHarness(); // marketQualificationFilter: false
+    it('UNI-01 (§8): the deterministic §8.3 scan qualifies and selects before any purchase', async () => {
+        jest.useRealTimers(); // the scan's 250ms waits need wall-clock time
+        const local = buildHarness();
         // A distribution where NO Stage-1 candidate qualifies:
         // p0=p1=p8=p9=15% (both standard averages 15% > 10%; both enhanced
         // averages 12.23% > 9.8% and the 15% digits break the cap).
@@ -1503,111 +1520,106 @@ describe('Signal Seeker controller', () => {
         local.controller.stop();
     });
 
-    it('FILTER-02: filter ON — Over 1 buys only after its own window and the 0/1→2..8 transition', async () => {
+    it('UNI-02 (matrix #2/#3): the removed per-digit/pointer conditions can neither block nor delay a purchase — the tier-average gate decides', async () => {
         jest.useRealTimers();
-        const local = buildHarness({ marketQualificationFilter: true });
-        local.seedBySymbol.A = seedFor([0, 1], 5); // p0 = p1 = 0.5%
+        const local = buildHarness();
+        // p0 = 10.5% — the REMOVED Filter-ON per-digit gate (<=9.8 per
+        // digit) would have blocked every Over-side candidate, and the
+        // removed pointer breakout would have waited for a 0/1→2..8 pair.
+        // The UNIFIED §8 gates decide on AVERAGES: Over 1 standard
+        // (10.5+10.3)/2 = 10.4 > 10 fails; the enhanced Over 2
+        // (10.5+10.3+9.9)/3 = 10.23 > 9.8 fails; the STANDARD Under 8
+        // (9.9+9.9)/2 = 9.9 <= 10.0 QUALIFIES → Under 8 executes
+        // immediately, with NO pointer ticks sent at all.
+        local.seedBySymbol.A = fairWith({ 0: 105 });
+        for (const symbol of ['B', 'C', 'D', 'E']) local.seedBySymbol[symbol] = fairWith({ 0: 105 });
         local.controller.start();
         await local.flush();
-        await local.waitMs(320);
-        expect(local.purchases).toHaveLength(0); // no qualifying transition yet
+        await local.waitMs(700);
+        expect(local.purchases).toHaveLength(1);
+        expect(local.purchases[0]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 8, symbol: 'A' });
+        expect(local.lastSnapshot?.qualification?.state).toBe('ready');
+        expect(local.lastSnapshot?.phase).toBe('NORMAL_OVER_1'); // an Under-8 Stage 1 win → fresh Stage 1
+        local.controller.stop();
+    });
+
+    it('UNI-03: when NO market qualifies Stage 1, the scan searches every selected market and keeps WAITING — never a blind trade', async () => {
+        jest.useRealTimers();
+        const local = buildHarness();
+        // EVERY market fails ALL FOUR Stage-1 candidates (p0 = 12%, the
+        // other digits ~9-10%: Over 1 standard 10.7 > 10; enhanced A
+        // 10.17 > 9.8; Under 8 standard 12 > 10; enhanced B 11.03 > 9.8).
+        for (const symbol of ['A', 'B', 'C', 'D', 'E'])
+            local.seedBySymbol[symbol] = fairWith({ 0: 120, 8: 120, 9: 120 });
+        local.controller.start();
+        await local.flush();
+        await local.waitMs(1500); // the bounded scan visits the other selected markets
+        expect(local.purchases).toHaveLength(0);
+        expect(local.lastSnapshot?.running).toBe(true);
         expect(local.lastSnapshot?.qualification?.state).toBe('waiting');
+        expect(local.callbacks.reportError).not.toHaveBeenCalled();
+        expect(new Set(local.seedCalls).size).toBeGreaterThanOrEqual(3); // searched beyond A
+        local.controller.stop();
+    });
 
-        local.confirmTick(1); // first observed tick — no prior yet
-        await local.waitMs(300);
-        expect(local.purchases).toHaveLength(0);
-        local.confirmTick(0); // 1→0: prior qualifies, landing 0 does not
-        await local.waitMs(300);
-        expect(local.purchases).toHaveLength(0);
-
-        local.confirmTick(3); // 0→3: THE qualifying transition
-        await local.waitMs(320);
+    it('UNI-04 (§8.2): inclusive tier gates — exactly-at-threshold averages qualify end-to-end with NO pointer ticks', async () => {
+        jest.useRealTimers();
+        const local = buildHarness();
+        // p0 = 98/1000*100 = 9.8 exactly, all other digits 10.0-10.2% →
+        // the ENHANCED Over 2 average (9.8+10.2+10)/3 = 10.0 > 9.8 fails;
+        // the STANDARD Over 1 average (9.8+10.2)/2 = 10.0 <= 10.0
+        // QUALIFIES (the inclusive boundary, on the unrounded average).
+        // The purchase fires on the averages alone.
+        local.seedBySymbol.A = fairWith({ 0: 98 });
+        for (const symbol of ['B', 'C', 'D', 'E']) local.seedBySymbol[symbol] = fairWith({ 0: 98 });
+        local.controller.start();
+        await local.flush();
+        await local.waitMs(700);
+        expect(local.lastSnapshot?.qualification?.state).toBe('ready');
         expect(local.purchases).toHaveLength(1);
         expect(local.purchases[0]).toMatchObject({ contractType: 'DIGITOVER', barrier: 1, symbol: 'A' });
-        expect(local.lastSnapshot?.qualification?.state).toBe('ready');
         local.controller.stop();
     });
 
-    it('FILTER-03: a required digit above 9.8% blocks even a valid transition — the gate SEARCHES, never blind-trades', async () => {
+    it('UNI-05 (matrix #6/#24): qualification stays PER MARKET — each market is evaluated on its OWN independently fetched sample', async () => {
         jest.useRealTimers();
-        const local = buildHarness({ marketQualificationFilter: true });
-        // EVERY market fails Over 1's percentage requirement (p0 = 12%):
-        // the gate must keep searching (bounded cycle + rescan) and never
-        // execute — even when the pointer transition would qualify.
-        for (const symbol of ['A', 'B', 'C', 'D', 'E']) local.seedBySymbol[symbol] = seedFor([0], 120);
+        const local = buildHarness();
+        // A qualifies (all required digits ~10% — the fair baseline
+        // qualifies the standard gates exactly at 10.0); B does NOT
+        // qualify ANY Stage-1 candidate — the SAME scan must qualify
+        // differently per market, and B's blocked stats must never leak
+        // into A's decision.
+        local.seedBySymbol.A = fairWith({});
+        for (const symbol of ['B', 'C', 'D', 'E']) local.seedBySymbol[symbol] = fairWith({ 0: 120, 8: 120, 9: 120 });
         local.controller.start();
         await local.flush();
-        await local.waitMs(320);
-        local.confirmTick(1);
-        await local.waitMs(300);
-        local.confirmTick(3); // transition 1→3 would qualify — percentages must still block
-        await local.waitMs(1000); // the bounded scan visits the other selected markets
-        expect(local.purchases).toHaveLength(0);
-        expect(local.callbacks.reportError).not.toHaveBeenCalled();
-        expect(local.seedCalls.length).toBeGreaterThanOrEqual(4); // searched beyond A — same-market data only
-        expect(new Set(local.seedCalls).size).toBeGreaterThanOrEqual(3);
-        local.controller.stop();
-    });
-
-    it('FILTER-04: exactly 9.8% qualifies (inclusive on the unrounded value)', async () => {
-        jest.useRealTimers();
-        const local = buildHarness({ marketQualificationFilter: true });
-        local.seedBySymbol.A = seedFor([0], 98); // p0 = 98/1000*100 = 9.8 exactly
-        local.controller.start();
-        await local.flush();
-        await local.waitMs(320);
-        local.confirmTick(1);
-        await local.waitMs(300);
-        local.confirmTick(5); // 1→5 ∈ 2..8
-        await local.waitMs(320);
-        expect(local.lastSnapshot?.qualification?.state).toBe('ready');
-        expect(local.purchases).toHaveLength(1);
-        local.controller.stop();
-    });
-
-    it('FILTER-05: stage 2 executes IMMEDIATELY on percentages (no pointer) and qualification stays PER MARKET', async () => {
-        jest.useRealTimers();
-        const local = buildHarness({ marketQualificationFilter: true });
-        // Market A qualifies BOTH Over 1 and Under 6 (all required digits
-        // rare); market B does NOT qualify Over 1 (p0 = 12%) — the same
-        // contract must qualify differently per market.
-        local.seedBySymbol.A = seedFor([0, 1, 6, 7, 8, 9], 5);
-        local.seedBySymbol.B = seedFor([0], 120);
-        local.controller.start();
-        await local.flush();
-        await local.waitMs(320);
-
-        // Stage 1 on A — SIGNAL stage: Over 1 via the 1→5 breakout.
-        local.confirmTick(1);
-        await local.waitMs(300);
-        local.confirmTick(5);
-        await local.waitMs(320);
+        await local.waitMs(700);
         expect(local.purchases).toHaveLength(1);
         expect(local.purchases[0]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
-        expect(local.seedCalls).toEqual(['A']); // B not even queried yet
+        // A's OWN sample qualified it (every market's stats are fetched
+        // and evaluated INDEPENDENTLY — B's blocked sample can never leak
+        // into A's decision, and vice versa).
+        expect(local.seedCalls).toContain('A');
+        expect(local.lastSnapshot?.phase).toBe('NORMAL_OVER_1');
 
-        // S1 LOSS → SAME market, stage 2 (Under 6) — IMMEDIATE RECOVERY:
-        // it must execute on percentages ALONE, with NO pointer ticks.
-        await local.settleLast(-1);
-        await local.waitMs(320);
-        expect(local.purchases).toHaveLength(2);
-        expect(local.purchases[1]).toMatchObject({ symbol: 'A', contractType: 'DIGITUNDER', barrier: 6 });
-
-        // S2 WIN → next market B, stage 1 (Over 1) — B's OWN seed blocks
-        // it (A's qualifying data must not leak into B's gate), the gate
-        // searches, and NOTHING executes on an unqualified market.
+        // WIN → fresh Stage 1 (A excluded by rotation): B's OWN seed
+        // blocks it (A's qualifying data must not leak into B's scan),
+        // and NOTHING executes on an unqualified market.
         await local.settleLast(0.5);
         await local.waitMs(1200);
-        expect(local.seedCalls).toContain('B'); // B got its OWN bounded seed
-        expect(local.purchases).toHaveLength(2); // B stays blocked on its own stats
+        expect(local.seedCalls).toContain('B'); // B got its OWN bounded scan
+        expect(local.purchases).toHaveLength(1); // B stays blocked on its own stats
+        expect(local.lastSnapshot?.running).toBe(true);
         expect(local.callbacks.reportError).not.toHaveBeenCalled();
         local.controller.stop();
     });
 
-    it('FILTER-06: stopping while the gate waits exits cleanly — no purchase, no error', async () => {
+    it('UNI-06: stopping while the scan waits exits cleanly — no purchase, no error', async () => {
         jest.useRealTimers();
-        const local = buildHarness({ marketQualificationFilter: true });
-        // No seed at all — the gate waits on the unready window forever.
+        const local = buildHarness();
+        // Every market fails all four Stage-1 candidates → the run waits.
+        for (const symbol of ['A', 'B', 'C', 'D', 'E'])
+            local.seedBySymbol[symbol] = fairWith({ 0: 120, 8: 120, 9: 120 });
         local.controller.start();
         await local.flush();
         await local.waitMs(320);
@@ -1619,104 +1631,45 @@ describe('Signal Seeker controller', () => {
         expect(local.lastSnapshot?.running).toBe(false);
     });
 
-    it('FILTER-07: stage 2 SEARCHES the user’s other markets and executes on the first percentage-qualified one', async () => {
+    it('UNI-07 (matrix #4/#7/#8/#9): Stage 1 loss → Stage 2 scans the OTHER markets on their OWN stats and purchases the strongest qualified one', async () => {
         jest.useRealTimers();
-        const local = buildHarness({ marketQualificationFilter: true });
-        // A qualifies Over 1 but FAILS Under 6 (p6 = 11%); B qualifies
-        // Under 6 (6..9 all at 1%).
-        local.seedBySymbol.A = [...Array(880).fill(5), ...Array(5).fill(0), ...Array(5).fill(1), ...Array(110).fill(6)];
-        local.seedBySymbol.B = seedFor([6, 7, 8, 9], 10);
+        const local = buildHarness();
+        // A's seed (p0=p1=5, p2=10, others ~11.4): the ENHANCED Over 2
+        // qualifies (avg (5+5+10)/3 = 6.67 <= 9.8, every digit <= 10.0
+        // cap) while the STANDARD Over 1 also qualifies — the ENHANCED
+        // tier is preferred whenever it qualifies (§8.3.2) → Stage 1 =
+        // Over 2.
+        local.seedBySymbol.A = fairWith({ 0: 50, 1: 50, 2: 100 });
+        // B..E's fair baselines qualify Under 6 (6..9 all at 10.0 →
+        // average exactly 10.0 <= 10.0) but their STANDARD-only Stage-1
+        // pools (enhanced avg 10.0 > 9.8) lose §8.3.2 to A's ENHANCED
+        // candidate — A Over 2 wins Stage 1.
+        for (const symbol of ['B', 'C', 'D', 'E']) local.seedBySymbol[symbol] = fairWith({});
         local.controller.start();
         await local.flush();
-        await local.waitMs(320);
-
-        // Stage 1 on A — Over 1 via 1→5.
-        local.confirmTick(1);
-        await local.waitMs(300);
-        local.confirmTick(5);
-        await local.waitMs(320);
+        await local.waitMs(700);
         expect(local.purchases).toHaveLength(1);
-        expect(local.purchases[0]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER' });
+        expect(local.purchases[0]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 2 });
 
-        // S1 LOSS → stage 2 (Under 6): A is percentage-BLOCKED → the gate
-        // advances to B → B qualifies → EXECUTES IMMEDIATELY on B with no
-        // pointer ticks at all.
+        // S1 LOSS (Over-side → the Under 6 recovery) → Stage 2 EXCLUDES A
+        // (even though A's own stats also qualify Under 6 at 10.0) and
+        // evaluates B on B's OWN sample → Under 6 purchases immediately
+        // with NO pointer ticks.
         await local.settleLast(-1);
-        await local.waitMs(500);
+        await local.waitMs(800);
         expect(local.purchases).toHaveLength(2);
         expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 6 });
+        expect(local.lastSnapshot?.phase).toBe('FIRST_UNDER_6');
         local.controller.stop();
     });
 
-    it('FILTER-08: the full four-stage cycle under the filter — signal/immediate classification per stage', async () => {
+    // ─── Continuity (execution-reliability correction): the unified
+    // ─── run executes back to back until an AUTHORIZED stop — never
+    // ─── silently. ───
+
+    it('CONT-01: continuous back-to-back execution through a full four-stage cycle', async () => {
         jest.useRealTimers();
-        const local = buildHarness({ marketQualificationFilter: true }, ['A', 'B']);
-        // Both markets qualify everything (all required digits ≤ 9.8%).
-        const universal = seedFor([0, 1, 6, 7, 8, 9], 5);
-        local.seedBySymbol.A = universal;
-        local.seedBySymbol.B = [...universal];
-        local.controller.start();
-        await local.flush();
-        await local.waitMs(320);
-
-        // STAGE 1 (signal): waits for the 1→5 breakout on A.
-        local.confirmTick(1);
-        await local.waitMs(300);
-        local.confirmTick(5);
-        await local.waitMs(320);
-        expect(local.purchases).toHaveLength(1);
-        expect(local.purchases[0]).toMatchObject({ contractType: 'DIGITOVER', barrier: 1 });
-
-        // S1 LOSS → STAGE 2 (immediate, SAME market): fires on percentages
-        // alone — no pointer ticks sent.
-        await local.settleLast(-1);
-        await local.waitMs(320);
-        expect(local.purchases).toHaveLength(2);
-        expect(local.purchases[1]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
-
-        // S2 LOSS → next market, STAGE 3 (signal): waits for 0→4.
-        await local.settleLast(-1);
-        await local.waitMs(320);
-        expect(local.purchases).toHaveLength(2); // no breakout yet on the new market
-        local.confirmTick(0);
-        await local.waitMs(300);
-        local.confirmTick(4);
-        await local.waitMs(320);
-        expect(local.purchases).toHaveLength(3);
-        expect(local.purchases[2]).toMatchObject({ contractType: 'DIGITOVER', barrier: 2 });
-
-        // S3 LOSS → STAGE 4 (immediate, SAME market): fires on percentages.
-        await local.settleLast(-1);
-        await local.waitMs(320);
-        expect(local.purchases).toHaveLength(4);
-        expect(local.purchases[3]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
-
-        // S4 WIN → the cycle completes: fresh Stage 1 with the series
-        // UNLOCKED (filter ON, §10) — no contract shows until the first
-        // fresh Stage-1 signal locks a series again.
-        await local.settleLast(0.5);
-        await local.waitMs(320);
-        expect(local.lastSnapshot?.contract).toBeNull();
-        expect(local.lastSnapshot?.series).toBeNull();
-
-        // A fresh breakout on the (advanced) current market re-arms
-        // Stage 1 and locks Series A again (§14.17).
-        local.confirmTick(1);
-        await local.waitMs(300);
-        local.confirmTick(5);
-        await local.waitMs(320);
-        expect(local.purchases).toHaveLength(5);
-        expect(local.purchases[4]).toMatchObject({ contractType: 'DIGITOVER', barrier: 1 });
-        expect(local.lastSnapshot?.series).toBe('A');
-        local.controller.stop();
-    });
-
-    // ─── Continuity (execution-reliability correction): filter OFF runs
-    // ─── back to back until an AUTHORIZED stop — never silently. ───
-
-    it('CONT-01: filter OFF — continuous back-to-back execution through a full four-stage cycle', async () => {
-        jest.useRealTimers();
-        const local = buildHarness(); // TP/SL/limit disabled (0), filter OFF
+        const local = buildHarness(); // TP/SL/limit disabled (0)
         local.controller.start();
         await local.flush();
         await local.waitMs(60);

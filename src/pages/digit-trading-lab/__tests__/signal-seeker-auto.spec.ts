@@ -46,7 +46,6 @@ const makeConfig = (overrides: Partial<ContractTypeConfig> = {}): ContractTypeCo
     tradeLimit: 0,
     purchaseDuration: 1,
     durationUnit: 't',
-    marketQualificationFilter: false,
     ...overrides,
     predictionBarriers: { ...DEFAULT_CONFIG.predictionBarriers, ...overrides.predictionBarriers },
     predictionSides: { ...DEFAULT_CONFIG.predictionSides, ...overrides.predictionSides },
@@ -93,17 +92,46 @@ const DEFAULT_SS_SEED = [
     ...Array(100).fill(9),
 ];
 
-/** A 1000-digit window where every digit in `rare` occupies exactly
- * `rareEach` slots and digit 5 fills the rest. */
-const seedFor = (rare: number[], rareEach: number): number[] => {
-    const seed = Array.from({ length: 1000 - rare.length * rareEach }, () => 5);
-    for (const digit of rare) for (let index = 0; index < rareEach; index += 1) seed.push(digit);
-    return seed;
-};
-
 /** Everything qualifies (0,1,6,7,8,9 at 5% — every required-digit set
  * passes the inclusive 9.8% gate). */
-const UNIVERSAL_SEED = seedFor([0, 1, 6, 7, 8, 9], 50);
+/** A window where EVERY stage's losing-digit set averages 9.5% (digit 5
+ * absorbs the remainder — it is a winning digit for every contract):
+ * ALL FOUR stages qualify on it in BOTH tiers. */
+const ALL_STAGE_SEED = [
+    ...Array(95).fill(0),
+    ...Array(95).fill(1),
+    ...Array(95).fill(2),
+    ...Array(95).fill(3),
+    ...Array(95).fill(4),
+    ...Array(145).fill(5),
+    ...Array(95).fill(6),
+    ...Array(95).fill(7),
+    ...Array(95).fill(8),
+    ...Array(95).fill(9),
+];
+
+/** A FAIR 10%-per-digit 1000-tick window with explicit per-digit counts
+ * (the remainder spreads evenly over digits without an explicit count). */
+const fairWith = (extras: Record<number, number>): number[] => {
+    const counts = Array.from({ length: 10 }, () => 0);
+    let assigned = 0;
+    for (let digit = 0; digit < 10; digit += 1) {
+        counts[digit] = extras[digit] ?? 0;
+        assigned += counts[digit];
+    }
+    const free = Array.from({ length: 10 }, (_, digit) => digit).filter(digit => extras[digit] === undefined);
+    const rest = 1000 - assigned;
+    const each = Math.floor(rest / free.length);
+    free.forEach(digit => {
+        counts[digit] += each;
+    });
+    counts[free[0]] += rest - each * free.length;
+    const seed: number[] = [];
+    counts.forEach((count, digit) => {
+        for (let index = 0; index < count; index += 1) seed.push(digit);
+    });
+    return seed;
+};
 
 describe('Signal Seeker Auto — dual series', () => {
     let harness: {
@@ -120,9 +148,9 @@ describe('Signal Seeker Auto — dual series', () => {
         lastSnapshot: SignalSeekerControllerSnapshot | null;
         purchases: Array<SignalSeekerPurchaseParams>;
         seedBySymbol: Record<string, number[]>;
+        tickCleanups: Array<jest.Mock>;
         flush: () => Promise<void>;
         settleLast: (profit: number) => Promise<void>;
-        confirmTick: (digit?: number) => void;
         waitMs: (ms: number) => Promise<void>;
         waitForPurchases: (count: number, capMs?: number) => Promise<void>;
     };
@@ -134,6 +162,7 @@ describe('Signal Seeker Auto — dual series', () => {
         const purchaseResults: Array<DigitContractPurchaseResult> = [];
         const purchases: Array<SignalSeekerPurchaseParams> = [];
         const seedBySymbol: Record<string, number[]> = {};
+        const tickCleanups: Array<jest.Mock> = [];
 
         const callbacks = {
             setPurchaseInFlight: jest.fn(),
@@ -173,7 +202,9 @@ describe('Signal Seeker Auto — dual series', () => {
                             lastTickHandler?: (info: { digit: number | null; active: boolean }) => void;
                         }
                     ).lastTickHandler = _onTick;
-                    return jest.fn();
+                    const cleanup = jest.fn();
+                    tickCleanups.push(cleanup);
+                    return cleanup;
                 }
             ),
             fetchRecentDigits: jest.fn(async (symbol: string) => [...(seedBySymbol[symbol] ?? DEFAULT_SS_SEED)]),
@@ -238,6 +269,7 @@ describe('Signal Seeker Auto — dual series', () => {
             lastSnapshot: null as SignalSeekerControllerSnapshot | null,
             purchases,
             seedBySymbol,
+            tickCleanups,
             flush,
             waitMs: async (ms: number) => {
                 await new Promise(resolve => setTimeout(resolve, ms));
@@ -253,14 +285,6 @@ describe('Signal Seeker Auto — dual series', () => {
                 expect(entry).toBeTruthy();
                 entry.onSettled(profit, { contract_id: entry.contractId, profit, is_sold: 1, status: 'sold' });
                 await flush();
-            },
-            confirmTick: (digit = 5) => {
-                const handler = (
-                    harnessLocal as unknown as {
-                        lastTickHandler?: (info: { digit: number | null; active: boolean }) => void;
-                    }
-                ).lastTickHandler;
-                handler?.({ digit, active: true });
             },
         };
         harness = harnessLocal as never;
@@ -379,160 +403,72 @@ describe('Signal Seeker Auto — dual series', () => {
         local.controller.stop();
     }, 30000);
 
-    it('AUTO-03 (§10/§14.17): filter ON fresh Stage 1 assesses BOTH series — the first qualifying signal locks its series', async () => {
+    it('AUTO-03 (§8.3/§14.17): the unified fresh Stage 1 assesses BOTH series on EVERY selected market — the strongest qualified candidate wins and locks its series', async () => {
         jest.useRealTimers();
-        const local = buildHarness({ marketQualificationFilter: true }, ['A', 'B']);
-        // A BLOCKS Over 1 (digit 0 at 20%) but qualifies everything else;
-        // B qualifies universally. The first ready signal must be
-        // B's Under 8 (8/9 → 1..7) — Series A never fires.
-        local.seedBySymbol.A = [...Array(800).fill(5), ...Array(200).fill(0)];
-        local.seedBySymbol.B = UNIVERSAL_SEED;
+        const local = buildHarness({}, ['A', 'B']);
+        // A: digits 8/9 NEVER occur → the STANDARD Under 8 average is 0.0%
+        // (Over 1 fails at (12.5+12.5)/2 = 12.5; the enhanced candidates
+        // fail their caps/averages).
+        local.seedBySymbol.A = fairWith({ 8: 0, 9: 0 });
+        // B: the fair baseline qualifies ONLY the standard tier (every
+        // enhanced average sits exactly at 10.0 > 9.8).
+        local.seedBySymbol.B = fairWith({});
         local.controller.start();
         await local.flush();
-        await local.waitMs(320);
-        // Nothing before a pointer pair — percentages alone never buy stage 1.
-        expect(local.purchases).toHaveLength(0);
-
-        // A pair that WOULD be an Over-1 breakout (1→5) is irrelevant on A
-        // (blocked); B's Under-8 template needs 8/9 → 1..7 on B's stream.
-        local.confirmTick(9);
-        await local.waitMs(300);
-        local.confirmTick(4);
-        await local.waitMs(320);
+        await local.waitMs(700);
+        // The §8.3 selection is GLOBAL across both series and both
+        // markets: A's Under 8 (avg 0.0%) beats B's standard candidates
+        // (avg 10.0%) → Series A locks, no pointer ticks ever needed.
         expect(local.purchases).toHaveLength(1);
-        expect(local.purchases[0]).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 8 });
+        expect(local.purchases[0]).toMatchObject({ symbol: 'A', contractType: 'DIGITUNDER', barrier: 8 });
+        // The Under-8 contract belongs to the UNDER-side series B — the
+        // strongest candidate across BOTH series and BOTH markets locks
+        // Series B for the recovery cycle (§3), no pointer ticks needed.
         expect(local.lastSnapshot?.series).toBe('B');
 
-        // Locked: B Stage 1 LOSS → B Stage 2 = OVER 3 on the SAME market
-        // (§9.1 opposite direction) — percentage-only, no pointer.
+        // Locked: the Under-side Stage 1 LOSS → Stage 2 = the recovery
+        // contract of the UNDER-side series (Over 3), scanned on the
+        // OTHER market (A excluded by strict rotation) — B qualifies at
+        // exactly 10.0.
         await local.settleLast(-0.5);
-        await local.waitMs(320);
+        await local.waitMs(800);
         expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 3 });
         local.controller.stop();
     });
 
-    it('AUTO-04 (§14.14/§14.15): filter ON — same market serves the OPPOSITE direction only; same direction advances even when the barrier differs', async () => {
+    it('AUTO-04 (§9/§14.14): strict rotation — the previous market is excluded for Stage 2 regardless of direction or barrier', async () => {
         jest.useRealTimers();
-        // A window where EVERY digit sits at 9% except 7/8/9 at ~12% —
-        // Over 1 (needs 0,1) and Over 6 (needs 0..6) both qualify on it.
-        const balanced = [
-            ...Array(90).fill(0),
-            ...Array(90).fill(1),
-            ...Array(90).fill(2),
-            ...Array(90).fill(3),
-            ...Array(90).fill(4),
-            ...Array(90).fill(5),
-            ...Array(90).fill(6),
-            ...Array(123).fill(7),
-            ...Array(123).fill(8),
-            ...Array(124).fill(9),
-        ];
-        // Series A with stage 2 customized to OVER 6 — the same direction
-        // as stage 1's Over 1, so the SAME market is prohibited (§9.1).
+        // Series A with stage 2 customized to OVER 6 — the SAME direction
+        // as stage 1's Over 1. The unified §9 rule is STRICTER than the
+        // old opposite-direction exception: the same market is NEVER
+        // reused for the next purchase, in ANY direction.
         const local = buildHarness(
             {
-                marketQualificationFilter: true,
                 predictionSides: { ...DEFAULT_CONFIG.predictionSides, stage_2_first_under: 'over' },
                 predictionBarriers: { ...DEFAULT_CONFIG.predictionBarriers, stage_2_first_under: 6 },
             },
             ['A', 'B']
         );
-        local.seedBySymbol.A = balanced;
-        local.seedBySymbol.B = balanced;
+        // A: p0=p1=5, p2=11 (kills the enhanced cap), rest ~11.4 → ONLY
+        // the standard Over 1 qualifies (avg 5.0).
+        local.seedBySymbol.A = fairWith({ 0: 50, 1: 50, 2: 110 });
+        // B: the fair baseline — Over 6's average (0..6) is exactly 10.0.
+        local.seedBySymbol.B = fairWith({});
         local.controller.start();
         await local.flush();
-        await local.waitMs(320);
-        local.confirmTick(1);
-        await local.waitMs(300);
-        local.confirmTick(5);
-        await local.waitMs(320);
+        await local.waitMs(700);
         expect(local.purchases[0]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
 
-        // S1 LOSS → stage 2 (Over 6): SAME market + SAME direction as the
-        // last purchase is rejected EVEN THOUGH the barrier differs — the
-        // rotation advances to B and executes there (percentage-only).
+        // S1 LOSS → stage 2 (the USER's Over 6): A is EXCLUDED (strict
+        // rotation) even though its stats qualify → B qualifies Over 6 at
+        // exactly 10.0 → purchases there, percentage-only.
         await local.settleLast(-0.5);
-        await local.waitMs(320);
+        await local.waitMs(800);
         expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 6 });
         local.controller.stop();
     });
 
-    it("AUTO-05 (§6.1): pointer consumption is per market and per EVENT — each market's own fresh pair fires; no cross-market un-consuming", async () => {
-        jest.useRealTimers();
-        const local = buildHarness({ marketQualificationFilter: true }, ['A', 'B']);
-        local.seedBySymbol.A = UNIVERSAL_SEED;
-        local.seedBySymbol.B = UNIVERSAL_SEED;
-        local.controller.start();
-        await local.flush();
-        await local.waitMs(320);
-        local.confirmTick(1);
-        await local.waitMs(300);
-        local.confirmTick(5);
-        await local.waitMs(320);
-        expect(local.purchases).toHaveLength(1);
-        expect(local.purchases[0]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
-
-        // S1 WIN → advance to B. B's OWN pair (its own tick events) fires —
-        // A's consumed pair never blocks B (per-market consumption).
-        await local.settleLast(0.5);
-        await local.waitMs(320);
-        local.confirmTick(1);
-        await local.waitMs(300);
-        local.confirmTick(5);
-        await local.waitMs(320);
-        expect(local.purchases).toHaveLength(2);
-        expect(local.purchases[1]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 1 });
-
-        // B WIN → the rotation wraps back to A. The re-emitted 1→5 is a
-        // pair of NEW tick events (the window reseeded in between) — a
-        // genuinely fresh pair — so it re-arms and fires (§6.1: an
-        // unconsumed NEW valid pair is required, and this is one).
-        await local.settleLast(0.5);
-        await local.waitMs(320);
-        local.confirmTick(1);
-        await local.waitMs(300);
-        local.confirmTick(5);
-        await local.waitMs(320);
-        expect(local.purchases).toHaveLength(3);
-        expect(local.purchases[2]).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 1 });
-
-        // And B re-arms again after A's WIN advances back to it.
-        await local.settleLast(0.5);
-        await local.waitMs(320);
-        local.confirmTick(1);
-        await local.waitMs(300);
-        local.confirmTick(5);
-        await local.waitMs(320);
-        expect(local.purchases).toHaveLength(4);
-        expect(local.purchases[3]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 1 });
-        local.controller.stop();
-    });
-
-    it('AUTO-06 (§6.2/§14.24): an unsatisfiable signal-stage breakout (Over 8) is surfaced as blocked — never purchased, never converted', async () => {
-        jest.useRealTimers();
-        const local = buildHarness(
-            {
-                marketQualificationFilter: true,
-                predictionBarriers: { ...DEFAULT_CONFIG.predictionBarriers, stage_1_initial_over: 8 },
-            },
-            ['A', 'B']
-        );
-        local.seedBySymbol.A = UNIVERSAL_SEED;
-        local.controller.start();
-        await local.flush();
-        await local.waitMs(320);
-        // Any pair — even a perfect breakout shape — never buys Over 8.
-        local.confirmTick(1);
-        await local.waitMs(300);
-        local.confirmTick(5);
-        await local.waitMs(320);
-        expect(local.purchases).toHaveLength(0);
-        expect(local.lastSnapshot?.qualification).toMatchObject({ state: 'blocked' });
-        expect(local.lastSnapshot?.qualification?.reason).toMatch(/No valid breakout destination/);
-        local.controller.stop();
-    });
-
-    it('AUTO-PERSIST (§12/§14.4): saved Series A values survive; absent Series B initializes from its defaults; saved filter choices win', () => {
+    it('AUTO-PERSIST (§12/§14.4): saved Series A values survive; absent Series B initializes from its defaults; obsolete filter settings are ignored', () => {
         localStorage.setItem(
             STORAGE_KEY,
             JSON.stringify({
@@ -540,6 +476,7 @@ describe('Signal Seeker Auto — dual series', () => {
                     predictionSides: { stage_1_initial_over: 'under', stage_2_first_under: 'over' },
                     predictionBarriers: { stage_1_initial_over: 4, stage_2_first_under: 5 },
                     marketQualificationFilter: true,
+                    filterOnThresholdA1: 12.5,
                 },
             })
         );
@@ -555,33 +492,35 @@ describe('Signal Seeker Auto — dual series', () => {
         // never copied from Series A.
         expect(loaded.predictionSidesB).toEqual(SIGNAL_SEEKER_SERIES_B_SIDES);
         expect(loaded.predictionBarriersB).toEqual(SIGNAL_SEEKER_SERIES_B_BARRIERS);
-        // A previously SAVED filter choice always beats the new OFF default.
-        expect(loaded.marketQualificationFilter).toBe(true);
-        // §2.2/§8/§12 — the NEW v2 slots initialize from their defaults
-        // where nothing is saved: enhanced Over 2 / Under 7, 9.8 Filter-ON
-        // thresholds, 10.0/9.8/10.0 Filter-OFF tiers.
+        // The REMOVED Market Qualification Filter and its per-digit
+        // thresholds are safely ignored: neither the tool's baseline nor
+        // the code declares them anymore, so the stale stored values can
+        // never influence execution (matrix #1/#32 — unrelated saved
+        // preferences stay intact).
+        expect('marketQualificationFilter' in DEFAULT_CONFIG).toBe(false);
+        expect('filterOnThresholdA1' in DEFAULT_CONFIG).toBe(false);
+        // §2.2/§8/§12 — the v2 slots initialize from their defaults where
+        // nothing is saved: enhanced Over 2 / Under 7, 10.0/9.8/10.0 tiers.
         expect(loaded.predictionSideEnhancedA).toBe('over');
         expect(loaded.predictionBarrierEnhancedA).toBe(2);
         expect(loaded.predictionSideEnhancedB).toBe('under');
         expect(loaded.predictionBarrierEnhancedB).toBe(7);
-        expect(loaded.filterOnThresholdA1).toBe(9.8);
         expect(loaded.filterOffStandardAvgB).toBe(10.0);
         expect(loaded.filterOffEnhancedAvgB).toBe(9.8);
         expect(loaded.filterOffEnhancedCapB).toBe(10.0);
     });
 
-    it('AUTO-PERSIST (§4): no saved filter choice → OFF; a saved OFF stays OFF; corrupt Series B values fall back to B defaults', () => {
+    it('AUTO-PERSIST (§4): corrupt Series B values fall back to B defaults; unrelated saved preferences stay intact', () => {
         localStorage.setItem(STORAGE_KEY, JSON.stringify({ signal_seeker: {} }));
-        expect(loadAllConfigs().signal_seeker.marketQualificationFilter).toBe(false);
+        expect(loadAllConfigs().signal_seeker.predictionBarriersB).toEqual(SIGNAL_SEEKER_SERIES_B_BARRIERS);
 
         localStorage.setItem(
             STORAGE_KEY,
             JSON.stringify({
-                signal_seeker: { marketQualificationFilter: false, predictionBarriersB: { stage_1_initial_over: 99 } },
+                signal_seeker: { predictionBarriersB: { stage_1_initial_over: 99 } },
             })
         );
         const loaded = loadAllConfigs().signal_seeker;
-        expect(loaded.marketQualificationFilter).toBe(false);
         expect(loaded.predictionBarriersB.stage_1_initial_over).toBe(8); // B default, side-valid only
 
         localStorage.setItem(
@@ -600,14 +539,13 @@ describe('Signal Seeker Auto — dual series', () => {
         expect(repaired.predictionBarriersB.stage_2_first_under).toBe(3);
 
         // §14.26 — v2 slots: saved decimals preserved; corrupt values fall
-        // back to their own defaults, never to another mode's values.
+        // back to their own defaults.
         localStorage.setItem(
             STORAGE_KEY,
             JSON.stringify({
                 signal_seeker: {
                     predictionBarrierEnhancedA: 4,
                     predictionSideEnhancedB: 'over',
-                    filterOnThresholdB1: 11.25,
                     filterOffEnhancedCapA: 10.5,
                     filterOffStandardAvgB: 'garbage',
                 },
@@ -616,7 +554,6 @@ describe('Signal Seeker Auto — dual series', () => {
         const v2 = loadAllConfigs().signal_seeker;
         expect(v2.predictionBarrierEnhancedA).toBe(4);
         expect(v2.predictionSideEnhancedB).toBe('over');
-        expect(v2.filterOnThresholdB1).toBe(11.25);
         expect(v2.filterOffEnhancedCapA).toBe(10.5);
         expect(v2.filterOffStandardAvgB).toBe(10.0); // corrupt → default
         expect(v2.filterOffEnhancedAvgB).toBe(9.8); // untouched default
@@ -733,4 +670,161 @@ describe('Signal Seeker Auto — dual series', () => {
         expect(local.lastSnapshot?.running).toBe(true);
         local.controller.stop();
     }, 25000);
+
+    // ═══ Unified-lifecycle regression matrix (reconstruction spec §12) ═══
+    it('CYC-01 (matrix #10/#16/#21/#22/#25/#26/#28/#33/#35): repeated full four-stage cycles — every WIN returns to Stage 1, strict rotation holds, per-purchase stakes stay the MM stake, ONE purchase per settlement', async () => {
+        jest.useRealTimers();
+        const local = buildHarness({}, ['A', 'B', 'C', 'D', 'E']);
+        // Every market: the all-stages seed — every stage's gate
+        // qualifies (standard 10.0 AND enhanced 9.8), so the §8.3 global
+        // pool prefers the ENHANCED tier (§8.3.2): Stage 1 and Stage 3
+        // trade the enhanced Over 2 (Series A), Stages 2/4 the Under 6
+        // recovery. Ties resolve cyclically after the last purchased
+        // market with Series A before B.
+        for (const symbol of ['A', 'B', 'C', 'D', 'E']) local.seedBySymbol[symbol] = ALL_STAGE_SEED;
+        local.controller.start();
+        await local.waitForPurchases(1, 8000);
+
+        // The full scripted lifecycle: each pick is the cyclic-first
+        // market AFTER the last purchased one. Stage 1 and Stage 3 trade
+        // the ENHANCED Over 2 (Series A stays locked — its own contract);
+        // Stages 2/4 trade the Under 6 recovery (standard tier).
+        const script: Array<{ stage: string; symbol: string; type: string; barrier: number; settle: number }> = [
+            { stage: 'S1', symbol: 'A', type: 'DIGITOVER', barrier: 2, settle: 0.5 }, // WIN → S1 (#8)
+            { stage: 'S1', symbol: 'B', type: 'DIGITOVER', barrier: 2, settle: -0.5 }, // LOSS → S2 (#4)
+            { stage: 'S2', symbol: 'C', type: 'DIGITUNDER', barrier: 6, settle: -0.5 }, // LOSS → S3 (#11)
+            { stage: 'S3', symbol: 'D', type: 'DIGITOVER', barrier: 2, settle: 0.5 }, // WIN → S1 (#16)
+            { stage: 'S1', symbol: 'E', type: 'DIGITOVER', barrier: 2, settle: -0.5 }, // LOSS → S2
+            { stage: 'S2', symbol: 'A', type: 'DIGITUNDER', barrier: 6, settle: -0.5 }, // LOSS → S3
+            { stage: 'S3', symbol: 'B', type: 'DIGITOVER', barrier: 2, settle: -0.5 }, // LOSS → S4 (#17)
+            { stage: 'S4', symbol: 'C', type: 'DIGITUNDER', barrier: 6, settle: 0.5 }, // WIN → S1 (#21)
+            { stage: 'S1', symbol: 'D', type: 'DIGITOVER', barrier: 2, settle: 0.5 }, // WIN → S1 (#8)
+            { stage: 'S1', symbol: 'E', type: 'DIGITOVER', barrier: 2, settle: -0.5 }, // LOSS → S2
+            { stage: 'S2', symbol: 'A', type: 'DIGITUNDER', barrier: 6, settle: 0.5 }, // WIN → S1 (#10)
+            { stage: 'S1', symbol: 'B', type: 'DIGITOVER', barrier: 2, settle: -0.5 }, // LOSS → S2
+            { stage: 'S2', symbol: 'C', type: 'DIGITUNDER', barrier: 6, settle: -0.5 }, // LOSS → S3
+            { stage: 'S3', symbol: 'D', type: 'DIGITOVER', barrier: 2, settle: -0.5 }, // LOSS → S4 (#17)
+            { stage: 'S4', symbol: 'E', type: 'DIGITUNDER', barrier: 6, settle: -0.5 }, // LOSS → S1 (#21)
+            { stage: 'S1', symbol: 'A', type: 'DIGITOVER', barrier: 2, settle: 0.5 }, // the cycle continues
+        ];
+        for (let index = 0; index < script.length; index += 1) {
+            const step = script[index];
+            await local.waitForPurchases(index + 1, 8000);
+            expect(local.purchases[index]).toMatchObject({
+                symbol: step.symbol,
+                contractType: step.type,
+                barrier: step.barrier,
+            });
+            expect(local.lastSnapshot?.running).toBe(true);
+            await local.settleLast(step.settle);
+            await local.waitMs(80);
+        }
+        // Strict rotation across EVERY consecutive pair (matrix #22) —
+        // a market may return only after another purchase in between.
+        for (let index = 1; index < local.purchases.length; index += 1) {
+            expect(local.purchases[index].symbol).not.toBe(local.purchases[index - 1].symbol);
+        }
+        // ONE purchase per settlement (matrix #28): no duplicates even
+        // though EVERY market qualified for EVERY stage simultaneously —
+        // and the run does NOT stall after the scripted window: the last
+        // settlement already produced the NEXT cycle's purchase (16
+        // scripted + 1 = continuous execution, matrix #35).
+        expect(local.purchases).toHaveLength(script.length + 1);
+        expect(local.purchases[script.length]).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 2 });
+        // Per-market analysis defaults (matrix #25): every scan fetch
+        // requests the configured 1,000-tick window.
+        const fetchCalls = (local.deps.fetchRecentDigits as jest.Mock).mock.calls as Array<[string, number]>;
+        expect(fetchCalls.length).toBeGreaterThan(0);
+        for (const [, count] of fetchCalls) expect(count).toBe(1000);
+        // Subscription ownership (matrix #26): every stream open is
+        // matched by the previous stream's cleanup — at most ONE live
+        // owned stream at any moment.
+        const opens = (local.deps.openTickStream as jest.Mock).mock.calls.length;
+        const closed = local.tickCleanups.filter(cleanup => cleanup.mock.calls.length > 0).length;
+        expect(opens).toBeGreaterThanOrEqual(closed);
+        expect(opens - closed).toBeLessThanOrEqual(1);
+        // Drawer/journal truthfulness (matrix #33): every settled trade
+        // published EXACTLY once with its real realized P/L.
+        const settledProfits = (local.callbacks.publishSettledContract as jest.Mock).mock.calls.map(
+            call => (call[0] as { profit: number }).profit
+        );
+        expect(settledProfits.filter(profit => profit === 0.5)).toHaveLength(
+            script.filter(step => step.settle === 0.5).length
+        );
+        expect(settledProfits.filter(profit => profit === -0.5)).toHaveLength(
+            script.filter(step => step.settle === -0.5).length
+        );
+        expect(local.callbacks.reportError).not.toHaveBeenCalled();
+        local.controller.stop();
+    }, 60000);
+
+    it('MM-01 (matrix #29): money management runs CONTINUOUSLY across stages — a martingale loss doubles the stake into Stages 2, 3 and 4, a win resets it', async () => {
+        jest.useRealTimers();
+        const local = buildHarness(
+            { mmType: 'martingale', mmParam: 2, activationTrigger: 'loss', activationCount: 1 },
+            ['A', 'B', 'C']
+        );
+        for (const symbol of ['A', 'B', 'C']) local.seedBySymbol[symbol] = ALL_STAGE_SEED;
+        local.controller.start();
+        await local.waitForPurchases(1, 8000);
+        const base = local.purchases[0].stake;
+        expect(base).toBeGreaterThan(0);
+        // Stage 1 trades the enhanced Over 2 (the ONLY qualifying tier).
+        expect(local.purchases[0]).toMatchObject({ contractType: 'DIGITOVER', barrier: 2 });
+
+        await local.settleLast(-base); // S1 LOSS
+        await local.waitForPurchases(2, 8000);
+        expect(local.purchases[1].stake).toBeCloseTo(base * 2, 6); // S2 stake = doubled
+        await local.settleLast(-base * 2); // S2 LOSS
+        await local.waitForPurchases(3, 8000);
+        expect(local.purchases[2].stake).toBeCloseTo(base * 4, 6); // S3 stake = doubled again
+        await local.settleLast(-base * 4); // S3 LOSS
+        await local.waitForPurchases(4, 8000);
+        expect(local.purchases[3].stake).toBeCloseTo(base * 8, 6); // S4 stake = doubled again
+        await local.settleLast(base * 8); // S4 WIN → S1
+        await local.waitForPurchases(5, 8000);
+        expect(local.purchases[4].stake).toBeCloseTo(base, 6); // the win resets the MM
+        local.controller.stop();
+    }, 30000);
+
+    it('STG3-CAP (matrix #12/#13/#15): Stage 3 compares BOTH sides on every market — a candidate whose average passes but whose digit breaks the 10% cap is REJECTED, and the strongest clean side wins', async () => {
+        jest.useRealTimers();
+        const local = buildHarness({}, ['A', 'B', 'C', 'D', 'E']);
+        // A/B: the fair baseline — only the STANDARD tier qualifies
+        // (every enhanced average sits at 10.0 > 9.8).
+        local.seedBySymbol.A = fairWith({});
+        local.seedBySymbol.B = fairWith({});
+        // C: Under 7's average is 9.5 (passes) BUT digit 8 sits at 10.5 —
+        // over the ENHANCED per-digit cap → REJECTED; Over 2's average
+        // (10.23) also fails → C offers NO enhanced candidate.
+        local.seedBySymbol.C = fairWith({ 7: 90, 8: 105, 9: 90 });
+        // D: Over 2's average is exactly 9.0 with every digit at/below the
+        // cap → the ONLY clean enhanced candidate. It IS a Stage-1
+        // candidate too (enhanced slot §2.2) → Stage 1 trades it first.
+        local.seedBySymbol.D = fairWith({ 0: 90, 1: 90, 2: 90 });
+        // E: the fair baseline fails both enhanced averages (10.0 > 9.8).
+        local.seedBySymbol.E = fairWith({});
+        local.controller.start();
+        await local.waitForPurchases(1, 8000);
+        // Stage 1: the GLOBAL §8.3 pool prefers the ENHANCED tier whenever
+        // ANY enhanced candidate qualifies — D's Over 2 (avg 9.0) beats
+        // every standard candidate (10.0). An enhanced Over 2 inside
+        // Stage 1 remains a STAGE 1 trade — never mistaken for Stage 3.
+        expect(local.purchases[0]).toMatchObject({ symbol: 'D', contractType: 'DIGITOVER', barrier: 2 });
+        expect(local.lastSnapshot?.phase).toBe('NORMAL_OVER_1');
+        await local.settleLast(-0.5); // S1 LOSS (Over-side) → S2
+        await local.waitForPurchases(2, 8000);
+        // S2: D excluded → C's Under 6 average (10.2+9.0+10.5+9.0)/3 =
+        // 9.67 <= 10.0 qualifies → C trades the recovery.
+        expect(local.purchases[1]).toMatchObject({ symbol: 'C', contractType: 'DIGITUNDER', barrier: 6 });
+        await local.settleLast(-0.5); // S2 LOSS → S3
+        await local.waitForPurchases(3, 8000);
+        // Stage 3 independently evaluated BOTH configured sides (Over 2 /
+        // Under 7) on D, E, A and B: C was EXCLUDED by rotation; C's cap-
+        // broken Under 7 would have been rejected anyway; the strongest
+        // CLEAN side — D's Over 2 (avg 9.0, every digit <= 10) — wins.
+        expect(local.purchases[2]).toMatchObject({ symbol: 'D', contractType: 'DIGITOVER', barrier: 2 });
+        expect(local.lastSnapshot?.phase).toBe('OVER_2');
+        local.controller.stop();
+    }, 30000);
 });

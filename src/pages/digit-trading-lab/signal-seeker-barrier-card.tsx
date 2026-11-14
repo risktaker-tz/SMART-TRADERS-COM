@@ -55,15 +55,14 @@ const barrierOptions = (side: 'over' | 'under'): { value: string; label: string 
     return options;
 };
 
-/** The Filter-OFF-only ENHANCED Stage 1 candidate of one series (§2.2):
+/** The ENHANCED Stage 1 candidate of one series (§2.2):
  * one independently editable contract slot, never linked to Stage 3. */
 export type SignalSeekerEnhancedCandidate = { side: 'over' | 'under'; barrier: number };
 export type SignalSeekerEnhancedCandidates = { A: SignalSeekerEnhancedCandidate; B: SignalSeekerEnhancedCandidate };
-/** The per-series Filter-OFF tier thresholds (§8.2/§8.4). */
+/** The per-series tier thresholds (§8.2/§8.4) — the ONE consistent
+ * percentage qualification of the filter-free unified execution path. */
 export type SignalSeekerOffThresholdSet = { standard: number; enhanced: number; cap: number };
 export type SignalSeekerOffThresholdsBySeries = { A: SignalSeekerOffThresholdSet; B: SignalSeekerOffThresholdSet };
-/** The per-stage Filter-ON per-digit thresholds (§5). */
-export type SignalSeekerOnThresholds = { A1: number; B1: number; A3: number; B3: number };
 
 export type SignalSeekerBarrierCardProps = {
     sides: SignalSeekerPredictionSides;
@@ -87,20 +86,11 @@ export type SignalSeekerBarrierCardProps = {
     /** Commit one part ('side' | 'barrier') of one series' enhanced
      * Stage 1 candidate. */
     onEnhancedChange: (series: 'A' | 'B', part: 'side' | 'barrier', value: string) => void;
-    /** Per-series Filter-OFF thresholds (§8.2/§8.4) — defaults
+    /** Per-series tier thresholds (§8.2/§8.4) — defaults
      * standard 10.0%, enhanced 9.8%, enhanced digit cap 10.0%. */
     offThresholds: SignalSeekerOffThresholdsBySeries;
-    /** Commit one Filter-OFF threshold — never touches Filter-ON values. */
+    /** Commit one tier threshold (§8.2/§8.4). */
     onOffThresholdChange: (series: 'A' | 'B', key: 'standard' | 'enhanced' | 'cap', value: number) => void;
-    /** Per-stage Filter-ON per-digit thresholds (§5) — default 9.8%. */
-    onThresholds: SignalSeekerOnThresholds;
-    /** Commit one Filter-ON threshold — never touches Filter-OFF values. */
-    onOnThresholdChange: (key: keyof SignalSeekerOnThresholds, value: number) => void;
-    /** Market Qualification Filter (dual-series spec §4) — default OFF
-     * for new/unsaved configurations; saved choices always take
-     * precedence. */
-    filterEnabled: boolean;
-    onFilterChange: (enabled: boolean) => void;
     /** Reset to Defaults (master spec §3) — the lab confirms and guards;
      * the card only renders the control and its inline confirm. */
     onReset: () => void;
@@ -118,7 +108,7 @@ const ENHANCED_DEFAULT_BARRIERS: Record<'A' | 'B', number> = { A: 2, B: 7 };
 
 /** One series section: its heading describes the DEFAULT strategy
  * (§2) — every stage's side and digit remain freely selectable, plus
- * the series' own Filter-OFF-only enhanced Stage 1 candidate and tier
+ * the series' own enhanced Stage 1 candidate and tier thresholds
  * thresholds (§2.2/§8). */
 const SeriesSection = ({
     series,
@@ -189,7 +179,7 @@ const SeriesSection = ({
                 </div>
             );
         })}
-        {/* §2.2 — the Filter-OFF-only ENHANCED Stage 1 candidate: an
+        {/* §2.2 — the ENHANCED Stage 1 candidate: an
             alternative purchase contract AT Stage 1, independent of the
             standard Stage 1 above and of this series' Stage 3 below. */}
         <div className='dtl__ss-field'>
@@ -202,7 +192,7 @@ const SeriesSection = ({
                 </Text>
                 <QuestionHint
                     label={`${heading} — Stage 1 enhanced candidate`}
-                    text='Filter OFF only: an alternative Stage 1 contract with the stricter average gate (default avg <= 9.8% and every losing digit <= 10.0%). A win or loss at Stage 1 always moves exactly like the standard Stage 1 — never to Stage 3. Independent of the standard Stage 1 and of Stage 3.'
+                    text='An alternative Stage 1 contract with the stricter average gate (default avg <= 9.8% and every losing digit <= 10.0%). A win or loss at Stage 1 always moves exactly like the standard Stage 1 — never to Stage 3. Independent of the standard Stage 1 and of Stage 3.'
                 />
             </span>
             <div className='dtl__ss-field-pair'>
@@ -222,8 +212,8 @@ const SeriesSection = ({
                 />
             </div>
         </div>
-        {/* §8.2/§8.4 — the series' Filter-OFF tier thresholds (inclusive
-            percentages, unrounded math; isolated from Filter-ON values). */}
+        {/* §8.2/§8.4 — the series' tier thresholds (inclusive
+            percentages, unrounded math). */}
         <div className='dtl__ss-thresholds'>
             <NumberField
                 label='OFF std avg'
@@ -269,10 +259,6 @@ const SignalSeekerBarrierCard = ({
     onEnhancedChange,
     offThresholds,
     onOffThresholdChange,
-    onThresholds,
-    onOnThresholdChange,
-    filterEnabled,
-    onFilterChange,
     onReset,
     resetBlocked,
     foldPersistenceKey,
@@ -315,74 +301,6 @@ const SignalSeekerBarrierCard = ({
                     offThresholds={offThresholds.B}
                     onOffThresholdChange={(key, value) => onOffThresholdChange('B', key, value)}
                 />
-
-                {/* Market Qualification Filter — immediately after the
-                    series sections (dual-series spec §4). Default OFF for
-                    new/unsaved configurations; a saved choice always wins. */}
-                <div className='dtl__ss-field'>
-                    <label className='dtl__strategy-auto-toggle'>
-                        <input
-                            type='checkbox'
-                            checked={filterEnabled}
-                            onChange={event => onFilterChange(event.target.checked)}
-                        />
-                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
-                        <span className='dtl__strategy-auto-label'>Market Qualification Filter</span>
-                    </label>
-                </div>
-
-                {/* §5 — the Filter-ON per-stage per-digit thresholds
-                    (inclusive, default 9.8%): fully isolated from the
-                    Filter-OFF thresholds above (§14.25). */}
-                <div className='dtl__ss-field'>
-                    <span className='dtl__mm-labelrow'>
-                        <Text size='xs' color='less-prominent'>
-                            Filter-ON per-digit maxima
-                        </Text>
-                        <QuestionHint
-                            label='Filter-ON per-digit maxima'
-                            text='With the Market Qualification Filter ON, EVERY required losing digit of the active stage contract must sit at or below this percentage (inclusive). One threshold per signal-seeking stage; Stage 2/4 keep the 9.8% default. Changing these never changes the Filter-OFF averages, and vice versa.'
-                        />
-                    </span>
-                    <div className='dtl__ss-thresholds'>
-                        <NumberField
-                            label='A St 1'
-                            value={onThresholds.A1}
-                            onChange={value => onOnThresholdChange('A1', value)}
-                            min={0}
-                            max={100}
-                            step={0.1}
-                            suffix='%'
-                        />
-                        <NumberField
-                            label='B St 1'
-                            value={onThresholds.B1}
-                            onChange={value => onOnThresholdChange('B1', value)}
-                            min={0}
-                            max={100}
-                            step={0.1}
-                            suffix='%'
-                        />
-                        <NumberField
-                            label='A St 3'
-                            value={onThresholds.A3}
-                            onChange={value => onOnThresholdChange('A3', value)}
-                            min={0}
-                            max={100}
-                            step={0.1}
-                            suffix='%'
-                        />
-                        <NumberField
-                            label='B St 3'
-                            value={onThresholds.B3}
-                            onChange={value => onOnThresholdChange('B3', value)}
-                            min={0}
-                            max={100}
-                            step={0.1}
-                            suffix='%'
-                        />
-                    </div>
-                </div>
 
                 {/* Reset to Defaults — bottom of the card (master spec §3).
                     Two-step inline confirm; Cancel changes nothing; while

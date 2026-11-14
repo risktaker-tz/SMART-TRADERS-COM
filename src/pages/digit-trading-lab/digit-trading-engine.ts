@@ -423,24 +423,14 @@ export interface ContractTypeConfig {
     predictionSideEnhancedB: 'over' | 'under';
     predictionBarrierEnhancedB: number;
     /**
-     * Signal Seeker Auto only — the SAVED Filter-ON per-digit percentage
-     * thresholds (§5), one per signal-seeking stage (defaults 9.8%).
-     * Inclusive per-digit maxima for the active series/stage contract;
-     * Stage 2/4 keep the 9.8% default. Fully isolated from the
-     * Filter-OFF thresholds below.
-     */
-    filterOnThresholdA1: number;
-    filterOnThresholdB1: number;
-    filterOnThresholdA3: number;
-    filterOnThresholdB3: number;
-    /**
-     * Signal Seeker Auto only — the SAVED Filter-OFF thresholds (§8),
+     * Signal Seeker Auto only — the SAVED tier percentage thresholds (§8),
      * per series: the STANDARD-tier losing-digit average maximum
      * (default 10.0% — standard Stage 1 candidates and recovery
      * Stages 2/4), the ENHANCED-tier average maximum (default 9.8% —
      * enhanced Stage 1 candidates and recovery Stage 3) and the
      * enhanced per-digit cap (default 10.0%). Inclusive; unrounded
-     * math; never cross-applied to the Filter-ON thresholds.
+     * math. These are the ONE consistent percentage qualification of
+     * the filter-free unified execution path.
      */
     filterOffStandardAvgA: number;
     filterOffEnhancedAvgA: number;
@@ -448,13 +438,6 @@ export interface ContractTypeConfig {
     filterOffStandardAvgB: number;
     filterOffEnhancedAvgB: number;
     filterOffEnhancedCapB: number;
-    /**
-     * Signal Seeker only — the Market Qualification Filter (dual-series
-     * spec §4). Default OFF for new/unsaved configurations and the
-     * confirmed Reset; a previously SAVED choice (ON or OFF) always
-     * takes precedence over the default.
-     */
-    marketQualificationFilter: boolean;
     // ─── Over & Under Automation ───
     // The Over & Under Automation tool's own strategy state — namespaced
     // under `ouAutomation*` so nothing is shared with the original
@@ -923,13 +906,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     predictionBarrierEnhancedA: 2,
     predictionSideEnhancedB: 'under',
     predictionBarrierEnhancedB: 7,
-    // Filter-ON per-stage per-digit thresholds (§5) — default 9.8% for
-    // every signal-seeking stage; Stage 2/4 keep the 9.8% default.
-    filterOnThresholdA1: 9.8,
-    filterOnThresholdB1: 9.8,
-    filterOnThresholdA3: 9.8,
-    filterOnThresholdB3: 9.8,
-    // Filter-OFF thresholds (§8) — per-series tier gates: standard
+    // Tier thresholds (§8) — per-series stage gates: standard
     // average <= 10.0% (standard Stage 1 + Stages 2/4), enhanced average
     // <= 9.8% with a 10.0% per-digit cap (enhanced Stage 1 + Stage 3).
     filterOffStandardAvgA: 10.0,
@@ -938,10 +915,6 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     filterOffStandardAvgB: 10.0,
     filterOffEnhancedAvgB: 9.8,
     filterOffEnhancedCapB: 10.0,
-    // Market Qualification Filter (dual-series spec §4) — default OFF for
-    // new/unsaved configurations. A previously SAVED choice (ON or OFF)
-    // always takes precedence over this default.
-    marketQualificationFilter: false,
     // Over & Under Automation defaults — the user's strategy identity:
     // BUY OVER 3 using OVER 6 histogram data; BUY UNDER 6 using UNDER 3
     // histogram data; strict < 9.8% distribution gate first. Both stays
@@ -4453,25 +4426,16 @@ const mergeStoredConfig = (
             normalizeSignalSeekerEnhancedSide(stored?.predictionSideEnhancedB, 'under'),
             7
         ),
-        // Filter-ON per-stage thresholds (§5/§14.25) — saved decimals are
-        // preserved; corrupt/absent values fall back to the 9.8% default.
-        // Fully isolated from the Filter-OFF thresholds below.
-        filterOnThresholdA1: normalizeSignalSeekerPercent(stored?.filterOnThresholdA1, 9.8),
-        filterOnThresholdB1: normalizeSignalSeekerPercent(stored?.filterOnThresholdB1, 9.8),
-        filterOnThresholdA3: normalizeSignalSeekerPercent(stored?.filterOnThresholdA3, 9.8),
-        filterOnThresholdB3: normalizeSignalSeekerPercent(stored?.filterOnThresholdB3, 9.8),
-        // Filter-OFF per-series tier thresholds (§8/§14.25) — defaults
-        // 10.0 / 9.8 / 10.0; saved values always win; never shared with
-        // the Filter-ON thresholds.
+        // Per-series tier thresholds (§8/§14.25) — defaults
+        // 10.0 / 9.8 / 10.0; saved values always win. These are the ONE
+        // consistent percentage qualification of the filter-free unified
+        // execution path.
         filterOffStandardAvgA: normalizeSignalSeekerPercent(stored?.filterOffStandardAvgA, 10.0),
         filterOffEnhancedAvgA: normalizeSignalSeekerPercent(stored?.filterOffEnhancedAvgA, 9.8),
         filterOffEnhancedCapA: normalizeSignalSeekerPercent(stored?.filterOffEnhancedCapA, 10.0),
         filterOffStandardAvgB: normalizeSignalSeekerPercent(stored?.filterOffStandardAvgB, 10.0),
         filterOffEnhancedAvgB: normalizeSignalSeekerPercent(stored?.filterOffEnhancedAvgB, 9.8),
         filterOffEnhancedCapB: normalizeSignalSeekerPercent(stored?.filterOffEnhancedCapB, 10.0),
-        // Dual-series spec §4: default OFF for new/unsaved configurations;
-        // only an explicit saved true keeps it ON (a saved OFF stays OFF).
-        marketQualificationFilter: stored?.marketQualificationFilter === true,
         autoMarketMonitorFoundSound: normalizeMonitorSoundId(
             stored?.autoMarketMonitorFoundSound,
             MONITOR_FOUND_SOUND_DEFAULT

@@ -11542,7 +11542,7 @@ const DigitTradingLabInner = () => {
     );
 
     // ONE bounded ticks_history seed for the Signal Seeker Market
-    // Qualification Filter's analysis window (master spec §2: no
+    // shared scanners (master spec §2: no
     // parallel history calls, no duplicate subscriptions — the live
     // appends ride the stream the controller already owns).
     const fetchSignalSeekerRecentDigits = useCallback(async (symbol: string, count: number): Promise<number[]> => {
@@ -13651,24 +13651,6 @@ const DigitTradingLabInner = () => {
                                                     [field]: value,
                                                 } as Partial<ContractTypeConfig>);
                                             }}
-                                            onThresholds={{
-                                                A1: configs.signal_seeker.filterOnThresholdA1,
-                                                B1: configs.signal_seeker.filterOnThresholdB1,
-                                                A3: configs.signal_seeker.filterOnThresholdA3,
-                                                B3: configs.signal_seeker.filterOnThresholdB3,
-                                            }}
-                                            onOnThresholdChange={(key, value) => {
-                                                // §5 — one Filter-ON per-digit threshold per
-                                                // commit; never touches a Filter-OFF value.
-                                                const field = `filterOnThreshold${key}` as keyof ContractTypeConfig;
-                                                updateConfig('signal_seeker', {
-                                                    [field]: value,
-                                                } as Partial<ContractTypeConfig>);
-                                            }}
-                                            filterEnabled={configs.signal_seeker.marketQualificationFilter}
-                                            onFilterChange={enabled =>
-                                                updateConfig('signal_seeker', { marketQualificationFilter: enabled })
-                                            }
                                             onReset={handleSignalSeekerReset}
                                             resetBlocked={
                                                 ssRunning ||

@@ -36,7 +36,6 @@ const renderCard = (
         barriers?: Record<string, number>;
         sidesB?: Record<string, TSide>;
         barriersB?: Record<string, number>;
-        filterEnabled?: boolean;
         resetBlocked?: boolean;
     } = {}
 ) => {
@@ -46,8 +45,6 @@ const renderCard = (
     const onChangeB = jest.fn();
     const onEnhancedChange = jest.fn();
     const onOffThresholdChange = jest.fn();
-    const onOnThresholdChange = jest.fn();
-    const onFilterChange = jest.fn();
     const onReset = jest.fn();
     render(
         <SignalSeekerBarrierCard
@@ -69,10 +66,6 @@ const renderCard = (
                 B: { standard: 10.0, enhanced: 9.8, cap: 10.0 },
             }}
             onOffThresholdChange={onOffThresholdChange}
-            onThresholds={{ A1: 9.8, B1: 9.8, A3: 9.8, B3: 9.8 }}
-            onOnThresholdChange={onOnThresholdChange}
-            filterEnabled={overrides.filterEnabled ?? false}
-            onFilterChange={onFilterChange}
             onReset={onReset}
             resetBlocked={overrides.resetBlocked ?? false}
             foldPersistenceKey='dtl_ss_fold::TEST::prediction_barriers'
@@ -87,8 +80,6 @@ const renderCard = (
         onChangeB,
         onEnhancedChange,
         onOffThresholdChange,
-        onOnThresholdChange,
-        onFilterChange,
         onReset,
     };
 };
@@ -126,10 +117,6 @@ describe('Prediction Barrier Settings card', () => {
                     B: { standard: 10.0, enhanced: 9.8, cap: 10.0 },
                 }}
                 onOffThresholdChange={() => undefined}
-                onThresholds={{ A1: 9.8, B1: 9.8, A3: 9.8, B3: 9.8 }}
-                onOnThresholdChange={() => undefined}
-                filterEnabled={false}
-                onFilterChange={() => undefined}
                 onReset={() => undefined}
                 resetBlocked={false}
                 foldPersistenceKey='dtl_ss_fold::TEST::prediction_barriers'
@@ -162,10 +149,6 @@ describe('Prediction Barrier Settings card', () => {
                     B: { standard: 10.0, enhanced: 9.8, cap: 10.0 },
                 }}
                 onOffThresholdChange={() => undefined}
-                onThresholds={{ A1: 9.8, B1: 9.8, A3: 9.8, B3: 9.8 }}
-                onOnThresholdChange={() => undefined}
-                filterEnabled={false}
-                onFilterChange={() => undefined}
                 onReset={() => undefined}
                 resetBlocked={false}
                 foldPersistenceKey='dtl_ss_fold::TEST::prediction_barriers'
@@ -210,8 +193,8 @@ describe('Prediction Barrier Settings card', () => {
         expect(onChange).not.toHaveBeenCalled();
     });
 
-    it('DS-03 (§2.2/§8.2/§5): the enhanced candidate and the Filter-OFF/ON thresholds commit INDEPENDENTLY through their own handlers', () => {
-        const { onEnhancedChange, onOffThresholdChange, onOnThresholdChange, onSideChange } = renderCard();
+    it('DS-03 (§2.2/§8.2): the enhanced candidate and the tier thresholds commit INDEPENDENTLY through their own handlers', () => {
+        const { onEnhancedChange, onOffThresholdChange, onSideChange } = renderCard();
         const rows = document.querySelectorAll('.dtl__ss-field');
         // Series A's enhanced slot (row 4): flip its side — only the
         // enhanced handler fires, never the standard stage handlers.
@@ -221,21 +204,15 @@ describe('Prediction Barrier Settings card', () => {
         expect(onEnhancedChange).toHaveBeenCalledWith('A', 'side', 'under');
         expect(onSideChange).not.toHaveBeenCalled();
 
-        // The Filter-OFF threshold grids: Series A's standard-avg input
-        // commits only the OFF standard value.
+        // The tier-threshold grid: Series A's standard-avg input commits
+        // only the A standard value.
         const offGridA = document.querySelectorAll('.dtl__ss-thresholds')[0];
         const offStd = offGridA.querySelector('input[type="number"]') as HTMLInputElement;
         fireEvent.change(offStd, { target: { value: '9.5' } });
         expect(onOffThresholdChange).toHaveBeenCalledWith('A', 'standard', 9.5);
-        expect(onOnThresholdChange).not.toHaveBeenCalled();
-
-        // The Filter-ON threshold inputs: A St 1 commits only that slot.
-        const onRows = Array.from(document.querySelectorAll('.dtl__ss-field'));
-        const onRow = onRows[onRows.length - 2]; // the ON-thresholds row sits before the reset row
-        const onA1 = onRow.querySelector('input[type="number"]') as HTMLInputElement;
-        fireEvent.change(onA1, { target: { value: '11.25' } });
-        expect(onOnThresholdChange).toHaveBeenCalledWith('A1', 11.25);
-        expect(onOffThresholdChange).toHaveBeenCalledTimes(1); // unchanged since above
+        expect(onSideChange).not.toHaveBeenCalled();
+        // The enhanced handler fired exactly once — from the side flip above.
+        expect(onEnhancedChange).toHaveBeenCalledTimes(1);
     });
 
     it('BR-01: shows exactly four stage rows per series in execution order', () => {
@@ -259,10 +236,6 @@ describe('Prediction Barrier Settings card', () => {
                     B: { standard: 10.0, enhanced: 9.8, cap: 10.0 },
                 }}
                 onOffThresholdChange={() => undefined}
-                onThresholds={{ A1: 9.8, B1: 9.8, A3: 9.8, B3: 9.8 }}
-                onOnThresholdChange={() => undefined}
-                filterEnabled={false}
-                onFilterChange={() => undefined}
                 onReset={() => undefined}
                 resetBlocked={false}
                 foldPersistenceKey='dtl_ss_fold::TEST::prediction_barriers'
@@ -366,33 +339,25 @@ describe('Prediction Barrier Settings card', () => {
         expect(rows[1].querySelector('.dtl__mm-labelrow')?.textContent).not.toContain('(default');
     });
 
-    it('MF-UI: the Market Qualification Filter toggle sits below the series sections, OFF by default (§4), and commits only its own field', () => {
-        const {
-            onFilterChange,
-            onChange,
-            onSideChange,
-            onChangeB,
-            onSideChangeB,
-            onEnhancedChange,
-            onOffThresholdChange,
-            onOnThresholdChange,
-        } = renderCard();
+    it('MF-REMOVED (matrix #1): the Market Qualification Filter UI no longer exists anywhere in the card', () => {
+        const { onChange, onSideChange, onChangeB, onSideChangeB, onEnhancedChange, onOffThresholdChange, onReset } =
+            renderCard();
+        // The toggle and the Filter-ON per-digit threshold grid are gone.
+        expect(screen.queryByText('Market Qualification Filter')).not.toBeInTheDocument();
+        expect(screen.queryByText('Filter-ON per-digit maxima')).not.toBeInTheDocument();
+        // No checkbox toggle remains inside the card.
+        expect(document.querySelector('.dtl__strategy-auto-toggle input[type="checkbox"]')).toBeNull();
+        // The surviving controls keep working untouched.
         const rows = document.querySelectorAll('.dtl__ss-field');
-        expect(rows).toHaveLength(13); // (4 stages + enhanced) × 2 + 2 threshold grids + filter + ON thresholds + reset
-        const filterRow = rows[10];
-        expect(filterRow.textContent).toContain('Market Qualification Filter');
-        const checkbox = filterRow.querySelector('input[type="checkbox"]') as HTMLInputElement;
-        expect(checkbox.checked).toBe(false); // dual-series spec §4: default OFF
-        fireEvent.click(checkbox);
-        expect(onFilterChange).toHaveBeenCalledTimes(1);
-        expect(onFilterChange).toHaveBeenCalledWith(true);
+        openDropdown(sideTriggerOf(rows[0]));
+        pickOption('Under');
+        expect(onSideChange).toHaveBeenCalledTimes(1);
         expect(onChange).not.toHaveBeenCalled();
-        expect(onSideChange).not.toHaveBeenCalled();
         expect(onChangeB).not.toHaveBeenCalled();
         expect(onSideChangeB).not.toHaveBeenCalled();
         expect(onEnhancedChange).not.toHaveBeenCalled();
         expect(onOffThresholdChange).not.toHaveBeenCalled();
-        expect(onOnThresholdChange).not.toHaveBeenCalled();
+        expect(onReset).not.toHaveBeenCalled();
     });
 
     it('RESET-UI: confirm flow — Reset (confirmed) calls onReset once; Cancel changes nothing', () => {

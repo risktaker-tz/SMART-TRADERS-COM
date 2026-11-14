@@ -331,20 +331,15 @@ export const signalSeekerSeriesDefaults = (
         ? { sides: SIGNAL_SEEKER_SERIES_B_SIDES, barriers: SIGNAL_SEEKER_SERIES_B_BARRIERS }
         : { sides: SIGNAL_SEEKER_STAGE_SIDES, barriers: SIGNAL_SEEKER_DEFAULT_BARRIERS };
 
-// ─── Market Qualification Filter (master spec §2 + execution correction) ──
-// With the filter ON, the ACTUAL market intended for a purchase must
-// qualify on ITS OWN tick sample before the purchase may fire:
-//   1. every "required" digit's occurrence percentage over the analysis
-//      window is <= 9.8% (INCLUSIVE, compared on the unrounded value),
-//      and — for the SIGNAL-SEEKING stages (1 and 3) only —
-//   2. the last two CONSECUTIVE observed ticks of that market form the
-//      contract's required digit transition. The IMMEDIATE RECOVERY
-//      stages (2 and 4) execute on percentage qualification alone.
-// The required digits are the contract's LOSING digits — the rule the
-// established default rows share (Over 1 → 0,1; Over 2 → 0,1,2;
-// Under 6 → 6,7,8,9) — so it adapts to a customized barrier without
-// inventing a new strategy. The transition rules below reproduce the
-// established table EXACTLY for Over 1, Over 2 and Under 6.
+// ─── Percentage qualification (the ONE consistent execution path) ──────
+// Every stage evaluates its configured contract's LOSING-digit statistics
+// on a market's OWN independently collected sample (dual-series master
+// spec §8): the arithmetic losing-digit average against the stage's
+// tier threshold, plus the ENHANCED tier's per-digit cap. The former
+// Market Qualification Filter — its ON/OFF toggle, per-digit gates,
+// pointer-breakout requirements, transition rules and mode-conditional
+// execution — was removed entirely; nothing filter-specific can
+// influence trade execution anymore.
 
 export const SIGNAL_SEEKER_QUALIFICATION_THRESHOLD = 9.8;
 
@@ -354,22 +349,6 @@ export type SignalSeekerQualification = {
     state: SignalSeekerQualificationState;
     /** Short human reason for waiting/blocked states ('' when ready). */
     reason: string;
-};
-
-/** Execution type per STAGE (execution-correction spec §1): stages 1 and
- * 3 are SIGNAL-SEEKING (percentage qualification + pointer breakout);
- * stages 2 and 4 are IMMEDIATE RECOVERY (percentage qualification ONLY —
- * the trade fires the moment a market qualifies, with no pointer
- * requirement). Keyed by the STAGE identity — never by the contract —
- * so customizing a barrier can never convert a recovery stage into a
- * breakout-dependent stage or vice versa. */
-export type SignalSeekerStageExecution = 'signal' | 'immediate';
-
-export const SIGNAL_SEEKER_STAGE_EXECUTION: Record<SignalSeekerStageKey, SignalSeekerStageExecution> = {
-    stage_1_initial_over: 'signal',
-    stage_2_first_under: 'immediate',
-    stage_3_recovery_over: 'signal',
-    stage_4_final_under: 'immediate',
 };
 
 /** The digits whose occurrence percentage the contract's qualification
@@ -383,93 +362,6 @@ export const signalSeekerQualificationDigits = (side: 'over' | 'under', barrier:
         for (let digit = barrier; digit <= 9; digit += 1) digits.push(digit);
     }
     return digits;
-};
-
-/** The required CONSECUTIVE last-digit transition for a contract (dual-
- * series spec §6.1/§6.2): Over launches from 0 or 1 and lands on a winning
- * digit B+1..8 (never 9); Under launches from 8 or 9 and lands on
- * 1..B−1 — never on 0. Digit 0 remains a WINNING settlement digit for an
- * Under contract; the exclusions shape the ENTRY signal only, never the
- * payout. These rules reproduce the specified default signals exactly:
- * Over 1 → 0/1→2..8, Over 2 → 0/1→3..8, Under 8 → 8/9→1..7,
- * Under 7 → 8/9→1..6, Under 6 → 8/9→1..5. */
-export const signalSeekerTransitionRule = (
-    side: 'over' | 'under',
-    barrier: number
-): { from: number[]; to: number[] } => {
-    if (side === 'over') {
-        const to: number[] = [];
-        for (let digit = barrier + 1; digit <= 8; digit += 1) to.push(digit);
-        return { from: [0, 1], to };
-    }
-    const to: number[] = [];
-    for (let digit = 1; digit <= barrier - 1; digit += 1) to.push(digit);
-    return { from: [8, 9], to };
-};
-
-/** True when the configured SIGNAL-stage contract has at least one valid
- * breakout destination under the §6.2 template: Over B needs B+1..8
- * (B ≤ 7), Under B needs 1..B−1 (B ≥ 2). Over 8 / Under 1 have NO valid
- * destination — such a selection is surfaced as blocked by the
- * qualification and must never be silently converted into a
- * percentage-only trade or another contract (§6.2). */
-export const signalSeekerSignalRuleIsValid = (side: 'over' | 'under', barrier: number): boolean =>
-    side === 'over' ? barrier >= 0 && barrier <= 7 : barrier >= 2 && barrier <= 9;
-
-/** Evaluate one market's qualification for ONE contract. `percentages`
- * are the market's OWN unrounded occurrence percentages (index = digit,
- * 0–100), `sampleSize`/`requiredSample` the window's fill state, and —
- * for signal stages only — `priorDigit`/`lastDigit` the market's last
- * two CONSECUTIVE observed ticks. Missing/stale data NEVER qualifies
- * (master spec test 12). In 'immediate' mode the pointer is irrelevant:
- * a passing percentage window qualifies outright. */
-export const evaluateSignalSeekerQualification = (
-    side: 'over' | 'under',
-    barrier: number,
-    percentages: number[] | null,
-    sampleSize: number,
-    requiredSample: number,
-    priorDigit: number | null,
-    lastDigit: number | null,
-    mode: SignalSeekerStageExecution = 'signal',
-    /** §5 (dynamic Stage-1 spec v2): the SAVED Filter-ON per-digit
-     * threshold for the active series/stage — default 9.8%. Inclusive
-     * (`<=` qualifies); never a Filter-OFF average value. */
-    threshold: number = SIGNAL_SEEKER_QUALIFICATION_THRESHOLD
-): SignalSeekerQualification => {
-    // An unsatisfiable breakout selection (§6.2) can NEVER trade: no
-    // percentage state, no window, no fallback — surfaced as blocked.
-    if (mode === 'signal' && !signalSeekerSignalRuleIsValid(side, barrier)) {
-        return {
-            state: 'blocked',
-            reason: `No valid breakout destination for ${side === 'over' ? 'Over' : 'Under'} ${barrier} — adjust the prediction barrier`,
-        };
-    }
-    if (!percentages || sampleSize < requiredSample || requiredSample < 1) {
-        return { state: 'waiting', reason: 'Analysis window not ready' };
-    }
-    const offending = signalSeekerQualificationDigits(side, barrier).find(
-        digit => (percentages[digit] ?? 100) > threshold
-    );
-    if (offending !== undefined) {
-        return {
-            state: 'blocked',
-            reason: `Digit ${offending} at ${(percentages[offending] ?? 0).toFixed(1)}%`,
-        };
-    }
-    if (mode === 'immediate') {
-        // Recovery stage: percentage qualification is SUFFICIENT — no
-        // pointer breakout, no specific last digit, nothing else.
-        return { state: 'ready', reason: '' };
-    }
-    if (priorDigit === null || lastDigit === null) {
-        return { state: 'waiting', reason: 'Waiting for consecutive ticks' };
-    }
-    const rule = signalSeekerTransitionRule(side, barrier);
-    if (!rule.from.includes(priorDigit) || !rule.to.includes(lastDigit)) {
-        return { state: 'waiting', reason: 'Waiting for digit transition' };
-    }
-    return { state: 'ready', reason: '' };
 };
 
 // ═══ Filter OFF — adaptive Stage 1 selection and average gates (§8) ═══
