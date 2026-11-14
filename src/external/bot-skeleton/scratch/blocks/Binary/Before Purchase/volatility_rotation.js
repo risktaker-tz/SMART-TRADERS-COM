@@ -1,6 +1,41 @@
 const Blockly = window.Blockly;
 const generator = Blockly.JavaScript.javascriptGenerator;
 
+const rotationPredictions = [
+    { name: 'over_entry', label: 'Over entry', barrier: 2, min: 1, max: 7 },
+    { name: 'over_recovery', label: 'Over first recovery', barrier: 3, min: 1, max: 7 },
+    { name: 'over_final', label: 'Over final recovery (Under contract)', barrier: 5, min: 1, max: 9 },
+    { name: 'under_entry', label: 'Under entry', barrier: 7, min: 2, max: 8 },
+    { name: 'under_recovery', label: 'Under first recovery', barrier: 6, min: 2, max: 8 },
+    { name: 'under_final', label: 'Under final recovery (Over contract)', barrier: 4, min: 0, max: 8 },
+];
+
+rotationPredictions.forEach(({ name, label, barrier, min, max }) => {
+    const type = 'volatility_rotation_' + name + '_prediction';
+    Blockly.Blocks[type] = {
+        init() {
+            this.jsonInit({
+                message0: label + ' prediction %1',
+                args0: [{ type: 'field_number', name: 'BARRIER', value: barrier, min, max, precision: 1 }],
+                previousStatement: null,
+                nextStatement: null,
+                category: Blockly.Categories.Trade_Definition,
+                colour: Blockly.Colours.Base.colour,
+            });
+        },
+        restricted_parents: ['trade_definition'],
+    };
+
+    generator.forBlock[type] = block => {
+        const value = Number(block.getFieldValue('BARRIER'));
+        if (!Number.isInteger(value) || value < min || value > max) {
+            throw new Error('Invalid prediction for ' + label + '.');
+        }
+        return "window.BinaryBotVolatilityPredictions = window.BinaryBotVolatilityPredictions || {};\n" +
+            "window.BinaryBotVolatilityPredictions." + name + " = " + value + ";\n";
+    };
+});
+
 Blockly.Blocks.volatility_rotation_entry = {
     init() {
         this.jsonInit({
@@ -41,7 +76,12 @@ if (typeof window.BinaryBotVolatilityRotation === 'undefined' || !window.BinaryB
 var rotation = window.BinaryBotVolatilityRotation;
 var market = rotation.symbols[rotation.index];
 var over = rotation.phase === 3 ? rotation.under : !rotation.under;
-var barrier = rotation.phase === 1 ? (over ? 2 : 7) : rotation.phase === 2 ? (over ? 3 : 6) : (over ? 4 : 5);
+var predictionKey = (rotation.under ? 'under_' : 'over_') +
+    (rotation.phase === 1 ? 'entry' : rotation.phase === 2 ? 'recovery' : 'final');
+var predictions = window.BinaryBotVolatilityPredictions || {};
+var barrier = Object.prototype.hasOwnProperty.call(predictions, predictionKey)
+    ? predictions[predictionKey]
+    : ${JSON.stringify(Object.fromEntries(rotationPredictions.map(({ name, barrier }) => [name, barrier])))}[predictionKey];
 var label = market + ' | P' + rotation.phase + ' ' + (over ? 'Over ' : 'Under ') + barrier;
 if (rotation.bound !== market) {
     if (!Bot.switchVolatilityRotationMarket(market)) throw new Error('Could not bind Volatility market.');

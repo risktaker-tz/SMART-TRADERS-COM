@@ -44,11 +44,41 @@
               <block type="stop_loss_level">
                 <value name="STOP_LOSS_AMOUNT"><shadow type="math_number"><field name="NUM">5</field></shadow></value>
                 <next>
-                  <block type="money_management_config">
-                    <field name="SYSTEM">martingale</field>
-                    <field name="TRIGGER">loss</field>
-                    <field name="TRIGGER_COUNT">1</field>
-                    <field name="PARAMETER">2</field>
+                  <block type="volatility_rotation_over_entry_prediction">
+                    <field name="BARRIER">2</field>
+                    <next>
+                      <block type="volatility_rotation_over_recovery_prediction">
+                        <field name="BARRIER">3</field>
+                        <next>
+                          <block type="volatility_rotation_over_final_prediction">
+                            <field name="BARRIER">5</field>
+                            <next>
+                              <block type="volatility_rotation_under_entry_prediction">
+                                <field name="BARRIER">7</field>
+                                <next>
+                                  <block type="volatility_rotation_under_recovery_prediction">
+                                    <field name="BARRIER">6</field>
+                                    <next>
+                                      <block type="volatility_rotation_under_final_prediction">
+                                        <field name="BARRIER">4</field>
+                                        <next>
+                                          <block type="money_management_config">
+                                                              <field name="SYSTEM">martingale</field>
+                                                              <field name="TRIGGER">loss</field>
+                                                              <field name="TRIGGER_COUNT">1</field>
+                                                              <field name="PARAMETER">2</field>
+                                                            </block>
+                                        </next>
+                                      </block>
+                                    </next>
+                                  </block>
+                                </next>
+                              </block>
+                            </next>
+                          </block>
+                        </next>
+                      </block>
+                    </next>
                   </block>
                 </next>
               </block>

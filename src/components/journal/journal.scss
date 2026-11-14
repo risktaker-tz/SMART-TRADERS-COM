@@ -17,6 +17,21 @@
 }
 
 .journal {
+    &--with-pinned-row {
+        display: grid;
+        grid-template-rows: auto auto minmax(0, 1fr);
+
+        > .journal__item-list {
+            height: 100%;
+            min-height: 0;
+        }
+    }
+
+    &__pinned-row {
+        background: var(--general-section-2);
+        border-bottom: 1px solid var(--border-normal);
+    }
+
     .ReactVirtualized__Grid__innerScrollContainer {
         & > :first-child,
         :before,

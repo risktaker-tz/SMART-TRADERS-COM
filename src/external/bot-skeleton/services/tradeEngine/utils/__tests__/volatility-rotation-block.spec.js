@@ -89,3 +89,23 @@ it('stays on the starting market when unchecked and preserves both loss recovery
     rotation.finish();
     expect(rotation.state.BinaryBotVolatilityRotation.under).toBe(true);
 });
+
+it('uses Run Once predictions for the breakout and each Over recovery order', () => {
+    const rotation = setup(false, [true, true]);
+    const blocks = window.Blockly.JavaScript.javascriptGenerator.forBlock;
+    for (const [phase, barrier] of [['entry', 4], ['recovery', 5], ['final', 7]]) {
+        run(blocks['volatility_rotation_over_' + phase + '_prediction']({ getFieldValue: () => barrier }))(
+            rotation.state, rotation.bot
+        );
+    }
+    rotation.step();
+    rotation.push(3, 3, 4);
+    expect(rotation.bot.purchaseDigitOverUnder).not.toHaveBeenCalled();
+    rotation.push(3, 3, 5);
+    rotation.finish();
+    rotation.push(4, 4, 6);
+    rotation.finish();
+    rotation.step();
+    expect(rotation.bot.purchaseDigitOverUnder.mock.calls.map(([order]) => [order.contractType, order.barrier]))
+        .toEqual([['DIGITOVER', 4], ['DIGITOVER', 5], ['DIGITUNDER', 7]]);
+});

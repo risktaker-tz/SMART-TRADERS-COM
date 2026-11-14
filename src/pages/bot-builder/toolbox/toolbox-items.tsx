@@ -145,6 +145,12 @@ export const ToolboxItems = () =>
                         </Block>
                     </Statement>
                 </Block>
+                <Block type='volatility_rotation_over_entry_prediction' />
+                <Block type='volatility_rotation_over_recovery_prediction' />
+                <Block type='volatility_rotation_over_final_prediction' />
+                <Block type='volatility_rotation_under_entry_prediction' />
+                <Block type='volatility_rotation_under_recovery_prediction' />
+                <Block type='volatility_rotation_under_final_prediction' />
                 <Block type='stop_loss_level'>
                     <Value name='STOP_LOSS_AMOUNT'>
                         <Shadow type='math_number'>

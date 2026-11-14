@@ -9,7 +9,7 @@ import { useDevice } from '@deriv-com/ui';
 import DataList from '../data-list';
 import type { TRowRenderer } from '../data-list/data-list-row';
 import type { TRow } from '../shared_ui/types/common.types';
-import type { TJournalToolsProps } from './journal.types';
+import type { TJournalItemProps, TJournalToolsProps } from './journal.types';
 import { TCheckedFilters, TFilterMessageValues, TJournalDataListArgs } from './journal.types';
 import { JournalItem, JournalLoader, JournalTools } from './journal-components';
 
@@ -26,7 +26,10 @@ const Journal = observer(() => {
     } = journal;
     const { is_stop_button_visible, contract_stage } = run_panel;
 
-    const filtered_messages_length = Array.isArray(filtered_messages) && filtered_messages.length;
+    const live_rotation_message = unfiltered_messages.find(message => message.unique_id === 'volatility-rotation:scan');
+    const history = live_rotation_message
+        ? filtered_messages.filter(message => message.unique_id !== live_rotation_message.unique_id)
+        : filtered_messages;
     const unfiltered_messages_length = Array.isArray(unfiltered_messages) && unfiltered_messages.length;
     const { isDesktop } = useDevice();
 
@@ -34,6 +37,7 @@ const Journal = observer(() => {
         <div
             className={classnames('journal run-panel-tab__content--no-stat', {
                 'run-panel-tab__content': isDesktop,
+                'journal--with-pinned-row': !!live_rotation_message,
             })}
             data-testid='dt_mock_journal'
         >
@@ -44,15 +48,20 @@ const Journal = observer(() => {
                 is_filter_dialog_visible={is_filter_dialog_visible}
                 toggleFilterDialog={toggleFilterDialog}
             />
+            {live_rotation_message && (
+                <div className='journal__pinned-row'>
+                    <JournalItem row={live_rotation_message as TJournalItemProps['row']} is_new_row={false} measure={() => {}} />
+                </div>
+            )}
             <div className='journal__item-list'>
-                {filtered_messages_length ? (
+                {history.length ? (
                     <DataList
                         className='journal'
-                        data_source={filtered_messages}
+                        data_source={history}
                         rowRenderer={((args: TJournalDataListArgs) => <JournalItem {...args} />) as unknown as TRowRenderer}
                         keyMapper={((row: TFilterMessageValues) => row.unique_id) as unknown as (row: TRow) => string}
                     />
-                ) : (
+                ) : live_rotation_message ? null : (
                     <>
                         {contract_stage >= contract_stages.STARTING &&
                         !!Object.keys(checked_filters as unknown as TCheckedFilters).length &&
