@@ -27,12 +27,14 @@ generator.forBlock.volatility_rotation_entry = () => `
 if (typeof window.BinaryBotVolatilityRotation === 'undefined' || !window.BinaryBotVolatilityRotation) {
     var rotationSymbols = JSON.parse(Bot.getVolatilityRotationSymbols());
     var rotationStart = rotationSymbols.indexOf(window.BinaryBotPrivateOriginalSymbol);
-    if (rotationStart < 0 || rotationSymbols.length < 2) {
+    if (rotationStart < 0) {
         Bot.notify({message: 'Select an available Volatility starting market.', sound: 'silent'});
-        throw new Error('Volatility rotation needs an available starting market and at least two markets.');
+        throw new Error('Volatility rotation needs an available starting market.');
     }
     window.BinaryBotVolatilityRotation = {
-        symbols: rotationSymbols.slice(rotationStart).concat(rotationSymbols.slice(0, rotationStart)),
+        symbols: window.BinaryBotPrivateMarketCyclingEnabled
+            ? rotationSymbols.slice(rotationStart).concat(rotationSymbols.slice(0, rotationStart))
+            : [rotationSymbols[rotationStart]],
         index: 0, under: false, phase: 1, streak: 0, epoch: 0, announced: '', bound: '', placed: false
     };
 }
@@ -44,7 +46,7 @@ var label = market + ' | P' + rotation.phase + ' ' + (over ? 'Over ' : 'Under ')
 if (rotation.bound !== market) {
     if (!Bot.switchVolatilityRotationMarket(market)) throw new Error('Could not bind Volatility market.');
     rotation.bound = market;
-    rotation.epoch = JSON.parse(Bot.getVolatilityRotationTick()).epoch;
+    rotation.epoch = 0;
 }
 if (rotation.phase < 3) {
     var tick = JSON.parse(Bot.getVolatilityRotationTick());
@@ -60,7 +62,9 @@ if (rotation.phase < 3) {
         rotation.announced = label;
     }
     if (tick.symbol !== market || tick.epoch <= rotation.epoch || typeof tick.digit !== 'number') {
-        Bot.waitForNextTick(tick.key || '');
+        if (!Bot.waitForVolatilityRotationTick(rotation.epoch)) {
+            throw new Error('Volatility rotation lost its live market feed.');
+        }
         return;
     }
     rotation.epoch = tick.epoch;

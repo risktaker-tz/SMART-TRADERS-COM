@@ -287,6 +287,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     beginRuntimeSession(reason = 'runtime-change', { preserveProposalState = false } = {}) {
         this.runtimeSessionId = this.getRuntimeSessionId() + 1;
         this.runtimeSessionReason = reason;
+        this.volatilityRotationFeed?.stop();
+        this.volatilityRotationFeed = null;
         this.clearSynchronizedSniperRuntime?.();
         this.clearCandleOpenRuntimeMonitors?.();
         this.universalEntryTriggerState = null;

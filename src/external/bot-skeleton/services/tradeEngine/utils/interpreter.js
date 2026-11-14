@@ -127,7 +127,7 @@ const Interpreter = () => {
         const { getTicksInterface, alert, prompt, sleep, console: custom_console } = bot_interface;
         const ticks_interface = getTicksInterface;
 
-        for (const name of ['getVolatilityRotationSymbols', 'switchVolatilityRotationMarket']) {
+        for (const name of ['getVolatilityRotationSymbols', 'switchVolatilityRotationMarket', 'waitForVolatilityRotationTick']) {
             ticks_interface[name] = bot_interface[name];
         }
 

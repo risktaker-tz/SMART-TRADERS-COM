@@ -42,6 +42,7 @@ import {
     switchToAdvancedBestMarket,
 } from '../utils/advanced-market-scanner';
 import { createDetails } from '../utils/helpers';
+import { createVolatilityRotationFeed } from '../utils/volatility-rotation-feed';
 
 const getBotInterface = tradeEngine => {
     const getDetail = i => createDetails(tradeEngine.data.contract)[i];
@@ -220,24 +221,30 @@ const getBotInterface = tradeEngine => {
         },
         switchVolatilityRotationMarket: async symbol => {
             if (!/^(?:R_\d+|1HZ\d+V)$/i.test(symbol)) return false;
+            const api = api_base.api;
+            if (api?.connection?.readyState !== 1 || tradeEngine.isRuntimeMonitorStopped()) return false;
+            tradeEngine.volatilityRotationFeed?.stop();
+            const session = tradeEngine.getRuntimeSessionId();
+            const feed = createVolatilityRotationFeed(
+                api,
+                symbol,
+                () => api_base.pip_sizes?.[symbol],
+                () =>
+                    tradeEngine.volatilityRotationFeed === feed &&
+                    tradeEngine.getRuntimeSessionId() === session &&
+                    !tradeEngine.isRuntimeMonitorStopped() &&
+                    api_base.api === api
+            );
+            tradeEngine.volatilityRotationFeed = feed;
+            if (!(await feed.start()) || tradeEngine.volatilityRotationFeed !== feed) return false;
+
             tradeEngine.options = { ...tradeEngine.options, symbol };
             tradeEngine.tradeOptions = { ...tradeEngine.tradeOptions, symbol };
-            if (tradeEngine.symbol !== symbol || !tradeEngine.checkTicksPromiseExists()) {
-                await tradeEngine.watchTicks(symbol);
-            }
+            globalObserver.emit('market.cycled', { symbol });
             return true;
         },
-        getVolatilityRotationTick: () => {
-            const tick = tradeEngine.getCachedLastTickRaw();
-            const digits = tradeEngine.getCachedLastDigitList();
-            return JSON.stringify({
-                epoch: Number(tick?.epoch || 0),
-                key: tick?.epoch ? String(Math.floor(Number(tick.epoch))) + ":" + (tick.quote ?? "") : "",
-                digit: digits[digits.length - 1],
-                pair: digits.slice(-2),
-                symbol: tradeEngine.symbol,
-            });
-        },
+        getVolatilityRotationTick: () => JSON.stringify(tradeEngine.volatilityRotationFeed?.read() ?? {}),
+        waitForVolatilityRotationTick: epoch => tradeEngine.volatilityRotationFeed?.wait(epoch) ?? false,
         switchToAdvancedMarket: symbol => switchToAdvancedMarket(tradeEngine, symbol),
         switchToAdvancedBestMarket: () => switchToAdvancedBestMarket(tradeEngine),
         resetAdvancedDigitZoneHedgeSignals: () => resetAdvancedDigitZoneHedgeSignals(tradeEngine),
