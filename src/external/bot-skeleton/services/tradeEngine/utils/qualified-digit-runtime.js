@@ -2,10 +2,35 @@ import { createQualifiedDigitMonitor, qualifiedDigitBotDefaults } from './qualif
 import { createVolatilityRotationFeed } from './volatility-rotation-feed';
 
 export function createQualifiedDigitRuntime({ api, symbols, size, threshold, getPrecision, isCurrent, notify }) {
+    const liveMarkets = new Map();
+    let lastStatusAt = -Infinity;
+    let tickCount = 0;
+    const publishStatus = () => {
+        const now = Date.now();
+        if (now - lastStatusAt < 1000) return;
+        lastStatusAt = now;
+        const armed = [];
+        for (const [symbol, market] of liveMarkets) {
+            for (const [side, entryDigit] of Object.entries(market.armed)) {
+                armed.push(symbol + ' ' + (side === 'over' ? 'Over 3' : 'Under 6') +
+                    ' · target ' + entryDigit + ' · last ' + market.digits.join(' · '));
+            }
+        }
+        notify?.(
+            'Scanning ' + liveMarkets.size + '/' + symbols.length + ' markets · ' + tickCount + ' live ticks' +
+            (armed.length ? '\n' + armed.slice(0, 3).join('\n') + (armed.length > 3 ? '\n+' + (armed.length - 3) + ' more armed' : '') : ' · Waiting for qualification'),
+            'qualified-digit:scan'
+        );
+    };
     const monitor = createQualifiedDigitMonitor({
         size,
         threshold,
         onTransition({ symbol, side, previous, entry }) {
+            const market = liveMarkets.get(symbol);
+            if (market) {
+                if (entry) market.armed[side] = entry.entryDigit;
+                else delete market.armed[side];
+            }
             const label = symbol + ' | ' + (side === 'over' ? 'Over 3' : 'Under 6');
             if (!entry) notify?.(label + ' | Disqualified, entry cleared');
             else if (entry.signal) notify?.(label + ' | Breakout confirmed');
@@ -33,9 +58,17 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
                 if (feeds.has(symbol)) continue;
                 const feed = createVolatilityRotationFeed(api, symbol, () => getPrecision(symbol), current, {
                     size,
-                    seed: history => monitor.seed(symbol, history),
+                    seed: history => {
+                        monitor.seed(symbol, history);
+                        liveMarkets.set(symbol, { digits: [], armed: {} });
+                        publishStatus();
+                    },
                     observe: tick => {
+                        const market = liveMarkets.get(symbol);
+                        if (market) market.digits = [...market.digits.slice(-1), tick.digit];
+                        tickCount++;
                         const signals = monitor.observe(symbol, tick);
+                        publishStatus();
                         if (signals.length) {
                             candidates.set(symbol, signals.map(signal => ({ ...signal, observedAt: Date.now() })));
                             wake?.();
@@ -45,6 +78,7 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
                     },
                     invalidate: () => {
                         monitor.invalidate(symbol);
+                        liveMarkets.delete(symbol);
                         candidates.delete(symbol);
                         if (feeds.get(symbol) === feed) feeds.delete(symbol);
                     },
@@ -100,6 +134,7 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
             lastMarket = symbol;
             candidates.clear();
             monitor.clearEntries();
+            for (const market of liveMarkets.values()) market.armed = {};
         },
         stop() {
             active = false;
@@ -107,6 +142,7 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
             wake?.();
             for (const feed of feeds.values()) feed.stop();
             feeds.clear();
+            notify?.('Over/Under market scan stopped', 'qualified-digit:scan');
         },
     };
 }

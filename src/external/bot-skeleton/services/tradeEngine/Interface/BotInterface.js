@@ -268,7 +268,9 @@ const getBotInterface = tradeEngine => {
             const runtime = createQualifiedDigitRuntime({
                 api, symbols, size: settings.ticksToAnalyze, threshold: settings.threshold,
                 getPrecision: symbol => api_base.pip_sizes?.[symbol], isCurrent,
-                notify: message => globalObserver.emit('ui.log.notify', { message, sound: 'silent' }),
+                notify: (message, replace_key) => globalObserver.emit('ui.log.notify', {
+                    message, sound: 'silent', replace_key,
+                }),
             });
             tradeEngine.qualifiedDigitRuntime = runtime;
             void runtime.start();

@@ -26,7 +26,10 @@ const Journal = observer(() => {
     } = journal;
     const { is_stop_button_visible, contract_stage } = run_panel;
 
-    const live_rotation_message = unfiltered_messages.find(message => message.unique_id === 'volatility-rotation:scan');
+    const live_rotation_message = unfiltered_messages.find(message =>
+        message.unique_id === 'volatility-rotation:scan' ||
+        (is_stop_button_visible && message.unique_id === 'qualified-digit:scan')
+    );
     const history = live_rotation_message
         ? filtered_messages.filter(message => message.unique_id !== live_rotation_message.unique_id)
         : filtered_messages;
