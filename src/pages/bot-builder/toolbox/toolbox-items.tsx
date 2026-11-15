@@ -146,6 +146,7 @@ export const ToolboxItems = () =>
                     </Statement>
                 </Block>
                 <Block type='volatility_rotation_over_entry_prediction' />
+                <Block type='qualified_digit_settings' />
                 <Block type='volatility_rotation_over_recovery_prediction' />
                 <Block type='volatility_rotation_over_final_prediction' />
                 <Block type='volatility_rotation_under_entry_prediction' />
@@ -355,6 +356,7 @@ export const ToolboxItems = () =>
                         </Value>
                     </Block>
                     <Block type='volatility_rotation_entry' />
+                    <Block type='qualified_digit_purchase' />
                     <Block type='purchase_digit_over_under'>
                         <Field name='CONTRACT_TYPE'>DIGITUNDER</Field>
                         <Value name='BARRIER'>
@@ -1323,6 +1325,7 @@ export const ToolboxItems = () =>
             <Category id='trade_results' name={localize('Restart trading conditions')}>
                 <Block type='after_purchase' />
                 <Block type='volatility_rotation_settlement' />
+                <Block type='qualified_digit_settlement' />
                 <Block type='trade_again' />
                 <Block type='stop_loss' />
                 <Block type='take_profit' />

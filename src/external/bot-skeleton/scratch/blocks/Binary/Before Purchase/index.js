@@ -5,3 +5,4 @@ import './hedge_pair';
 import './ask_price';
 import './payout';
 import './volatility_rotation';
+import './qualified_digit_bot';

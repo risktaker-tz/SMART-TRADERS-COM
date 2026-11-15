@@ -55,3 +55,23 @@ it('cancels a pending tick wait when the feed is stopped', async () => {
     await expect(pending).resolves.toBe(false);
     expect(feed.read().pair).toEqual([]);
 });
+
+it('seeds a strategy window from subscribed history and invalidates it on stop', async () => {
+    const api = createApi();
+    api.send.mockResolvedValue({
+        echo_req: { ticks_history: 'R_10' },
+        history: { times: [100, 101], prices: [100.01, 100.02] },
+        subscription: { id: 'owned-history' },
+    });
+    const window = { size: 2, seed: jest.fn(), observe: jest.fn(), invalidate: jest.fn() };
+    const feed = createVolatilityRotationFeed(api, 'R_10', () => 2, () => true, window);
+    expect(await feed.start()).toBe(true);
+    expect(window.seed).toHaveBeenCalledWith([{ epoch: 100, digit: 1 }, { epoch: 101, digit: 2 }]);
+    api.push(marketTick('R_10', 'owned-history', 101));
+    api.push(marketTick('R_10', 'other-stream', 102));
+    expect(window.observe).not.toHaveBeenCalled();
+    api.push(marketTick('R_10', 'owned-history', 102));
+    expect(window.observe).toHaveBeenCalledWith({ epoch: 102, digit: 1 });
+    feed.stop();
+    expect(window.invalidate).toHaveBeenCalledTimes(1);
+});

@@ -41,6 +41,7 @@ import {
     switchToAdvancedMarket,
     switchToAdvancedBestMarket,
 } from '../utils/advanced-market-scanner';
+import { createQualifiedDigitRuntime, validateQualifiedDigitSettings } from '../utils/qualified-digit-runtime';
 import { createDetails } from '../utils/helpers';
 import { createVolatilityRotationFeed } from '../utils/volatility-rotation-feed';
 
@@ -245,6 +246,55 @@ const getBotInterface = tradeEngine => {
         },
         getVolatilityRotationTick: () => JSON.stringify(tradeEngine.volatilityRotationFeed?.read() ?? {}),
         waitForVolatilityRotationTick: epoch => tradeEngine.volatilityRotationFeed?.wait(epoch) ?? false,
+        startQualifiedDigitMonitor: async (config, selectedSymbols) => {
+            const settings = validateQualifiedDigitSettings(config);
+            const session = tradeEngine.getRuntimeSessionId();
+            const api = api_base.api;
+            const account = api_base.account_info?.loginid;
+            const available = new Set((await getAdvancedMarketGroupSymbols('digit_supported_indices')).map(item => item.symbol));
+            const symbols = [...new Set(selectedSymbols)].filter(symbol => available.has(symbol));
+            const isCurrent = () => tradeEngine.getRuntimeSessionId() === session &&
+                !tradeEngine.isRuntimeMonitorStopped() && api_base.api === api &&
+                api_base.account_info?.loginid === account && api?.connection?.readyState === 1;
+            if (!isCurrent() || symbols.length < 2) return false;
+
+            tradeEngine.qualifiedDigitRuntime?.stop();
+            const runtime = createQualifiedDigitRuntime({
+                api, symbols, size: settings.ticksToAnalyze, threshold: settings.threshold,
+                getPrecision: symbol => api_base.pip_sizes?.[symbol], isCurrent,
+                notify: message => globalObserver.emit('ui.log.notify', { message, sound: 'silent' }),
+            });
+            tradeEngine.qualifiedDigitRuntime = runtime;
+            void runtime.start();
+            return true;
+        },
+        isQualifiedDigitMonitorCurrent: () => tradeEngine.qualifiedDigitRuntime?.isCurrent() ?? false,
+        nextQualifiedDigitSignal: async () => JSON.stringify(await tradeEngine.qualifiedDigitRuntime?.next() ?? null),
+        purchaseQualifiedDigit: async (cycle, candidate) => {
+            const runtime = tradeEngine.qualifiedDigitRuntime;
+            if (!runtime?.isCurrent()) throw new Error('The Over/Under trading session changed.');
+            tradeEngine.checkLimits(tradeEngine.tradeOptions);
+            const { symbol, side } = cycle;
+            const stake = tradeEngine.getManagedStake();
+            if (!Number.isFinite(stake) || stake <= 0) throw new Error('Invalid Over/Under stake.');
+            if (candidate) {
+                if (candidate.symbol !== symbol || candidate.side !== side || !runtime.consume(candidate)) return false;
+                tradeEngine.options = { ...tradeEngine.options, symbol };
+                tradeEngine.tradeOptions = { ...tradeEngine.tradeOptions, symbol };
+            } else if (tradeEngine.tradeOptions?.symbol !== symbol) {
+                throw new Error('The Over/Under cycle market changed.');
+            }
+
+            const over = side === 'over';
+            await tradeEngine.purchaseDigitOverUnder({
+                contractType: over ? 'DIGITOVER' : 'DIGITUNDER',
+                barrier: over ? 3 : 6,
+                stake,
+            });
+            if (candidate) globalObserver.emit('market.cycled', { symbol });
+            return true;
+        },
+        completeQualifiedDigitCycle: symbol => tradeEngine.qualifiedDigitRuntime?.complete(symbol),
         switchToAdvancedMarket: symbol => switchToAdvancedMarket(tradeEngine, symbol),
         switchToAdvancedBestMarket: () => switchToAdvancedBestMarket(tradeEngine),
         resetAdvancedDigitZoneHedgeSignals: () => resetAdvancedDigitZoneHedgeSignals(tradeEngine),

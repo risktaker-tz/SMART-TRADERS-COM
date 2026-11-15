@@ -1,8 +1,9 @@
-export function createVolatilityRotationFeed(api, symbol, getPrecision, isCurrent) {
+export function createVolatilityRotationFeed(api, symbol, getPrecision, isCurrent, historyWindow) {
     let subscriptionId;
     let active = true;
     let sample = { symbol, epoch: 0, pair: [] };
     let waiter;
+    let silenceTimer;
     const socket = api.connection;
 
     const forget = id => {
@@ -11,10 +12,17 @@ export function createVolatilityRotationFeed(api, symbol, getPrecision, isCurren
     const stop = () => {
         if (!active) return;
         active = false;
+        clearTimeout(silenceTimer);
         listener.unsubscribe();
         socket.removeEventListener('close', stop);
         waiter?.(false);
+        historyWindow?.invalidate();
         forget(subscriptionId);
+    };
+    const armSilenceTimeout = () => {
+        if (!historyWindow) return;
+        clearTimeout(silenceTimer);
+        silenceTimer = setTimeout(stop, 15000);
     };
     const accept = data => {
         if (!active || !isCurrent() || data?.msg_type !== 'tick' || !subscriptionId) return;
@@ -35,6 +43,8 @@ export function createVolatilityRotationFeed(api, symbol, getPrecision, isCurren
 
         const digit = Number(quote.toFixed(precision).slice(-1));
         sample = { symbol, epoch, digit, pair: [...sample.pair.slice(-1), digit] };
+        armSilenceTimeout();
+        historyWindow?.observe({ digit, epoch });
         waiter?.(true);
     };
     const listener = api.onMessage().subscribe(({ data }) => accept(data));
@@ -43,7 +53,9 @@ export function createVolatilityRotationFeed(api, symbol, getPrecision, isCurren
     return {
         async start() {
             try {
-                const data = await api.send({ ticks: symbol, subscribe: 1 });
+                const data = await api.send(historyWindow
+                    ? { ticks_history: symbol, count: historyWindow.size, end: 'latest', style: 'ticks', subscribe: 1 }
+                    : { ticks: symbol, subscribe: 1 });
                 const id = data?.subscription?.id || data?.tick?.id;
                 if (!active || !isCurrent()) {
                     forget(id);
@@ -51,10 +63,26 @@ export function createVolatilityRotationFeed(api, symbol, getPrecision, isCurren
                     return false;
                 }
                 subscriptionId = id;
-                if (data?.error || !id || data?.tick?.symbol !== symbol) {
+                if (data?.error || !id || (historyWindow ? data.echo_req?.ticks_history !== symbol : data.tick?.symbol !== symbol)) {
                     stop();
                     return false;
                 }
+                if (historyWindow) {
+                    const { times, prices } = data.history ?? {};
+                    const precision = data.pip_size ?? getPrecision();
+                    if (!Array.isArray(times) || !Array.isArray(prices) || times.length !== prices.length ||
+                        !Number.isInteger(precision) || precision < 0 || precision > 20) {
+                        stop();
+                        return false;
+                    }
+                    const history = times.map((time, index) => ({
+                        epoch: Number(time),
+                        digit: prices[index] == null ? NaN : Number(Number(prices[index]).toFixed(precision).slice(-1)),
+                    }));
+                    historyWindow.seed(history);
+                    sample = { ...sample, epoch: history.at(-1)?.epoch || 0 };
+                }
+                armSilenceTimeout();
                 // The acknowledgement establishes ownership, but only subsequent
                 // live events participate in the breakout.
                 return true;
