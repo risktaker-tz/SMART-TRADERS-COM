@@ -251,7 +251,13 @@ const getBotInterface = tradeEngine => {
             const session = tradeEngine.getRuntimeSessionId();
             const api = api_base.api;
             const account = api_base.account_info?.loginid;
-            const available = new Set((await getAdvancedMarketGroupSymbols('digit_supported_indices')).map(item => item.symbol));
+            let startupTimeout;
+            const available = new Set((await Promise.race([
+                getAdvancedMarketGroupSymbols('digit_supported_indices'),
+                new Promise((_, reject) => {
+                    startupTimeout = setTimeout(() => reject(new Error('Over/Under market discovery timed out.')), 12000);
+                }),
+            ]).finally(() => clearTimeout(startupTimeout))).map(item => item.symbol));
             const symbols = [...new Set(selectedSymbols)].filter(symbol => available.has(symbol));
             const isCurrent = () => tradeEngine.getRuntimeSessionId() === session &&
                 !tradeEngine.isRuntimeMonitorStopped() && api_base.api === api &&

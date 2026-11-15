@@ -42,11 +42,11 @@ var cycle = window.qualifiedDigitCycle;
 var candidate = null;
 if (!cycle) {
     if (!window.qualifiedDigitMonitorStarted) {
+        Bot.notify({message: 'Scanning markets for Over 3 and Under 6', sound: 'silent'});
         if (!Bot.startQualifiedDigitMonitor(window.qualifiedDigitSettings, window.BinaryBotPrivateMarketList)) {
             throw new Error('Select a market group with at least two available digit markets.');
         }
         window.qualifiedDigitMonitorStarted = true;
-        Bot.notify({message: 'Scanning markets for Over 3 and Under 6', sound: 'silent'});
     }
     candidate = JSON.parse(Bot.nextQualifiedDigitSignal());
     if (!Bot.isQualifiedDigitMonitorCurrent()) throw new Error('The Over/Under market connection changed.');

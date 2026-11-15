@@ -20,6 +20,7 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
     let lastMarket;
     let retryTimer;
     let starting = false;
+    const reportedFailures = new Set();
     const valid = signal => Date.now() - signal.observedAt <= 3000 && monitor.isCurrent(signal);
     const current = () => active && isCurrent();
 
@@ -49,7 +50,15 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
                     },
                 });
                 feeds.set(symbol, feed);
-                if (!(await feed.start())) feeds.delete(symbol);
+                if (await feed.start()) {
+                    reportedFailures.delete(symbol);
+                } else {
+                    feeds.delete(symbol);
+                    if (current() && !reportedFailures.has(symbol)) {
+                        reportedFailures.add(symbol);
+                        notify?.(symbol + ' | Market data unavailable; retrying');
+                    }
+                }
             }
         } finally {
             starting = false;
