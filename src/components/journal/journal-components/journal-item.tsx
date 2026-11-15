@@ -56,6 +56,29 @@ const getJournalItemContent = (
 const JournalItem = ({ row, measure }: TJournalItemProps) => {
     const { date, time, message, message_type, className, extra } = row;
     const date_el = DateItem({ date, time });
+    if (row.unique_id === 'qualified-digit:scan' && typeof message === 'string') {
+        const [summary, ...armed] = message.split('\n');
+        return (
+            <div className='journal__item journal__qualified-scan' dir={isDbotRTL() ? 'rtl' : 'ltr'}>
+                <div className='journal__qualified-scan-summary'>{summary}</div>
+                {!!armed.length && (
+                    <ul className='journal__qualified-scan-armed'>
+                        {armed.map(line => {
+                            const [market, trigger, ...digitParts] = line.split(' · ');
+                            const digits = digitParts.join(' · ');
+                            return (
+                                <li key={market}>
+                                    <strong>{market}</strong>
+                                    <span>{trigger}</span>
+                                    <span className='journal__live-chain-digits'>{digits}</span>
+                                </li>
+                            );
+                        })}
+                    </ul>
+                )}
+            </div>
+        );
+    }
 
     return (
         <div>

@@ -27,6 +27,33 @@
         }
     }
 
+    &__qualified-scan {
+        font-size: var(--text-size-xxs);
+
+        &-summary {
+            color: var(--text-less-prominent);
+        }
+
+        &-armed {
+            display: grid;
+            gap: 0.4rem;
+            margin: 0.6rem 0 0;
+            max-height: 11rem;
+            overflow-y: auto;
+            list-style: none;
+
+            li {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 0.7rem;
+                padding: 0.4rem 0.6rem;
+                border-inline-start: 2px solid var(--status-success);
+                background: var(--general-main-1);
+                color: var(--text-general);
+            }
+        }
+    }
+
     &__pinned-row {
         background: var(--general-section-2);
         border-bottom: 1px solid var(--border-normal);

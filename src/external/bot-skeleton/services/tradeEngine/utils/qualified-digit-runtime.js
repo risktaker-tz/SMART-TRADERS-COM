@@ -18,7 +18,7 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
         }
         notify?.(
             'Scanning ' + liveMarkets.size + '/' + symbols.length + ' markets · ' + tickCount + ' live ticks' +
-            (armed.length ? '\n' + armed.slice(0, 3).join('\n') + (armed.length > 3 ? '\n+' + (armed.length - 3) + ' more armed' : '') : ' · Waiting for qualification'),
+            (armed.length ? '\n' + armed.join('\n') : ' · Waiting for qualification'),
             'qualified-digit:scan'
         );
     };
