@@ -57,10 +57,13 @@ const JournalItem = ({ row, measure }: TJournalItemProps) => {
     const { date, time, message, message_type, className, extra } = row;
     const date_el = DateItem({ date, time });
     if (row.unique_id === 'qualified-digit:scan' && typeof message === 'string') {
-        const [summary, ...armed] = message.split('\n');
+        const [summary, ...activity] = message.split('\n');
+        const latestEvent = activity.find(line => line.startsWith('Event: '));
+        const armed = activity.filter(line => line !== latestEvent);
         return (
             <div className='journal__item journal__qualified-scan' dir={isDbotRTL() ? 'rtl' : 'ltr'}>
                 <div className='journal__qualified-scan-summary'>{summary}</div>
+                {latestEvent && <div className='journal__qualified-scan-event'>{latestEvent.slice(7)}</div>}
                 {!!armed.length && (
                     <ul className='journal__qualified-scan-armed'>
                         {armed.map(line => {

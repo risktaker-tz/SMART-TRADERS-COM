@@ -302,6 +302,7 @@ const getBotInterface = tradeEngine => {
             if (candidate) globalObserver.emit('market.cycled', { symbol });
             return true;
         },
+        reportQualifiedDigitEvent: message => tradeEngine.qualifiedDigitRuntime?.reportEvent(message),
         completeQualifiedDigitCycle: symbol => tradeEngine.qualifiedDigitRuntime?.complete(symbol),
         switchToAdvancedMarket: symbol => switchToAdvancedMarket(tradeEngine, symbol),
         switchToAdvancedBestMarket: () => switchToAdvancedBestMarket(tradeEngine),

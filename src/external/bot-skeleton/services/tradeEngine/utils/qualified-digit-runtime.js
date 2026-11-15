@@ -5,9 +5,10 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
     const liveMarkets = new Map();
     let lastStatusAt = -Infinity;
     let tickCount = 0;
-    const publishStatus = () => {
+    let latestEvent = '';
+    const publishStatus = (force = false) => {
         const now = Date.now();
-        if (now - lastStatusAt < 1000) return;
+        if (!force && now - lastStatusAt < 1000) return;
         lastStatusAt = now;
         const armed = [];
         for (const [symbol, market] of liveMarkets) {
@@ -18,9 +19,16 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
         }
         notify?.(
             'Scanning ' + liveMarkets.size + '/' + symbols.length + ' markets · ' + tickCount + ' live ticks' +
-            (armed.length ? '\n' + armed.join('\n') : ' · Waiting for qualification'),
+            (armed.length ? '' : ' · Waiting for qualification') +
+            (latestEvent ? '\nEvent: ' + latestEvent : '') +
+            (armed.length ? '\n' + armed.join('\n') : ''),
             'qualified-digit:scan'
         );
+    };
+    const reportEvent = message => {
+        latestEvent = message;
+        notify?.(message);
+        publishStatus(true);
     };
     const monitor = createQualifiedDigitMonitor({
         size,
@@ -32,10 +40,10 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
                 else delete market.armed[side];
             }
             const label = symbol + ' | ' + (side === 'over' ? 'Over 3' : 'Under 6');
-            if (!entry) notify?.(label + ' | Disqualified, entry cleared');
-            else if (entry.signal) notify?.(label + ' | Breakout confirmed');
-            else if (entry.touched && !previous?.touched) notify?.(label + ' | Touch ' + entry.entryDigit);
-            else if (entry.entryDigit !== previous?.entryDigit) notify?.(label + ' | Armed for digit ' + entry.entryDigit);
+            if (!entry) reportEvent(label + ' | Disqualified, entry cleared');
+            else if (entry.signal) reportEvent(label + ' | Breakout confirmed');
+            else if (entry.touched && !previous?.touched) reportEvent(label + ' | Touch ' + entry.entryDigit);
+            else if (entry.entryDigit !== previous?.entryDigit) reportEvent(label + ' | Armed for digit ' + entry.entryDigit);
         },
     });
     const feeds = new Map();
@@ -90,7 +98,7 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
                     feeds.delete(symbol);
                     if (current() && !reportedFailures.has(symbol)) {
                         reportedFailures.add(symbol);
-                        notify?.(symbol + ' | Market data unavailable; retrying');
+                        reportEvent(symbol + ' | Market data unavailable; retrying');
                     }
                 }
             }
@@ -130,11 +138,13 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
             candidates.delete(candidate.symbol);
             return true;
         },
+        reportEvent,
         complete(symbol) {
             lastMarket = symbol;
             candidates.clear();
             monitor.clearEntries();
             for (const market of liveMarkets.values()) market.armed = {};
+            reportEvent(symbol + ' | Cycle complete · scanning for the next market');
         },
         stop() {
             active = false;

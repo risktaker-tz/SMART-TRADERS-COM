@@ -55,7 +55,7 @@ if (!cycle) {
 }
 if (!Bot.purchaseQualifiedDigit(cycle, candidate)) return;
 window.qualifiedDigitCycle = cycle;
-Bot.notify({message: cycle.symbol + ' | ' + (cycle.recovery ? 'Recovery' : 'Trade ' + (cycle.normalTrades + 1)), sound: 'silent'});
+Bot.reportQualifiedDigitEvent(cycle.symbol + ' | ' + (cycle.recovery ? 'Recovery ordered' : 'Trade ' + (cycle.normalTrades + 1) + ' ordered'));
 cycle.placed = Bot.getHedgePairEventStatus() === 'success';
 Bot.consumeHedgePairEvent();
 if (!cycle.placed) throw new Error('Purchase was not confirmed. Check Transactions before restarting.');
