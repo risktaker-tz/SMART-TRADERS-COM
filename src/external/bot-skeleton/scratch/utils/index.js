@@ -35,6 +35,7 @@ const purchase_block_types = [
     'purchase_outer_zone_over_under_recovery_strategy',
     'purchase_digit_over_under',
     'volatility_rotation_entry',
+    'qualified_digit_purchase',
 ];
 
 const normal_trade_options_block_types = ['trade_definition_tradeoptions', 'trade_definition_stable_tradeoptions'];
