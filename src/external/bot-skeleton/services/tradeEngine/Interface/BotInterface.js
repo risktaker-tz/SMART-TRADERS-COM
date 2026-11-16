@@ -259,10 +259,14 @@ const getBotInterface = tradeEngine => {
                 }),
             ]).finally(() => clearTimeout(startupTimeout))).map(item => item.symbol));
             const symbols = [...new Set(selectedSymbols)].filter(symbol => available.has(symbol));
-            const isCurrent = () => {
+            const getInactiveReason = () => {
+                if (tradeEngine.runtimeMonitorsStopped) return 'monitor stopped';
+                if (tradeEngine.$scope?.stopped) return 'interpreter stopped';
+                if (api_base.is_stopping) return 'stop in progress';
                 const selectedAccount = V2GetActiveClientId();
-                return !tradeEngine.isRuntimeMonitorStopped() && (!selectedAccount || selectedAccount === account);
+                return selectedAccount && selectedAccount !== account ? 'account selection changed' : null;
             };
+            const isCurrent = () => !getInactiveReason();
             const getApi = () => {
                 const api = api_base.api;
                 const token = V2GetActiveToken();
@@ -279,6 +283,7 @@ const getBotInterface = tradeEngine => {
                     message, sound: 'silent', replace_key,
                 }),
             });
+            runtime.getInactiveReason = getInactiveReason;
             tradeEngine.qualifiedDigitRuntime = runtime;
             void runtime.start();
             return true;
@@ -288,9 +293,12 @@ const getBotInterface = tradeEngine => {
         purchaseQualifiedDigit: async (cycle, candidate) => {
             const runtime = tradeEngine.qualifiedDigitRuntime;
             if (!runtime?.isCurrent()) {
-                const reason = runtime ? 'account changed or stop requested' : tradeEngine.runtimeSessionReason || 'monitor inactive';
+                const reason = runtime?.getInactiveReason() || tradeEngine.runtimeSessionReason || 'monitor inactive';
                 console.warn('Qualified Over/Under run ended:', reason);
-                throw new Error('Over/Under trading ended because the account or bot run changed.');
+                const diagnostic = new URLSearchParams(window.location.search).has('qualified_digit_diagnostics');
+                throw new Error(diagnostic
+                    ? 'Over/Under trading ended (' + reason + ').'
+                    : 'Over/Under trading ended because the account or bot run changed.');
             }
             if (!runtime.isConnected()) {
                 await new Promise(resolve => setTimeout(resolve, 250));
