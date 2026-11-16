@@ -40,3 +40,40 @@ it('consumes an entry once, rotates between markets, and rejects canceled feeds'
     expect(runtime.consume(second)).toBe(false);
     expect(api.forget).toHaveBeenCalledTimes(2);
 });
+
+it('shows scan readiness while retrying market history silently', async () => {
+    jest.useFakeTimers();
+    const notify = jest.fn();
+    const api = {
+        connection: Object.assign(new EventTarget(), { readyState: 1 }),
+        forget: jest.fn(async () => null),
+        onMessage: () => ({ subscribe: () => ({ unsubscribe: jest.fn() }) }),
+        send: jest.fn()
+            .mockResolvedValueOnce({ error: { code: 'Unavailable' } })
+            .mockResolvedValueOnce({
+                echo_req: { ticks_history: 'R_50' },
+                subscription: { id: 'r50-restored' },
+                history: {
+                    times: Array.from({ length: 1000 }, (_, index) => index + 1),
+                    prices: Array(1000).fill(105),
+                },
+            }),
+    };
+    const runtime = createQualifiedDigitRuntime({
+        api, symbols: ['R_50'], size: 1000, threshold: 9.8, getPrecision: () => 0,
+        isCurrent: () => true, notify,
+    });
+    try {
+        await runtime.start();
+        expect(notify).toHaveBeenLastCalledWith(expect.stringContaining('Loading market history'), 'qualified-digit:scan');
+        await jest.advanceTimersByTimeAsync(5000);
+        expect(notify).toHaveBeenLastCalledWith(
+            expect.stringMatching(/Scanning 1\/1 markets.*Waiting for qualification/),
+            'qualified-digit:scan'
+        );
+        expect(notify.mock.calls.every(([message]) => !message.includes('retrying'))).toBe(true);
+    } finally {
+        runtime.stop();
+        jest.useRealTimers();
+    }
+});

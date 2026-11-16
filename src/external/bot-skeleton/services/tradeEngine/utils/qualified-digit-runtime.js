@@ -18,7 +18,7 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
         }
         notify?.(
             'Scanning ' + liveMarkets.size + '/' + symbols.length + ' markets · ' + '1,000 Deriv history ticks per ready market' +
-            (armed.length ? '' : ' · Waiting for qualification') +
+            (liveMarkets.size === 0 ? ' \u00b7 Loading market history' : armed.length ? '' : ' \u00b7 Waiting for qualification') +
             (latestEvent ? '\nEvent: ' + latestEvent : '') +
             (armed.length ? '\n' + armed.join('\n') : ''),
             'qualified-digit:scan'
@@ -52,13 +52,13 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
     let lastMarket;
     let retryTimer;
     let starting = false;
-    const reportedFailures = new Set();
     const valid = signal => Date.now() - signal.observedAt <= 3000 && monitor.isCurrent(signal);
     const current = () => active && isCurrent();
 
     async function start() {
         if (starting || !current()) return;
         starting = true;
+        publishStatus();
         try {
             for (const symbol of symbols) {
                 if (!current()) return;
@@ -87,18 +87,11 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
                         liveMarkets.delete(symbol);
                         candidates.delete(symbol);
                         if (feeds.get(symbol) === feed) feeds.delete(symbol);
+                        if (current()) publishStatus(true);
                     },
                 });
                 feeds.set(symbol, feed);
-                if (await feed.start()) {
-                    reportedFailures.delete(symbol);
-                } else {
-                    feeds.delete(symbol);
-                    if (current() && !reportedFailures.has(symbol)) {
-                        reportedFailures.add(symbol);
-                        reportEvent(symbol + ' | Market data unavailable; retrying');
-                    }
-                }
+                await feed.start();
             }
         } finally {
             starting = false;
