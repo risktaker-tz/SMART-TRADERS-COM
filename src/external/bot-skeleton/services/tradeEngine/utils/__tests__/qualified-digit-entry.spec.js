@@ -53,3 +53,16 @@ it('keeps rolling market windows separate and rejects a signal after its stream 
     monitor.invalidate('A');
     expect(monitor.isCurrent(signal)).toBe(false);
 });
+
+it('clears a failed breakout and rejects a touch tied to the previous lowest digit', () => {
+    const touch = observe(2, 1);
+    const failed = observe(9, 2, { previous: touch });
+    expect(observe(4, 3, { previous: failed }).signal).toBe(false);
+
+    const changed = [...counts];
+    changed[1] = 79;
+    const newLowest = observe(4, 2, { previous: touch, counts: changed });
+    expect(newLowest).toMatchObject({ entryDigit: 1, touched: false, signal: false });
+    const freshTouch = observe(1, 3, { previous: newLowest, counts: changed });
+    expect(observe(4, 4, { previous: freshTouch, counts: changed }).signal).toBe(true);
+});

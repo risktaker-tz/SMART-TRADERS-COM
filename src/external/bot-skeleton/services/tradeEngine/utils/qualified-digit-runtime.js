@@ -38,7 +38,7 @@ export function createQualifiedDigitRuntime({ getApi, symbols, size, threshold, 
     const monitor = createQualifiedDigitMonitor({
         size,
         threshold,
-        onTransition({ symbol, side, previous, entry }) {
+        onTransition({ symbol, side, previous, entry, tick }) {
             const market = liveMarkets.get(symbol);
             if (market) {
                 if (entry) market.armed[side] = entry.entryDigit;
@@ -46,7 +46,7 @@ export function createQualifiedDigitRuntime({ getApi, symbols, size, threshold, 
             }
             const label = symbol + ' | ' + (side === 'over' ? 'Over 3' : 'Under 6');
             if (!entry) reportEvent(label + ' | Disqualified, entry cleared');
-            else if (entry.signal) reportEvent(label + ' | Breakout confirmed');
+            else if (entry.signal) reportEvent(label + ' | Touch ' + entry.entryDigit + ' | Breakout ' + tick.digit + ' confirmed');
             else if (entry.touched && !previous?.touched) reportEvent(label + ' | Touch ' + entry.entryDigit);
             else if (entry.entryDigit !== previous?.entryDigit) reportEvent(label + ' | Armed for digit ' + entry.entryDigit);
         },

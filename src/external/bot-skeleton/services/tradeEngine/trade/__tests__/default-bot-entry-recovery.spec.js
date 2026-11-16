@@ -743,14 +743,22 @@ describe('zero-delay back-to-back re-arm in normal speed', () => {
     });
 });
 
-it('keeps the dedicated XML cycle when Default Bot settings change and clears it on stop', () => {
+it('keeps the dedicated XML cycle when strategy settings refresh after a market switch and clears it on stop', () => {
     const engine = createEngine();
     engine.configureDefaultBotExecution({ predictionMode: 'normal', signature: 'before' });
+    engine.watchTicks = jest.fn(async () => {});
+    engine.configureSynchronizedEntry({ enabled: false });
     const runtime = { stop: jest.fn() };
     engine.qualifiedDigitRuntime = runtime;
 
     engine.configureDefaultBotExecution({ predictionMode: 'normal', signature: 'after' });
     expect(engine.getRuntimeSessionId()).toBe(2);
+    expect(engine.qualifiedDigitRuntime).toBe(runtime);
+    expect(runtime.stop).not.toHaveBeenCalled();
+
+    engine.options.symbol = 'R_25';
+    engine.configureSynchronizedEntry({ enabled: false });
+    expect(engine.runtimeSessionReason).toBe('synchronized-entry-configuration');
     expect(engine.qualifiedDigitRuntime).toBe(runtime);
     expect(runtime.stop).not.toHaveBeenCalled();
 

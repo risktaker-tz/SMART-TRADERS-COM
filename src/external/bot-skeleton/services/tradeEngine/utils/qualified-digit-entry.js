@@ -79,7 +79,7 @@ export function createQualifiedDigitMonitor({ size, threshold, onTransition }) {
             market.entries[side] = entry;
             if (Boolean(entry) !== Boolean(previous) || entry?.entryDigit !== previous?.entryDigit ||
                 Boolean(entry?.touched) !== Boolean(previous?.touched) || entry?.signal) {
-                onTransition?.({ symbol, side, previous, entry });
+                onTransition?.({ symbol, side, previous, entry, tick });
             }
             if (entry?.signal) signals.push({ symbol, side, epoch: tick.epoch });
         }

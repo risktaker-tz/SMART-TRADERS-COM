@@ -288,8 +288,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.runtimeSessionId = this.getRuntimeSessionId() + 1;
         this.runtimeSessionReason = reason;
         // The dedicated XML strategy owns its cycle independently of changes
-        // to Default Bot configuration. Starting or stopping a run still clears it.
-        if (reason !== 'default-bot-execution-configuration') {
+        // to Builder entry settings. Starting or stopping a run still clears it.
+        if (reason !== 'default-bot-execution-configuration' && reason !== 'synchronized-entry-configuration') {
             this.qualifiedDigitRuntime?.stop();
             this.qualifiedDigitRuntime = null;
         }
