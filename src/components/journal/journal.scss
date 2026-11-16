@@ -60,6 +60,10 @@
         }
     }
 
+    &__qualified-scan-near li {
+        border-inline-start-color: var(--border-normal);
+    }
+
     &__pinned-row {
         background: var(--general-section-2);
         border-bottom: 1px solid var(--border-normal);

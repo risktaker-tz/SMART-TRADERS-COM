@@ -1,7 +1,7 @@
 import { createQualifiedDigitMonitor, qualifiedDigitBotDefaults } from './qualified-digit-entry';
 import { createVolatilityRotationFeed } from './volatility-rotation-feed';
 
-export function createQualifiedDigitRuntime({ api, symbols, size, threshold, getPrecision, isCurrent, notify }) {
+export function createQualifiedDigitRuntime({ getApi, symbols, size, threshold, getPrecision, isCurrent, notify }) {
     const liveMarkets = new Map();
     let lastStatusAt = -Infinity;
     let latestEvent = '';
@@ -16,11 +16,17 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
                     ' · target ' + entryDigit + ' · last ' + market.digits.join(' · '));
             }
         }
+        const closest = monitor.closestUnqualified().map(({ symbol, side, digit, percentage, blockers }) =>
+            'Near: ' + symbol + ' ' + (side === 'over' ? 'Over 3' : 'Under 6') +
+            ' | Digit ' + digit + ' at ' + percentage.toFixed(2) + '% (needs < ' + threshold +
+            '%; ' + blockers + ' above or at limit)'
+        );
         notify?.(
             'Scanning ' + liveMarkets.size + '/' + symbols.length + ' markets · ' + '1,000 Deriv history ticks per ready market' +
-            (liveMarkets.size === 0 ? ' \u00b7 Loading market history' : armed.length ? '' : ' \u00b7 Waiting for qualification') +
+            (liveMarkets.size === 0 ? ' \u00b7 Loading market history' : '') +
             (latestEvent ? '\nEvent: ' + latestEvent : '') +
-            (armed.length ? '\n' + armed.join('\n') : ''),
+            (armed.length ? '\n' + armed.join('\n') : '') +
+            (closest.length ? '\n' + closest.join('\n') : ''),
             'qualified-digit:scan'
         );
     };
@@ -52,6 +58,7 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
     let lastMarket;
     let retryTimer;
     let starting = false;
+    let feedApi;
     const valid = signal => Date.now() - signal.observedAt <= 3000 && monitor.isCurrent(signal);
     const current = () => active && isCurrent();
 
@@ -60,10 +67,17 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
         starting = true;
         publishStatus();
         try {
+            const api = getApi();
+            if (feedApi !== api) {
+                for (const feed of feeds.values()) feed.stop();
+                feedApi = api;
+            }
+            if (!api) return;
+            const isFeedCurrent = () => current() && getApi() === api;
             for (const symbol of symbols) {
-                if (!current()) return;
+                if (!isFeedCurrent()) return;
                 if (feeds.has(symbol)) continue;
-                const feed = createVolatilityRotationFeed(api, symbol, () => getPrecision(symbol), current, {
+                const feed = createVolatilityRotationFeed(api, symbol, () => getPrecision(symbol), isFeedCurrent, {
                     size: qualifiedDigitBotDefaults.ticksToAnalyze,
                     seed: history => {
                         monitor.seed(symbol, history);
@@ -102,6 +116,7 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
     return {
         start,
         isCurrent: current,
+        isConnected: () => Boolean(current() && getApi()),
         async next() {
             if (!current()) return null;
             const find = () => {
@@ -123,7 +138,7 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
         },
         consume(candidate) {
             const signals = candidates.get(candidate.symbol);
-            if (!current() || candidate.symbol === lastMarket ||
+            if (!current() || !feedApi || getApi() !== feedApi || candidate.symbol === lastMarket ||
                 !signals?.some(signal => signal.epoch === candidate.epoch && signal.side === candidate.side &&
                     valid(signal))) return false;
             candidates.delete(candidate.symbol);

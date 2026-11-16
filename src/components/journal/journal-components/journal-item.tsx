@@ -59,7 +59,8 @@ const JournalItem = ({ row, measure }: TJournalItemProps) => {
     if (row.unique_id === 'qualified-digit:scan' && typeof message === 'string') {
         const [summary, ...activity] = message.split('\n');
         const latestEvent = activity.find(line => line.startsWith('Event: '));
-        const armed = activity.filter(line => line !== latestEvent);
+        const closest = activity.filter(line => line.startsWith('Near: '));
+        const armed = activity.filter(line => line !== latestEvent && !line.startsWith('Near: '));
         return (
             <div className='journal__item journal__qualified-scan' dir={isDbotRTL() ? 'rtl' : 'ltr'}>
                 <div className='journal__qualified-scan-summary'>{summary}</div>
@@ -74,6 +75,19 @@ const JournalItem = ({ row, measure }: TJournalItemProps) => {
                                     <strong>{market}</strong>
                                     <span>{trigger}</span>
                                     <span className='journal__live-chain-digits'>{digits}</span>
+                                </li>
+                            );
+                        })}
+                    </ul>
+                )}
+                {!!closest.length && (
+                    <ul className='journal__qualified-scan-armed journal__qualified-scan-near' aria-label='Closest to qualification'>
+                        {closest.map(line => {
+                            const [market, detail] = line.slice(6).split(' | ');
+                            return (
+                                <li key={market}>
+                                    <strong>{market}</strong>
+                                    <span>{detail}</span>
                                 </li>
                             );
                         })}

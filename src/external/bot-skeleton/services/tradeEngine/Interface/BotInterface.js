@@ -1,6 +1,7 @@
 import { observer as globalObserver } from '../../../utils/observer';
 import { api_base } from '../../api/api-base';
 import ApiHelpers from '../../api/api-helpers';
+import { V2GetActiveClientId, V2GetActiveToken } from '../../api/appId';
 import {
     bollingerBreakoutRecoverySignal,
     bollingerMaRunsHedgeSignal,
@@ -249,8 +250,8 @@ const getBotInterface = tradeEngine => {
         startQualifiedDigitMonitor: async (config, selectedSymbols) => {
             const settings = validateQualifiedDigitSettings(config);
             const session = tradeEngine.getRuntimeSessionId();
-            const api = api_base.api;
-            const account = api_base.account_info?.loginid;
+            const account = V2GetActiveClientId();
+            const token = V2GetActiveToken();
             let startupTimeout;
             const available = new Set((await Promise.race([
                 getAdvancedMarketGroupSymbols('digit_supported_indices'),
@@ -259,14 +260,18 @@ const getBotInterface = tradeEngine => {
                 }),
             ]).finally(() => clearTimeout(startupTimeout))).map(item => item.symbol));
             const symbols = [...new Set(selectedSymbols)].filter(symbol => available.has(symbol));
-            const isCurrent = () => tradeEngine.getRuntimeSessionId() === session &&
-                !tradeEngine.isRuntimeMonitorStopped() && api_base.api === api &&
-                api_base.account_info?.loginid === account && api?.connection?.readyState === 1;
+            const isCurrent = () => Boolean(account && token) && tradeEngine.getRuntimeSessionId() === session &&
+                !tradeEngine.isRuntimeMonitorStopped() && V2GetActiveClientId() === account && V2GetActiveToken() === token;
+            const getApi = () => {
+                const api = api_base.api;
+                return api_base.account_info?.loginid === account && api_base.token === token &&
+                    api?.connection?.readyState === 1 ? api : null;
+            };
             if (!isCurrent() || symbols.length < 2) return false;
 
             tradeEngine.qualifiedDigitRuntime?.stop();
             const runtime = createQualifiedDigitRuntime({
-                api, symbols, size: settings.ticksToAnalyze, threshold: settings.threshold,
+                getApi, symbols, size: settings.ticksToAnalyze, threshold: settings.threshold,
                 getPrecision: symbol => api_base.pip_sizes?.[symbol], isCurrent,
                 notify: (message, replace_key) => globalObserver.emit('ui.log.notify', {
                     message, sound: 'silent', replace_key,
@@ -281,6 +286,10 @@ const getBotInterface = tradeEngine => {
         purchaseQualifiedDigit: async (cycle, candidate) => {
             const runtime = tradeEngine.qualifiedDigitRuntime;
             if (!runtime?.isCurrent()) throw new Error('The Over/Under trading session changed.');
+            if (!runtime.isConnected()) {
+                await new Promise(resolve => setTimeout(resolve, 250));
+                return false;
+            }
             tradeEngine.checkLimits(tradeEngine.tradeOptions);
             const { symbol, side } = cycle;
             const stake = tradeEngine.getManagedStake();

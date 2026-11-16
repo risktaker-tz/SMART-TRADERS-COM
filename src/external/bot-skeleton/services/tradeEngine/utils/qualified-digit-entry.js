@@ -94,6 +94,19 @@ export function createQualifiedDigitMonitor({ size, threshold, onTransition }) {
         observe(symbol, tick) {
             return record(symbol, tick, true);
         },
+        closestUnqualified() {
+            const candidates = [];
+            for (const [symbol, market] of markets) {
+                if (market.digits.length !== size) continue;
+                for (const [side, rule] of Object.entries(rules)) {
+                    const blocked = rule.mandatory.filter(digit => market.counts[digit] * 100 >= threshold * size);
+                    if (!blocked.length) continue;
+                    const digit = blocked.reduce((worst, value) => market.counts[value] > market.counts[worst] ? value : worst);
+                    candidates.push({ symbol, side, digit, percentage: market.counts[digit] * 100 / size, blockers: blocked.length });
+                }
+            }
+            return candidates.sort((a, b) => a.blockers - b.blockers || a.percentage - b.percentage).slice(0, 3);
+        },
         clearEntries() {
             for (const market of markets.values()) market.entries = {};
         },
