@@ -70,15 +70,20 @@ export function createVolatilityRotationFeed(api, symbol, getPrecision, isCurren
                 if (historyWindow) {
                     const { times, prices } = data.history ?? {};
                     const precision = data.pip_size ?? getPrecision();
-                    if (!Array.isArray(times) || !Array.isArray(prices) || times.length !== prices.length ||
+                    if (!Array.isArray(times) || !Array.isArray(prices) || times.length !== historyWindow.size || times.length !== prices.length ||
                         !Number.isInteger(precision) || precision < 0 || precision > 20) {
                         stop();
                         return false;
                     }
                     const history = times.map((time, index) => ({
                         epoch: Number(time),
-                        digit: prices[index] == null ? NaN : Number(Number(prices[index]).toFixed(precision).slice(-1)),
+                        digit: prices[index] == null || !Number.isFinite(Number(prices[index])) ? NaN : Number(Number(prices[index]).toFixed(precision).slice(-1)),
                     }));
+                    if (history.some(({ epoch, digit }, index) =>
+                        !Number.isFinite(epoch) || epoch <= (history[index - 1]?.epoch ?? 0) || !Number.isInteger(digit))) {
+                        stop();
+                        return false;
+                    }
                     historyWindow.seed(history);
                     sample = { ...sample, epoch: history.at(-1)?.epoch || 0 };
                 }

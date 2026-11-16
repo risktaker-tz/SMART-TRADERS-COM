@@ -4,7 +4,6 @@ import { createVolatilityRotationFeed } from './volatility-rotation-feed';
 export function createQualifiedDigitRuntime({ api, symbols, size, threshold, getPrecision, isCurrent, notify }) {
     const liveMarkets = new Map();
     let lastStatusAt = -Infinity;
-    let tickCount = 0;
     let latestEvent = '';
     const publishStatus = (force = false) => {
         const now = Date.now();
@@ -18,7 +17,7 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
             }
         }
         notify?.(
-            'Scanning ' + liveMarkets.size + '/' + symbols.length + ' markets · ' + tickCount + ' live ticks' +
+            'Scanning ' + liveMarkets.size + '/' + symbols.length + ' markets · ' + '1,000 Deriv history ticks per ready market' +
             (armed.length ? '' : ' · Waiting for qualification') +
             (latestEvent ? '\nEvent: ' + latestEvent : '') +
             (armed.length ? '\n' + armed.join('\n') : ''),
@@ -65,16 +64,15 @@ export function createQualifiedDigitRuntime({ api, symbols, size, threshold, get
                 if (!current()) return;
                 if (feeds.has(symbol)) continue;
                 const feed = createVolatilityRotationFeed(api, symbol, () => getPrecision(symbol), current, {
-                    size,
+                    size: qualifiedDigitBotDefaults.ticksToAnalyze,
                     seed: history => {
                         monitor.seed(symbol, history);
-                        liveMarkets.set(symbol, { digits: [], armed: {} });
-                        publishStatus();
+                        liveMarkets.set(symbol, { digits: history.slice(-2).map(tick => tick.digit), armed: {} });
+                        publishStatus(true);
                     },
                     observe: tick => {
                         const market = liveMarkets.get(symbol);
                         if (market) market.digits = [...market.digits.slice(-1), tick.digit];
-                        tickCount++;
                         const signals = monitor.observe(symbol, tick);
                         publishStatus();
                         if (signals.length) {

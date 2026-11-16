@@ -75,3 +75,26 @@ it('seeds a strategy window from subscribed history and invalidates it on stop',
     feed.stop();
     expect(window.invalidate).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+    ['short', [100]],
+    ['duplicate', [100, 100]],
+    ['out of order', [101, 100]],
+])('rejects %s broker history before the market can receive live updates', async (_label, times) => {
+    const api = createApi();
+    api.send.mockResolvedValue({
+        echo_req: { ticks_history: 'R_10' },
+        history: { times, prices: times.map(() => 100.01) },
+        subscription: { id: 'incomplete-history' },
+    });
+    const historyWindow = { size: 2, seed: jest.fn(), observe: jest.fn(), invalidate: jest.fn() };
+    const feed = createVolatilityRotationFeed(api, 'R_10', () => 2, () => true, historyWindow);
+    expect(await feed.start()).toBe(false);
+    expect(api.send).toHaveBeenCalledWith({
+        ticks_history: 'R_10', count: 2, end: 'latest', style: 'ticks', subscribe: 1,
+    });
+    expect(historyWindow.seed).not.toHaveBeenCalled();
+    api.push(marketTick('R_10', 'incomplete-history', 102));
+    expect(historyWindow.observe).not.toHaveBeenCalled();
+    expect(api.forget).toHaveBeenCalledWith('incomplete-history');
+});
