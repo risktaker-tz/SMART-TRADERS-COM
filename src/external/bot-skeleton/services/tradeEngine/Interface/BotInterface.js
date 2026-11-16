@@ -312,17 +312,21 @@ const getBotInterface = tradeEngine => {
                 if (candidate.symbol !== symbol || candidate.side !== side || !runtime.consume(candidate)) return false;
                 tradeEngine.options = { ...tradeEngine.options, symbol };
                 tradeEngine.tradeOptions = { ...tradeEngine.tradeOptions, symbol };
-            } else if (tradeEngine.tradeOptions?.symbol !== symbol) {
-                throw new Error('The Over/Under cycle market changed.');
+            } else if (!runtime.canContinueCycle(cycle) || tradeEngine.tradeOptions?.symbol !== symbol) {
+                throw new Error('Over/Under continuation requires a confirmed trade on the same market and contract.');
             }
 
             const over = side === 'over';
-            await tradeEngine.purchaseDigitOverUnder({
+            const result = await tradeEngine.purchaseDigitOverUnder({
                 contractType: over ? 'DIGITOVER' : 'DIGITUNDER',
                 barrier: over ? 3 : 6,
                 stake,
             });
-            if (candidate) globalObserver.emit('market.cycled', { symbol });
+            if (!result) return false;
+            if (candidate && result.status === 'success') {
+                runtime.confirmCycle(cycle);
+                globalObserver.emit('market.cycled', { symbol });
+            }
             return true;
         },
         reportQualifiedDigitEvent: message => tradeEngine.qualifiedDigitRuntime?.reportEvent(message),

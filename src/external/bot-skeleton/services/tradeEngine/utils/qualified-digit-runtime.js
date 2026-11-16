@@ -56,6 +56,7 @@ export function createQualifiedDigitRuntime({ getApi, symbols, size, threshold, 
     let active = true;
     let wake;
     let lastMarket;
+    let acceptedCycle;
     let retryTimer;
     let starting = false;
     let feedApi;
@@ -136,7 +137,14 @@ export function createQualifiedDigitRuntime({ getApi, symbols, size, threshold, 
             });
             return current() ? find() : null;
         },
+        confirmCycle({ symbol, side }) {
+            acceptedCycle = { symbol, side };
+        },
+        canContinueCycle({ symbol, side }) {
+            return acceptedCycle?.symbol === symbol && acceptedCycle.side === side;
+        },
         consume(candidate) {
+            if (acceptedCycle) return false;
             const signals = candidates.get(candidate.symbol);
             if (!current() || !feedApi || getApi() !== feedApi || candidate.symbol === lastMarket ||
                 !signals?.some(signal => signal.epoch === candidate.epoch && signal.side === candidate.side &&
@@ -146,6 +154,7 @@ export function createQualifiedDigitRuntime({ getApi, symbols, size, threshold, 
         },
         reportEvent,
         complete(symbol) {
+            acceptedCycle = undefined;
             lastMarket = symbol;
             candidates.clear();
             monitor.clearEntries();
