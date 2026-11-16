@@ -66,3 +66,14 @@ it('clears a failed breakout and rejects a touch tied to the previous lowest dig
     const freshTouch = observe(1, 3, { previous: newLowest, counts: changed });
     expect(observe(4, 4, { previous: freshTouch, counts: changed }).signal).toBe(true);
 });
+
+it.each([
+    ['over', 0, 2], ['over', 1, 2], ['over', 2, 2], ['over', 3, 2],
+    ['under', 6, 7], ['under', 7, 7], ['under', 8, 7], ['under', 9, 7],
+])('blocks %s when mandatory digit %i is exactly at the selected threshold', (side, digit, touchDigit) => {
+    const distribution = [...counts];
+    distribution[digit] = 98;
+    distribution[4] -= 98 - counts[digit];
+    expect(observe(touchDigit, 1, { side, counts: distribution })).toBeNull();
+    expect(observe(touchDigit, 1, { side, counts: distribution, threshold: 9.9 })).not.toBeNull();
+});
