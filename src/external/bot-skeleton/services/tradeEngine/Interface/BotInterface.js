@@ -251,7 +251,6 @@ const getBotInterface = tradeEngine => {
             const settings = validateQualifiedDigitSettings(config);
             const session = tradeEngine.getRuntimeSessionId();
             const account = V2GetActiveClientId();
-            const token = V2GetActiveToken();
             let startupTimeout;
             const available = new Set((await Promise.race([
                 getAdvancedMarketGroupSymbols('digit_supported_indices'),
@@ -260,11 +259,12 @@ const getBotInterface = tradeEngine => {
                 }),
             ]).finally(() => clearTimeout(startupTimeout))).map(item => item.symbol));
             const symbols = [...new Set(selectedSymbols)].filter(symbol => available.has(symbol));
-            const isCurrent = () => Boolean(account && token) && tradeEngine.getRuntimeSessionId() === session &&
-                !tradeEngine.isRuntimeMonitorStopped() && V2GetActiveClientId() === account && V2GetActiveToken() === token;
+            const isCurrent = () => Boolean(account) && tradeEngine.getRuntimeSessionId() === session &&
+                !tradeEngine.isRuntimeMonitorStopped() && V2GetActiveClientId() === account;
             const getApi = () => {
                 const api = api_base.api;
-                return api_base.account_info?.loginid === account && api_base.token === token &&
+                const token = V2GetActiveToken();
+                return token && api_base.account_info?.loginid === account && api_base.token === token &&
                     api?.connection?.readyState === 1 ? api : null;
             };
             if (!isCurrent() || symbols.length < 2) return false;
@@ -285,7 +285,11 @@ const getBotInterface = tradeEngine => {
         nextQualifiedDigitSignal: async () => JSON.stringify(await tradeEngine.qualifiedDigitRuntime?.next() ?? null),
         purchaseQualifiedDigit: async (cycle, candidate) => {
             const runtime = tradeEngine.qualifiedDigitRuntime;
-            if (!runtime?.isCurrent()) throw new Error('The Over/Under trading session changed.');
+            if (!runtime?.isCurrent()) {
+                const reason = runtime ? 'account changed or stop requested' : tradeEngine.runtimeSessionReason || 'monitor inactive';
+                console.warn('Qualified Over/Under run ended:', reason);
+                throw new Error('The Over/Under trading session changed.');
+            }
             if (!runtime.isConnected()) {
                 await new Promise(resolve => setTimeout(resolve, 250));
                 return false;
