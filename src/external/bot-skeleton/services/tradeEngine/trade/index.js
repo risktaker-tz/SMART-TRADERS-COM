@@ -292,6 +292,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         if (reason !== 'default-bot-execution-configuration' && reason !== 'synchronized-entry-configuration') {
             this.qualifiedDigitRuntime?.stop();
             this.qualifiedDigitRuntime = null;
+            this.leastDigitRuntime?.stop();
+            this.leastDigitRuntime = null;
         }
         this.volatilityRotationFeed?.stop();
         this.volatilityRotationFeed = null;

@@ -533,7 +533,7 @@ class DerivV1CompatibilityClient {
         return this.sendRaw(normalizeOptionsRequest(request));
     }
 
-    send(request) {
+    send(request, beforeSubmit) {
         const normalized_request = normalizeOptionsRequest(request);
         if (normalized_request?.buy) this.refreshCopyPurchaseIdentity();
 
@@ -546,6 +546,7 @@ class DerivV1CompatibilityClient {
         if (normalized_request?.buy && this.copyPurchaseRouter) {
             const parameters = normalized_request.parameters
                 || this.copyProposalParameters?.get(String(normalized_request.buy));
+            beforeSubmit?.();
             return this.copyPurchaseRouter(parameters).catch(error => {
                 const message = error?.message || 'Shared purchase was not confirmed. Check Deriv history before restarting; no fallback buy was sent.';
                 throw Object.assign(new Error(message), { error: { code: 'SharedPurchaseUncertain', message },
@@ -559,7 +560,7 @@ class DerivV1CompatibilityClient {
                     return receipt;
                 }
                 return normalized_request.buy === '1' && normalized_request.parameters
-                    ? this.buyFromParameters(normalized_request) : this.sendRaw(normalized_request);
+                    ? this.buyFromParameters(normalized_request, ...(beforeSubmit ? [beforeSubmit] : [])) : this.sendRaw(normalized_request);
             });
         }
 
@@ -580,7 +581,7 @@ class DerivV1CompatibilityClient {
         }
 
         if (normalized_request?.buy === '1' && normalized_request?.parameters) {
-            return this.buyFromParameters(normalized_request);
+            return this.buyFromParameters(normalized_request, ...(beforeSubmit ? [beforeSubmit] : []));
         }
 
         return this.sendRaw(normalized_request);
@@ -980,10 +981,11 @@ class DerivV1CompatibilityClient {
         };
     }
 
-    async buyFromParameters(request) {
+    async buyFromParameters(request, beforeSubmit) {
         // The authenticated Options WebSocket accepts `buy: "1"` with contract
         // parameters directly. Use that single request first so a normal default
         // bot does not wait for an unnecessary proposal round trip.
+        beforeSubmit?.();
         const direct_response = await this.sendRaw(request);
         const normalized_direct_response = normalizeResponse(direct_response);
 
@@ -1021,7 +1023,7 @@ class DerivV1CompatibilityClient {
         const proposal_response = await this.sendRaw(proposal_request);
         const proposal_error = normalizeError(proposal_response);
         if (proposal_error) {
-            const legacy_response = await this.buyFromParametersLegacy(request, proposal_request);
+            const legacy_response = await this.buyFromParametersLegacy(request, proposal_request, beforeSubmit);
             if (legacy_response && !normalizeError(legacy_response)) {
                 notifyAcceptedCopyTrade(request, legacy_response);
                 return legacy_response;
@@ -1054,10 +1056,11 @@ class DerivV1CompatibilityClient {
             buy_request.subscribe = request.subscribe;
         }
 
+        beforeSubmit?.();
         const buy_response = await this.sendRaw(buy_request);
         const buy_error = normalizeError(buy_response);
         if (buy_error) {
-            const legacy_response = await this.buyFromParametersLegacy(request, proposal_request);
+            const legacy_response = await this.buyFromParametersLegacy(request, proposal_request, beforeSubmit);
             if (legacy_response && !normalizeError(legacy_response)) {
                 notifyAcceptedCopyTrade(request, legacy_response);
                 return legacy_response;
@@ -1083,7 +1086,7 @@ class DerivV1CompatibilityClient {
         return accepted_response;
     }
 
-    async buyFromParametersLegacy(original_request, proposal_request) {
+    async buyFromParametersLegacy(original_request, proposal_request, beforeSubmit) {
         if (!this.token) return null;
 
         const app_ids = getDerivWebSocketAppIds();
@@ -1108,6 +1111,7 @@ class DerivV1CompatibilityClient {
                 buy_request.subscribe = original_request.subscribe;
             }
 
+            beforeSubmit?.();
             const buy_response = await this.sendLegacyRequest(app_id, buy_request, { authorize: true });
             const normalized_buy_response = normalizeResponse(buy_response);
 

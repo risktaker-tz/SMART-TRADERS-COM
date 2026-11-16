@@ -6,3 +6,4 @@ import './ask_price';
 import './payout';
 import './volatility_rotation';
 import './qualified_digit_bot';
+import './least_digit_bot';

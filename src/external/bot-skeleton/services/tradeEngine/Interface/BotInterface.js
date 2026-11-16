@@ -43,6 +43,7 @@ import {
     switchToAdvancedBestMarket,
 } from '../utils/advanced-market-scanner';
 import { createQualifiedDigitRuntime, validateQualifiedDigitSettings } from '../utils/qualified-digit-runtime';
+import { createLeastDigitRuntime, validateLeastDigitSettings } from '../utils/least-digit-runtime';
 import { createDetails } from '../utils/helpers';
 import { createVolatilityRotationFeed } from '../utils/volatility-rotation-feed';
 
@@ -247,6 +248,73 @@ const getBotInterface = tradeEngine => {
         },
         getVolatilityRotationTick: () => JSON.stringify(tradeEngine.volatilityRotationFeed?.read() ?? {}),
         waitForVolatilityRotationTick: epoch => tradeEngine.volatilityRotationFeed?.wait(epoch) ?? false,
+        startLeastDigitMonitor: async (config, selectedSymbols, initialSymbol) => {
+            const settings = validateLeastDigitSettings(config);
+            const account = V2GetActiveClientId();
+            const session = tradeEngine.getRuntimeSessionId();
+            const supported = new Set(
+                (await getAdvancedMarketGroupSymbols('digit_supported_indices')).map(market => market.symbol)
+            );
+            if (tradeEngine.getRuntimeSessionId() !== session || V2GetActiveClientId() !== account) return false;
+            const symbols = [...new Set(selectedSymbols)].filter(symbol => supported.has(symbol));
+            if (!account || !symbols.length || tradeEngine.isRuntimeMonitorStopped()) return false;
+            const isCurrent = () => {
+                const selectedAccount = V2GetActiveClientId();
+                return !tradeEngine.isRuntimeMonitorStopped() && (!selectedAccount || selectedAccount === account);
+            };
+            const getApi = () => {
+                const api = api_base.api;
+                const token = V2GetActiveToken();
+                return token && V2GetActiveClientId() === account && api_base.account_info?.loginid === account &&
+                    api_base.token === token && api?.connection?.readyState === 1 ? api : null;
+            };
+            const notify = message => globalObserver.emit('ui.log.notify', { message, sound: 'silent' });
+            tradeEngine.leastDigitRuntime?.stop();
+            const runtime = createLeastDigitRuntime({
+                symbols, initialSymbol, settings, getApi, isCurrent, notify,
+                getPrecision: symbol => api_base.pip_sizes?.[symbol],
+            });
+            tradeEngine.leastDigitRuntime = runtime;
+            notify('Scanning | Analyzing ' + settings.ticks + ' ticks per market');
+            void runtime.start();
+            return true;
+        },
+        purchaseLeastDigit: async () => {
+            const runtime = tradeEngine.leastDigitRuntime;
+            if (!runtime?.isCurrent()) throw new Error('The Least Digit bot run ended or the account changed.');
+            if (!(await runtime.next()) || !runtime.isCurrent()) return false;
+
+            tradeEngine.checkLimits(tradeEngine.tradeOptions);
+            const stake = tradeEngine.getManagedStake();
+            if (!Number.isFinite(stake) || stake <= 0) throw new Error('Invalid managed stake.');
+            const order = runtime.reserve();
+            if (!order) return false;
+            const { symbol, contractType, barrier, id } = order;
+            tradeEngine.options = { ...tradeEngine.options, symbol };
+            tradeEngine.tradeOptions = { ...tradeEngine.tradeOptions, symbol };
+
+            globalObserver.emit('ui.log.notify', {
+                message: symbol + ' | Purchasing ' + { DIGITDIFF: 'Differs', DIGITUNDER: 'Under', DIGITOVER: 'Over' }[contractType] + ' ' + barrier,
+                sound: 'silent',
+            });
+            const result = await tradeEngine.purchaseSingleDigitContract(contractType, { barrier, stake }, () => {
+                if (!runtime.canSubmit(order)) {
+                    throw Object.assign(new Error('The Least Digit order changed before submission.'), {
+                        code: 'LeastDigitOrderStale',
+                    });
+                }
+            });
+            if (result?.code === 'LeastDigitOrderStale') {
+                runtime.releaseUnsubmitted(id);
+                return false;
+            }
+            if (result?.status !== 'success' || !runtime.confirm(id, tradeEngine.contractId)) {
+                throw new Error(result?.details || 'Purchase was not confirmed. Check Transactions before restarting.');
+            }
+            globalObserver.emit('market.cycled', { symbol });
+            return true;
+        },
+        settleLeastDigit: () => tradeEngine.leastDigitRuntime?.settle(tradeEngine.data.contract) ?? false,
         startQualifiedDigitMonitor: async (config, selectedSymbols) => {
             const settings = validateQualifiedDigitSettings(config);
             const session = tradeEngine.getRuntimeSessionId();

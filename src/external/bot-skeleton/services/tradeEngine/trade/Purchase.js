@@ -743,22 +743,23 @@ export default Engine =>
             return this.getHedgeLegResult(side) === result;
         }
 
-        buyWithFastContractStream(request) {
+        buyWithFastContractStream(request, beforeSubmit) {
+            const send = payload => beforeSubmit ? api_base.api.send(payload, beforeSubmit) : api_base.api.send(payload);
             const should_subscribe_contract = Boolean(this.options?.fastTickExecutionEnabled);
 
             if (!should_subscribe_contract) {
-                return api_base.api.send(request);
+                return send(request);
             }
 
             const fast_request = { ...request, subscribe: 1 };
 
-            return api_base.api.send(fast_request).catch(error => {
+            return send(fast_request).catch(error => {
                 const error_text = `${error?.error?.code ?? ''} ${error?.error?.message ?? ''}`.toLowerCase();
                 const is_subscribe_rejected =
                     error_text.includes('subscribe') || error_text.includes('unknown contract proposal');
 
                 if (is_subscribe_rejected) {
-                    return api_base.api.send(request);
+                    return send(request);
                 }
 
                 throw error;
@@ -1882,13 +1883,16 @@ export default Engine =>
         }
 
         purchaseDigitOverUnder(rawConfig = {}) {
-            if (this.store.getState().scope !== BEFORE_PURCHASE) {
-                return Promise.resolve();
-            }
-
             const requestedContractType = String(rawConfig.contractType || 'DIGITUNDER').toUpperCase();
             const contractType = requestedContractType === 'DIGITOVER' ? 'DIGITOVER' : 'DIGITUNDER';
-            const label = contractType === 'DIGITOVER' ? 'OVER' : 'UNDER';
+            return this.purchaseSingleDigitContract(contractType, rawConfig);
+        }
+
+        purchaseSingleDigitContract(contractType, rawConfig, beforeSubmit) {
+            if (this.store.getState().scope !== BEFORE_PURCHASE) return Promise.resolve();
+
+            const label = { DIGITOVER: 'OVER', DIGITUNDER: 'UNDER', DIGITDIFF: 'DIFFERS' }[contractType];
+            if (!label) throw new RangeError('Unsupported digit contract.');
             const barrier = Math.max(
                 0,
                 Math.min(9, Math.floor(toNumber(rawConfig.barrier, contractType === 'DIGITOVER' ? 2 : 7)))
@@ -1911,7 +1915,11 @@ export default Engine =>
                 data: amount,
             });
 
-            return this.buyWithFastContractStream(request)
+            const buyPromise = beforeSubmit
+                ? Promise.resolve().then(() => this.buyWithFastContractStream(request, beforeSubmit))
+                : this.buyWithFastContractStream(request);
+
+            return buyPromise
                 .then(response => {
                     const { buy } = response;
 
@@ -1953,8 +1961,10 @@ export default Engine =>
                     return this.getHedgePairEvent();
                 })
                 .catch(error => {
+                    if (beforeSubmit && error?.code === 'LeastDigitOrderStale') return { code: error.code };
                     this.setHedgePairEvent({
                         status: 'error',
+                        ...(beforeSubmit && error?.code === 'LeastDigitOrderStale' ? { code: error.code } : {}),
                         title: `Digit ${label} ${barrier} failed`,
                         details: error?.error?.message || error?.message || 'Trade request failed.',
                     });
