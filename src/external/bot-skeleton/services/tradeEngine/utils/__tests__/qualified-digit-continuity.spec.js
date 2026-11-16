@@ -26,8 +26,9 @@ it('continues the same accepted cycle after credentials refresh but blocks a cha
             send: jest.fn(async () => ({ error: { code: 'Unavailable' } })),
         },
     });
+    let sessionId = 1;
     const engine = {
-        getRuntimeSessionId: () => 1,
+        getRuntimeSessionId: () => sessionId,
         isRuntimeMonitorStopped: () => false,
         checkLimits: jest.fn(),
         getManagedStake: () => 1,
@@ -39,6 +40,8 @@ it('continues the same accepted cycle after credentials refresh but blocks a cha
 
     try {
         expect(await bot.startQualifiedDigitMonitor({}, ['A', 'B'])).toBe(true);
+        sessionId++;
+        V2GetActiveClientId.mockReturnValue(null);
         V2GetActiveToken.mockReturnValue('renewed');
         expect(bot.isQualifiedDigitMonitorCurrent()).toBe(true);
 
@@ -47,6 +50,7 @@ it('continues the same accepted cycle after credentials refresh but blocks a cha
         await expect(pending).resolves.toBe(false);
         expect(engine.purchaseDigitOverUnder).not.toHaveBeenCalled();
 
+        V2GetActiveClientId.mockReturnValue('DEMO-A');
         api_base.token = 'renewed';
         expect(await bot.purchaseQualifiedDigit(cycle, null)).toBe(true);
         expect(engine.purchaseDigitOverUnder).toHaveBeenCalledTimes(1);
@@ -55,7 +59,7 @@ it('continues the same accepted cycle after credentials refresh but blocks a cha
         });
 
         V2GetActiveClientId.mockReturnValue('DEMO-B');
-        await expect(bot.purchaseQualifiedDigit(cycle, null)).rejects.toThrow('Over/Under trading session changed');
+        await expect(bot.purchaseQualifiedDigit(cycle, null)).rejects.toThrow('Over/Under trading ended because the account or bot run changed');
         expect(engine.purchaseDigitOverUnder).toHaveBeenCalledTimes(1);
     } finally {
         engine.qualifiedDigitRuntime?.stop();

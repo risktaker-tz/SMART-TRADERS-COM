@@ -259,15 +259,17 @@ const getBotInterface = tradeEngine => {
                 }),
             ]).finally(() => clearTimeout(startupTimeout))).map(item => item.symbol));
             const symbols = [...new Set(selectedSymbols)].filter(symbol => available.has(symbol));
-            const isCurrent = () => Boolean(account) && tradeEngine.getRuntimeSessionId() === session &&
-                !tradeEngine.isRuntimeMonitorStopped() && V2GetActiveClientId() === account;
+            const isCurrent = () => {
+                const selectedAccount = V2GetActiveClientId();
+                return !tradeEngine.isRuntimeMonitorStopped() && (!selectedAccount || selectedAccount === account);
+            };
             const getApi = () => {
                 const api = api_base.api;
                 const token = V2GetActiveToken();
-                return token && api_base.account_info?.loginid === account && api_base.token === token &&
+                return token && V2GetActiveClientId() === account && api_base.account_info?.loginid === account && api_base.token === token &&
                     api?.connection?.readyState === 1 ? api : null;
             };
-            if (!isCurrent() || symbols.length < 2) return false;
+            if (!account || !isCurrent() || tradeEngine.getRuntimeSessionId() !== session || symbols.length < 2) return false;
 
             tradeEngine.qualifiedDigitRuntime?.stop();
             const runtime = createQualifiedDigitRuntime({
@@ -288,7 +290,7 @@ const getBotInterface = tradeEngine => {
             if (!runtime?.isCurrent()) {
                 const reason = runtime ? 'account changed or stop requested' : tradeEngine.runtimeSessionReason || 'monitor inactive';
                 console.warn('Qualified Over/Under run ended:', reason);
-                throw new Error('The Over/Under trading session changed.');
+                throw new Error('Over/Under trading ended because the account or bot run changed.');
             }
             if (!runtime.isConnected()) {
                 await new Promise(resolve => setTimeout(resolve, 250));

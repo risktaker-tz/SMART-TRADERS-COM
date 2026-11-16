@@ -742,3 +742,19 @@ describe('zero-delay back-to-back re-arm in normal speed', () => {
         ).toBe(true);
     });
 });
+
+it('keeps the dedicated XML cycle when Default Bot settings change and clears it on stop', () => {
+    const engine = createEngine();
+    engine.configureDefaultBotExecution({ predictionMode: 'normal', signature: 'before' });
+    const runtime = { stop: jest.fn() };
+    engine.qualifiedDigitRuntime = runtime;
+
+    engine.configureDefaultBotExecution({ predictionMode: 'normal', signature: 'after' });
+    expect(engine.getRuntimeSessionId()).toBe(2);
+    expect(engine.qualifiedDigitRuntime).toBe(runtime);
+    expect(runtime.stop).not.toHaveBeenCalled();
+
+    engine.beginRuntimeSession('bot-stopped');
+    expect(engine.qualifiedDigitRuntime).toBeNull();
+    expect(runtime.stop).toHaveBeenCalledTimes(1);
+});
