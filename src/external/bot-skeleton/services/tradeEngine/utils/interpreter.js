@@ -836,10 +836,9 @@ const Interpreter = () => {
                         delete global_timeouts[timeout];
                     });
                     globalObserver.setState({ global_timeouts });
-                    terminateSession().then(() => {
+                    terminateSession().finally(() => {
                         api_base.is_stopping = false;
-                        resolve();
-                    });
+                    }).then(resolve, reject);
                 } else if (
                     bot.tradeEngine.isSold === false &&
                     !$scope.is_error_triggered &&
@@ -853,15 +852,14 @@ const Interpreter = () => {
                     const stopWhenContractSold = contractStatus => {
                         if (contractStatus?.id !== 'contract.sold') return;
                         globalObserver.unregister('contract.status', stopWhenContractSold);
-                        terminateSession().then(() => resolve());
+                        terminateSession().then(resolve, reject);
                     };
                     globalObserver.register('contract.status', stopWhenContractSold);
                 } else {
                     api_base.is_stopping = true;
-                    terminateSession().then(() => {
+                    terminateSession().finally(() => {
                         api_base.is_stopping = false;
-                        resolve();
-                    });
+                    }).then(resolve, reject);
                 }
             } catch (e) {
                 reject(e);
@@ -882,9 +880,7 @@ const Interpreter = () => {
                 // Unsubscribe the subscriptions from Proposal, Balance and OpenContract
                 api_base.clearSubscriptions();
 
-                ticksService.unsubscribeFromTicksService().then(() => {
-                    resolve();
-                });
+                ticksService.unsubscribeFromTicksService().then(resolve, reject);
             } catch (error) {
                 reject(error);
             }

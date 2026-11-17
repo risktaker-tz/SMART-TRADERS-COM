@@ -98,3 +98,26 @@ it.each([
     expect(historyWindow.observe).not.toHaveBeenCalled();
     expect(api.forget).toHaveBeenCalledWith('incomplete-history');
 });
+
+it.each(['stop', 'timeout'])('cancels pending Least Digit history on %s and releases any late subscription', async mode => {
+    jest.useFakeTimers();
+    const api = createApi();
+    const history = { size: 2, startupTimeoutMs: 5000, seed: jest.fn(), observe: jest.fn(), invalidate: jest.fn() };
+    let reply;
+    api.send.mockImplementation(() => new Promise(resolve => { reply = resolve; }));
+    const feed = createVolatilityRotationFeed(api, 'R_10', () => 2, () => true, history);
+    try {
+        const starting = feed.start();
+        if (mode === 'stop') feed.stop();
+        else jest.advanceTimersByTime(5000);
+        await expect(starting).resolves.toBe(false);
+        reply({ subscription: { id: 'late-stream' } });
+        await Promise.resolve();
+        expect(history.seed).not.toHaveBeenCalled();
+        expect(history.invalidate).toHaveBeenCalledTimes(1);
+        expect(api.forget).toHaveBeenCalledWith('late-stream');
+    } finally {
+        feed.stop();
+        jest.useRealTimers();
+    }
+});

@@ -53,6 +53,7 @@ export function createLeastDigitRuntime({ symbols, initialSymbol, settings, getA
                 if (feeds.has(symbol)) continue;
                 const feed = createVolatilityRotationFeed(api, symbol, () => getPrecision(symbol), feedCurrent, {
                     size: historySize,
+                    startupTimeoutMs: 5000,
                     seed(history) {
                         const counts = Array(10).fill(0);
                         const digits = history.map(({ digit }) => {

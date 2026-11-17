@@ -6,10 +6,10 @@ jest.mock('@deriv/js-interpreter/lib/js-interpreter.js', () =>
     jest.fn(() => ({ run: () => false, pseudoToNative: value => value }))
 );
 jest.mock('@/components/shared', () => ({}));
-jest.mock('../../services/api/api-base', () => ({ api_base: { setIsRunning: jest.fn() } }));
+jest.mock('../../services/api/api-base', () => ({ api_base: { setIsRunning: jest.fn(), clearSubscriptions: jest.fn() } }));
 jest.mock('../../services/api/api-helpers', () => ({}));
 jest.mock('../../services/tradeEngine/utils/cliTools', () => ({
-    createScope: () => ({ observer: { register: jest.fn() }, stopped: false }),
+    createScope: () => ({ observer: { register: jest.fn() }, stopped: false, ticksService: { unsubscribeFromTicksService: mockUnsubscribeTicks } }),
 }));
 jest.mock('../../services/tradeEngine/Interface', () => () => ({
     tradeEngine: {
@@ -17,7 +17,7 @@ jest.mock('../../services/tradeEngine/Interface', () => () => ({
         getCachedLastTickRaw: jest.fn(),
     },
 }));
-jest.mock('../../utils', () => ({ observer: { emit: jest.fn() } }));
+jest.mock('../../utils', () => ({ observer: { emit: jest.fn(), getState: jest.fn(), setState: jest.fn() } }));
 jest.mock('../../utils/local-storage', () => ({}));
 jest.mock('../../utils/workspace-selection', () => ({}));
 jest.mock('../../utils/strategy-confirmation-migration', () => ({}));
@@ -26,6 +26,8 @@ jest.mock('../accumulators-proposal-handler', () => ({}));
 jest.mock('../blockly', () => ({}));
 jest.mock('../dbot-store', () => ({}));
 jest.mock('../utils', () => ({}));
+
+const mockUnsubscribeTicks = jest.fn();
 
 describe('Bot Builder Run with a prepared market feed', () => {
     let prepared;
@@ -109,4 +111,12 @@ it('starts a Least Digit run without waiting on the unrelated Builder tick feed'
     } finally {
         window.Blockly = previousBlockly;
     }
+});
+
+it('releases the Stop lock if broker subscription cleanup rejects', async () => {
+    const failure = new Error('Broker cleanup failed');
+    mockUnsubscribeTicks.mockRejectedValueOnce(failure);
+    const interpreter = Interpreter();
+    await expect(interpreter.stop()).rejects.toBe(failure);
+    expect(api_base.is_stopping).toBe(false);
 });

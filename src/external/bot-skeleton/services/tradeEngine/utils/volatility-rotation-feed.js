@@ -4,6 +4,8 @@ export function createVolatilityRotationFeed(api, symbol, getPrecision, isCurren
     let sample = { symbol, epoch: 0, pair: [] };
     let waiter;
     let silenceTimer;
+    let historyTimer;
+    let resolveHistoryTimeout;
     const socket = api.connection;
 
     const forget = id => {
@@ -13,6 +15,8 @@ export function createVolatilityRotationFeed(api, symbol, getPrecision, isCurren
         if (!active) return;
         active = false;
         clearTimeout(silenceTimer);
+        clearTimeout(historyTimer);
+        resolveHistoryTimeout?.();
         listener.unsubscribe();
         socket.removeEventListener('close', stop);
         waiter?.(false);
@@ -53,9 +57,25 @@ export function createVolatilityRotationFeed(api, symbol, getPrecision, isCurren
     return {
         async start() {
             try {
-                const data = await api.send(historyWindow
+                const request = api.send(historyWindow
                     ? { ticks_history: symbol, count: historyWindow.size, end: 'latest', style: 'ticks', subscribe: 1 }
                     : { ticks: symbol, subscribe: 1 });
+                let data;
+                if (historyWindow?.startupTimeoutMs) {
+                    const response = request.then(result => {
+                        if (!active) forget(result?.subscription?.id);
+                        return active ? result : null;
+                    });
+                    const timeout = new Promise(resolve => {
+                        resolveHistoryTimeout = resolve;
+                        historyTimer = setTimeout(resolve, historyWindow.startupTimeoutMs);
+                    });
+                    data = await Promise.race([response, timeout]);
+                    clearTimeout(historyTimer);
+                    resolveHistoryTimeout = undefined;
+                } else {
+                    data = await request;
+                }
                 const id = data?.subscription?.id || data?.tick?.id;
                 if (!active || !isCurrent()) {
                     forget(id);

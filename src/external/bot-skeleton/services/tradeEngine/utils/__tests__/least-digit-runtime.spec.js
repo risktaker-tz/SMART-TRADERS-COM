@@ -1,6 +1,6 @@
 import { createLeastDigitRuntime, getLeastDigit, getLeastDigitRecovery, validateLeastDigitSettings } from '../least-digit-runtime';
 
-const createFixture = async (symbols = ['A', 'B', 'C'], finalRecovery) => {
+const createFixture = async (symbols = ['A', 'B', 'C'], finalRecovery, stalledSymbol) => {
     const listeners = new Set();
     const pricesBySymbol = { A: [101, 102, 103, 104, 105, 106, 107, 108, 109],
         B: [100, 101, 102, 103, 104, 105, 106, 107, 108],
@@ -11,7 +11,7 @@ const createFixture = async (symbols = ['A', 'B', 'C'], finalRecovery) => {
             listeners.add(callback);
             return { unsubscribe: () => listeners.delete(callback) };
         } }),
-        send: jest.fn(async ({ ticks_history }) => ({
+        send: jest.fn(async ({ ticks_history }) => ticks_history === stalledSymbol ? new Promise(() => {}) : ({
             echo_req: { ticks_history },
             subscription: { id: ticks_history },
             history: { times: Array.from({ length: 9 }, (_, i) => i + 1), prices: pricesBySymbol[ticks_history] },
@@ -143,5 +143,21 @@ it('prefers two qualifying digits, rotates after a second recovery loss and retu
         expect(runtime.reserve()).toMatchObject({ symbol: 'C', contractType: 'DIGITDIFF' });
     } finally {
         runtime.stop();
+    }
+});
+
+it('moves on to an available market when the first history request does not reply', async () => {
+    jest.useFakeTimers();
+    let runtime;
+    try {
+        const fixture = createFixture(['A', 'B'], undefined, 'A');
+        await jest.advanceTimersByTimeAsync(5000);
+        const { runtime: scanner, push } = await fixture;
+        runtime = scanner;
+        push('B', 0);
+        expect(runtime.reserve()).toMatchObject({ symbol: 'B', contractType: 'DIGITDIFF' });
+    } finally {
+        runtime?.stop();
+        jest.useRealTimers();
     }
 });
