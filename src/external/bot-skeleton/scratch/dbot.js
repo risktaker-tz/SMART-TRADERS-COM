@@ -378,6 +378,8 @@ class DBot {
                 }
                 if (!window.BinaryBotPrivateFastTickExecutionEnabled) {
                     while (watch('during')) {
+                        // Advanced owns its entry feed. Yield while the broker contract is open so settlement and Stop can run.
+                        if (window.leastDigitSettings && window.leastDigitSettings.advanced && !BinaryBotPrivateTickAnalysisList.length) sleep(0.01);
                         BinaryBotPrivateTickAnalysis();
                         BinaryBotPrivateRun(BinaryBotPrivateDuringPurchase);
                     }

@@ -80,3 +80,33 @@ describe('Bot Builder Run with a prepared market feed', () => {
         expect(dbot.interpreter).not.toBe(prepared);
     });
 });
+
+it('yields during Advanced settlement without reading the generic Builder tick feed', () => {
+    const previousBlockly = window.Blockly;
+    window.Blockly = {
+        JavaScript: {
+            javascriptGenerator: {
+                workspaceToCode: () => [
+                    'BinaryBotPrivateInit = function () { window.leastDigitSettings = { advanced: true }; };',
+                    'BinaryBotPrivateStart = function () { BinaryBotPrivateHasCalledTradeOptions = true; };',
+                ].join('\n'),
+            },
+        },
+    };
+    const bot = { getLastTick: jest.fn() };
+    const sleep = jest.fn();
+    const watch = jest.fn(name => {
+        if (name === 'before') return false;
+        if (sleep.mock.calls.length) return false;
+        if (watch.mock.calls.length > 2) throw new Error('Settlement loop did not yield');
+        return true;
+    });
+    try {
+        const run = new Function('Bot', 'watch', 'sleep', 'window', dbot.generateCode());
+        run(bot, watch, sleep, {});
+        expect(sleep).toHaveBeenCalledWith(0.01);
+        expect(bot.getLastTick).not.toHaveBeenCalled();
+    } finally {
+        window.Blockly = previousBlockly;
+    }
+});
