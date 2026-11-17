@@ -1,6 +1,6 @@
 import { createLeastDigitRuntime, getLeastDigit, getLeastDigitRecovery, validateLeastDigitSettings } from '../least-digit-runtime';
 
-const createFixture = async (symbols = ['A', 'B', 'C']) => {
+const createFixture = async (symbols = ['A', 'B', 'C'], advanced = false) => {
     const listeners = new Set();
     const pricesBySymbol = { A: [101, 102, 103, 104, 105, 106, 107, 108, 109],
         B: [100, 101, 102, 103, 104, 105, 106, 107, 108],
@@ -23,15 +23,76 @@ const createFixture = async (symbols = ['A', 'B', 'C']) => {
             msg_type: 'tick', subscription: { id: symbol }, tick: { symbol, epoch, quote: 100 + digit, pip_size: 0 },
         } });
     };
+    let sessionProfit = 0;
     const runtime = createLeastDigitRuntime({
-        symbols, initialSymbol: 'B', settings: { ticks: 9, over: 3, under: 8 },
+        symbols, initialSymbol: 'B',
+        settings: advanced ? { ticks: 9, over: 2, under: 7, advanced: true } : { ticks: 9, over: 3, under: 8 },
         getApi: () => api, getPrecision: () => 0, isCurrent: () => true, notify: jest.fn(),
+        getSessionProfit: () => sessionProfit,
     });
     await runtime.start();
-    return { runtime, api, push };
+    return { runtime, api, push, reportProfit: value => { sessionProfit = value; } };
 };
 
 const settled = (contract_id, sell_price, is_sold = 1) => ({ contract_id, buy_price: 1, sell_price, is_sold });
+
+it.each([0, 1])('keeps Advanced recoveries on their market and exits the series at P&L %i', async pnl => {
+    const { runtime, push, reportProfit } = await createFixture(['A', 'B', 'C'], true);
+    try {
+        push('B', 0);
+        push('C', 9);
+        const execute = (symbol, type, barrier, payout, id) => {
+            const order = runtime.reserve();
+            expect(order).toMatchObject({ symbol, contractType: type, barrier });
+            expect(runtime.canSubmit(order)).toBe(true);
+            expect(runtime.reserve()).toBeNull();
+            expect(runtime.confirm(order.id, id)).toBe(true);
+            expect(runtime.settle(settled(id, payout))).toBe(true);
+            expect(runtime.settle(settled(id, payout))).toBe(false);
+        };
+        execute('B', 'DIGITDIFF', 9, 0, 'differs');
+        execute('B', 'DIGITOVER', 2, 0, 'initial');
+        execute('B', 'DIGITUNDER', 6, 0, 'repeat-one');
+        execute('B', 'DIGITUNDER', 6, 1, 'repeat-even');
+        reportProfit(pnl);
+        execute('B', 'DIGITUNDER', 6, 2, 'repeat-win');
+        expect(runtime.reserve()).toMatchObject({ symbol: 'C', contractType: 'DIGITDIFF' });
+    } finally {
+        runtime.stop();
+    }
+});
+
+it('rotates after a negative-P&L recovery win and resumes Differs only once positive', async () => {
+    const { runtime, push, reportProfit } = await createFixture(['A', 'B', 'C'], true);
+    try {
+        push('A', 1);
+        push('B', 1);
+        push('C', 9);
+        const execute = (symbol, type, barrier, payout, id) => {
+            const order = runtime.reserve();
+            expect(order).toMatchObject({ symbol, contractType: type, barrier });
+            expect(runtime.confirm(order.id, id)).toBe(true);
+            expect(runtime.settle(settled(id, payout))).toBe(true);
+        };
+        reportProfit(-1);
+        execute('B', 'DIGITDIFF', 0, 0, 'differs');
+        execute('B', 'DIGITUNDER', 7, 0, 'initial');
+        execute('B', 'DIGITOVER', 3, 2, 'repeat-win');
+        push('B', 0, 11);
+        execute('A', 'DIGITOVER', 1, 0, 'rotating-loss');
+        execute('A', 'DIGITOVER', 2, 0, 'recovery-loss');
+        reportProfit(0);
+        execute('A', 'DIGITUNDER', 6, 2, 'recovery-win');
+        execute('C', 'DIGITOVER', 1, 2, 'rotating-break-even');
+        reportProfit(1);
+        execute('B', 'DIGITUNDER', 8, 2, 'rotating-win');
+        expect(runtime.reserve()).toMatchObject({ symbol: 'C', contractType: 'DIGITDIFF' });
+        runtime.stop();
+        expect(runtime.reserve()).toBeNull();
+    } finally {
+        runtime.stop();
+    }
+});
 
 it('uses all digits, breaks ties by digit order and maps every recovery digit', () => {
     expect(getLeastDigit([1, 1, 3, 3, 1, 1, 3, 3, 1, 3])).toBe(0);

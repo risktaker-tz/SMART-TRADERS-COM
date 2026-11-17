@@ -273,6 +273,7 @@ const getBotInterface = tradeEngine => {
             const runtime = createLeastDigitRuntime({
                 symbols, initialSymbol, settings, getApi, isCurrent, notify,
                 getPrecision: symbol => api_base.pip_sizes?.[symbol],
+                getSessionProfit: () => tradeEngine.sessionProfit,
             });
             tradeEngine.leastDigitRuntime = runtime;
             notify('Scanning | Analyzing ' + settings.ticks + ' ticks per market');

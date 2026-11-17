@@ -332,6 +332,7 @@ class DBot {
                 return false;
             }
             function BinaryBotPrivateTickAnalysis() {
+                if (window.leastDigitSettings && window.leastDigitSettings.advanced && !BinaryBotPrivateTickAnalysisList.length) return;
                 var currentTickTime = Bot.getLastTick(true);
                 while (currentTickTime === 'MarketIsClosed') {
                     sleep(5);
