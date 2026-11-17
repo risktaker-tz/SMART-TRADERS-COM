@@ -99,7 +99,7 @@ it.each([
     expect(api.forget).toHaveBeenCalledWith('incomplete-history');
 });
 
-it.each(['stop', 'timeout'])('cancels pending Least Digit history on %s and releases any late subscription', async mode => {
+it('releases a late Least Digit subscription after Stop', async () => {
     jest.useFakeTimers();
     const api = createApi();
     const history = { size: 2, startupTimeoutMs: 5000, seed: jest.fn(), observe: jest.fn(), invalidate: jest.fn() };
@@ -108,8 +108,7 @@ it.each(['stop', 'timeout'])('cancels pending Least Digit history on %s and rele
     const feed = createVolatilityRotationFeed(api, 'R_10', () => 2, () => true, history);
     try {
         const starting = feed.start();
-        if (mode === 'stop') feed.stop();
-        else jest.advanceTimersByTime(5000);
+        feed.stop();
         await expect(starting).resolves.toBe(false);
         reply({ subscription: { id: 'late-stream' } });
         await Promise.resolve();
@@ -119,5 +118,52 @@ it.each(['stop', 'timeout'])('cancels pending Least Digit history on %s and rele
     } finally {
         feed.stop();
         jest.useRealTimers();
+    }
+});
+
+it('yields scanning time to other markets and still accepts valid late history', async () => {
+    jest.useFakeTimers();
+    const api = createApi();
+    const history = { size: 2, startupTimeoutMs: 5000, seed: jest.fn(), observe: jest.fn(), invalidate: jest.fn() };
+    let reply;
+    api.send.mockImplementation(() => new Promise(resolve => { reply = resolve; }));
+    const feed = createVolatilityRotationFeed(api, 'R_10', () => 2, () => true, history);
+    try {
+        const starting = feed.start();
+        jest.advanceTimersByTime(5000);
+        await expect(starting).resolves.toBe(false);
+        expect(history.invalidate).not.toHaveBeenCalled();
+        reply({
+            echo_req: { ticks_history: 'R_10' },
+            history: { times: [100, 101], prices: [100.01, 100.02] },
+            subscription: { id: 'late-stream' },
+        });
+        await Promise.resolve();
+        api.push(marketTick('R_10', 'late-stream', 102));
+        expect(history.observe).toHaveBeenCalledWith({ digit: 1, epoch: 102 });
+        expect(api.forget).not.toHaveBeenCalled();
+        expect(api.send).toHaveBeenCalledTimes(1);
+    } finally {
+        feed.stop();
+        jest.useRealTimers();
+    }
+});
+
+it('uses the most recent requested ticks when Deriv returns one extra tick for a Least Digit subscription', async () => {
+    const api = createApi();
+    api.send.mockResolvedValue({
+        echo_req: { ticks_history: 'R_10' },
+        history: { times: [100, 101, 102], prices: [100.01, 100.02, 100.03] },
+        subscription: { id: 'surplus-history' },
+    });
+    const history = { size: 2, acceptExtraHistory: true, seed: jest.fn(), observe: jest.fn(), invalidate: jest.fn() };
+    const feed = createVolatilityRotationFeed(api, 'R_10', () => 2, () => true, history);
+    try {
+        await expect(feed.start()).resolves.toBe(true);
+        expect(history.seed).toHaveBeenCalledWith([{ epoch: 101, digit: 2 }, { epoch: 102, digit: 3 }]);
+        api.push(marketTick('R_10', 'surplus-history', 103, 100.04));
+        expect(history.observe).toHaveBeenCalledWith({ epoch: 103, digit: 4 });
+    } finally {
+        feed.stop();
     }
 });
