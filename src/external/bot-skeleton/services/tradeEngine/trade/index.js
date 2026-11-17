@@ -212,7 +212,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         if (this.symbol !== symbol || !this.checkTicksPromiseExists()) void this.watchTicks(symbol);
     }
 
-    start(tradeOptions, managesOwnEntry = false) {
+    start(tradeOptions) {
         if (!this.options) {
             throw createError('NotInitialized', localize('Bot.init is not called'));
         }
@@ -233,7 +233,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         // This prevents issues when user switches accounts between bot runs
         this.updateAccountInfo();
 
-        globalObserver.emit('bot.running', { awaitingEntry: managesOwnEntry });
+        globalObserver.emit('bot.running');
 
         const validated_trade_options = this.validateTradeOptions(tradeOptions);
 
@@ -336,7 +336,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const stoppedScanToken = `stopped:${Date.now()}`;
         const hadCandleOpenMonitor = Boolean(monitorReplaceKey || monitorBlockId);
         const hadActiveTradeCountdown = Boolean(tradeReplaceKey || tradeBlockId);
-        const hadMarketScan = this.multiMarketSynchronizedEntryScanInProgress;
+        const hadMarketScan =
+            this.multiMarketSynchronizedEntryScanInProgress ||
+            Boolean(this.pendingMultiMarketScanToken && !`${this.pendingMultiMarketScanToken}`.startsWith('stopped:'));
 
         this.runtimeMonitorsStopped = true;
         // Stop must block every new purchase immediately, while an already

@@ -422,15 +422,21 @@ export default class TicksService {
     };
 
     unsubscribeFromTicksService() {
-        this.ticks_history_promise = null;
-        // Dispatch both cleanup requests before a restart can subscribe again.
-        const cleanup = Promise.allSettled([this.forget(), this.forgetCandleSubscription()]);
-        return new Promise(resolve => {
-            const timeout = setTimeout(resolve, 2000);
-            void cleanup.then(() => {
-                clearTimeout(timeout);
-                resolve();
-            });
+        return new Promise((resolve, reject) => {
+            this.forget()
+                .then(() => {
+                    try {
+                        this.forgetCandleSubscription()
+                            .then(() => {
+                                resolve();
+                            })
+                            .catch(reject);
+                    } catch (e) {
+                        reject(e);
+                    }
+                })
+                .catch(reject);
+            this.ticks_history_promise = null;
         });
     }
 }

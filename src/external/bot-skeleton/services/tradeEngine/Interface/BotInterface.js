@@ -252,16 +252,9 @@ const getBotInterface = tradeEngine => {
             const settings = validateLeastDigitSettings(config);
             const account = V2GetActiveClientId();
             const session = tradeEngine.getRuntimeSessionId();
-            const notify = message => globalObserver.emit('ui.log.notify', { message, sound: 'silent' });
-            notify('Scanning | Checking selected markets');
-            let timer;
-            const available = await Promise.race([
-                getAdvancedMarketGroupSymbols('digit_supported_indices'),
-                new Promise((_, reject) => {
-                    timer = setTimeout(() => reject(new Error('Deriv did not return the selected markets. Try running again.')), 10000);
-                }),
-            ]).finally(() => clearTimeout(timer));
-            const supported = new Set(available.map(market => market.symbol));
+            const supported = new Set(
+                (await getAdvancedMarketGroupSymbols('digit_supported_indices')).map(market => market.symbol)
+            );
             if (tradeEngine.getRuntimeSessionId() !== session || V2GetActiveClientId() !== account) return false;
             const symbols = [...new Set(selectedSymbols)].filter(symbol => supported.has(symbol));
             if (!account || !symbols.length || tradeEngine.isRuntimeMonitorStopped()) return false;
@@ -275,6 +268,7 @@ const getBotInterface = tradeEngine => {
                 return token && V2GetActiveClientId() === account && api_base.account_info?.loginid === account &&
                     api_base.token === token && api?.connection?.readyState === 1 ? api : null;
             };
+            const notify = message => globalObserver.emit('ui.log.notify', { message, sound: 'silent' });
             tradeEngine.leastDigitRuntime?.stop();
             const runtime = createLeastDigitRuntime({
                 symbols, initialSymbol, settings, getApi, isCurrent, notify,

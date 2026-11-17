@@ -124,7 +124,6 @@ export default class RunPanelStore {
     contract_stage: TContractStage = contract_stages.NOT_RUNNING;
     dialog_options = {};
     has_open_contract = false;
-    private tracksConfirmedContracts = false;
     is_running = false;
     is_statistics_info_modal_open = false;
     is_drawer_open = true;
@@ -589,9 +588,8 @@ export default class RunPanelStore {
         };
     };
 
-    onBotRunningEvent = ({ awaitingEntry = false } = {}) => {
-        this.tracksConfirmedContracts = awaitingEntry;
-        this.setHasOpenContract(!awaitingEntry);
+    onBotRunningEvent = () => {
+        this.setHasOpenContract(true);
 
         // prevent new version update
         const ignore_new_version = new Event('IgnorePWAUpdate');
@@ -674,7 +672,6 @@ export default class RunPanelStore {
                 break;
             }
             case 'contract.purchase_received': {
-                if (this.tracksConfirmedContracts) this.setHasOpenContract(true);
                 this.is_contracy_buying_in_progress = false;
                 this.setContractStage(contract_stages.PURCHASE_RECEIVED);
                 if (this.run_id && this.saved_workspace_run_id !== this.run_id) {
@@ -696,7 +693,6 @@ export default class RunPanelStore {
                 break;
             }
             case 'contract.sold': {
-                if (this.tracksConfirmedContracts) this.setHasOpenContract(false);
                 this.is_sell_requested = false;
                 this.setContractStage(contract_stages.CONTRACT_CLOSED);
                 break;
