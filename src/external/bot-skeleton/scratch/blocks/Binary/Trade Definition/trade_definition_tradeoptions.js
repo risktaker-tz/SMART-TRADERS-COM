@@ -3092,11 +3092,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             });
         }
 
-        if (window.leastDigitSettings && window.leastDigitSettings.advanced) {
-            Bot.start(BinaryBotPrivateTradeOptions, true);
-        } else {
-            Bot.start(BinaryBotPrivateTradeOptions);
-        }
+        Bot.start(BinaryBotPrivateTradeOptions);
         BinaryBotPrivateHasCalledTradeOptions = true;
     `;
 

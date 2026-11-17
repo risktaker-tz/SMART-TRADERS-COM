@@ -1,10 +1,10 @@
 const Blockly = window.Blockly;
 const generator = Blockly.JavaScript.javascriptGenerator;
 
-const createSettingsBlock = label => ({
+Blockly.Blocks.least_digit_settings = {
     init() {
         this.jsonInit({
-            message0: label + 'Analysis ticks %1 | Over recovery prediction %2 | Under recovery prediction %3',
+            message0: 'Analysis ticks %1 | Over recovery prediction %2 | Under recovery prediction %3',
             args0: [
                 { type: 'field_number', name: 'TICKS', value: 1000, min: 1, max: 1000, precision: 1 },
                 { type: 'field_number', name: 'OVER', value: 2, min: 0, max: 8, precision: 1 },
@@ -16,10 +16,7 @@ const createSettingsBlock = label => ({
         });
     },
     restricted_parents: ['trade_definition'],
-});
-
-Blockly.Blocks.least_digit_settings = createSettingsBlock('');
-Blockly.Blocks.least_digit_advanced_settings = createSettingsBlock('Advanced | ');
+};
 
 Blockly.Blocks.least_digit_purchase = {
     init() {
@@ -33,18 +30,14 @@ Blockly.Blocks.least_digit_settlement = {
     },
 };
 
-const generateSettings = (block, advanced) => {
+generator.forBlock.least_digit_settings = block => {
     const settings = {
         ticks: Number(block.getFieldValue('TICKS')),
         over: Number(block.getFieldValue('OVER')),
         under: Number(block.getFieldValue('UNDER')),
-        ...(advanced ? { advanced: true } : {}),
     };
     return 'window.leastDigitSettings = ' + JSON.stringify(settings) + ';\n';
 };
-
-generator.forBlock.least_digit_settings = block => generateSettings(block, false);
-generator.forBlock.least_digit_advanced_settings = block => generateSettings(block, true);
 
 generator.forBlock.least_digit_purchase = () => `
 if (!window.leastDigitMonitorStarted) {

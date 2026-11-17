@@ -212,7 +212,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         if (this.symbol !== symbol || !this.checkTicksPromiseExists()) void this.watchTicks(symbol);
     }
 
-    start(tradeOptions, awaitsAdvancedEntry = false) {
+    start(tradeOptions) {
         if (!this.options) {
             throw createError('NotInitialized', localize('Bot.init is not called'));
         }
@@ -233,8 +233,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         // This prevents issues when user switches accounts between bot runs
         this.updateAccountInfo();
 
-        if (awaitsAdvancedEntry) globalObserver.emit('bot.running', { awaitsAdvancedEntry });
-        else globalObserver.emit('bot.running');
+        globalObserver.emit('bot.running');
 
         const validated_trade_options = this.validateTradeOptions(tradeOptions);
 

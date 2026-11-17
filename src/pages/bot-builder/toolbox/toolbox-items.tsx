@@ -148,7 +148,6 @@ export const ToolboxItems = () =>
                 <Block type='volatility_rotation_over_entry_prediction' />
                 <Block type='qualified_digit_settings' />
                 <Block type='least_digit_settings' />
-                <Block type='least_digit_advanced_settings' />
                 <Block type='volatility_rotation_over_recovery_prediction' />
                 <Block type='volatility_rotation_over_final_prediction' />
                 <Block type='volatility_rotation_under_entry_prediction' />
