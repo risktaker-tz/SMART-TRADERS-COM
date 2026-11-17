@@ -1,12 +1,12 @@
 import { createVolatilityRotationFeed } from './volatility-rotation-feed';
 
-export function validateLeastDigitSettings({ ticks, over, under }) {
+export function validateLeastDigitSettings({ ticks, over, under, finalRecovery }) {
     if (!Number.isInteger(ticks) || ticks < 1 || ticks > 1000 ||
         !Number.isInteger(over) || over < 0 || over > 8 ||
         !Number.isInteger(under) || under < 1 || under > 9) {
         throw new RangeError('Check the analysis tick count and recovery barriers.');
     }
-    return { ticks, over, under };
+    return finalRecovery ? { ticks, over, under, finalRecovery: validateLeastDigitSettings(finalRecovery) } : { ticks, over, under };
 }
 
 export function getLeastDigit(counts) {
@@ -20,6 +20,8 @@ export function getLeastDigitRecovery(digit, settings) {
 }
 
 export function createLeastDigitRuntime({ symbols, initialSymbol, settings, getApi, getPrecision, isCurrent, notify }) {
+    const final = settings.finalRecovery;
+    const historySize = Math.max(settings.ticks, final?.ticks ?? 0);
     const feeds = new Map();
     const markets = new Map();
     let active = true;
@@ -50,22 +52,25 @@ export function createLeastDigitRuntime({ symbols, initialSymbol, settings, getA
                 if (!feedCurrent()) return;
                 if (feeds.has(symbol)) continue;
                 const feed = createVolatilityRotationFeed(api, symbol, () => getPrecision(symbol), feedCurrent, {
-                    size: settings.ticks,
+                    size: historySize,
                     seed(history) {
                         const counts = Array(10).fill(0);
                         const digits = history.map(({ digit }) => {
                             counts[digit]++;
                             return digit;
                         });
+                        if (historySize > settings.ticks) {
+                            for (const digit of digits.slice(0, historySize - settings.ticks)) counts[digit]--;
+                        }
                         markets.set(symbol, { counts, digits, index: 0, lastUpdate: 0 });
                     },
                     observe({ digit }) {
                         const market = markets.get(symbol);
                         if (!market) return;
-                        market.counts[market.digits[market.index]]--;
+                        market.counts[market.digits[(market.index + historySize - settings.ticks) % historySize]]--;
                         market.digits[market.index] = digit;
                         market.counts[digit]++;
-                        market.index = (market.index + 1) % settings.ticks;
+                        market.index = (market.index + 1) % historySize;
                         market.lastUpdate = Date.now();
                         wake?.();
                     },
@@ -84,19 +89,44 @@ export function createLeastDigitRuntime({ symbols, initialSymbol, settings, getA
         }
     }
 
+    function freshMarket(symbol) {
+        const market = markets.get(symbol);
+        return feedApi === getApi() && market?.lastUpdate && Date.now() - market.lastUpdate <= 5000 ? market : null;
+    }
+
+    function finalOrder(symbol, market) {
+        const counts = Array(10).fill(0);
+        for (let offset = 0; offset < final.ticks; offset++) {
+            const index = (market.index + historySize - 1 - offset) % historySize;
+            counts[market.digits[index]]++;
+        }
+        const digit = getLeastDigit(counts);
+        if (digit === 4 || digit === 5) return null;
+        counts[digit] = Infinity;
+        const second = getLeastDigit(counts);
+        const over = digit <= 3;
+        return { symbol, digit, preferred: over ? second <= 3 : second >= 6,
+            contractType: over ? 'DIGITOVER' : 'DIGITUNDER', barrier: over ? final.over : final.under };
+    }
+
     function select() {
         if (!current() || !getApi() || cycle?.phase === 'pending' || cycle?.phase === 'active') return null;
         if (cycle?.phase === 'recovery') return { ...getLeastDigitRecovery(cycle.digit, settings), symbol: cycle.symbol };
 
         const startIndex = lastMarket ? symbols.indexOf(lastMarket) + 1 : Math.max(0, marketIndex);
+        const secondRecovery = cycle?.phase === 'final';
+        let eligible;
         for (let offset = 0; offset < symbols.length; offset++) {
             const symbol = symbols[(startIndex + offset) % symbols.length];
-            const market = markets.get(symbol);
-            if (symbol !== lastMarket && feedApi === getApi() && market?.lastUpdate && Date.now() - market.lastUpdate <= 5000) {
-                return { symbol, contractType: 'DIGITDIFF', barrier: getLeastDigit(market.counts) };
-            }
+            if (symbol === lastMarket) continue;
+            const market = freshMarket(symbol);
+            if (!market) continue;
+            if (!secondRecovery) return { symbol, contractType: 'DIGITDIFF', barrier: getLeastDigit(market.counts) };
+            const order = finalOrder(symbol, market);
+            if (order?.preferred) return order;
+            eligible ??= order;
         }
-        return null;
+        return eligible ?? null;
     }
 
     return {
@@ -106,9 +136,9 @@ export function createLeastDigitRuntime({ symbols, initialSymbol, settings, getA
             let order = select();
             if (order) return order;
             if (!current()) return null;
-            if (!waiting && !cycle) {
+            if (!waiting && (!cycle || cycle.phase === 'final')) {
                 waiting = true;
-                notify('Scanning | Waiting for a ready market');
+                notify(cycle ? 'Second recovery | Waiting for an eligible market' : 'Scanning | Waiting for a ready market');
             }
             await new Promise(resolve => {
                 const timer = setTimeout(() => wake?.(), 500);
@@ -126,25 +156,28 @@ export function createLeastDigitRuntime({ symbols, initialSymbol, settings, getA
             if (!order) return null;
             waiting = false;
             if (!cycle) {
-                cycle = { id: ++sequence, symbol: order.symbol, digit: order.barrier, recovery: false };
+                cycle = { id: ++sequence, symbol: order.symbol, digit: order.barrier, stage: 'primary' };
                 notify(order.symbol + ' | Least digit: ' + order.barrier);
             } else {
-                cycle.recovery = true;
+                cycle.stage = cycle.phase;
+                cycle.symbol = order.symbol;
+                if (cycle.stage === 'final') notify(order.symbol + ' | Second recovery | Least digit: ' + order.digit);
             }
             cycle.phase = 'pending';
             return { ...order, id: cycle.id };
         },
         canSubmit(order) {
             if (!current() || !getApi() || cycle?.id !== order.id || cycle.phase !== 'pending') return false;
-            if (cycle.recovery) return true;
-            const market = markets.get(order.symbol);
-            return feedApi === getApi() && !!market?.lastUpdate && Date.now() - market.lastUpdate <= 5000 &&
+            if (cycle.stage === 'recovery') return true;
+            const market = freshMarket(order.symbol);
+            if (!market) return false;
+            return cycle.stage === 'final' ? finalOrder(order.symbol, market)?.digit === order.digit :
                 getLeastDigit(market.counts) === order.barrier;
         },
         releaseUnsubmitted(id) {
             if (cycle?.id !== id || cycle.phase !== 'pending') return;
-            if (cycle.recovery) cycle.phase = 'recovery';
-            else cycle = undefined;
+            if (cycle.stage === 'primary') cycle = undefined;
+            else cycle.phase = cycle.stage;
         },
         confirm(id, contractId) {
             if (cycle?.id !== id || cycle.phase !== 'pending' || !contractId) return false;
@@ -158,13 +191,19 @@ export function createLeastDigitRuntime({ symbols, initialSymbol, settings, getA
             const profit = Number(contract.sell_price) - Number(contract.buy_price);
             if (!Number.isFinite(profit)) return false;
             const outcome = profit < 0 ? 'LOSS' : profit > 0 ? 'WIN' : 'BREAK EVEN';
-            if (!cycle.recovery && profit < 0) {
+            if (cycle.stage === 'primary' && profit < 0) {
                 const recovery = getLeastDigitRecovery(cycle.digit, settings);
                 const label = recovery.contractType === 'DIGITUNDER' ? 'Under ' : 'Over ';
                 notify(cycle.symbol + ' | Differs LOSS | Recovery: ' + label + recovery.barrier);
                 cycle.phase = 'recovery';
+            } else if (final && ((cycle.stage === 'recovery' && profit < 0) || (cycle.stage === 'final' && profit <= 0))) {
+                const label = cycle.stage === 'final' ? 'Second recovery ' : 'Recovery ';
+                notify(cycle.symbol + ' | ' + label + outcome + ' | Rotating for second recovery');
+                lastMarket = cycle.symbol;
+                cycle.phase = 'final';
             } else {
-                notify(cycle.symbol + ' | ' + (cycle.recovery ? 'Recovery ' : 'Differs ') + outcome + ' | Rotating');
+                const label = { primary: 'Differs ', recovery: 'Recovery ', final: 'Second recovery ' }[cycle.stage];
+                notify(cycle.symbol + ' | ' + label + outcome + ' | Rotating');
                 lastMarket = cycle.symbol;
                 cycle = undefined;
             }

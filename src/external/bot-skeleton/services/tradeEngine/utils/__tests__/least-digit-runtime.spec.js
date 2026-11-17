@@ -1,6 +1,6 @@
 import { createLeastDigitRuntime, getLeastDigit, getLeastDigitRecovery, validateLeastDigitSettings } from '../least-digit-runtime';
 
-const createFixture = async (symbols = ['A', 'B', 'C']) => {
+const createFixture = async (symbols = ['A', 'B', 'C'], finalRecovery) => {
     const listeners = new Set();
     const pricesBySymbol = { A: [101, 102, 103, 104, 105, 106, 107, 108, 109],
         B: [100, 101, 102, 103, 104, 105, 106, 107, 108],
@@ -24,7 +24,7 @@ const createFixture = async (symbols = ['A', 'B', 'C']) => {
         } });
     };
     const runtime = createLeastDigitRuntime({
-        symbols, initialSymbol: 'B', settings: { ticks: 9, over: 3, under: 8 },
+        symbols, initialSymbol: 'B', settings: { ticks: 9, over: 3, under: 8, finalRecovery },
         getApi: () => api, getPrecision: () => 0, isCurrent: () => true, notify: jest.fn(),
     });
     await runtime.start();
@@ -109,6 +109,38 @@ it('rejects a pending proposal when the least digit changes and refreshes the pr
         expect(runtime.canSubmit(refreshed)).toBe(true);
         runtime.stop();
         expect(runtime.canSubmit(refreshed)).toBe(false);
+    } finally {
+        runtime.stop();
+    }
+});
+
+it('prefers two qualifying digits, rotates after a second recovery loss and returns to Differs on a win', async () => {
+    const { runtime, push } = await createFixture(['A', 'B', 'C'], { ticks: 9, over: 3, under: 6 });
+    try {
+        push('A', 1);
+        push('B', 0);
+        push('C', 0);
+        const primary = runtime.reserve();
+        expect(primary).toMatchObject({ symbol: 'B', contractType: 'DIGITDIFF', barrier: 9 });
+        expect(runtime.confirm(primary.id, 'differs')).toBe(true);
+        expect(runtime.settle(settled('differs', 0))).toBe(true);
+        const first = runtime.reserve();
+        expect(first).toMatchObject({ symbol: 'B', contractType: 'DIGITOVER', barrier: 3 });
+        expect(runtime.confirm(first.id, 'first')).toBe(true);
+        expect(runtime.settle(settled('first', 0))).toBe(true);
+
+        const preferred = runtime.reserve();
+        expect(preferred).toMatchObject({ symbol: 'A', contractType: 'DIGITOVER', barrier: 3, preferred: true });
+        expect(runtime.canSubmit(preferred)).toBe(true);
+        expect(runtime.confirm(preferred.id, 'second')).toBe(true);
+        expect(runtime.settle(settled('second', 0))).toBe(true);
+        expect(runtime.settle(settled('second', 0))).toBe(false);
+
+        const next = runtime.reserve();
+        expect(next).toMatchObject({ symbol: 'B', contractType: 'DIGITUNDER', barrier: 6, preferred: false });
+        expect(runtime.confirm(next.id, 'third')).toBe(true);
+        expect(runtime.settle(settled('third', 2))).toBe(true);
+        expect(runtime.reserve()).toMatchObject({ symbol: 'C', contractType: 'DIGITDIFF' });
     } finally {
         runtime.stop();
     }
