@@ -336,9 +336,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const stoppedScanToken = `stopped:${Date.now()}`;
         const hadCandleOpenMonitor = Boolean(monitorReplaceKey || monitorBlockId);
         const hadActiveTradeCountdown = Boolean(tradeReplaceKey || tradeBlockId);
-        const hadMarketScan =
-            this.multiMarketSynchronizedEntryScanInProgress ||
-            Boolean(this.pendingMultiMarketScanToken && !`${this.pendingMultiMarketScanToken}`.startsWith('stopped:'));
+        const hadMarketScan = this.multiMarketSynchronizedEntryScanInProgress;
 
         this.runtimeMonitorsStopped = true;
         // Stop must block every new purchase immediately, while an already

@@ -332,6 +332,8 @@ class DBot {
                 return false;
             }
             function BinaryBotPrivateTickAnalysis() {
+                // Least Digit owns its market feeds. The Builder tick is needed only for added tick-analysis blocks.
+                if (window.leastDigitSettings && !BinaryBotPrivateTickAnalysisList.length) return;
                 var currentTickTime = Bot.getLastTick(true);
                 while (currentTickTime === 'MarketIsClosed') {
                     sleep(5);

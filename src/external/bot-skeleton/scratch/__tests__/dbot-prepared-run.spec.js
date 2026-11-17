@@ -80,3 +80,33 @@ describe('Bot Builder Run with a prepared market feed', () => {
         expect(dbot.interpreter).not.toBe(prepared);
     });
 });
+
+it('starts a Least Digit run without waiting on the unrelated Builder tick feed', () => {
+    const previousBlockly = window.Blockly;
+    window.Blockly = {
+        JavaScript: {
+            javascriptGenerator: {
+                workspaceToCode: () => [
+                    'BinaryBotPrivateInit = function () { window.leastDigitSettings = { ticks: 1000 }; };',
+                    'BinaryBotPrivateStart = function () { Bot.start(); BinaryBotPrivateHasCalledTradeOptions = true; };',
+                    'BinaryBotPrivateBeforePurchase = function () { Bot.purchaseLeastDigit(); };',
+                ].join('\n'),
+            },
+        },
+    };
+    const bot = {
+        start: jest.fn(),
+        getLastTick: jest.fn(() => { throw new Error('Builder tick feed is unavailable'); }),
+        purchaseLeastDigit: jest.fn(),
+    };
+    const watch = jest.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    try {
+        const run = new Function('Bot', 'watch', 'sleep', 'window', dbot.generateCode());
+        run(bot, watch, jest.fn(), {});
+        expect(bot.getLastTick).not.toHaveBeenCalled();
+        expect(bot.start).toHaveBeenCalledTimes(1);
+        expect(bot.purchaseLeastDigit).toHaveBeenCalledTimes(1);
+    } finally {
+        window.Blockly = previousBlockly;
+    }
+});
