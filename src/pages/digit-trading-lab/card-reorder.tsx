@@ -195,6 +195,21 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             trading: 'Advanced Over & Under Pro Trading',
         },
     },
+    hybrid_automation: {
+        // Hybrid Automation card layout (blueprint §2): Trade Settings →
+        // Start/Stop Control → the tool's status/execution view → the
+        // reused Market Category card → the Live Market Qualification
+        // Monitor directly below it. The Trade Settings and Start/Stop
+        // cards arrive as the TradingPanel fragments wrapped by the lab.
+        defaults: ['trade_settings', 'start_stop', 'hybrid_status', 'market_category', 'hybrid_monitor'],
+        titles: {
+            trade_settings: 'Trade Settings',
+            start_stop: 'Start/Stop Control',
+            hybrid_status: 'Hybrid Automation',
+            market_category: 'Market Category',
+            hybrid_monitor: 'Live Market Qualification Monitor',
+        },
+    },
     signal_seeker: {
         // The Signal Seeker EXACT six-card layout (enhancement spec §1 —
         // the final user decision, top to bottom): the pinned "Trading

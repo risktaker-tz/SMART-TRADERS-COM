@@ -75,6 +75,12 @@ export type DigitContractType =
     | 'matches_differs'
     | 'matches_tool'
     | 'differs_tool'
+    // Hybrid Automation — the lab-side automation tool directly below
+    // the Differs Tool. Purchases the EXISTING DIGITDIFF / DIGITOVER /
+    // DIGITUNDER contracts through the shared engine (least-digit
+    // equality patterns + streak-breakout recovery) — never a new
+    // broker code.
+    | 'hybrid_automation'
     // Signal Seeker — the lab-side rotation+sequencer tool directly below
     // the Differs Tool. Purchases ONLY the existing DIGITOVER /
     // DIGITUNDER contracts with strategy-fixed barriers (Over 1 / Under 6
@@ -273,6 +279,16 @@ export interface ContractTypeConfig {
     // per-market filters bridge onto them).
     signalSeekerMarketGroups: Record<string, boolean>;
     signalSeekerMarkets: Record<string, boolean>;
+    // ─── Hybrid Automation ───
+    // The tool's eligible-market selection (the reused Market Category
+    // card bridges onto these two fields exactly like Signal Seeker's)
+    // and its recovery prediction barriers (defaults Over 2 / Under 7;
+    // editing a barrier NEVER changes the fixed streak/breakout
+    // detection ranges — blueprint §6).
+    hybridMarketGroups: Record<string, boolean>;
+    hybridMarkets: Record<string, boolean>;
+    hybridOverBarrier: number;
+    hybridUnderBarrier: number;
     // ─── Advanced Over & Under Pro Tool ───
     // Surgical sibling of the Differs Tool. Ranks markets by the OUP
     // directional + four-rank gap qualification rule (Strong Over /
@@ -842,6 +858,13 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     // established monitor default); the strategy owns contract + barrier.
     signalSeekerMarketGroups: normalizeAutoMarketGroups(),
     signalSeekerMarkets: {},
+    // Hybrid Automation defaults — Martingale money management is THIS
+    // tool's default only (blueprint §1.3/§8); every other tool keeps
+    // its own default. Recovery barriers default to Over 2 / Under 7.
+    hybridMarketGroups: normalizeAutoMarketGroups(),
+    hybridMarkets: {},
+    hybridOverBarrier: 2,
+    hybridUnderBarrier: 7,
     // Advanced Over & Under Pro Tool defaults — see field docs in
     // ContractTypeConfig. Mirrors the Differs Tool's defaults with the
     // OUP-specific additions (over/under barriers, direction selector).
@@ -4841,6 +4864,14 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
                 differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
                 signal_seeker: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
+                // Hybrid Automation — Martingale is THIS tool's first-use
+                // default only (blueprint §1.3/§8); the stored user choice
+                // always wins over the defaults after the first load.
+                hybrid_automation: mergeStoredConfig(undefined, {
+                    prediction: 'differs',
+                    executionMode: 'continuous',
+                    mmType: 'martingale',
+                }),
                 advanced_over_under_pro: mergeStoredConfig(undefined, {
                     prediction: 'over',
                     executionMode: 'continuous',
@@ -4880,6 +4911,14 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 executionMode: 'continuous',
             }),
             signal_seeker: mergeStoredConfig(parsed.signal_seeker, { executionMode: 'continuous' }),
+            // Hybrid Automation — Martingale default for this tool only;
+            // the user's saved money management (any supported method)
+            // is preserved by the merge order (stored > defaults).
+            hybrid_automation: mergeStoredConfig(parsed.hybrid_automation, {
+                prediction: 'differs',
+                executionMode: 'continuous',
+                mmType: 'martingale',
+            }),
             advanced_over_under_pro: mergeStoredConfig(parsed.advanced_over_under_pro, {
                 prediction: 'over',
                 executionMode: 'continuous',
@@ -4918,6 +4957,11 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
             signal_seeker: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
+            hybrid_automation: mergeStoredConfig(undefined, {
+                prediction: 'differs',
+                executionMode: 'continuous',
+                mmType: 'martingale',
+            }),
             advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' }),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),

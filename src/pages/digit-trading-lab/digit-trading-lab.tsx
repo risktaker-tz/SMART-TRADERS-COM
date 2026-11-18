@@ -379,6 +379,31 @@ import {
     resetSignalSeekerCardOrder,
     resetSignalSeekerFoldStates,
 } from './signal-seeker-reset';
+// Hybrid Automation — the independent tool directly below the Differs
+// Tool (blueprint): pure engine + deps-injected controller + UI cards,
+// reusing the shared purchase/settlement/MM/journal services.
+import {
+    createHybridAutomationController,
+    type HybridController,
+    type HybridControllerSnapshot,
+    type HybridMarketEvent,
+} from './hybrid-automation-controller';
+import {
+    analyzeHybridWindow,
+    buildHybridMonitorEntry,
+    createHybridMarketTracker,
+    observeHybridTick,
+    sortHybridMonitorEntries,
+    HYBRID_OVER_BARRIER_DEFAULT,
+    HYBRID_UNDER_BARRIER_DEFAULT,
+    type HybridMonitorEntry,
+} from './hybrid-automation-engine';
+import { HybridAutomationWorkspace, HybridMonitorCard } from './hybrid-automation-card';
+import {
+    buildHybridAutomationDefaultConfig,
+    resetHybridCardOrder,
+    resetHybridFoldStates,
+} from './hybrid-automation-reset';
 import {
     familyHasBarrierCard,
     formatGrowthRateLabel,
@@ -871,6 +896,7 @@ const DigitTradingLabInner = () => {
         matches_differs: { expiryEpoch: null, isTicks: true },
         matches_tool: { expiryEpoch: null, isTicks: true },
         differs_tool: { expiryEpoch: null, isTicks: true },
+        hybrid_automation: { expiryEpoch: null, isTicks: true },
         signal_seeker: { expiryEpoch: null, isTicks: true },
         rise_fall: { expiryEpoch: null, isTicks: true },
         rise_fall_tool: { expiryEpoch: null, isTicks: true },
@@ -978,6 +1004,7 @@ const DigitTradingLabInner = () => {
     const [oupScannerSelection, setOupScannerSelection] = useState<MatchesScannerSelection | null>(null);
     const [oupScannerConnectionRevision] = useState(0);
     const [sessions, setSessions] = useState<Record<DigitContractType, SessionState>>({
+        hybrid_automation: { ...DEFAULT_SESSION },
         over_under: { ...DEFAULT_SESSION },
         over_under_automation: { ...DEFAULT_SESSION },
         even_odd: { ...DEFAULT_SESSION },
@@ -1083,6 +1110,7 @@ const DigitTradingLabInner = () => {
     const decimalPlacesRef = useRef(streamDecimalPlaces);
     const quoteRevisionRef = useRef(0);
     const fastTradeRevisionRef = useRef<Record<DigitContractType, number>>({
+        hybrid_automation: -1,
         over_under: -1,
         over_under_automation: -1,
         even_odd: -1,
@@ -1107,6 +1135,7 @@ const DigitTradingLabInner = () => {
         accumulators: -1,
     });
     const fastTriggerRevisionRef = useRef<Record<DigitContractType, number>>({
+        hybrid_automation: 0,
         over_under: 0,
         over_under_automation: 0,
         even_odd: 0,
@@ -1147,6 +1176,7 @@ const DigitTradingLabInner = () => {
     const executedStrategySignalsRef = useRef<Set<string>>(new Set());
     const strategySignalLatchesRef = useRef<Record<string, boolean>>({});
     const continuousExecutionReadyRef = useRef<Record<DigitContractType, boolean>>({
+        hybrid_automation: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1171,6 +1201,7 @@ const DigitTradingLabInner = () => {
         accumulators: false,
     });
     const continuousRecoveryAnalysisPendingRef = useRef<Record<DigitContractType, boolean>>({
+        hybrid_automation: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1195,6 +1226,7 @@ const DigitTradingLabInner = () => {
         accumulators: false,
     });
     const continuousRecoveryAnalysisRevisionRef = useRef<Record<DigitContractType, number>>({
+        hybrid_automation: -1,
         over_under: -1,
         over_under_automation: -1,
         even_odd: -1,
@@ -1233,6 +1265,7 @@ const DigitTradingLabInner = () => {
     const strategyLegSessionsRef = useRef<Record<string, SessionState>>({});
     const strategyOpenContractCountRef = useRef<Record<string, number>>({});
     const openContractCountRef = useRef<Record<DigitContractType, number>>({
+        hybrid_automation: 0,
         over_under: 0,
         over_under_automation: 0,
         even_odd: 0,
@@ -1365,6 +1398,7 @@ const DigitTradingLabInner = () => {
 
     // Unsubscribe refs per contract type
     const unsubRefs = useRef<Record<DigitContractType, (() => void) | null>>({
+        hybrid_automation: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1391,6 +1425,7 @@ const DigitTradingLabInner = () => {
 
     // Running loop refs per contract type
     const runningLoopRef = useRef<Record<DigitContractType, boolean>>({
+        hybrid_automation: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1416,6 +1451,7 @@ const DigitTradingLabInner = () => {
     });
 
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
+        hybrid_automation: 0,
         over_under: 0,
         over_under_automation: 0,
         even_odd: 0,
@@ -1441,6 +1477,7 @@ const DigitTradingLabInner = () => {
     });
     const runSequenceRef = useRef(0);
     const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
+        hybrid_automation: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1478,6 +1515,7 @@ const DigitTradingLabInner = () => {
     }, []);
 
     const nextTradeTimerRef = useRef<Record<DigitContractType, ReturnType<typeof setTimeout> | null>>({
+        hybrid_automation: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1502,6 +1540,7 @@ const DigitTradingLabInner = () => {
         accumulators: null,
     });
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
+        hybrid_automation: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1526,6 +1565,7 @@ const DigitTradingLabInner = () => {
         accumulators: null,
     });
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
+        hybrid_automation: new Set(),
         over_under: new Set(),
         over_under_automation: new Set(),
         even_odd: new Set(),
@@ -1584,6 +1624,7 @@ const DigitTradingLabInner = () => {
 
     // Purchase-in-flight guard per contract type (serializes proposal/buy at every speed)
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
+        hybrid_automation: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1608,6 +1649,7 @@ const DigitTradingLabInner = () => {
         accumulators: false,
     });
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
+        hybrid_automation: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1763,6 +1805,7 @@ const DigitTradingLabInner = () => {
     // ── Entry condition refs for matches/differs ──
     // Tracks the previous digit count snapshot to detect changes
     const conditionSnapshotRef = useRef<Record<DigitContractType, DigitDistributionSnapshot | null>>({
+        hybrid_automation: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1986,6 +2029,353 @@ const DigitTradingLabInner = () => {
     const selectOuaScannerMarketRef = useRef<(symbol: string, side?: OuaSide | 'both' | 'route' | boolean) => void>(
         () => {}
     );
+    // ── Hybrid Automation state — surgical sibling of the Signal Seeker ──
+    // The tool owns its own state namespace (`hybrid*`): no existing
+    // tool's refs are read or written here. The live monitor is always
+    // on while the Hybrid view is selected; the execution controller
+    // (Signal Seeker controller architecture) consumes the SAME
+    // per-market feeds through `subscribeMarket` — one subscription per
+    // market, never duplicated (blueprint §3/§7).
+    const hybridControllerRef = useRef<HybridController | null>(null);
+    const [hybridSnapshot, setHybridSnapshot] = useState<HybridControllerSnapshot | null>(null);
+    const [hybridMonitorEntries, setHybridMonitorEntries] = useState<HybridMonitorEntry[]>([]);
+    const [hybridMonitorStatus, setHybridMonitorStatus] = useState('Monitoring enabled markets…');
+    const [hybridFeedEpoch, setHybridFeedEpoch] = useState(0);
+    const [hybridResetEpoch, setHybridResetEpoch] = useState(0);
+    const hybridStartRunRef = useRef<(generation: number) => void>(() => {});
+    const hybridStopRunRef = useRef<() => void>(() => {});
+    /** Lab-side per-market feed registry: ONE live subscription per
+     * market, shared by the monitor and the controller. */
+    const hybridFeedsRef = useRef<
+        Map<
+            string,
+            {
+                digits: number[];
+                observedAt: number;
+                precision: number;
+                lastEpoch: number | null;
+                seq: number;
+                owned: boolean;
+                subscriptionId: string | null;
+                buffered: Array<{ quote: number | string; epoch: number }>;
+                listeners: Set<(event: HybridMarketEvent) => void>;
+                close: () => void;
+            }
+        >
+    >(new Map());
+    /** Lab-side trackers for the MONITOR rows (the controller keeps its
+     * own trackers from the same events). */
+    const hybridTrackersRef = useRef<Map<string, ReturnType<typeof createHybridMarketTracker>>>(new Map());
+    const hybridMonitorPublishAtRef = useRef(0);
+    const hybridPrecisionRef = useRef<Map<string, number>>(new Map());
+
+    const getHybridEligibleMarkets = useCallback((): { symbol: string; displayName: string }[] => {
+        const config = configsRef.current.hybrid_automation;
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        return digitMarketsRef.current
+            .filter(market => {
+                const metadata =
+                    activeSymbols.find(symbol => symbol.symbol === market.symbol) ||
+                    (market as unknown as Record<string, unknown>);
+                const group = getOverUnderMarketGroup(metadata);
+                // Group enabled AND symbol not explicitly disabled — the
+                // Market Category card's selection IS this tool's
+                // eligibility (empty selections default to every market
+                // enabled), exactly the Signal Seeker semantics.
+                if (config.hybridMarketGroups[group] === false) return false;
+                return config.hybridMarkets[market.symbol] !== false;
+            })
+            .map(market => ({ symbol: market.symbol, displayName: market.display_name }));
+    }, []);
+
+    const fetchHybridRecentDigits = useCallback(async (symbol: string, count: number): Promise<number[]> => {
+        if (!api_base?.api || !symbol) return [];
+        try {
+            const response: {
+                error?: unknown;
+                pip_size?: number;
+                history?: { pip_size?: number; prices?: Array<number | string>; times?: Array<number | string> };
+            } = await api_base.api.send({
+                ticks_history: symbol,
+                count: Math.max(1, Math.round(count)),
+                end: 'latest',
+                style: 'ticks',
+            });
+            const prices: Array<number | string> = response?.history?.prices || [];
+            const precision = Number(
+                response?.pip_size ??
+                    response?.history?.pip_size ??
+                    (api_base.pip_sizes as Record<string, number> | undefined)?.[symbol] ??
+                    -1
+            );
+            if (!Number.isFinite(precision) || precision < 0) return [];
+            hybridPrecisionRef.current.set(symbol, precision);
+            return prices
+                .map(price => extractRawDigit(price, precision))
+                .filter((digit): digit is number => digit !== null);
+        } catch {
+            return [];
+        }
+    }, []);
+
+    /** The controller's `subscribeMarket` dep — attaches a listener to
+     * the shared feed registry (the scanner effect owns the underlying
+     * API subscriptions; nothing is duplicated). Seeds the listener with
+     * the current window immediately. */
+    const subscribeHybridMarketFeed = useCallback(
+        (symbol: string, count: number, onEvent: (event: HybridMarketEvent) => void): (() => void) => {
+            const feeds = hybridFeedsRef.current;
+            let feed = feeds.get(symbol);
+            if (!feed) {
+                feed = {
+                    digits: [],
+                    observedAt: 0,
+                    precision: -1,
+                    lastEpoch: null,
+                    seq: 0,
+                    owned: false,
+                    subscriptionId: null,
+                    buffered: [],
+                    listeners: new Set(),
+                    close: () => {},
+                };
+                feeds.set(symbol, feed);
+            }
+            const listener = (event: HybridMarketEvent): void => {
+                try {
+                    onEvent(event);
+                } catch {
+                    /* a listener fault must never break the feed */
+                }
+            };
+            feed.listeners.add(listener);
+            // Immediate seed from whatever the feed already holds.
+            if (feed.digits.length) listener({ type: 'seed', digits: [...feed.digits], observedAt: feed.observedAt });
+            else
+                void (async () => {
+                    const seeded = await fetchHybridRecentDigits(symbol, count);
+                    if (seeded.length && feeds.get(symbol) === feed && !feed.owned) {
+                        feed.digits = seeded.slice(-Math.max(1, Math.round(count)));
+                        feed.observedAt = Date.now();
+                        listener({ type: 'seed', digits: [...feed.digits], observedAt: feed.observedAt });
+                    }
+                })();
+            return () => {
+                feed.listeners.delete(listener);
+            };
+        },
+        [fetchHybridRecentDigits]
+    );
+
+    // Hybrid Automation live scanner — ONE effect owning every eligible
+    // market's history seed + ticks subscription (the established
+    // per-market discipline: no parallel history calls, no duplicate
+    // subscriptions, forget on cleanup). Every accepted tick updates the
+    // market's OWN rolling window, fans out to the feed listeners (the
+    // controller's trackers + signal machines) and republishes the
+    // monitor rows. The monitor lists EVERY category market — disabled
+    // ones as `Disabled / Not monitored`, never hidden.
+    useEffect(() => {
+        if (contractType !== 'hybrid_automation') return;
+        const eligible = getHybridEligibleMarkets();
+        const windowSize = Math.max(1, Math.round(tickCount || 1000));
+        const feeds = hybridFeedsRef.current;
+        const trackers = hybridTrackersRef.current;
+        let cancelled = false;
+        const publishMonitor = (force = false): void => {
+            const now = Date.now();
+            if (!force && now - hybridMonitorPublishAtRef.current < 250) return;
+            hybridMonitorPublishAtRef.current = now;
+            const enabledSymbols = new Set(eligible.map(market => market.symbol));
+            const rows: HybridMonitorEntry[] = digitMarketsRef.current.map(market => {
+                const enabled = enabledSymbols.has(market.symbol);
+                const tracker = trackers.get(market.symbol);
+                const distribution = tracker && tracker.window.length ? analyzeHybridWindow(tracker.window) : undefined;
+                return buildHybridMonitorEntry(market.symbol, market.display_name, enabled, tracker, distribution);
+            });
+            setHybridMonitorEntries(sortHybridMonitorEntries(rows));
+            const readyCount = rows.filter(row => row.enabled && row.ready).length;
+            setHybridMonitorStatus(
+                `${readyCount}/${enabledSymbols.size} enabled markets streaming — ${windowSize}-tick windows`
+            );
+        };
+        const acceptTick = (symbol: string, quote: number | string, epoch: number): void => {
+            const feed = feeds.get(symbol);
+            if (!feed) return;
+            if (feed.lastEpoch !== null && epoch <= feed.lastEpoch) return;
+            const precision = feed.precision;
+            const digit = extractRawDigit(quote, precision);
+            if (digit === null) return;
+            feed.lastEpoch = epoch;
+            feed.seq += 1;
+            feed.digits = [...feed.digits.slice(Math.max(0, feed.digits.length - windowSize + 1)), digit];
+            feed.observedAt = epoch * 1000;
+            const tracker = trackers.get(symbol);
+            if (tracker) {
+                trackers.set(symbol, observeHybridTick(tracker, digit, feed.seq, feed.observedAt).tracker);
+            }
+            for (const listener of feed.listeners) {
+                listener({ type: 'tick', digit, tickId: feed.seq, observedAt: feed.observedAt });
+            }
+            publishMonitor();
+        };
+        const ensureFeed = (symbol: string): void => {
+            let feed = feeds.get(symbol);
+            if (!feed) {
+                feed = {
+                    digits: [],
+                    observedAt: 0,
+                    precision: -1,
+                    lastEpoch: null,
+                    seq: 0,
+                    owned: false,
+                    subscriptionId: null,
+                    buffered: [],
+                    listeners: new Set(),
+                    close: () => {},
+                };
+                feeds.set(symbol, feed);
+            }
+            if (feed.owned) return;
+            if (!trackers.has(symbol)) trackers.set(symbol, createHybridMarketTracker(symbol, windowSize));
+            feed.owned = true;
+            const api = api_base.api;
+            if (!api) return;
+            void (async () => {
+                try {
+                    const subscription = await api.send({ ticks: symbol, subscribe: 1 });
+                    if (cancelled || api_base.api !== api) {
+                        void Promise.resolve()
+                            .then(() => api.send({ forget: subscription?.subscription?.id }))
+                            .catch(() => undefined);
+                        return;
+                    }
+                    const subscriptionId = subscription?.subscription?.id ?? null;
+                    if (!subscriptionId || subscription.error) {
+                        feed.owned = false;
+                        return;
+                    }
+                    feed.subscriptionId = subscriptionId;
+                    const first = readOuaOwnedTick(subscription, symbol, subscriptionId, feed.lastEpoch);
+                    if (first) acceptTick(symbol, first.quote, first.epoch);
+                    const response: {
+                        error?: unknown;
+                        pip_size?: number;
+                        history?: {
+                            pip_size?: number;
+                            prices?: Array<number | string>;
+                            times?: Array<number | string>;
+                        };
+                    } = await api.send({
+                        ticks_history: symbol,
+                        count: windowSize,
+                        end: 'latest',
+                        style: 'ticks',
+                    });
+                    if (cancelled || api_base.api !== api || response?.error || !response?.history) {
+                        return;
+                    }
+                    const rawPrecision =
+                        response.pip_size ??
+                        response.history.pip_size ??
+                        (api_base.pip_sizes as Record<string, number> | undefined)?.[symbol];
+                    const precision = Number(rawPrecision);
+                    if (!Number.isInteger(precision) || precision < 0 || precision > 100) {
+                        feed.owned = false;
+                        return;
+                    }
+                    feed.precision = precision;
+                    hybridPrecisionRef.current.set(symbol, precision);
+                    const { digits, lastEpoch } = readOuaHistory(
+                        response.history.prices ?? [],
+                        response.history.times ?? [],
+                        windowSize,
+                        quote => extractRawDigit(quote, precision)
+                    );
+                    feed.digits = digits;
+                    feed.lastEpoch = lastEpoch;
+                    feed.observedAt = lastEpoch !== null ? lastEpoch * 1000 : 0;
+                    // Seed the tracker (history context — no signals).
+                    trackers.set(symbol, createHybridMarketTracker(symbol, windowSize));
+                    const tracker = trackers.get(symbol);
+                    if (tracker) {
+                        let cursor = -digits.length;
+                        let next = tracker;
+                        for (const digit of digits) {
+                            next = observeHybridTick(next, digit, cursor, feed.observedAt).tracker;
+                            cursor += 1;
+                        }
+                        trackers.set(symbol, next);
+                    }
+                    for (const listener of feed.listeners) {
+                        listener({ type: 'seed', digits: [...digits], observedAt: feed.observedAt });
+                    }
+                    publishMonitor(true);
+                } catch {
+                    feed.owned = false;
+                }
+            })();
+        };
+        for (const market of eligible) ensureFeed(market.symbol);
+        for (const symbol of [...feeds.keys()]) {
+            if (!eligible.some(market => market.symbol === symbol)) {
+                const feed = feeds.get(symbol);
+                if (feed?.subscriptionId)
+                    void Promise.resolve()
+                        .then(() => api_base.api?.send({ forget: feed.subscriptionId }))
+                        .catch(() => undefined);
+                feeds.delete(symbol);
+                trackers.delete(symbol);
+            }
+        }
+        publishMonitor(true);
+        const messageSubscription = api_base.api
+            ?.onMessage?.()
+            .subscribe(({ data }: { data: { subscription?: { id?: string }; error?: unknown; forget?: unknown } }) => {
+                if (cancelled) return;
+                if (data?.forget || data?.error) {
+                    for (const feed of feeds.values()) {
+                        if (feed.subscriptionId && data.subscription?.id === feed.subscriptionId) {
+                            for (const listener of feed.listeners) listener({ type: 'stale' });
+                            publishMonitor(true);
+                        }
+                    }
+                    return;
+                }
+                const tick = data as unknown as {
+                    tick?: { symbol?: string; quote?: number | string; epoch?: number };
+                };
+                const symbol = tick?.tick?.symbol;
+                if (!symbol) return;
+                const feed = feeds.get(symbol);
+                if (!feed?.subscriptionId) return;
+                const owned = readOuaOwnedTick(
+                    { tick: tick.tick } as unknown as Parameters<typeof readOuaOwnedTick>[0],
+                    symbol,
+                    feed.subscriptionId,
+                    feed.lastEpoch
+                );
+                if (owned) acceptTick(symbol, owned.quote, owned.epoch);
+            });
+        return () => {
+            cancelled = true;
+            try {
+                messageSubscription?.unsubscribe?.();
+            } catch {
+                /* best-effort */
+            }
+            for (const feed of feeds.values()) {
+                if (feed.subscriptionId)
+                    void Promise.resolve()
+                        .then(() => api_base.api?.send({ forget: feed.subscriptionId }))
+                        .catch(() => undefined);
+                feed.owned = false;
+                feed.subscriptionId = null;
+            }
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [contractType, tickCount, hybridFeedEpoch, digitMarkets, getHybridEligibleMarkets]);
+
     // ── High/Low Tick + Auto Market Trend Scanner shared state ──
     // `trendScannerResultRef` mirrors the AutoMarketTrendScanner's
     // `selectedResult` state. The scanner component keeps it in sync
@@ -11181,6 +11571,14 @@ const DigitTradingLabInner = () => {
                 signalSeekerStartRunRef.current(generation);
                 return;
             }
+            if (ct === 'hybrid_automation') {
+                // Hybrid Automation: the isolated controller owns the
+                // cadence — every purchase is a signal-qualified,
+                // rotation-checked decision strictly after the previous
+                // contract's confirmed settlement (blueprint §1.4/§7).
+                hybridStartRunRef.current(generation);
+                return;
+            }
             scheduleFastTrade(ct, generation);
         },
         [client.balance, client.loginid, run_panel, scheduleFastTrade, summary_card, transactions]
@@ -11799,6 +12197,127 @@ const DigitTradingLabInner = () => {
 
     signalSeekerStopRunRef.current = () => {
         signalSeekerControllerRef.current?.stop();
+    };
+
+    // ═══════════ Hybrid Automation — shared-service wiring ═══════════
+    // The controller architecture is the Signal Seeker's: everything
+    // REUSES the lab's existing services (purchaseDigitContract,
+    // subscribeToContractSettlement, calculateNextStake /
+    // processTradeResult / evaluateSessionRiskStops / isPurchaseBlocked,
+    // the journal, the settlement sounds, the summary drawer). The
+    // controller module owns only the strategy state machine, the
+    // per-market signal intake, the strict market rotation and the
+    // serial-execution guards (blueprint §1/§7/§8).
+    hybridStartRunRef.current = (generation: number) => {
+        const context = runContextRef.current.hybrid_automation;
+        if (!context) return;
+        // Re-run the feed scanner so every eligible market's window is
+        // owned and seeded before the controller's first scan pass.
+        setHybridFeedEpoch(epoch => epoch + 1);
+        const controller = createHybridAutomationController(
+            {
+                generation,
+                signal: context.controller.signal,
+                isRunActive: () => isRunActive('hybrid_automation', generation, context.id),
+                getConfig: () => configsRef.current.hybrid_automation,
+                getSession: () => sessionsRef.current.hybrid_automation,
+                commitSession: session => updateSession('hybrid_automation', session),
+                getBalance: () => parseFloat(client.balance) || 0,
+                getCurrency: () => client.currency || 'USD',
+                getTickWindow: () => tickCount,
+                getEligibleMarkets: getHybridEligibleMarkets,
+                getMarketContractTypes,
+                subscribeMarket: subscribeHybridMarketFeed,
+                fetchRecentDigits: fetchHybridRecentDigits,
+                calculateStake: calculateNextStake,
+                processResult: processTradeResult,
+                evaluateStops: evaluateSessionRiskStops,
+                isPurchaseBlocked,
+                purchase: async (params, control) =>
+                    // The shared purchase path — the controller's error-
+                    // as-value shape never synthesizes a loss from a
+                    // technical fault.
+                    (await purchaseDigitContract(params, control)) ?? {
+                        contract_id: '',
+                        buy_price: 0,
+                        payout: 0,
+                        balance_after: 0,
+                        error: 'No purchase response',
+                    },
+                waitForRetry: waitForPurchaseRetry,
+                shouldRetryPurchase: shouldRetryPurchaseAttempt,
+                computeExpiry: computeExpiryEpoch,
+                subscribeSettlement: subscribeToContractSettlement,
+                reviveConnection: reason => {
+                    // The app's standard reconnect path — the SAME
+                    // mechanism the Signal Seeker scan revival uses.
+                    try {
+                        console.warn(
+                            `[DigitLab] Hybrid Automation revival — re-initializing the connection (${reason}).`
+                        );
+                        void Promise.resolve(api_base.init(true)).catch(() => undefined);
+                    } catch {
+                        /* best-effort */
+                    }
+                },
+            },
+            {
+                setPurchaseInFlight: inFlight => {
+                    purchaseInFlightRef.current.hybrid_automation = inFlight;
+                },
+                markOpenContract: open => {
+                    openContractCountRef.current.hybrid_automation = Math.max(
+                        0,
+                        openContractCountRef.current.hybrid_automation + (open ? 1 : -1)
+                    );
+                    try {
+                        run_panel?.setHasOpenContract(open);
+                    } catch {
+                        /* non-critical */
+                    }
+                },
+                setActiveContract: (expiryEpoch, isTicks, tickCountValue) => {
+                    activeContractRef.current.hybrid_automation = { expiryEpoch, isTicks, tickCount: tickCountValue };
+                },
+                publishLiveContract: contractPayload => {
+                    emitContract({
+                        ...contractPayload,
+                        accountID: client.loginid,
+                        currency: client.currency || 'USD',
+                    });
+                },
+                publishSettledContract: settledPayload => {
+                    // The canonical settled record — the SAME bot.contract
+                    // event every other tool emits.
+                    emitContract({
+                        ...settledPayload,
+                        accountID: client.loginid,
+                        currency: client.currency || 'USD',
+                    });
+                },
+                journalPurchase: payload => emitToJournal(LogTypes.PURCHASE, payload),
+                journalResult: profit =>
+                    emitToJournal(profit > 0 ? LogTypes.PROFIT : LogTypes.LOST, {
+                        currency: client.currency || 'USD',
+                        profit,
+                    }),
+                playSettlementSound: profit => playSettlementSound(profit, settlementSoundsEnabledRef.current),
+                reportError: message => emitError(message),
+                notify: (message, replaceKey) =>
+                    safeEmit('ui.log.notify', replaceKey ? { message, replace_key: replaceKey } : { message }),
+                requestStop: () => stopTradingRef.current('hybrid_automation'),
+                onSnapshot: snapshot => {
+                    // Only the CURRENT run's controller may drive the UI.
+                    if (hybridControllerRef.current?.id === controller.id) setHybridSnapshot(snapshot);
+                },
+            }
+        );
+        hybridControllerRef.current = controller;
+        controller.start();
+    };
+
+    hybridStopRunRef.current = () => {
+        hybridControllerRef.current?.stop();
     };
 
     useEffect(() => {
@@ -12829,10 +13348,20 @@ const DigitTradingLabInner = () => {
     // visit and migrated on the user's first reorder.
     const ssFoldBase = contractType === 'signal_seeker' ? `dtl_ss_fold::${client.loginid || 'anon'}` : null;
     const ssFoldKey = (card: string) => (ssFoldBase ? `${ssFoldBase}::${card}` : undefined);
+    const hyFoldBase = contractType === 'hybrid_automation' ? `dtl_hybrid_fold::${client.loginid || 'anon'}` : null;
+    const hyFoldKey = (card: string) => (hyFoldBase ? `${hyFoldBase}::${card}` : undefined);
     const cardOrder = useCardOrder(
-        contractType === 'signal_seeker' ? `signal_seeker::${client.loginid || 'anon'}` : contractType,
+        contractType === 'signal_seeker'
+            ? `signal_seeker::${client.loginid || 'anon'}`
+            : contractType === 'hybrid_automation'
+              ? `hybrid_automation::${client.loginid || 'anon'}`
+              : contractType,
         CARD_REGISTRY[contractType]?.defaults ?? [],
-        contractType === 'signal_seeker' ? { fallbackViews: ['signal_seeker'] } : undefined
+        contractType === 'signal_seeker'
+            ? { fallbackViews: ['signal_seeker'] }
+            : contractType === 'hybrid_automation'
+              ? { fallbackViews: ['hybrid_automation'] }
+              : undefined
     );
     // TradingPanel renders several of its cards as one fragment — this
     // wrapper gives each of them its own movable card identity.
@@ -13549,6 +14078,166 @@ const DigitTradingLabInner = () => {
                                 />
                             </>
                         )}
+                        {/* Hybrid Automation — IMMEDIATELY below the Differs
+                    Tool (blueprint §2). Card layout: Trade Settings →
+                    Start/Stop Control → the tool's status/execution view →
+                    the reused Market Category card (the SAME shared
+                    component Signal Seeker uses, scoped to Hybrid's own
+                    selection state) → the Live Market Qualification
+                    Monitor directly below it. */}
+                        {contractType === 'hybrid_automation' &&
+                            (() => {
+                                const hyRunning = sessions.hybrid_automation.isRunning;
+                                const hyConfig = configs.hybrid_automation;
+                                const hySnapshot: HybridControllerSnapshot = hybridSnapshot ?? {
+                                    running: hyRunning,
+                                    phase: 'SCANNING_DIFFERS',
+                                    runState: hyRunning ? 'Scanning Differs' : 'Stopped',
+                                    marketSymbol: null,
+                                    marketName: null,
+                                    contractType: null,
+                                    barrier: null,
+                                    stake: null,
+                                    waitingForSettlement: sessions.hybrid_automation.isWaitingForSettlement,
+                                    purchaseInFlight: purchaseInFlightRef.current.hybrid_automation,
+                                    lastResult: null,
+                                    recent: [],
+                                    eligibleCount: getHybridEligibleMarkets().length,
+                                    excludedMarket: null,
+                                    reason: null,
+                                    lastDigit: null,
+                                };
+                                const hyEligible = getHybridEligibleMarkets();
+                                const hyResetBlocked =
+                                    hyRunning ||
+                                    sessions.hybrid_automation.isWaitingForSettlement ||
+                                    purchaseInFlightRef.current.hybrid_automation;
+                                const handleHybridReset = () => {
+                                    // Confirmed user action only — restores THIS
+                                    // tool's config (Martingale default, Over 2 /
+                                    // Under 7 barriers), fold states and card
+                                    // order. No other tool, no trading history.
+                                    updateConfig('hybrid_automation', buildHybridAutomationDefaultConfig());
+                                    resetHybridFoldStates(hyFoldBase ?? '');
+                                    resetHybridCardOrder(client.loginid || null);
+                                    setHybridSnapshot(null);
+                                    setHybridResetEpoch(epoch => epoch + 1);
+                                };
+                                return (
+                                    <React.Fragment key={hybridResetEpoch}>
+                                        {/* Cards 2+3 — the EXISTING shared Trade
+                                Settings and Start/Stop Control cards wired
+                                to the tool's own config and session —
+                                unchanged (blueprint §2.2/§2.3). The money
+                                management selection defaults to Martingale
+                                for this tool only. */}
+                                        <TradingPanel
+                                            contractType='hybrid_automation'
+                                            config={hyConfig}
+                                            session={sessions.hybrid_automation}
+                                            updateConfig={updateConfig}
+                                            startTrading={startTrading}
+                                            stopTrading={stopTrading}
+                                            resetSession={resetSession}
+                                            panelLabel='Hybrid Automation'
+                                            panelColor='#10b981'
+                                            contractInfo={activeContractRef.current.hybrid_automation}
+                                            serverTimeEpoch={serverTimeEpoch}
+                                            canStart={hyEligible.length > 0}
+                                            startHint='Select at least one eligible market in the Market Category card first.'
+                                            renderSection='start-control'
+                                            wrapCard={tradingPanelCardWrapper}
+                                            foldPersistenceKeyPrefix={hyFoldBase ?? undefined}
+                                        />
+                                        {/* Card 4 — the tool's status / execution
+                                view: run state, current market, contract,
+                                stake, last outcome, next-action reason,
+                                trade log, recovery prediction barriers and
+                                Reset to Defaults. */}
+                                        <HybridAutomationWorkspace
+                                            snapshot={hySnapshot}
+                                            currency={client.currency || 'USD'}
+                                            overBarrier={hyConfig.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT}
+                                            underBarrier={hyConfig.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT}
+                                            onOverBarrierChange={digit =>
+                                                updateConfig('hybrid_automation', {
+                                                    hybridOverBarrier: Math.min(9, Math.max(0, Math.round(digit))),
+                                                })
+                                            }
+                                            onUnderBarrierChange={digit =>
+                                                updateConfig('hybrid_automation', {
+                                                    hybridUnderBarrier: Math.min(9, Math.max(0, Math.round(digit))),
+                                                })
+                                            }
+                                            onReset={handleHybridReset}
+                                            resetBlocked={hyResetBlocked}
+                                            foldPersistenceKey={hyFoldKey('hybrid_status')}
+                                            foldLegacyKeys={['digit_trading_lab_hybrid_automation_open']}
+                                            foldDefaultOpen={false}
+                                            wrapCard={toolCardWrapper}
+                                        />
+                                        {/* Card 5 — Market Category: the SAME
+                                shared component Signal Seeker uses, in its
+                                SCOPED category-selection mode, bound to
+                                Hybrid's OWN selection fields. The original
+                                Signal Seeker card is untouched. */}
+                                        <SortableCard id='market_category' title='Market Category'>
+                                            <AutoMarketMonitorCard
+                                                mode='category-selection'
+                                                title='Market Category'
+                                                settings={{
+                                                    enabled: hyConfig.autoMarketMonitorEnabled,
+                                                    sideFilter: hyConfig.autoMarketMonitorSideFilter,
+                                                    threshold: hyConfig.autoMarketMonitorThreshold,
+                                                    marketGroups: hyConfig.hybridMarketGroups,
+                                                    markets: hyConfig.hybridMarkets,
+                                                    announceBuffer: hyConfig.autoMarketMonitorAnnounceBuffer,
+                                                    soundAlerts: hyConfig.autoMarketMonitorSoundAlerts,
+                                                    foundSound: hyConfig.autoMarketMonitorFoundSound,
+                                                    disqualifiedSound: hyConfig.autoMarketMonitorDisqualifiedSound,
+                                                    voiceFound: hyConfig.autoMarketMonitorVoiceFound,
+                                                    voiceDisqualified: hyConfig.autoMarketMonitorVoiceDisqualified,
+                                                }}
+                                                onSettingsChange={patch =>
+                                                    updateConfig('hybrid_automation', {
+                                                        ...(patch.marketGroups !== undefined
+                                                            ? { hybridMarketGroups: patch.marketGroups }
+                                                            : {}),
+                                                        ...(patch.markets !== undefined
+                                                            ? { hybridMarkets: patch.markets }
+                                                            : {}),
+                                                    })
+                                                }
+                                                markets={digitMarkets}
+                                                tickCount={tickCount}
+                                                selectedMarketSymbol={hySnapshot.marketSymbol ?? selectedMarketSymbol}
+                                                onSelectMarket={symbol => {
+                                                    // Selection ONLY — never trades; while
+                                                    // a run is active the click does nothing.
+                                                    if (!hyRunning) selectAutoMarketMonitorMarket(symbol);
+                                                }}
+                                                foldPersistenceKey={hyFoldKey('market_category')}
+                                                foldLegacyKeys={['digit_trading_lab_auto_market_monitor_open']}
+                                            />
+                                        </SortableCard>
+                                        {/* Card 6 — Live Market Qualification Monitor,
+                                positioned DIRECTLY below the Market Category
+                                card (blueprint §2.6): every category market,
+                                qualified first, closest-to-qualifying next,
+                                honest waiting states, disabled markets
+                                listed as `Disabled / Not monitored`. */}
+                                        <SortableCard id='hybrid_monitor' title='Live Market Qualification Monitor'>
+                                            <HybridMonitorCard
+                                                entries={hybridMonitorEntries}
+                                                statusText={hybridMonitorStatus}
+                                                emptyMessage='Select markets in the Market Category card — each enabled market streams its own digit distribution here.'
+                                                foldPersistenceKey={hyFoldKey('hybrid_monitor')}
+                                                foldDefaultOpen={false}
+                                            />
+                                        </SortableCard>
+                                    </React.Fragment>
+                                );
+                            })()}
                         {/* Signal Seeker — IMMEDIATELY below the Differs Tool.
                     EXACT five-card layout (correction spec §1): the pinned
                     "Trading Lab" card renders above every movable card,
@@ -23777,7 +24466,11 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         contractType === 'even_odd' ||
         contractType === 'rise_fall' ||
         contractType === 'over_under_automation' ||
-        contractType === 'signal_seeker';
+        contractType === 'signal_seeker' ||
+        // Hybrid Automation splits BOTH shared cards out exactly like the
+        // other automation tools (blueprint §2: Trade Settings and
+        // Start/Stop Control as their own cards).
+        contractType === 'hybrid_automation';
     const separateTradeSettings = isBasicContract || contractType === 'accumulators';
     const separateStartControl = isBasicContract;
 

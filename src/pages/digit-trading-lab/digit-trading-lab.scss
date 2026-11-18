@@ -6150,3 +6150,121 @@ body.dtl-card-dragging--active .dtl__sortable {
         display: none;
     }
 }
+
+// ═══════════ Hybrid Automation (blueprint §2/§3) ═══════════
+
+.dtl__hy-reason {
+    margin-top: 4px;
+}
+
+.dtl__hy-barriers {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.dtl__hy-actions {
+    margin-top: 8px;
+}
+
+.dtl__hy-reset {
+    padding: 4px 12px;
+    border: 1px solid var(--general-section-1-container);
+    background: transparent;
+    color: var(--text-general);
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 12px;
+
+    &:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+    }
+}
+
+.dtl__hy-win {
+    color: var(--text-profit-success);
+}
+
+.dtl__hy-loss {
+    color: var(--text-loss-danger);
+}
+
+.dtl__hy-monitor {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.dtl__hy-monitor-row {
+    padding: 6px 8px;
+    border: 1px solid var(--general-section-1-container);
+    border-radius: 4px;
+
+    &--disabled {
+        opacity: 0.55;
+    }
+}
+
+.dtl__hy-monitor-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+
+.dtl__hy-monitor-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 4px;
+}
+
+.dtl__hy-stat {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+}
+
+.dtl__hy-monitor-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+.dtl__hy-breakout {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 3px;
+
+    &--ready {
+        color: var(--text-profit-success);
+        border: 1px solid var(--text-profit-success);
+    }
+
+    &--progress {
+        color: var(--text-general);
+        border: 1px solid var(--general-section-1-container);
+    }
+
+    &--absent {
+        color: var(--text-less-prominent);
+        border: 1px solid var(--general-section-1-container);
+    }
+}
+
+.dtl__hy-pattern {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--text-general);
+}
+
+.dtl__hy-eligibility,
+.dtl__hy-reason-text {
+    font-size: 10px;
+    color: var(--text-less-prominent);
+}

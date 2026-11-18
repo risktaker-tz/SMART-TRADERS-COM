@@ -21,7 +21,7 @@ describe('Trading Lab Matches Tool', () => {
         digitsFromCounts([112, 110, 100, 99, 98, 97, 96, 95, 94, 99]),
         1000,
         7,
-        100,
+        100
     );
 
     it('keeps the exact Trading Lab tool order', () => {
@@ -35,9 +35,13 @@ describe('Trading Lab Matches Tool', () => {
             'matches_differs',
             'matches_tool',
             'differs_tool',
-            // Signal Seeker — IMMEDIATELY below the Differs Tool (master
-            // spec §1.1): a lab-side rotation + four-state sequencer over
-            // the existing DIGITOVER / DIGITUNDER purchase paths.
+            // Hybrid Automation — IMMEDIATELY below the Differs Tool
+            // (blueprint §2): a lab-side least-digit DIGITDIFF scanner
+            // with DIGITOVER / DIGITUNDER streak-breakout recovery.
+            'hybrid_automation',
+            // Signal Seeker — the lab-side rotation + four-state
+            // sequencer over the existing DIGITOVER / DIGITUNDER
+            // purchase paths (now one position below Hybrid Automation).
             'signal_seeker',
             // Accumulators — exactly between the Signal Seeker and Rise/Fall.
             'accumulators',
@@ -60,15 +64,18 @@ describe('Trading Lab Matches Tool', () => {
         ]);
     });
 
-    it('places Signal Seeker immediately below the Differs Tool, then Accumulators, then Rise/Fall', () => {
+    it('places Hybrid Automation immediately below the Differs Tool, then Signal Seeker, Accumulators, Rise/Fall', () => {
         const values = TRADING_LAB_CONTRACT_TYPE_OPTIONS.map(option => option.value);
         const differsIndex = values.indexOf('differs_tool');
+        const hybridIndex = values.indexOf('hybrid_automation');
         const signalSeekerIndex = values.indexOf('signal_seeker');
         const accumulatorsIndex = values.indexOf('accumulators');
         const riseFallIndex = values.indexOf('rise_fall');
         expect(differsIndex).toBeGreaterThanOrEqual(0);
-        // Signal Seeker is the tool DIRECTLY below the Differs Tool.
-        expect(signalSeekerIndex).toBe(differsIndex + 1);
+        // Hybrid Automation is the tool DIRECTLY below the Differs Tool
+        // (blueprint §2); Signal Seeker follows it, then the rest as before.
+        expect(hybridIndex).toBe(differsIndex + 1);
+        expect(signalSeekerIndex).toBe(hybridIndex + 1);
         expect(accumulatorsIndex).toBe(signalSeekerIndex + 1);
         expect(riseFallIndex).toBe(accumulatorsIndex + 1);
     });
@@ -89,7 +96,15 @@ describe('Trading Lab Matches Tool', () => {
         const padding = 1000 - counts.reduce((sum, count) => sum + count, 0);
         counts[9] += padding;
         const current = createMatchesDistribution(digitsFromCounts(counts), 1000);
-        const result = buildMatchesScannerResult('R_100', 'Volatility 100', current, 'most_2', 'most_3', tolerance, 1000);
+        const result = buildMatchesScannerResult(
+            'R_100',
+            'Volatility 100',
+            current,
+            'most_2',
+            'most_3',
+            tolerance,
+            1000
+        );
         expect(result?.qualifies).toBe(qualifies);
     });
 
@@ -102,11 +117,20 @@ describe('Trading Lab Matches Tool', () => {
         const counts = [111, 110, 101, 100, 99, 98, 97, 96, 95, 93];
         const current = createMatchesDistribution(digitsFromCounts(counts), 1000);
 
-        expect(buildMatchesScannerResult('R_10', 'R_10', current, 'most_1', 'most_2', 0.2, 1000, 0.1)?.qualifies).toBe(true);
-        expect(buildMatchesScannerResult('R_10', 'R_10', current, 'most_1', 'most_2', 0.05, 1000, 0)?.qualifies).toBe(false);
+        expect(buildMatchesScannerResult('R_10', 'R_10', current, 'most_1', 'most_2', 0.2, 1000, 0.1)?.qualifies).toBe(
+            true
+        );
+        expect(buildMatchesScannerResult('R_10', 'R_10', current, 'most_1', 'most_2', 0.05, 1000, 0)?.qualifies).toBe(
+            false
+        );
 
-        const equal = createMatchesDistribution(digitsFromCounts([100, 100, 100, 100, 100, 100, 100, 100, 100, 100]), 1000);
-        expect(buildMatchesScannerResult('R_25', 'R_25', equal, 'most_1', 'most_2', 0.2, 1000, 0.1)?.qualifies).toBe(false);
+        const equal = createMatchesDistribution(
+            digitsFromCounts([100, 100, 100, 100, 100, 100, 100, 100, 100, 100]),
+            1000
+        );
+        expect(buildMatchesScannerResult('R_25', 'R_25', equal, 'most_1', 'most_2', 0.2, 1000, 0.1)?.qualifies).toBe(
+            false
+        );
         expect(isMatchesGapWithinRange(0.3, 0, 0.3)).toBe(true);
         expect(isMatchesGapWithinRange(0.3001, 0, 0.3)).toBe(false);
     });
@@ -116,7 +140,9 @@ describe('Trading Lab Matches Tool', () => {
             { symbol: 'R_100', enabled: true },
             { symbol: 'JD10', enabled: false },
         ];
-        expect(filterMatchesScannerMarkets(markets, market => market.enabled).map(market => market.symbol)).toEqual(['R_100']);
+        expect(filterMatchesScannerMarkets(markets, market => market.enabled).map(market => market.symbol)).toEqual([
+            'R_100',
+        ]);
     });
 
     it('treats plain and one-second continuous indices as independent scanner groups', () => {
@@ -139,28 +165,34 @@ describe('Trading Lab Matches Tool', () => {
 
         expect(isMatchesScannerMarketEnabled(market, groups, {})).toBe(true);
         expect(isMatchesScannerMarketEnabled(market, groups, { R_50: false })).toBe(false);
-        expect(normalizeMatchesScannerMarkets({ R_50: false, R_100: true, '__proto__': false })).toEqual({
+        expect(normalizeMatchesScannerMarkets({ R_50: false, R_100: true, __proto__: false })).toEqual({
             R_50: false,
             R_100: true,
         });
     });
 
     it('hands a same-market live stream over to a new subscription without replaying stale ticks', () => {
-        expect(readFreshMatchesLiveTick('R_50', 100, {
-            subscription: { id: 'replacement-subscription' },
-            tick: { symbol: 'R_50', epoch: 101, quote: 123.45 },
-        })).toEqual({
+        expect(
+            readFreshMatchesLiveTick('R_50', 100, {
+                subscription: { id: 'replacement-subscription' },
+                tick: { symbol: 'R_50', epoch: 101, quote: 123.45 },
+            })
+        ).toEqual({
             subscriptionId: 'replacement-subscription',
             tick: { symbol: 'R_50', epoch: 101, quote: 123.45 },
         });
-        expect(readFreshMatchesLiveTick('R_50', 101, {
-            subscription: { id: 'replacement-subscription' },
-            tick: { symbol: 'R_50', epoch: 101, quote: 123.45 },
-        })).toBeNull();
-        expect(readFreshMatchesLiveTick('R_50', 100, {
-            subscription: { id: 'other-market-subscription' },
-            tick: { symbol: 'R_75', epoch: 102, quote: 678.9 },
-        })).toBeNull();
+        expect(
+            readFreshMatchesLiveTick('R_50', 101, {
+                subscription: { id: 'replacement-subscription' },
+                tick: { symbol: 'R_50', epoch: 101, quote: 123.45 },
+            })
+        ).toBeNull();
+        expect(
+            readFreshMatchesLiveTick('R_50', 100, {
+                subscription: { id: 'other-market-subscription' },
+                tick: { symbol: 'R_75', epoch: 102, quote: 678.9 },
+            })
+        ).toBeNull();
     });
 
     it('ranks qualifying smallest gaps first with a stable symbol tie-break', () => {

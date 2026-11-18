@@ -1,0 +1,507 @@
+// ═══════════════════════════════════════════════════════════════════════
+// Hybrid Automation controller — integration tests with mocked broker
+// responses (blueprint §10). The controller runs against the REAL
+// money-management engine (calculateNextStake / processTradeResult /
+// evaluateSessionRiskStops) while the per-market feeds, purchases and
+// settlements are injected fakes. Proves: signal-gated purchases only,
+// the strict no-consecutive-same-market rotation, exactly one live
+// execution, one transition per confirmed settlement, Martingale
+// continuity across stages, risk stops, and reconnect safety.
+// ═══════════════════════════════════════════════════════════════════════
+
+jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {} }));
+
+import {
+    calculateNextStake,
+    type ContractTypeConfig,
+    DEFAULT_CONFIG,
+    DEFAULT_SESSION,
+    evaluateSessionRiskStops,
+    isPurchaseBlocked,
+    processTradeResult,
+    shouldRetryPurchaseAttempt,
+    type SessionState,
+} from '../digit-trading-engine';
+import {
+    createHybridAutomationController,
+    type HybridCallbacks,
+    type HybridController,
+    type HybridControllerSnapshot,
+    type HybridEngineDeps,
+    type HybridMarketEvent,
+    type HybridPurchaseParams,
+} from '../hybrid-automation-controller';
+
+type SettlementEntry = {
+    contractId: string;
+    onSettled: (profit: number, data: Record<string, unknown> | null) => void;
+};
+
+/** A differs Pattern-A window: digits 1/2 tie at the top (A), 0 is the
+ * unique least digit, everything else mid-field. Trailing 3 clears any
+ * seed-run streaks without touching the pattern. */
+const DIFFERS_A_SEED = [
+    ...Array(30).fill(1),
+    ...Array(30).fill(2),
+    ...Array(5).fill(0),
+    ...Array(19).fill(3),
+    ...Array(19).fill(4),
+    ...Array(19).fill(5),
+    ...Array(19).fill(6),
+    ...Array(19).fill(7),
+    ...Array(19).fill(8),
+    ...Array(19).fill(9),
+    3,
+];
+
+/** Drive a full differs Pattern-A signal on a market: arm tick (the
+ * least digit 0) then the breakout tick. */
+const DIFFERS_SIGNAL_TICKS = [0, 5];
+
+/** Drive a recovery Over signal: three 0–2 ticks then a 4–8 breakout. */
+const RECOVERY_OVER_TICKS = [0, 0, 0, 7];
+
+/** Drive a recovery Under signal: two 8–9 ticks then a 1–6 breakout. */
+const RECOVERY_UNDER_TICKS = [8, 9, 4];
+
+describe('Hybrid Automation controller', () => {
+    let harness: {
+        controller: HybridController;
+        deps: HybridEngineDeps;
+        callbacks: jest.Mocked<HybridCallbacks>;
+        config: ContractTypeConfig;
+        session: SessionState;
+        markets: string[];
+        contractSupport: Record<string, string[]>;
+        patchConfig: (patch: Partial<ContractTypeConfig>) => void;
+        patchContractTypes: (map: Record<string, string[]>) => void;
+        running: boolean;
+        settlements: SettlementEntry[];
+        purchases: HybridPurchaseParams[];
+        purchaseError: string | null;
+        emitTick: (symbol: string, digit: number) => void;
+        reseed: (symbol: string, digits: number[]) => void;
+        lastSnapshot: HybridControllerSnapshot | null;
+        flush: () => Promise<void>;
+        settleLast: (profit: number) => Promise<void>;
+        waitForPurchases: (count: number, capMs?: number) => Promise<void>;
+        waitForCondition: (predicate: () => boolean, capMs?: number) => Promise<void>;
+    };
+
+    const buildHarness = (marketList: string[] = ['R_10', 'R_20', 'R_30']): typeof harness => {
+        jest.useRealTimers();
+        const abort = new AbortController();
+        const config: ContractTypeConfig = {
+            ...DEFAULT_CONFIG,
+            takeProfit: 0,
+            stopLoss: 0,
+            tradeLimit: 0,
+            purchaseDuration: 1,
+            durationUnit: 't',
+            mmType: 'martingale',
+            mmParam: 2,
+            activationTrigger: 'loss',
+            hybridOverBarrier: 2,
+            hybridUnderBarrier: 7,
+        };
+        const session: SessionState = {
+            ...DEFAULT_SESSION,
+            isRunning: true,
+            currentStake: calculateNextStake(config, DEFAULT_SESSION, 1000),
+        };
+        const settlements: SettlementEntry[] = [];
+        const purchases: HybridPurchaseParams[] = [];
+        const handlers = new Map<string, (event: HybridMarketEvent) => void>();
+        const feedSeq = new Map<string, number>();
+        let contractTypes: Record<string, string[]> = {};
+        let purchaseError: string | null = null;
+
+        const callbacks: jest.Mocked<HybridCallbacks> = {
+            setPurchaseInFlight: jest.fn(),
+            markOpenContract: jest.fn(),
+            setActiveContract: jest.fn(),
+            publishLiveContract: jest.fn(),
+            publishSettledContract: jest.fn(),
+            journalPurchase: jest.fn(),
+            journalResult: jest.fn(),
+            playSettlementSound: jest.fn(),
+            reportError: jest.fn(),
+            notify: jest.fn(),
+            requestStop: jest.fn(),
+            onSnapshot: jest.fn(snapshot => {
+                harnessLocal.lastSnapshot = snapshot;
+            }),
+        };
+
+        const deps: HybridEngineDeps = {
+            generation: 1,
+            signal: abort.signal,
+            isRunActive: () => harnessLocal.running,
+            getConfig: () => harnessLocal.config,
+            getSession: () => harnessLocal.session,
+            commitSession: next => {
+                Object.assign(harnessLocal.session, next);
+            },
+            getBalance: () => 1000,
+            getCurrency: () => 'USD',
+            getTickWindow: () => 1000,
+            getEligibleMarkets: () => harnessLocal.markets.map(symbol => ({ symbol, displayName: `Market ${symbol}` })),
+            getMarketContractTypes: jest.fn(
+                async (symbol: string) => contractTypes[symbol] ?? ['DIGITDIFF', 'DIGITOVER', 'DIGITUNDER']
+            ),
+            subscribeMarket: jest.fn((symbol: string, _count: number, onEvent: (event: HybridMarketEvent) => void) => {
+                handlers.set(symbol, onEvent);
+                // Immediate seed with the market's own fixture window.
+                const seed = seedBySymbol[symbol] ?? DIFFERS_A_SEED;
+                onEvent({ type: 'seed', digits: seed, observedAt: Date.now() });
+                return () => handlers.delete(symbol);
+            }),
+            fetchRecentDigits: jest.fn(async () => []),
+            calculateStake: calculateNextStake,
+            processResult: processTradeResult,
+            evaluateStops: evaluateSessionRiskStops,
+            isPurchaseBlocked,
+            purchase: jest.fn(async (params: HybridPurchaseParams) => {
+                if (purchaseError) {
+                    return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: purchaseError };
+                }
+                purchases.push(params);
+                return {
+                    contract_id: `C${purchases.length}`,
+                    buy_price: params.stake,
+                    payout: params.stake * 2,
+                    balance_after: 1000 - params.stake,
+                    buy_time: 1700000000,
+                    transaction_ids: { buy: purchases.length },
+                };
+            }),
+            waitForRetry: jest.fn(async () => true),
+            shouldRetryPurchase: shouldRetryPurchaseAttempt,
+            computeExpiry: () => null,
+            subscribeSettlement: jest.fn(
+                (contractId: string, onSettled: (profit: number, data: Record<string, unknown> | null) => void) => {
+                    settlements.push({ contractId, onSettled });
+                    return { unsubscribe: () => undefined };
+                }
+            ),
+        };
+
+        const seedBySymbol: Record<string, number[]> = {};
+
+        const flush = async () => {
+            for (let index = 0; index < 200; index += 1) await Promise.resolve();
+        };
+
+        const harnessLocal = {
+            controller: null as unknown as HybridController,
+            deps,
+            callbacks,
+            get config() {
+                return config;
+            },
+            patchConfig: (patch: Partial<ContractTypeConfig>) => {
+                Object.assign(config, patch);
+            },
+            get session() {
+                return session;
+            },
+            set session(next: SessionState) {
+                Object.assign(session, next);
+            },
+            markets: marketList,
+            marketsSeed: seedBySymbol as Record<string, number[]>,
+            patchContractTypes: (map: Record<string, string[]>) => {
+                contractTypes = { ...contractTypes, ...map };
+            },
+            running: true,
+            settlements,
+            purchases,
+            set purchaseError(next: string | null) {
+                purchaseError = next;
+            },
+            emitTick: (symbol: string, digit: number) => {
+                const seq = (feedSeq.get(symbol) ?? 0) + 1;
+                feedSeq.set(symbol, seq);
+                handlers.get(symbol)?.({ type: 'tick', digit, tickId: seq, observedAt: Date.now() });
+            },
+            reseed: (symbol: string, digits: number[]) => {
+                handlers.get(symbol)?.({ type: 'seed', digits, observedAt: Date.now() });
+            },
+            lastSnapshot: null as HybridControllerSnapshot | null,
+            flush,
+            settleLast: async (profit: number) => {
+                const entry = settlements[settlements.length - 1];
+                expect(entry).toBeTruthy();
+                entry.onSettled(profit, { contract_id: entry.contractId, profit, is_sold: 1, status: 'sold' });
+                await flush();
+            },
+            waitForPurchases: async (count: number, capMs = 8000) => {
+                const deadline = Date.now() + capMs;
+                while (Date.now() < deadline && purchases.length < count) {
+                    await new Promise(resolve => setTimeout(resolve, 25));
+                }
+                await flush();
+            },
+            waitForCondition: async (predicate: () => boolean, capMs = 8000) => {
+                const deadline = Date.now() + capMs;
+                while (Date.now() < deadline && !predicate()) {
+                    await new Promise(resolve => setTimeout(resolve, 25));
+                }
+                await flush();
+            },
+        };
+        const controller = createHybridAutomationController(deps, callbacks);
+        harnessLocal.controller = controller;
+        harness = harnessLocal as unknown as typeof harness;
+        return harness;
+    };
+
+    let local: ReturnType<typeof buildHarness>;
+
+    beforeEach(() => {
+        local = buildHarness();
+        local.controller.start();
+        // Let the first scan pass subscribe every eligible market.
+        // eslint-disable-next-line no-void
+    });
+
+    afterEach(() => {
+        try {
+            local?.controller.destroy();
+        } catch {
+            /* already destroyed */
+        }
+    });
+
+    const fireDiffersSignal = (symbol: string): void => {
+        local.emitTick(symbol, DIFFERS_SIGNAL_TICKS[0]);
+        local.emitTick(symbol, DIFFERS_SIGNAL_TICKS[1]);
+    };
+
+    const fireRecoveryOverSignal = (symbol: string): void => {
+        for (const digit of RECOVERY_OVER_TICKS) local.emitTick(symbol, digit);
+    };
+
+    const fireRecoveryUnderSignal = (symbol: string): void => {
+        for (const digit of RECOVERY_UNDER_TICKS) local.emitTick(symbol, digit);
+    };
+
+    it('purchases a signal-qualified DIGITDIFF on the least digit and returns to Scanning Differs after a win', async () => {
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        expect(local.purchases).toHaveLength(1);
+        expect(local.purchases[0]).toMatchObject({
+            symbol: 'R_10',
+            contractType: 'DIGITDIFF',
+            barrier: 0, // the captured least-appearing digit
+            currency: 'USD',
+            duration: 1,
+            durationUnit: 't',
+        });
+        expect(local.callbacks.journalPurchase).toHaveBeenCalledTimes(1);
+        // Settlement WIN → back to Differs scanning.
+        await local.settleLast(2);
+        expect(local.lastSnapshot?.phase).toBe('SCANNING_DIFFERS');
+        expect(local.lastSnapshot?.excludedMarket).toBe('R_10');
+        expect(local.callbacks.journalResult).toHaveBeenCalledWith(2);
+        expect(local.callbacks.publishSettledContract).toHaveBeenCalledTimes(1);
+    });
+
+    it('a Differs LOSS enters Scanning Recovery and purchases DIGITOVER 2 on a different market (blueprint §6)', async () => {
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        await local.settleLast(-1);
+        expect(local.lastSnapshot?.phase).toBe('SCANNING_RECOVERY');
+        // Recovery Over on R_20 (a DIFFERENT market).
+        fireRecoveryOverSignal('R_20');
+        await local.waitForPurchases(2);
+        expect(local.purchases[1]).toMatchObject({
+            symbol: 'R_20',
+            contractType: 'DIGITOVER',
+            barrier: 2,
+        });
+    });
+
+    it('a recovery LOSS stays in Scanning Recovery; a recovery WIN returns to Scanning Differs', async () => {
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        await local.settleLast(-1);
+        fireRecoveryOverSignal('R_20');
+        await local.waitForPurchases(2);
+        // Recovery loses → STAY in recovery (blueprint §6).
+        await local.settleLast(-2);
+        expect(local.lastSnapshot?.phase).toBe('SCANNING_RECOVERY');
+        // Another recovery signal on yet another market → Under 7 this time.
+        fireRecoveryUnderSignal('R_30');
+        await local.waitForPurchases(3);
+        expect(local.purchases[2]).toMatchObject({
+            symbol: 'R_30',
+            contractType: 'DIGITUNDER',
+            barrier: 7,
+        });
+        // Recovery wins → back to Differs scanning.
+        await local.settleLast(3);
+        expect(local.lastSnapshot?.phase).toBe('SCANNING_DIFFERS');
+    });
+
+    it('never trades the same market twice in a row — excluded-market signals are dropped, never forced', async () => {
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        await local.settleLast(-1);
+        // R_10 fires again immediately — it MUST be skipped (rotation).
+        fireDiffersSignal('R_10');
+        // Meanwhile R_20 qualifies with a recovery signal.
+        fireRecoveryOverSignal('R_20');
+        await local.waitForPurchases(2);
+        expect(local.purchases[1].symbol).toBe('R_20');
+        // No purchase ever went back to R_10.
+        expect(local.purchases.filter(trade => trade.symbol === 'R_10')).toHaveLength(1);
+    });
+
+    it('a Differs WIN resumes scanning on ANOTHER market (rotation across wins too)', async () => {
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        await local.settleLast(1);
+        expect(local.lastSnapshot?.phase).toBe('SCANNING_DIFFERS');
+        // R_10 fires a fresh differs signal right after its win — skipped.
+        fireDiffersSignal('R_10');
+        fireDiffersSignal('R_20');
+        await local.waitForPurchases(2);
+        expect(local.purchases[1].symbol).toBe('R_20');
+        expect(local.purchases[1].contractType).toBe('DIGITDIFF');
+    });
+
+    it('executes exactly ONE purchase when several markets signal simultaneously (ranked, deduped)', async () => {
+        // R_10 gets a B-pattern arm through a reseeded window; R_20 gets A.
+        local.reseed('R_10', [
+            ...Array(30).fill(1),
+            ...Array(30).fill(2),
+            ...Array(30).fill(3),
+            ...Array(5).fill(0),
+            ...Array(19).fill(4),
+            ...Array(19).fill(5),
+            ...Array(19).fill(6),
+            ...Array(19).fill(7),
+            ...Array(19).fill(8),
+            ...Array(19).fill(9),
+        ]);
+        fireDiffersSignal('R_10'); // B on R_10
+        fireDiffersSignal('R_20'); // A on R_20
+        await local.waitForPurchases(1);
+        expect(local.purchases).toHaveLength(1);
+        // The strongest pattern (B) wins the ranking.
+        expect(local.purchases[0].symbol).toBe('R_10');
+        expect(local.purchases[0].barrier).toBe(0);
+        // Settle the winner; the runner-up signal does not replay later.
+        await local.settleLast(1);
+        await local.waitForCondition(() => local.lastSnapshot?.phase === 'SCANNING_DIFFERS');
+        await new Promise(resolve => setTimeout(resolve, 400));
+        expect(local.purchases).toHaveLength(1);
+    });
+
+    it('never purchases without a real breakout — appearance alone does nothing', async () => {
+        // Ticks that never equal the least digit: no arm, no signal.
+        local.emitTick('R_10', 3);
+        local.emitTick('R_10', 5);
+        await new Promise(resolve => setTimeout(resolve, 600));
+        expect(local.purchases).toHaveLength(0);
+        // The least digit appears → the tracker ARMS, but no breakout
+        // has followed yet → still no purchase (blueprint §10.6).
+        local.emitTick('R_10', 0);
+        await new Promise(resolve => setTimeout(resolve, 600));
+        expect(local.purchases).toHaveLength(0);
+    });
+
+    it('runs Martingale continuously across stages through the shared engine', async () => {
+        const baseStake = local.session.currentStake;
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        expect(local.purchases[0].stake).toBeCloseTo(baseStake, 8);
+        await local.settleLast(-1);
+        // Martingale DOUBLED the stake for the next (recovery) trade.
+        fireRecoveryOverSignal('R_20');
+        await local.waitForPurchases(2);
+        expect(local.purchases[1].stake).toBeCloseTo(baseStake * 2, 8);
+        // A recovery WIN resets the progression.
+        await local.settleLast(baseStake * 2);
+        fireDiffersSignal('R_30');
+        await local.waitForPurchases(3);
+        expect(local.purchases[2].stake).toBeCloseTo(baseStake, 8);
+    });
+
+    it('stops through the shared risk engine when the stop-loss is reached', async () => {
+        local.patchConfig({ stopLoss: 0.5 });
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        // A loss past the configured stop → processTradeResult shouldStop.
+        await local.settleLast(-5);
+        expect(local.callbacks.requestStop).toHaveBeenCalled();
+        expect(local.lastSnapshot?.running).toBe(false);
+    });
+
+    it('skips markets that do not support the needed contract type', async () => {
+        local.patchContractTypes({ R_10: ['DIGITOVER', 'DIGITUNDER'] }); // no DIGITDIFF
+        fireDiffersSignal('R_10');
+        await new Promise(resolve => setTimeout(resolve, 600));
+        expect(local.purchases).toHaveLength(0);
+        // The same signal on a supporting market executes.
+        fireDiffersSignal('R_20');
+        await local.waitForPurchases(1);
+        expect(local.purchases[0].symbol).toBe('R_20');
+    });
+
+    it('honors user-edited recovery barriers without touching the detection ranges', async () => {
+        // Enter recovery first (a confirmed differs loss).
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        await local.settleLast(-1);
+        // The user's Under barrier (6) is the purchased prediction — the
+        // 8–9 streak + 1–6 breakout DETECTION ranges stay fixed.
+        local.patchConfig({ hybridUnderBarrier: 6 });
+        fireRecoveryUnderSignal('R_20');
+        await local.waitForPurchases(2);
+        expect(local.purchases[1]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
+    });
+
+    it('keeps ONE live execution: no second purchase before the open contract settles', async () => {
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        // More signals arrive while the first contract is open.
+        fireDiffersSignal('R_20');
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(local.purchases).toHaveLength(1);
+        // Settlement releases the lane; the queued signal was dropped
+        // (stale breakout — never replayed).
+        await local.settleLast(1);
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(local.purchases).toHaveLength(1);
+        expect(local.callbacks.setPurchaseInFlight).toHaveBeenCalledWith(true);
+        expect(local.callbacks.setPurchaseInFlight).toHaveBeenLastCalledWith(false);
+    });
+
+    it('a reconnect-style reseed never replays stale signals (seed ticks emit nothing)', async () => {
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        await local.settleLast(1);
+        // Full reseed (a reconnect rebuild) on R_20 — the seed's ticks
+        // must NOT fire executable signals.
+        local.reseed('R_20', [...DIFFERS_A_SEED, 0, 5]);
+        await new Promise(resolve => setTimeout(resolve, 600));
+        expect(local.purchases).toHaveLength(1);
+    });
+
+    it('reports the run-state labels and honest waiting reasons in the snapshot', async () => {
+        await local.waitForCondition(() => local.lastSnapshot !== null);
+        expect(local.lastSnapshot?.runState).toBe('Scanning Differs');
+        expect(local.lastSnapshot?.eligibleCount).toBe(3);
+        expect(local.lastSnapshot?.reason).toBeTruthy();
+    });
+
+    it('stops cleanly on destroy and never purchases afterwards', async () => {
+        local.controller.destroy();
+        fireDiffersSignal('R_10');
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(local.purchases).toHaveLength(0);
+        expect(local.lastSnapshot?.running).toBe(false);
+    });
+});

@@ -60,6 +60,11 @@ export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     { value: 'matches_differs', label: 'Matches/Differs' },
     { value: 'matches_tool', label: 'Matches Tool' },
     { value: 'differs_tool', label: 'Differs Tool' },
+    // Hybrid Automation — directly below the Differs Tool. A lab-side
+    // least-digit DIGITDIFF scanner with DIGITOVER / DIGITUNDER
+    // streak-breakout recovery over the EXISTING digit contract paths
+    // (never a new broker contract code).
+    { value: 'hybrid_automation', label: 'Hybrid Automation' },
     // Signal Seeker — directly below the Differs Tool. A lab-side
     // rotation + four-state sequencer over the EXISTING DIGITOVER /
     // DIGITUNDER purchase paths (strategy-fixed barriers: Over 1,
