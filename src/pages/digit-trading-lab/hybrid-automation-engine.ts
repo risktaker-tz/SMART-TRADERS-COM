@@ -753,6 +753,16 @@ export const clearHybridPerfMarks = (): void => {
     hybridPerfMarks = [];
 };
 
+/** The monitor's authoritative history request shape — EXACTLY the
+ * proven Over/Under Auto Market Monitor seed shape (end:'latest' +
+ * style:'ticks' + adjust_start_time:1). Shared by every request site in
+ * the lab so Hybrid cannot drift from the working reference. */
+export const HYBRID_HISTORY_REQUEST_SHAPE = {
+    end: 'latest',
+    style: 'ticks',
+    adjust_start_time: 1,
+} as const;
+
 /** A market whose freshest tick is older than this is Disconnected. */
 export const HYBRID_STALE_MS = 30_000;
 /** Below this sample size a market has Insufficient Data. */

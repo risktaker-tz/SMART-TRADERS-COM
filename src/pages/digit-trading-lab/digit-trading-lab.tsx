@@ -411,6 +411,7 @@ import {
     HYBRID_UNDER_MIN_DIGITS_DEFAULT,
     normalizeHybridRecoveryMode,
     type HybridMonitorEntry,
+    HYBRID_HISTORY_REQUEST_SHAPE,
 } from './hybrid-automation-engine';
 import { HybridAutomationWorkspace, HybridMonitorCard, HybridPredictionSettingsCard } from './hybrid-automation-card';
 import {
@@ -2349,8 +2350,7 @@ const DigitTradingLabInner = () => {
                     } = await api.send({
                         ticks_history: symbol,
                         count: windowSize,
-                        end: 'latest',
-                        style: 'ticks',
+                        ...HYBRID_HISTORY_REQUEST_SHAPE,
                     });
                     if (cancelled || api_base.api !== api) return;
                     hybridPerfMark('feed.history_resp', symbol);

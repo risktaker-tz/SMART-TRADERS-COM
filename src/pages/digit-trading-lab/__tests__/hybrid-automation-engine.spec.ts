@@ -36,6 +36,7 @@ import {
     isValidHybridOverPrediction,
     isValidHybridUnderPrediction,
     normalizeHybridRecoveryMode,
+    HYBRID_HISTORY_REQUEST_SHAPE,
     HYBRID_OVER_MIN_DIGITS_DEFAULT,
     HYBRID_UNDER_MIN_DIGITS_DEFAULT,
     observeHybridTick,
@@ -960,6 +961,47 @@ describe('Hybrid Automation engine — per-market isolation (blueprint §4)', ()
 
         it('the UNDER streak floor constant stays untouched (signal rules unchanged)', () => {
             expect(HYBRID_UNDER_STREAK_MIN).toBe(2);
+        });
+    });
+
+    describe('Hybrid Automation engine — Over/Under Auto Market Monitor parity (comparative repair task)', () => {
+        it('the history request shape matches the proven Auto Market Monitor seed exactly', () => {
+            // The working reference (auto-market-monitor-card.tsx subscribeMarket
+            // step 1) seeds with end:'latest' + style:'ticks' +
+            // adjust_start_time:1 — Hybrid must never drift from it.
+            expect(HYBRID_HISTORY_REQUEST_SHAPE).toEqual({ end: 'latest', style: 'ticks', adjust_start_time: 1 });
+            expect(Object.isFrozen(HYBRID_HISTORY_REQUEST_SHAPE)).toBe(false); // as const tuple, spreadable
+        });
+
+        it('per-market independence: a market whose history FAILS keeps its live data and never contaminates another market', () => {
+            // Market A seeds + streams; Market B's history never arrives
+            // (its live ticks are held as pendingLive, not dropped, not
+            // routed to A); A's buffers and B's pending buffer stay
+            // isolated — the structural contract the lab's feed registry
+            // relies on (one shared onMessage router, per-symbol feeds).
+            const a = createHybridMarketTracker('A', 1000, 2, 8, 3, 3);
+            const b = createHybridMarketTracker('B', 1000, 2, 8, 3, 3);
+            // Market A: history arrived — init-time live ticks merge after
+            // the history tail, deduped by epoch.
+            const aMerged = hybridMergeHistoryWithLive(
+                [1, 2, 3, 4, 5, 6, 7, 8, 9, 0],
+                10,
+                [{ digit: 5, epoch: 11 }],
+                1000
+            );
+            expect(aMerged.digits.slice(-1)).toEqual([5]);
+            expect(aMerged.digits.filter(d => d === 5)).toHaveLength(2); // history 5 + live 5, no dupes
+            expect(aMerged.digits.length).toBe(11);
+            // Market B: history NEVER arrived — its live tick is held as
+            // pendingLive (never dropped), merged as the seed.
+            const bMerged = hybridMergeHistoryWithLive([], null, [{ digit: 5, epoch: 11 }], 1000);
+            expect(bMerged.digits).toEqual([5]);
+            expect(bMerged.lastEpoch).toBe(11);
+            // B's acceptance does not touch A's tracker state (per-symbol
+            // feeds, one shared onMessage router).
+            const bNext = observeHybridTick(b, 5, 1);
+            expect(bNext.tracker.lastDigit).toBe(5);
+            expect(a.lastDigit).toBeNull();
         });
     });
 });
