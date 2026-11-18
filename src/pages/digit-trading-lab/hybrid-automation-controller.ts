@@ -20,6 +20,17 @@
 //     once per settlement.
 //   • Money management + TP/SL/trade-limit ride the shared engine
 //     (calculateNextStake / processTradeResult / evaluateSessionRiskStops).
+//
+// Execution latency (latency-optimization spec §1–§4): the purchase and
+// settlement lifecycle REUSES the standard Over/Under tool's mechanisms —
+// the pre-warmed hot-proposal stream (useHotProposal) so an accepted
+// signal's buy consumes an already-quoted proposal instead of paying a
+// fresh proposal round trip, and the shared settlement transport with
+// the SAME tuning (speed-adaptive poll, refreshOnExpiry, expiry-anchor
+// backstop). The signal→purchase path never blocks on network lookups
+// (contract-support caches are pre-warmed at feed subscription), and a
+// lightweight recorder (hybrid-automation-latency.ts) timestamps each
+// stage without touching React renders or the journal.
 // ═══════════════════════════════════════════════════════════════════════
 
 import type {
@@ -29,6 +40,7 @@ import type {
     SessionState,
     TickSpeed,
 } from './digit-trading-engine';
+import { getSettlementPollInterval } from './digit-trading-engine';
 import {
     clampHybridOverPrediction,
     clampHybridUnderPrediction,
@@ -46,6 +58,13 @@ import {
     setHybridTrackerBarriers,
     transitionHybrid,
 } from './hybrid-automation-engine';
+import {
+    markHybridPurchaseAccepted,
+    markHybridPurchaseRequest,
+    markHybridSettlementProcessed,
+    markHybridSettlementSubscribed,
+    startHybridLatencyTrace,
+} from './hybrid-automation-latency';
 
 // ───────────── Types ─────────────
 
@@ -66,6 +85,11 @@ export type HybridPurchaseParams = {
 export type HybridPurchaseControl = {
     shouldContinue?: () => boolean;
     signal?: AbortSignal;
+    /** The standard Over/Under tool's proven proposal mechanism: buy
+     * from the pre-warmed subscribed proposal stream (re-primed after
+     * every accepted buy) instead of a fresh proposal round trip; the
+     * engine's fresh-request fallback stays intact. */
+    useHotProposal?: boolean;
 };
 
 /** One live per-market feed the lab scanner exposes (single subscription
@@ -120,6 +144,10 @@ export type HybridEngineDeps = {
         options?: Record<string, unknown>
     ): { unsubscribe: () => void };
     reviveConnection?: (reason: string) => void;
+    /** The standard tool's `?lab_settlement_timing=1` virtual-account
+     * gate — enables the settlement transport's built-in trace and the
+     * controller's one-line per-trade console timing. Diagnostics only. */
+    traceSettlementTiming?: boolean;
 };
 
 export type HybridTradeRecord = {
@@ -183,8 +211,15 @@ export type HybridController = {
 
 const PURCHASE_MAX_ATTEMPTS = 5;
 const SCAN_IDLE_WAIT_MS = 250;
-const SETTLEMENT_POLL_MS = 3_000;
+/** Settlement transport tuning mirrors the standard Over/Under tool:
+ * tick contracts poll at the speed-adaptive lab interval, time-based
+ * contracts at the established 5 s fallback. The push channel resolves
+ * settlements first; these intervals only bound the fallback. */
+const TIME_CONTRACT_SETTLEMENT_POLL_MS = 5_000;
 const CONTRACT_SUPPORT_TTL_MS = 120_000;
+/** Support types pre-warmed when a market feed subscribes — the
+ * signal→purchase path must never block on this network lookup. */
+const PREWARM_CONTRACT_TYPES: HybridContractType[] = ['DIGITDIFF', 'DIGITOVER', 'DIGITUNDER'];
 /** Definitive purchase errors — never retried, never a paused condition
  * (the lab's established list). The run STOPS with a clear reason. */
 const isDefinitiveHybridPurchaseError = (message: string): boolean =>
@@ -379,13 +414,13 @@ export const createHybridAutomationController = (
     // signals EXPIRE (blueprint §5: "If the signal expires or an order
     // cannot be placed safely, skip it and resume scanning" — never a
     // stale replay).
-    const queuedSignals = new Map<string, HybridSignal>();
+    const queuedSignals = new Map<string, { signal: HybridSignal; queuedAt: number }>();
     const queueSignal = (signal: HybridSignal): void => {
         if (waitingForSettlement || purchaseInFlight) return;
         const key = `${signal.symbol}:${signal.kind}`;
         const existing = queuedSignals.get(key);
-        if (existing && existing.tickId >= signal.tickId) return;
-        queuedSignals.set(key, signal);
+        if (existing && existing.signal.tickId >= signal.tickId) return;
+        queuedSignals.set(key, { signal, queuedAt: Date.now() });
         lastReason = `Signal on ${signal.symbol}: ${
             signal.kind === 'differs'
                 ? `Pattern ${signal.pattern} breakout from least digit ${signal.leastDigit}`
@@ -420,7 +455,8 @@ export const createHybridAutomationController = (
         const needed: HybridContractType[] =
             phase === 'SCANNING_RECOVERY' ? ['DIGITOVER', 'DIGITUNDER'] : ['DIGITDIFF'];
         const candidates: HybridCandidate[] = [];
-        for (const [key, signal] of [...queuedSignals]) {
+        for (const [key, entry] of [...queuedSignals]) {
+            const signal = entry.signal;
             const symbol = signal.symbol;
             // Signals that cannot be acted on RIGHT NOW expire — the
             // rotation invariant (blueprint §1.5/§7), the live
@@ -451,6 +487,12 @@ export const createHybridAutomationController = (
     const purchaseControl = (): HybridPurchaseControl => ({
         shouldContinue: () => canRun(),
         signal: engine.signal,
+        // The standard Over/Under tool's proposal mechanism: consume the
+        // pre-warmed subscribed quote the moment the buy is authorized
+        // (re-primed automatically after every accepted buy) — no fresh
+        // proposal round trip on the hot path; the engine's fresh-request
+        // fallback stays intact for a cold/missing quote.
+        useHotProposal: true,
     });
 
     const executeCandidate = async (candidate: HybridCandidate): Promise<void> => {
@@ -475,7 +517,16 @@ export const createHybridAutomationController = (
         // OTHER simultaneously-queued signal expires too: the execution
         // moment has passed, and a stale breakout must never replay
         // after this contract settles (blueprint §5/§10.15).
+        // The queued arrival time anchors the signal→request latency
+        // measurement (latency spec §5).
+        const signalQueuedAt = queuedSignals.get(`${signal.symbol}:${signal.kind}`)?.queuedAt ?? Date.now();
         queuedSignals.clear();
+        const latencyTrace = startHybridLatencyTrace(
+            signal.symbol,
+            contractType,
+            signalQueuedAt,
+            engine.traceSettlementTiming === true
+        );
         currentMarketSymbol = signal.symbol;
         currentContract = { contractType, barrier };
         currentStake = stake;
@@ -504,6 +555,9 @@ export const createHybridAutomationController = (
         let lastError = '';
         for (let attempt = 1; attempt <= PURCHASE_MAX_ATTEMPTS; attempt += 1) {
             if (!canRun()) break;
+            // The request leaves IMMEDIATELY — no artificial pacing between
+            // the confirmed signal and the broker call (latency spec §2).
+            markHybridPurchaseRequest(latencyTrace);
             result = await engine.purchase(
                 {
                     symbol: signal.symbol,
@@ -547,6 +601,7 @@ export const createHybridAutomationController = (
         }
 
         // Contract accepted — one live execution; park until settled.
+        markHybridPurchaseAccepted(latencyTrace);
         waitingForSettlement = true;
         callbacks.markOpenContract(true);
         const duration = Math.max(1, Math.round(config.purchaseDuration || 1));
@@ -581,15 +636,34 @@ export const createHybridAutomationController = (
                 settlementUnsubscribe = null;
                 resolve();
             };
+            // The standard Over/Under tool's settlement tuning: the
+            // speed-adaptive lab poll interval for tick contracts (5000 ms
+            // fallback for time-based), refreshOnExpiry so a missed final
+            // push is recovered at expiry, and the expiry-anchor backstop.
+            // Settlement resolution itself stays EXCLUSIVELY on real
+            // broker data (push or poll) — never timers or tick counts.
+            const durationUnit = config.durationUnit || 't';
+            const settlementPollMs =
+                durationUnit === 't' ? getSettlementPollInterval(config.tickSpeed) : TIME_CONTRACT_SETTLEMENT_POLL_MS;
+            const expectedSettleEpoch = engine.computeExpiry(result.buy_time ?? Date.now(), duration, durationUnit);
             const subscription = engine.subscribeSettlement(
                 result.contract_id,
                 (profit, settledContract) => {
+                    const settledNotificationAt = Date.now();
                     finalizeSettlement(record, result, profit, settledContract);
+                    markHybridSettlementProcessed(latencyTrace, settledNotificationAt);
                     finish();
                 },
-                SETTLEMENT_POLL_MS,
-                contract => callbacks.publishLiveContract(contract)
+                settlementPollMs,
+                contract => callbacks.publishLiveContract(contract),
+                expectedSettleEpoch,
+                {
+                    completeOnExpiry: false,
+                    refreshOnExpiry: true,
+                    traceTiming: engine.traceSettlementTiming === true,
+                }
             );
+            markHybridSettlementSubscribed(latencyTrace);
             settlementUnsubscribe = subscription?.unsubscribe ?? null;
         });
 
@@ -657,6 +731,12 @@ export const createHybridAutomationController = (
             for (const market of eligible) {
                 marketNames.set(market.symbol, market.displayName);
                 subscribeMarketFeed(market.symbol);
+                // Pre-warm the contract-support cache PROACTIVELY (latency
+                // spec §2): by the time a signal reaches the purchase
+                // decision the lookup is a cache hit — the buy submits
+                // without a network wait. A cached pass costs a Map read;
+                // the TTL bounds re-validation.
+                void supportsContract(market.symbol, PREWARM_CONTRACT_TYPES);
             }
             for (const symbol of [...unsubscribes.keys()]) {
                 if (!eligible.some(market => market.symbol === symbol)) closeMarketFeed(symbol);
@@ -723,6 +803,9 @@ export const createHybridAutomationController = (
         if (!active) return;
         stopRequested = true;
         wakeScan?.();
+        // Broker capabilities are re-validated when the next run starts —
+        // a restarted session must not inherit a stale support cache.
+        contractSupport.clear();
         // An open contract still settles through its subscription; the
         // settlement callback records it before the loop exits.
     };

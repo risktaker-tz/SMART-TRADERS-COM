@@ -12317,6 +12317,12 @@ const DigitTradingLabInner = () => {
                         /* best-effort */
                     }
                 },
+                // The standard tool's settlement-timing trace gate — the
+                // one-line per-trade console timing under the SAME
+                // virtual-account + ?lab_settlement_timing=1 conditions.
+                traceSettlementTiming:
+                    !!client.is_virtual &&
+                    new URLSearchParams(window.location.search).get('lab_settlement_timing') === '1',
             },
             {
                 setPurchaseInFlight: inFlight => {

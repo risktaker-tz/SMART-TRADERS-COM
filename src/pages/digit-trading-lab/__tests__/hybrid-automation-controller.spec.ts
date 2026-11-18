@@ -17,10 +17,11 @@ import {
     DEFAULT_CONFIG,
     DEFAULT_SESSION,
     evaluateSessionRiskStops,
+    getSettlementPollInterval,
     isPurchaseBlocked,
     processTradeResult,
-    shouldRetryPurchaseAttempt,
     type SessionState,
+    shouldRetryPurchaseAttempt,
 } from '../digit-trading-engine';
 import {
     createHybridAutomationController,
@@ -29,8 +30,10 @@ import {
     type HybridControllerSnapshot,
     type HybridEngineDeps,
     type HybridMarketEvent,
+    type HybridPurchaseControl,
     type HybridPurchaseParams,
 } from '../hybrid-automation-controller';
+import { getHybridLatencySamples, resetHybridLatencySamples } from '../hybrid-automation-latency';
 
 type SettlementEntry = {
     contractId: string;
@@ -79,6 +82,13 @@ describe('Hybrid Automation controller', () => {
         running: boolean;
         settlements: SettlementEntry[];
         purchases: HybridPurchaseParams[];
+        purchaseControls: (HybridPurchaseControl | undefined)[];
+        settlementSubscriptions: Array<{
+            contractId: string;
+            pollInterval?: number;
+            expectedSettleEpoch?: number | null;
+            options?: Record<string, unknown>;
+        }>;
         purchaseError: string | null;
         emitTick: (symbol: string, digit: number) => void;
         reseed: (symbol: string, digits: number[]) => void;
@@ -112,6 +122,13 @@ describe('Hybrid Automation controller', () => {
         };
         const settlements: SettlementEntry[] = [];
         const purchases: HybridPurchaseParams[] = [];
+        const purchaseControls: (HybridPurchaseControl | undefined)[] = [];
+        const settlementSubscriptions: Array<{
+            contractId: string;
+            pollInterval?: number;
+            expectedSettleEpoch?: number | null;
+            options?: Record<string, unknown>;
+        }> = [];
         const handlers = new Map<string, (event: HybridMarketEvent) => void>();
         const feedSeq = new Map<string, number>();
         let contractTypes: Record<string, string[]> = {};
@@ -162,7 +179,8 @@ describe('Hybrid Automation controller', () => {
             processResult: processTradeResult,
             evaluateStops: evaluateSessionRiskStops,
             isPurchaseBlocked,
-            purchase: jest.fn(async (params: HybridPurchaseParams) => {
+            purchase: jest.fn(async (params: HybridPurchaseParams, control?: HybridPurchaseControl) => {
+                purchaseControls.push(control);
                 if (purchaseError) {
                     return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: purchaseError };
                 }
@@ -180,8 +198,16 @@ describe('Hybrid Automation controller', () => {
             shouldRetryPurchase: shouldRetryPurchaseAttempt,
             computeExpiry: () => null,
             subscribeSettlement: jest.fn(
-                (contractId: string, onSettled: (profit: number, data: Record<string, unknown> | null) => void) => {
+                (
+                    contractId: string,
+                    onSettled: (profit: number, data: Record<string, unknown> | null) => void,
+                    pollInterval?: number,
+                    _onLiveUpdate?: unknown,
+                    expectedSettleEpoch?: number | null,
+                    options?: Record<string, unknown>
+                ) => {
                     settlements.push({ contractId, onSettled });
+                    settlementSubscriptions.push({ contractId, pollInterval, expectedSettleEpoch, options });
                     return { unsubscribe: () => undefined };
                 }
             ),
@@ -217,6 +243,8 @@ describe('Hybrid Automation controller', () => {
             running: true,
             settlements,
             purchases,
+            purchaseControls,
+            settlementSubscriptions,
             set purchaseError(next: string | null) {
                 purchaseError = next;
             },
@@ -442,7 +470,16 @@ describe('Hybrid Automation controller', () => {
     });
 
     it('skips markets that do not support the needed contract type', async () => {
+        // Contract support is discovered at feed subscription (pre-warmed
+        // for the latency optimization), so the restricted capability set
+        // is applied on a FRESH harness BEFORE the controller subscribes
+        // its markets — mirroring how the broker's capabilities are known
+        // up front in production.
+        local.controller.destroy();
+        local = buildHarness();
         local.patchContractTypes({ R_10: ['DIGITOVER', 'DIGITUNDER'] }); // no DIGITDIFF
+        local.controller.start();
+        await local.flush();
         fireDiffersSignal('R_10');
         await new Promise(resolve => setTimeout(resolve, 600));
         expect(local.purchases).toHaveLength(0);
@@ -524,5 +561,91 @@ describe('Hybrid Automation controller', () => {
         await new Promise(resolve => setTimeout(resolve, 500));
         expect(local.purchases).toHaveLength(0);
         expect(local.lastSnapshot?.running).toBe(false);
+    });
+
+    describe('Execution & settlement latency (latency-optimization spec §2–§5)', () => {
+        beforeEach(() => {
+            resetHybridLatencySamples();
+        });
+
+        it('purchases submit through the standard tool’s hot-proposal mechanism (spec §1/§2)', async () => {
+            local.emitTick('R_10', 0);
+            local.emitTick('R_10', 5);
+            await local.waitForPurchases(1);
+            // The purchase control carries useHotProposal: true — the buy
+            // consumes the pre-warmed subscribed proposal (re-primed after
+            // every accepted buy) instead of a fresh proposal round trip.
+            expect(local.purchaseControls[0]?.useHotProposal).toBe(true);
+            expect(typeof local.purchaseControls[0]?.shouldContinue).toBe('function');
+        });
+
+        it('settlement subscribes with the standard tool’s transport tuning (spec §3)', async () => {
+            const computeExpiry = jest.spyOn(local.deps, 'computeExpiry').mockReturnValue(1_700_000_100);
+            local.emitTick('R_10', 0);
+            local.emitTick('R_10', 5);
+            await local.waitForPurchases(1);
+            const subscription = local.settlementSubscriptions[0];
+            expect(subscription).toBeTruthy();
+            // Tick contracts poll at the SAME speed-adaptive interval the
+            // standard tool uses (push remains the primary transport).
+            expect(subscription.pollInterval).toBe(getSettlementPollInterval(local.config.tickSpeed));
+            // The expiry anchor arms the transport's accelerated backstop.
+            expect(computeExpiry).toHaveBeenCalledWith(1_700_000_000, 1, 't');
+            expect(subscription.expectedSettleEpoch).toBe(1_700_000_100);
+            // A missed final push is recovered at expiry; completion stays
+            // exclusively on real broker data.
+            expect(subscription.options).toMatchObject({ refreshOnExpiry: true, completeOnExpiry: false });
+        });
+
+        it('transitions signal→request→accepted→subscribed→settled→next WITHOUT artificial waits, and records the stages (spec §4/§5)', async () => {
+            local.emitTick('R_10', 0);
+            local.emitTick('R_10', 5);
+            // Microtask-bounded wait — NO timer advance between signal and
+            // purchase request proves there is no artificial delay.
+            await local.waitForPurchases(1, 2000);
+            expect(local.purchases.length).toBe(1);
+            // Settlement processed → the next purchase request begins on a
+            // fresh signal with no timers advanced beyond the polls.
+            await local.settleLast(10);
+            local.emitTick('R_20', 0);
+            local.emitTick('R_20', 5);
+            await local.waitForPurchases(2, 2000);
+            expect(local.purchases.length).toBe(2);
+
+            // One BUFFERED sample so far — the recorder finalizes a sample
+            // when its settlement is processed (trade 2 is still open).
+            const samples = getHybridLatencySamples();
+            expect(samples.length).toBe(1);
+            const first = samples[0];
+            expect(first.symbol).toBe('R_10');
+            expect(first.contractType).toBe('DIGITDIFF');
+            // Every stage was measured; the application-controlled hops
+            // are immediate in the simulated environment.
+            expect(first.signalToRequestMs).not.toBeNull();
+            expect(first.requestToAcceptedMs).not.toBeNull();
+            expect(first.acceptedToSubscribedMs).not.toBeNull();
+            expect(first.acceptedToSubscribedMs!).toBeLessThan(50);
+            expect(first.settledToLocalMs).not.toBeNull();
+            expect(first.settledToLocalMs!).toBeLessThan(50);
+            // The processed settlement linked to the NEXT purchase request
+            // (R_20's buy consumed the previous trace's settle anchor).
+            expect(first.settledToNextRequestMs).not.toBeNull();
+            expect(first.settledToNextRequestMs!).toBeLessThan(250);
+            // No duplicate purchases: each contract settled exactly once.
+            expect(new Set(local.settlements.map(entry => entry.contractId)).size).toBe(local.settlements.length);
+        });
+
+        it('pre-warms the contract-support cache at feed subscription so the signal path never blocks on a lookup (spec §2)', async () => {
+            const lookup = local.deps.getMarketContractTypes as unknown as jest.Mock;
+            const warmedAt = lookup.mock.calls.length;
+            // Warm-up happened PROACTIVELY at subscribe (before any signal).
+            expect(warmedAt).toBeGreaterThanOrEqual(3);
+            local.emitTick('R_10', 0);
+            local.emitTick('R_10', 5);
+            await local.waitForPurchases(1);
+            // The signal→purchase path hit the cache — no fresh network
+            // lookup was needed between the signal and the buy.
+            expect(lookup.mock.calls.length).toBe(warmedAt);
+        });
     });
 });
