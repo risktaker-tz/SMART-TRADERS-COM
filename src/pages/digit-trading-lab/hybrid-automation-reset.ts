@@ -14,7 +14,12 @@
 
 import { CARD_ORDER_STORAGE_KEY } from './card-reorder';
 import { type ContractTypeConfig, DEFAULT_CONFIG } from './digit-trading-engine';
-import { HYBRID_OVER_BARRIER_DEFAULT, HYBRID_UNDER_BARRIER_DEFAULT } from './hybrid-automation-engine';
+import {
+    HYBRID_OVER_BARRIER_DEFAULT,
+    HYBRID_OVER_MIN_DIGITS_DEFAULT,
+    HYBRID_UNDER_BARRIER_DEFAULT,
+    HYBRID_UNDER_MIN_DIGITS_DEFAULT,
+} from './hybrid-automation-engine';
 
 /** A deep copy of the tool's true baseline config: the shared trading
  * defaults with Hybrid's own overrides — Martingale money management is
@@ -30,6 +35,8 @@ export const buildHybridAutomationDefaultConfig = (): ContractTypeConfig => {
     config.executionMode = 'continuous';
     config.hybridOverBarrier = HYBRID_OVER_BARRIER_DEFAULT;
     config.hybridUnderBarrier = HYBRID_UNDER_BARRIER_DEFAULT;
+    config.hybridOverMinDigits = HYBRID_OVER_MIN_DIGITS_DEFAULT;
+    config.hybridUnderMinDigits = HYBRID_UNDER_MIN_DIGITS_DEFAULT;
     return config;
 };
 

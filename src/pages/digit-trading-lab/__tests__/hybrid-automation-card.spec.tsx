@@ -7,21 +7,22 @@
 // honest live-monitor rows (qualified first, disabled markets listed).
 // ═══════════════════════════════════════════════════════════════════════
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { HintsBehindQuestion } from '../form-fields';
 
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {} }));
 
 import { CARD_REGISTRY } from '../card-reorder';
-import { TRADING_LAB_CONTRACT_TYPE_OPTIONS } from '../matches-tool-engine';
-import { DEFAULT_CONFIG, loadAllConfigs, type ContractTypeConfig } from '../digit-trading-engine';
+import { type ContractTypeConfig,DEFAULT_CONFIG, loadAllConfigs } from '../digit-trading-engine';
+import { HybridAutomationWorkspace, HybridMonitorCard, HybridPredictionSettingsCard } from '../hybrid-automation-card';
+import type { HybridControllerSnapshot } from '../hybrid-automation-controller';
+import type { HybridMonitorEntry } from '../hybrid-automation-engine';
 import {
     buildHybridAutomationDefaultConfig,
     resetHybridCardOrder,
     resetHybridFoldStates,
 } from '../hybrid-automation-reset';
-import { HybridAutomationWorkspace, HybridMonitorCard, HybridPredictionSettingsCard } from '../hybrid-automation-card';
-import type { HybridControllerSnapshot } from '../hybrid-automation-controller';
-import type { HybridMonitorEntry } from '../hybrid-automation-engine';
+import { TRADING_LAB_CONTRACT_TYPE_OPTIONS } from '../matches-tool-engine';
 
 afterEach(() => {
     localStorage.clear();
@@ -371,54 +372,99 @@ describe('Live Market Monitor — live last digit + entry-trigger highlight (sur
     });
 });
 
-describe('Prediction Settings — replaces the Live Digit Distribution card (prediction settings §1)', () => {
-    it('renders both prediction dropdowns with the defaults and the effective dynamic ranges', () => {
+describe('Prediction Settings — four editable thresholds, tooltip-only hints (prediction settings §2/§7)', () => {
+    const mount = (props?: {
+        overBarrier?: number;
+        underBarrier?: number;
+        overMinDigits?: number;
+        underMinDigits?: number;
+        onOverBarrierChange?: (digit: number) => void;
+        onUnderBarrierChange?: (digit: number) => void;
+        onOverMinDigitsChange?: (count: number) => void;
+        onUnderMinDigitsChange?: (count: number) => void;
+    }) =>
         render(
-            <HybridPredictionSettingsCard
-                overBarrier={2}
-                underBarrier={8}
-                onOverBarrierChange={() => undefined}
-                onUnderBarrierChange={() => undefined}
-            />
+            <HintsBehindQuestion>
+                <HybridPredictionSettingsCard
+                    overBarrier={props?.overBarrier ?? 2}
+                    underBarrier={props?.underBarrier ?? 8}
+                    overMinDigits={props?.overMinDigits ?? 3}
+                    underMinDigits={props?.underMinDigits ?? 2}
+                    onOverBarrierChange={props?.onOverBarrierChange ?? (() => undefined)}
+                    onUnderBarrierChange={props?.onUnderBarrierChange ?? (() => undefined)}
+                    onOverMinDigitsChange={props?.onOverMinDigitsChange ?? (() => undefined)}
+                    onUnderMinDigitsChange={props?.onUnderMinDigitsChange ?? (() => undefined)}
+                />
+            </HintsBehindQuestion>
         );
+
+    it('renders the four settings with the defaults and NO visible explanations', () => {
+        mount();
         expand('Prediction Settings');
+        // The four settings — two predictions + two minimum-digit
+        // thresholds (defaults Over 2 / 3, Under 8 / 2).
         expect(screen.getAllByText('Over Prediction').length).toBeGreaterThan(0);
         expect(screen.getAllByText('Under Prediction').length).toBeGreaterThan(0);
-        // The dynamic detection ranges are spelled out for the current
-        // values: Over 2 → streak below 2, breakout 3–8; Under 8 →
-        // streak 9, breakout 1–7.
-        expect(screen.getAllByText(/buys DIGITOVER 2/).length).toBeGreaterThan(0);
-        expect(screen.getAllByText(/buys DIGITUNDER 8/).length).toBeGreaterThan(0);
+        expect(screen.getAllByText('Minimum Digits')).toHaveLength(2);
+        // No explanatory paragraph — ALL guidance lives behind (?) hints.
+        expect(screen.queryByText(/Detection adapts to each prediction/)).toBeNull();
+        expect(screen.queryByText(/then a breakout into/)).toBeNull();
+        // Hint bodies are NOT in the DOM until their "?" is clicked.
+        expect(screen.queryByText(/purchases OVER 3/)).toBeNull();
+        expect(screen.queryByText(/purchases UNDER 7/)).toBeNull();
+        // Small (?) hint icons sit beside the settings.
+        expect(screen.getAllByLabelText(/What is "/).length).toBe(4);
     });
 
-    it('user changes flow through to the callbacks (custom dropdown interaction)', () => {
+    it('shows each explanation ONLY inside its (?) hint tooltip', () => {
+        mount();
+        expand('Prediction Settings');
+        fireEvent.click(screen.getByLabelText('What is "Over Prediction" for?'));
+        // The Over hint explains the dynamic condition with the worked
+        // example (prediction 3, minimum 4 → breakout 4–8, buys OVER 3).
+        expect(screen.getByText(/purchases OVER 3/)).toBeTruthy();
+        expect(screen.queryByText(/purchases UNDER 7/)).toBeNull(); // other hints stay closed
+        fireEvent.click(screen.getByLabelText('What is "Under Prediction" for?'));
+        expect(screen.getByText(/purchases UNDER 7/)).toBeTruthy();
+        fireEvent.click(screen.getAllByLabelText('What is "Minimum Digits" for?')[0]);
+        expect(screen.getByText(/Minimum consecutive digits strictly below the Over prediction/)).toBeTruthy();
+    });
+
+    it('all four changes flow through to their callbacks (custom dropdown interaction)', () => {
         const onOver = jest.fn();
         const onUnder = jest.fn();
-        render(
-            <HybridPredictionSettingsCard
-                overBarrier={2}
-                underBarrier={8}
-                onOverBarrierChange={onOver}
-                onUnderBarrierChange={onUnder}
-            />
-        );
+        const onOverMin = jest.fn();
+        const onUnderMin = jest.fn();
+        mount({
+            onOverBarrierChange: onOver,
+            onUnderBarrierChange: onUnder,
+            onOverMinDigitsChange: onOverMin,
+            onUnderMinDigitsChange: onUnderMin,
+        });
         expand('Prediction Settings');
-        // Open the Over dropdown (custom trigger button with an
-        // aria-label) and pick Over 3 — only VALID digits are offered.
         fireEvent.click(screen.getByLabelText('Over Prediction'));
         fireEvent.click(screen.getByText('Over 3'));
         expect(onOver).toHaveBeenCalledWith(3);
+        fireEvent.click(screen.getAllByLabelText('Minimum Digits')[0]);
+        // Scope to the OPEN menu — a digit can also be another field's
+        // selected value.
+        fireEvent.click(within(document.querySelector('.dtl__dropdown-menu') as HTMLElement).getByText('4'));
+        expect(onOverMin).toHaveBeenCalledWith(4);
         fireEvent.click(screen.getByLabelText('Under Prediction'));
-        fireEvent.click(screen.getByText('Under 6'));
-        expect(onUnder).toHaveBeenCalledWith(6);
-        // Impossible values are not offered: Over spans 1–7, Under 2–8.
-        fireEvent.click(screen.getByLabelText('Over Prediction'));
-        expect(screen.queryByText('Over 8')).toBeNull();
-        expect(screen.queryByText('Over 9')).toBeNull();
-        expect(screen.getByText('Over 7')).toBeTruthy();
-        fireEvent.click(screen.getByLabelText('Under Prediction'));
-        expect(screen.queryByText('Under 1')).toBeNull();
-        expect(screen.queryByText('Under 9')).toBeNull();
-        expect(screen.getByText('Under 2')).toBeTruthy();
+        fireEvent.click(screen.getByText('Under 7'));
+        expect(onUnder).toHaveBeenCalledWith(7);
+        fireEvent.click(screen.getAllByLabelText('Minimum Digits')[1]);
+        fireEvent.click(within(document.querySelector('.dtl__dropdown-menu') as HTMLElement).getByText('3'));
+        expect(onUnderMin).toHaveBeenCalledWith(3);
+    });
+
+    it('minimum-digit options span the feasible range 1–10', () => {
+        mount({ overBarrier: 3, overMinDigits: 4 });
+        expand('Prediction Settings');
+        fireEvent.click(screen.getAllByLabelText('Minimum Digits')[0]);
+        expect(screen.queryByText('0')).toBeNull();
+        expect(screen.queryByText('11')).toBeNull();
+        expect(screen.getByText('1')).toBeTruthy();
+        expect(screen.getByText('10')).toBeTruthy();
     });
 });

@@ -282,13 +282,16 @@ export interface ContractTypeConfig {
     // ─── Hybrid Automation ───
     // The tool's eligible-market selection (the reused Market Category
     // card bridges onto these two fields exactly like Signal Seeker's)
-    // and its recovery prediction barriers (defaults Over 2 / Under 7;
-    // editing a barrier NEVER changes the fixed streak/breakout
-    // detection ranges — blueprint §6).
+    // and its recovery prediction barriers (defaults Over 2 / Under 8;
+    // a barrier defines its side's streak/breakout detection ranges) and
+    // the independently editable minimum consecutive digits (defaults
+    // 3 over / 2 under; prediction settings spec §2).
     hybridMarketGroups: Record<string, boolean>;
     hybridMarkets: Record<string, boolean>;
     hybridOverBarrier: number;
     hybridUnderBarrier: number;
+    hybridOverMinDigits: number;
+    hybridUnderMinDigits: number;
     // ─── Advanced Over & Under Pro Tool ───
     // Surgical sibling of the Differs Tool. Ranks markets by the OUP
     // directional + four-rank gap qualification rule (Strong Over /
@@ -865,6 +868,8 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     hybridMarkets: {},
     hybridOverBarrier: 2,
     hybridUnderBarrier: 8,
+    hybridOverMinDigits: 3,
+    hybridUnderMinDigits: 2,
     // Advanced Over & Under Pro Tool defaults — see field docs in
     // ContractTypeConfig. Mirrors the Differs Tool's defaults with the
     // OUP-specific additions (over/under barriers, direction selector).

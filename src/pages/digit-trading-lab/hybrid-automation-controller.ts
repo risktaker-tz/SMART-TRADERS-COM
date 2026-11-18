@@ -42,11 +42,14 @@ import type {
 } from './digit-trading-engine';
 import { getSettlementPollInterval } from './digit-trading-engine';
 import {
+    clampHybridMinDigits,
     clampHybridOverPrediction,
     clampHybridUnderPrediction,
     createHybridMarketTracker,
     HYBRID_OVER_BARRIER_DEFAULT,
+    HYBRID_OVER_MIN_DIGITS_DEFAULT,
     HYBRID_UNDER_BARRIER_DEFAULT,
+    HYBRID_UNDER_MIN_DIGITS_DEFAULT,
     type HybridCandidate,
     hybridCandidateFor,
     type HybridPhase,
@@ -278,7 +281,9 @@ export const createHybridAutomationController = (
                 symbol,
                 engine.getTickWindow(),
                 clampHybridOverPrediction(config.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT),
-                clampHybridUnderPrediction(config.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT)
+                clampHybridUnderPrediction(config.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT),
+                clampHybridMinDigits(config.hybridOverMinDigits ?? HYBRID_OVER_MIN_DIGITS_DEFAULT),
+                clampHybridMinDigits(config.hybridUnderMinDigits ?? HYBRID_UNDER_MIN_DIGITS_DEFAULT)
             );
             trackers.set(symbol, tracker);
         }
@@ -297,7 +302,9 @@ export const createHybridAutomationController = (
         return setHybridTrackerBarriers(
             tracker,
             clampHybridOverPrediction(config.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT),
-            clampHybridUnderPrediction(config.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT)
+            clampHybridUnderPrediction(config.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT),
+            clampHybridMinDigits(config.hybridOverMinDigits ?? HYBRID_OVER_MIN_DIGITS_DEFAULT),
+            clampHybridMinDigits(config.hybridUnderMinDigits ?? HYBRID_UNDER_MIN_DIGITS_DEFAULT)
         );
     };
 
@@ -475,6 +482,24 @@ export const createHybridAutomationController = (
             if (!(await supportsContract(symbol, [signalContract]))) {
                 queuedSignals.delete(key);
                 continue;
+            }
+            // Task §6: a settings change invalidates incompatible pending
+            // entry signals — a recovery signal armed under the OLD
+            // minimum digits must not execute under the NEW ones. The
+            // purchase barrier already reads the CURRENT config at
+            // execution; only the threshold can disqualify a queued
+            // signal here. No subscription, window, other market's
+            // analysis, or phase state is touched.
+            if (signal.kind === 'recovery') {
+                const config = engine.getConfig();
+                const required =
+                    signal.side === 'over'
+                        ? clampHybridMinDigits(config.hybridOverMinDigits ?? HYBRID_OVER_MIN_DIGITS_DEFAULT)
+                        : clampHybridMinDigits(config.hybridUnderMinDigits ?? HYBRID_UNDER_MIN_DIGITS_DEFAULT);
+                if (signal.streakLength < required) {
+                    queuedSignals.delete(key);
+                    continue;
+                }
             }
             candidates.push(hybridCandidateFor(signal));
         }

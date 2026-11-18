@@ -15,23 +15,23 @@ import {
     clampHybridOverPrediction,
     clampHybridUnderPrediction,
     createHybridMarketTracker,
+    HYBRID_OVER_BARRIER_DEFAULT,
+    HYBRID_UNDER_BARRIER_DEFAULT,
     hybridCandidateFor,
     hybridOverBreakoutDigits,
     hybridOverStreakDigits,
     hybridRunStateLabel,
+    type HybridSignal,
     hybridUnderBreakoutDigits,
     hybridUnderStreakDigits,
+    isValidHybridOverPrediction,
+    isValidHybridUnderPrediction,
     observeHybridTick,
     rankHybridCandidates,
     resetHybridMarketTracker,
     setHybridTrackerBarriers,
     sortHybridMonitorEntries,
     transitionHybrid,
-    HYBRID_OVER_BARRIER_DEFAULT,
-    HYBRID_UNDER_BARRIER_DEFAULT,
-    isValidHybridOverPrediction,
-    isValidHybridUnderPrediction,
-    type HybridSignal,
 } from '../hybrid-automation-engine';
 
 /** Build a seed whose EXACT counts are known: a record digit → count.
@@ -634,5 +634,144 @@ describe('Hybrid Automation engine — per-market isolation (blueprint §4)', ()
         const aArm = observeHybridTick(a.tracker, 0, 500);
         expect(aArm.tracker.overStreak).toBe(1);
         expect(b.tracker.overStreak).toBe(0);
+    });
+
+    describe('Hybrid Automation engine — configured minimum-digit thresholds (prediction settings §3/§4)', () => {
+        it('creates trackers with the DEFAULT thresholds 3 (over) / 2 (under) and clamps invalid values', () => {
+            expect(createHybridMarketTracker('M').overMinDigits).toBe(3);
+            expect(createHybridMarketTracker('M').underMinDigits).toBe(2);
+            const clamped = createHybridMarketTracker('M', 1000, 2, 8, 0, 99);
+            expect(clamped.overMinDigits).toBe(1);
+            expect(clamped.underMinDigits).toBe(10);
+        });
+
+        it('Over prediction 3 / minimum 4: four consecutive lows arm, breakout 4–8 fires DIGITOVER 3; a 3-low streak does not fire and 9 is rejected', () => {
+            let tracker = createHybridMarketTracker('M', 1000, 3, 8, 4, 2);
+            let cursor = 1;
+            const tick = (digit: number) => {
+                const result = observeHybridTick(tracker, digit, cursor++);
+                tracker = result.tracker;
+                return result.signals.filter(signal => signal.kind === 'recovery');
+            };
+            tick(1);
+            tick(2);
+            tick(0);
+            expect(tracker.overStreak).toBe(3);
+            // Breakout with a 3-low streak: BELOW the configured minimum —
+            // no signal, and the streak resets on the non-streak digit.
+            expect(tick(5)).toHaveLength(0);
+            expect(tracker.overStreak).toBe(0);
+            // Four consecutive lows (1, 2, 0, 2) then breakout into 4–8.
+            tick(1);
+            tick(2);
+            tick(0);
+            tick(2);
+            expect(tracker.overStreak).toBe(4);
+            const fired = tick(6);
+            expect(fired).toHaveLength(1);
+            expect(fired[0]).toMatchObject({
+                side: 'over',
+                contractType: 'DIGITOVER',
+                streakLength: 4,
+                minDigits: 4,
+            });
+            // 9 is NEVER a breakout for Over (strictly above 3 would include
+            // it, but the entry excludes 9).
+            tick(1);
+            tick(2);
+            tick(0);
+            tick(2);
+            expect(tick(9)).toHaveLength(0);
+        });
+
+        it('Under prediction 7 / minimum 3: three consecutive highs arm, breakout 1–6 fires DIGITUNDER 7; two highs do not fire and 0 is rejected', () => {
+            let tracker = createHybridMarketTracker('M', 1000, 2, 7, 3, 3);
+            let cursor = 1;
+            const tick = (digit: number) => {
+                const result = observeHybridTick(tracker, digit, cursor++);
+                tracker = result.tracker;
+                return result.signals.filter(signal => signal.kind === 'recovery');
+            };
+            tick(8);
+            tick(9);
+            expect(tracker.underStreak).toBe(2);
+            // Breakout with a 2-high streak: BELOW the configured minimum.
+            expect(tick(4)).toHaveLength(0);
+            // Three highs (8, 9, 9) then breakout into 1–6.
+            tick(8);
+            tick(9);
+            tick(9);
+            expect(tracker.underStreak).toBe(3);
+            const fired = tick(5);
+            expect(fired).toHaveLength(1);
+            expect(fired[0]).toMatchObject({
+                side: 'under',
+                contractType: 'DIGITUNDER',
+                streakLength: 3,
+                minDigits: 3,
+            });
+            // 0 is NEVER a breakout for Under.
+            tick(8);
+            tick(9);
+            tick(9);
+            expect(tick(0)).toHaveLength(0);
+        });
+
+        it('setHybridTrackerBarriers applies thresholds IN PLACE — window, differs arm and (on threshold-only changes) streaks survive', () => {
+            const seed = [...Array(20).fill(1), ...Array(20).fill(2), ...Array(5).fill(0), ...Array(19).fill(3)];
+            let tracker = createHybridMarketTracker('M', 1000, 2, 8, 3, 2);
+            let cursor = 1;
+            for (const digit of seed) tracker = observeHybridTick(tracker, digit, cursor++).tracker;
+            // Build live streaks: 0, 1, 0 (3 lows for over).
+            tracker = observeHybridTick(tracker, 0, 9000).tracker;
+            tracker = observeHybridTick(tracker, 1, 9001).tracker;
+            tracker = observeHybridTick(tracker, 0, 9002).tracker;
+            const windowBefore = tracker.window;
+            const revisionBefore = tracker.revision;
+            const differsArmBefore = tracker.differsArm;
+            // Threshold-only change: streaks are compared live, so NOTHING
+            // about the detection state resets.
+            const retuned = setHybridTrackerBarriers(tracker, 2, 8, 4, 3);
+            expect(retuned).not.toBe(tracker);
+            expect(retuned.overMinDigits).toBe(4);
+            expect(retuned.underMinDigits).toBe(3);
+            expect(retuned.overStreak).toBe(3);
+            expect(retuned.underStreak).toBe(tracker.underStreak);
+            expect(retuned.window).toEqual(windowBefore);
+            expect(retuned.revision).toBe(revisionBefore);
+            expect(retuned.differsArm).toEqual(differsArmBefore);
+            // Barrier change: streaks recompute from the market's OWN window.
+            const moved = setHybridTrackerBarriers(retuned, 4, 8, 4, 3);
+            expect(moved.overBarrier).toBe(4);
+            // Recomputed from the market's OWN window: every seed digit
+            // (20×1, 20×2, 5×0, 19×3 = 64) plus the live 0,1,0 is below 4.
+            expect(moved.overStreak).toBe(67);
+            expect(moved.window).toEqual(windowBefore);
+            // No-op when everything already matches.
+            expect(setHybridTrackerBarriers(moved, 4, 8, 4, 3)).toBe(moved);
+        });
+
+        it('the candidate gap uses the signal’s configured threshold (stronger streaks rank first)', () => {
+            const over = hybridCandidateFor({
+                kind: 'recovery',
+                tickId: 1,
+                symbol: 'M',
+                side: 'over',
+                contractType: 'DIGITOVER',
+                streakLength: 6,
+                minDigits: 4,
+            });
+            expect(over.gap).toBe(2);
+            const under = hybridCandidateFor({
+                kind: 'recovery',
+                tickId: 2,
+                symbol: 'N',
+                side: 'under',
+                contractType: 'DIGITUNDER',
+                streakLength: 3,
+                minDigits: 3,
+            });
+            expect(under.gap).toBe(0);
+        });
     });
 });

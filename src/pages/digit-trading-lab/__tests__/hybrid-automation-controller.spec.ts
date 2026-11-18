@@ -648,4 +648,95 @@ describe('Hybrid Automation controller', () => {
             expect(lookup.mock.calls.length).toBe(warmedAt);
         });
     });
+
+    describe('Configured Over/Under entry thresholds (prediction settings §3/§4/§6)', () => {
+        /** Enter SCANNING_RECOVERY via a confirmed differs loss. */
+        const enterRecovery = async (): Promise<number> => {
+            const before = local.purchases.length;
+            fireDiffersSignal('R_10');
+            await local.waitForPurchases(before + 1);
+            await local.settleLast(-1);
+            return local.purchases.length;
+        };
+
+        it('modified OVER settings drive the entry: prediction 3 / minimum 4 → DIGITOVER 3 after four lows + breakout (§3)', async () => {
+            const before = await enterRecovery();
+            // R_10 settled (rotation excludes it) — R_20 qualifies the recovery.
+            local.patchConfig({ hybridOverBarrier: 3, hybridOverMinDigits: 4 });
+            const subscriptionsBefore = (local.deps.subscribeMarket as jest.Mock).mock.calls.length;
+            // 1, 2, 0, 2 = four consecutive digits strictly below 3; 6
+            // breaks out strictly above 3 (never 9).
+            for (const digit of [1, 2, 0, 2]) local.emitTick('R_20', digit);
+            local.emitTick('R_20', 6);
+            await local.waitForPurchases(before + 1);
+            expect(local.purchases[before]).toMatchObject({
+                symbol: 'R_20',
+                contractType: 'DIGITOVER',
+                barrier: 3,
+            });
+            // The settings change did NOT touch subscriptions.
+            expect((local.deps.subscribeMarket as jest.Mock).mock.calls.length).toBe(subscriptionsBefore);
+        });
+
+        it('modified UNDER settings drive the entry: prediction 7 / minimum 3 → DIGITUNDER 7 after three highs + breakout (§4)', async () => {
+            const before = await enterRecovery();
+            local.patchConfig({ hybridUnderBarrier: 7, hybridUnderMinDigits: 3 });
+            // 8, 9, 9 = three consecutive digits strictly above 7; 5
+            // breaks out strictly below 7 (never 0).
+            for (const digit of [8, 9, 9]) local.emitTick('R_20', digit);
+            local.emitTick('R_20', 5);
+            await local.waitForPurchases(before + 1);
+            expect(local.purchases[before]).toMatchObject({
+                symbol: 'R_20',
+                contractType: 'DIGITUNDER',
+                barrier: 7,
+            });
+        });
+
+        it('shorter streaks under the configured minimum NEVER execute (§3/§4)', async () => {
+            const before = await enterRecovery();
+            local.patchConfig({ hybridOverBarrier: 3, hybridOverMinDigits: 4 });
+            // Only three lows then a breakout — below the minimum of 4.
+            for (const digit of [1, 2, 0]) local.emitTick('R_20', digit);
+            local.emitTick('R_20', 6);
+            await new Promise(resolve => setTimeout(resolve, 600));
+            expect(local.purchases.length).toBe(before);
+        });
+
+        it('a settings change invalidates an incompatible PENDING signal without disturbing subscriptions (§6)', async () => {
+            const before = await enterRecovery();
+            local.patchConfig({ hybridOverBarrier: 2, hybridOverMinDigits: 3 });
+            // The breakout queues a signal armed with the CURRENT
+            // threshold (3); the settings change lands BEFORE the loop
+            // consumes it.
+            for (const digit of [0, 0, 0]) local.emitTick('R_20', digit);
+            local.emitTick('R_20', 4); // signal queued (streakLength 3, minDigits 3)
+            local.patchConfig({ hybridOverMinDigits: 4 }); // pending signal now incompatible
+            await new Promise(resolve => setTimeout(resolve, 600));
+            expect(local.purchases.length).toBe(before);
+            // The NEXT qualifying signal under the NEW threshold executes
+            // promptly — no stuck execution state (§6.5). A fresh market:
+            // real feeds never replay tick ids (the engine dedupes by
+            // tick id), so the follow-up signal uses R_30.
+            // Barrier 2's streak digits are STRICTLY BELOW 2 (0 and 1):
+            // 0, 1, 0, 1 = four consecutive lows, then 4 breaks out into
+            // 3–8.
+            for (const digit of [0, 1, 0, 1]) local.emitTick('R_30', digit);
+            local.emitTick('R_30', 4);
+            await local.waitForPurchases(before + 1);
+            expect(local.purchases[before]).toMatchObject({
+                symbol: 'R_30',
+                contractType: 'DIGITOVER',
+                barrier: 2,
+            });
+        });
+
+        it('Differs signals are untouched by the minimum-digit thresholds (§5)', async () => {
+            const before = local.purchases.length;
+            local.patchConfig({ hybridOverMinDigits: 6, hybridUnderMinDigits: 7 });
+            fireDiffersSignal('R_10');
+            await local.waitForPurchases(before + 1);
+            expect(local.purchases[before]).toMatchObject({ symbol: 'R_10', contractType: 'DIGITDIFF' });
+        });
+    });
 });

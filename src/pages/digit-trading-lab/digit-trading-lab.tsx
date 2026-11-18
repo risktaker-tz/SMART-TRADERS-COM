@@ -391,6 +391,7 @@ import {
 import {
     analyzeHybridWindow,
     buildHybridMonitorEntry,
+    clampHybridMinDigits,
     clampHybridOverPrediction,
     clampHybridUnderPrediction,
     createHybridMarketTracker,
@@ -398,7 +399,9 @@ import {
     setHybridTrackerBarriers,
     sortHybridMonitorEntries,
     HYBRID_OVER_BARRIER_DEFAULT,
+    HYBRID_OVER_MIN_DIGITS_DEFAULT,
     HYBRID_UNDER_BARRIER_DEFAULT,
+    HYBRID_UNDER_MIN_DIGITS_DEFAULT,
     type HybridMonitorEntry,
 } from './hybrid-automation-engine';
 import { HybridAutomationWorkspace, HybridMonitorCard, HybridPredictionSettingsCard } from './hybrid-automation-card';
@@ -2193,6 +2196,8 @@ const DigitTradingLabInner = () => {
             return {
                 over: clampHybridOverPrediction(hybrid?.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT),
                 under: clampHybridUnderPrediction(hybrid?.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT),
+                overMin: clampHybridMinDigits(hybrid?.hybridOverMinDigits ?? HYBRID_OVER_MIN_DIGITS_DEFAULT),
+                underMin: clampHybridMinDigits(hybrid?.hybridUnderMinDigits ?? HYBRID_UNDER_MIN_DIGITS_DEFAULT),
             };
         };
         const publishMonitor = (force = false): void => {
@@ -2251,7 +2256,17 @@ const DigitTradingLabInner = () => {
             if (feed.owned) return;
             if (!trackers.has(symbol)) {
                 const barriers = configuredBarriers();
-                trackers.set(symbol, createHybridMarketTracker(symbol, windowSize, barriers.over, barriers.under));
+                trackers.set(
+                    symbol,
+                    createHybridMarketTracker(
+                        symbol,
+                        windowSize,
+                        barriers.over,
+                        barriers.under,
+                        barriers.overMin,
+                        barriers.underMin
+                    )
+                );
             }
             feed.owned = true;
             const api = api_base.api;
@@ -2313,7 +2328,17 @@ const DigitTradingLabInner = () => {
                     // Seed the tracker (history context — no signals) with
                     // the CONFIGURED predictions.
                     const barriers = configuredBarriers();
-                    trackers.set(symbol, createHybridMarketTracker(symbol, windowSize, barriers.over, barriers.under));
+                    trackers.set(
+                        symbol,
+                        createHybridMarketTracker(
+                            symbol,
+                            windowSize,
+                            barriers.over,
+                            barriers.under,
+                            barriers.overMin,
+                            barriers.underMin
+                        )
+                    );
                     const tracker = trackers.get(symbol);
                     if (tracker) {
                         let cursor = -digits.length;
@@ -2421,9 +2446,11 @@ const DigitTradingLabInner = () => {
         const hybrid = configsRef.current.hybrid_automation;
         const over = clampHybridOverPrediction(hybrid?.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT);
         const under = clampHybridUnderPrediction(hybrid?.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT);
+        const overMin = clampHybridMinDigits(hybrid?.hybridOverMinDigits ?? HYBRID_OVER_MIN_DIGITS_DEFAULT);
+        const underMin = clampHybridMinDigits(hybrid?.hybridUnderMinDigits ?? HYBRID_UNDER_MIN_DIGITS_DEFAULT);
         let changed = false;
         for (const [symbol, tracker] of hybridTrackersRef.current) {
-            const next = setHybridTrackerBarriers(tracker, over, under);
+            const next = setHybridTrackerBarriers(tracker, over, under, overMin, underMin);
             if (next !== tracker) {
                 hybridTrackersRef.current.set(symbol, next);
                 changed = true;
@@ -2431,7 +2458,12 @@ const DigitTradingLabInner = () => {
         }
         if (changed) hybridPublishMonitorRef.current?.(true);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [configs.hybrid_automation?.hybridOverBarrier, configs.hybrid_automation?.hybridUnderBarrier]);
+    }, [
+        configs.hybrid_automation?.hybridOverBarrier,
+        configs.hybrid_automation?.hybridUnderBarrier,
+        configs.hybrid_automation?.hybridOverMinDigits,
+        configs.hybrid_automation?.hybridUnderMinDigits,
+    ]);
 
     // ── High/Low Tick + Auto Market Trend Scanner shared state ──
     // `trendScannerResultRef` mirrors the AutoMarketTrendScanner's
@@ -14291,24 +14323,44 @@ const DigitTradingLabInner = () => {
                                 wired into the engine's dynamic entry
                                 detection and the purchase barrier. */}
                                         <SortableCard id='hybrid_predictions' title='Prediction Settings'>
-                                            <HybridPredictionSettingsCard
-                                                overBarrier={hyConfig.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT}
-                                                underBarrier={
-                                                    hyConfig.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT
-                                                }
-                                                onOverBarrierChange={digit =>
-                                                    updateConfig('hybrid_automation', {
-                                                        hybridOverBarrier: clampHybridOverPrediction(digit),
-                                                    })
-                                                }
-                                                onUnderBarrierChange={digit =>
-                                                    updateConfig('hybrid_automation', {
-                                                        hybridUnderBarrier: clampHybridUnderPrediction(digit),
-                                                    })
-                                                }
-                                                foldPersistenceKey={hyFoldKey('hybrid_predictions')}
-                                                foldDefaultOpen={false}
-                                            />
+                                            <HintsBehindQuestion>
+                                                <HybridPredictionSettingsCard
+                                                    overBarrier={
+                                                        hyConfig.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT
+                                                    }
+                                                    underBarrier={
+                                                        hyConfig.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT
+                                                    }
+                                                    overMinDigits={
+                                                        hyConfig.hybridOverMinDigits ?? HYBRID_OVER_MIN_DIGITS_DEFAULT
+                                                    }
+                                                    underMinDigits={
+                                                        hyConfig.hybridUnderMinDigits ?? HYBRID_UNDER_MIN_DIGITS_DEFAULT
+                                                    }
+                                                    onOverBarrierChange={digit =>
+                                                        updateConfig('hybrid_automation', {
+                                                            hybridOverBarrier: clampHybridOverPrediction(digit),
+                                                        })
+                                                    }
+                                                    onUnderBarrierChange={digit =>
+                                                        updateConfig('hybrid_automation', {
+                                                            hybridUnderBarrier: clampHybridUnderPrediction(digit),
+                                                        })
+                                                    }
+                                                    onOverMinDigitsChange={count =>
+                                                        updateConfig('hybrid_automation', {
+                                                            hybridOverMinDigits: clampHybridMinDigits(count),
+                                                        })
+                                                    }
+                                                    onUnderMinDigitsChange={count =>
+                                                        updateConfig('hybrid_automation', {
+                                                            hybridUnderMinDigits: clampHybridMinDigits(count),
+                                                        })
+                                                    }
+                                                    foldPersistenceKey={hyFoldKey('hybrid_predictions')}
+                                                    foldDefaultOpen={false}
+                                                />
+                                            </HintsBehindQuestion>
                                         </SortableCard>
                                         {/* Card 7 — Live Market Qualification Monitor,
                                 positioned DIRECTLY below the Prediction
