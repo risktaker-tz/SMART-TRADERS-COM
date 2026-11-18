@@ -61,8 +61,9 @@ const DIFFERS_SIGNAL_TICKS = [0, 5];
 /** Drive a recovery Over signal: three 0–2 ticks then a 4–8 breakout. */
 const RECOVERY_OVER_TICKS = [0, 0, 0, 7];
 
-/** Drive a recovery Under signal: two 8–9 ticks then a 1–6 breakout. */
-const RECOVERY_UNDER_TICKS = [8, 9, 4];
+/** Drive a recovery Under signal under the DEFAULT Under prediction 8:
+ * two 9s (strictly above 8) then a breakout into 1–7 (never 0). */
+const RECOVERY_UNDER_TICKS = [9, 9, 4];
 
 describe('Hybrid Automation controller', () => {
     let harness: {
@@ -102,7 +103,7 @@ describe('Hybrid Automation controller', () => {
             mmParam: 2,
             activationTrigger: 'loss',
             hybridOverBarrier: 2,
-            hybridUnderBarrier: 7,
+            hybridUnderBarrier: 8,
         };
         const session: SessionState = {
             ...DEFAULT_SESSION,
@@ -331,13 +332,14 @@ describe('Hybrid Automation controller', () => {
         // Recovery loses → STAY in recovery (blueprint §6).
         await local.settleLast(-2);
         expect(local.lastSnapshot?.phase).toBe('SCANNING_RECOVERY');
-        // Another recovery signal on yet another market → Under 7 this time.
+        // Another recovery signal on yet another market → Under 8 this
+        // time (the configured Under prediction default).
         fireRecoveryUnderSignal('R_30');
         await local.waitForPurchases(3);
         expect(local.purchases[2]).toMatchObject({
             symbol: 'R_30',
             contractType: 'DIGITUNDER',
-            barrier: 7,
+            barrier: 8,
         });
         // Recovery wins → back to Differs scanning.
         await local.settleLast(3);
@@ -450,17 +452,36 @@ describe('Hybrid Automation controller', () => {
         expect(local.purchases[0].symbol).toBe('R_20');
     });
 
-    it('honors user-edited recovery barriers without touching the detection ranges', async () => {
+    it('a changed prediction retunes DETECTION and the purchase barrier together (prediction settings §5)', async () => {
         // Enter recovery first (a confirmed differs loss).
         fireDiffersSignal('R_10');
         await local.waitForPurchases(1);
         await local.settleLast(-1);
-        // The user's Under barrier (6) is the purchased prediction — the
-        // 8–9 streak + 1–6 breakout DETECTION ranges stay fixed.
+        // The user's Under prediction is now 6: streak digits become
+        // 7–9, breakout digits 1–5, and the PURCHASE is DIGITUNDER 6 —
+        // detection and barrier adapt together, with no stale signal
+        // from the previous ranges.
         local.patchConfig({ hybridUnderBarrier: 6 });
-        fireRecoveryUnderSignal('R_20');
+        // 7,7 build a streak under the NEW ranges (7 < barrier+1... they
+        // are strictly above 6); 2 is a valid breakout (1–5, never 0).
+        for (const digit of [7, 7, 2]) local.emitTick('R_20', digit);
         await local.waitForPurchases(2);
         expect(local.purchases[1]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
+        // The recovery loss keeps the controller in Scanning Recovery.
+        await local.settleLast(-2);
+        // Another recovery signal under the NEW ranges on a fresh,
+        // non-excluded market: 9,9 build the streak (strictly above 6),
+        // 2 breaks out into 1–5.
+        for (const digit of [9, 9, 2]) local.emitTick('R_30', digit);
+        await local.waitForPurchases(3);
+        expect(local.purchases[2]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
+        // An OLD-range sequence (9,9 then 7) now does NOT fire: 7 is a
+        // streak digit under the new ranges (strictly above 6), so it
+        // CONTINUES the streak instead of completing a breakout.
+        await local.settleLast(-3); // stay in Scanning Recovery
+        for (const digit of [9, 9, 7]) local.emitTick('R_10', digit);
+        await new Promise(resolve => setTimeout(resolve, 600));
+        expect(local.purchases).toHaveLength(3); // no 4th purchase — 7 is streak-side now
     });
 
     it('keeps ONE live execution: no second purchase before the open contract settles', async () => {

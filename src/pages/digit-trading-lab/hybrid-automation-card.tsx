@@ -21,17 +21,21 @@
 
 import React from 'react';
 import classNames from 'classnames';
-import {
-    DigitAnalysisContext,
-    type TDigitAnalysisContext,
-} from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import Text from '@/components/shared_ui/text';
-import Last10Digits from '@/pages/analysis-tool/tabs/tick-analyser/components/last-10-digits';
 import CollapsibleCard from './collapsible-card';
 import { DropdownField } from './form-fields';
 import type { HybridControllerSnapshot, HybridTradeRecord } from './hybrid-automation-controller';
 import {
     HYBRID_MONITOR_STATUS_LABELS,
+    HYBRID_OVER_PREDICTION_MAX,
+    HYBRID_OVER_PREDICTION_MIN,
+    HYBRID_OVER_STREAK_MIN,
+    HYBRID_UNDER_PREDICTION_MAX,
+    HYBRID_UNDER_PREDICTION_MIN,
+    HYBRID_UNDER_STREAK_MIN,
+    hybridOverBreakoutDigits,
+    hybridUnderBreakoutDigits,
+    hybridUnderStreakDigits,
     type HybridBreakoutState,
     type HybridMonitorEntry,
     sortHybridMonitorEntries,
@@ -269,12 +273,36 @@ const STATUS_BADGE_CLASS: Record<string, string> = {
     disconnected: 'dtl__hy-status--disconnected',
 };
 
+/** The market's LIVE last digit. Visually HIGHLIGHTED whenever it
+ * matches that market's currently selected entry-trigger digit (its
+ * least-appearing digit) — purely visual, never a filter. */
+const HybridLiveLastDigit = ({ entry }: { entry: HybridMonitorEntry }) => {
+    const hit = entry.lastDigit !== null && entry.leastDigit !== null && entry.lastDigit === entry.leastDigit;
+    return (
+        <span
+            className={classNames('dtl__hy-lastdigit', {
+                'dtl__hy-lastdigit--hit': hit,
+            })}
+            title={
+                entry.lastDigit !== null
+                    ? hit
+                        ? `Live digit ${entry.lastDigit} — matches entry-trigger digit ${entry.leastDigit}`
+                        : `Live digit ${entry.lastDigit}`
+                    : 'Waiting for the first live tick'
+            }
+        >
+            {entry.lastDigit !== null ? entry.lastDigit : '–'}
+        </span>
+    );
+};
+
 const HybridMonitorRow = ({ entry }: { entry: HybridMonitorEntry }) => (
     <div className={classNames('dtl__hy-monitor-row', { 'dtl__hy-monitor-row--disabled': !entry.enabled })}>
         <div className='dtl__hy-monitor-head'>
             <Text size='xs' color={entry.enabled ? 'prominent' : 'less-prominent'}>
                 {entry.displayName}
             </Text>
+            <HybridLiveLastDigit entry={entry} />
             {!entry.enabled ? (
                 <span className='dtl__ss-badge dtl__ss-badge--idle'>DISABLED / NOT MONITORED</span>
             ) : (
@@ -384,94 +412,108 @@ export const HybridMonitorCard = ({
     return wrapCard ? wrapCard(card, 'hybrid_monitor') : card;
 };
 
-// ───────────── Live Digit Distribution (reused OUA card) ─────────────
+// ───────────── Prediction Settings (prediction settings spec §1) ─────────────
 
-/** The LIVE last digit of the displayed market, highlighted next to the
- * header (the digit circles below update from the same stream). */
-const HybridLiveDigit = ({ latestDigit, connected }: { latestDigit: number | null; connected: boolean }) => (
-    <span className={classNames('dtl__hy-live-digit', { 'dtl__hy-live-digit--live': connected })}>
-        {latestDigit !== null ? latestDigit : '–'}
-    </span>
+/** "4–8" for consecutive runs, "4, 6, 8" otherwise — compact hint text. */
+const formatDigitRuns = (digits: number[]): string => {
+    if (!digits.length) return '—';
+    const parts: string[] = [];
+    let start = digits[0];
+    let previous = digits[0];
+    for (const digit of digits.slice(1)) {
+        if (digit === previous + 1) {
+            previous = digit;
+            // eslint-disable-next-line no-continue
+            continue;
+        }
+        parts.push(start === previous ? `${start}` : `${start}–${previous}`);
+        start = digit;
+        previous = digit;
+    }
+    parts.push(start === previous ? `${start}` : `${start}–${previous}`);
+    return parts.join(', ');
+};
+
+const OVER_PREDICTION_OPTIONS = Array.from(
+    { length: HYBRID_OVER_PREDICTION_MAX - HYBRID_OVER_PREDICTION_MIN + 1 },
+    (_, index) => {
+        const digit = HYBRID_OVER_PREDICTION_MIN + index;
+        return { value: String(digit), label: `Over ${digit}` };
+    }
 );
 
-export type HybridLiveDistributionCardProps = {
-    symbol: string | null;
-    displayName: string | null;
-    quotes: Array<number | string>;
-    digits: number[];
-    precision: number;
-    owned: boolean;
-    observedAt: number;
-    tickCount: number;
-    /** Presentation-only display override (tests / future manual pick);
-     * production derives the market from the monitor ranking. */
-    displayOverride?: { symbol: string; displayName: string } | null;
+const UNDER_PREDICTION_OPTIONS = Array.from(
+    { length: HYBRID_UNDER_PREDICTION_MAX - HYBRID_UNDER_PREDICTION_MIN + 1 },
+    (_, index) => {
+        const digit = HYBRID_UNDER_PREDICTION_MIN + index;
+        return { value: String(digit), label: `Under ${digit}` };
+    }
+);
+
+export type HybridPredictionSettingsCardProps = {
+    overBarrier: number;
+    underBarrier: number;
+    onOverBarrierChange: (digit: number) => void;
+    onUnderBarrierChange: (digit: number) => void;
     foldPersistenceKey?: string;
     foldLegacyKeys?: string[];
     foldDefaultOpen?: boolean;
     wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
 };
 
-/** Live Digit Distribution — positioned DIRECTLY ABOVE the Live Markets
- * ranking. Reuses the Over & Under Automation tool's EXACT card body
- * (`Last10Digits`: digit circles 0–9, live percentages, rank styling,
- * insights) via a context INJECTION carrying THIS tool's own stream for
- * the top-ranked eligible market — no duplicate subscriptions, no
- * duplicate UI. The displayed market is purely derived state: switching
- * it never unsubscribes or resets any market's analysis. */
-export const HybridLiveDistributionCard = ({
-    symbol,
-    displayName,
-    quotes,
-    digits,
-    precision,
-    owned,
-    observedAt,
-    tickCount,
-    displayOverride,
+/** Prediction Settings — compact card in the SAME slot the retired Live
+ * Digit Distribution card occupied, DIRECTLY ABOVE the Live Markets
+ * ranking. Two independently editable predictions wired DIRECTLY into
+ * the entry engine: the streak/breakout detection ranges derive from
+ * them and the purchase barrier uses them. Values that would make the
+ * required breakout impossible are rejected by only offering valid
+ * digits (Over 1–7, Under 2–8). A change retunes every market's
+ * tracker in place — no stale signals, no reset, no resubscription. */
+export const HybridPredictionSettingsCard = ({
+    overBarrier,
+    underBarrier,
+    onOverBarrierChange,
+    onUnderBarrierChange,
     foldPersistenceKey,
     foldLegacyKeys,
     foldDefaultOpen = false,
     wrapCard,
-}: HybridLiveDistributionCardProps) => {
-    const displayed = displayOverride ?? (symbol ? { symbol, displayName: displayName ?? symbol } : null);
-    const connected = Boolean(owned) && observedAt > 0 && Date.now() - observedAt < 30_000;
-    const latestDigit = digits.length ? digits[digits.length - 1] : null;
-    const streamValue: TDigitAnalysisContext = {
-        symbol: displayed?.symbol,
-        digits,
-        quotes: quotes as number[],
-        latestDigit,
-        isLoading: !quotes.length,
-        error: connected ? null : displayed ? 'Waiting for a live connection…' : null,
-        decimalPlaces: precision >= 0 ? precision : null,
-    };
+}: HybridPredictionSettingsCardProps) => {
+    const overBreakout = formatDigitRuns(hybridOverBreakoutDigits(overBarrier));
+    const underStreak = formatDigitRuns(hybridUnderStreakDigits(underBarrier));
+    const underBreakout = formatDigitRuns(hybridUnderBreakoutDigits(underBarrier));
     const card = (
         <CollapsibleCard
-            title='Live Digit Distribution'
-            subtitle={
-                displayed
-                    ? `Monitoring ${displayed.displayName} — ${connected ? 'LIVE' : 'connecting…'}`
-                    : 'No eligible market selected yet'
-            }
+            title='Prediction Settings'
+            subtitle='Dynamic entry predictions — Over default 2, Under default 8'
             persistenceKey={foldPersistenceKey}
             legacyKeys={foldLegacyKeys}
             defaultOpen={foldDefaultOpen}
         >
-            <div className='dtl__ss-section'>
-                <div className='dtl__hy-dist-head'>
+            <div className='dtl__ss-layout'>
+                <div className='dtl__ss-section'>
                     <Text size='xxs' color='less-prominent'>
-                        {displayed
-                            ? `Top-ranked market: ${displayed.displayName} (${displayed.symbol}) · ${tickCount}-tick window`
-                            : 'Enable markets in the Market Category card — the top-ranked one streams here.'}
+                        {`Detection adapts to each prediction: Over waits for ${HYBRID_OVER_STREAK_MIN}+ consecutive digits strictly below ${overBarrier}, then a breakout into ${overBreakout} (never 9) — buys DIGITOVER ${overBarrier}. Under waits for ${HYBRID_UNDER_STREAK_MIN}+ consecutive digits strictly above ${underBarrier} (${underStreak}), then a breakout into ${underBreakout} (never 0) — buys DIGITUNDER ${underBarrier}.`}
                     </Text>
-                    <HybridLiveDigit latestDigit={latestDigit} connected={connected} />
+                    <div className='dtl__hy-barriers'>
+                        <DropdownField
+                            label='Over Prediction'
+                            value={String(overBarrier)}
+                            options={OVER_PREDICTION_OPTIONS}
+                            onChange={value => onOverBarrierChange(Number(value))}
+                            hint='3+ consecutive digits strictly below this, then a breakout strictly above it (9 excluded) — purchases DIGITOVER with this prediction.'
+                        />
+                        <DropdownField
+                            label='Under Prediction'
+                            value={String(underBarrier)}
+                            options={UNDER_PREDICTION_OPTIONS}
+                            onChange={value => onUnderBarrierChange(Number(value))}
+                            hint='2+ consecutive digits strictly above this, then a breakout strictly below it (0 excluded) — purchases DIGITUNDER with this prediction.'
+                        />
+                    </div>
                 </div>
-                <DigitAnalysisContext.Provider value={streamValue}>
-                    <Last10Digits tickCount={tickCount} />
-                </DigitAnalysisContext.Provider>
             </div>
         </CollapsibleCard>
     );
-    return wrapCard ? wrapCard(card, 'hybrid_distribution') : card;
+    return wrapCard ? wrapCard(card, 'hybrid_predictions') : card;
 };

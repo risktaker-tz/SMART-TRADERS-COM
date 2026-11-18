@@ -11,10 +11,7 @@ export type TDigitAnalysisContext = {
     decimalPlaces: number | null;
 };
 
-/** Exported so tools with their OWN per-market streams (e.g. Hybrid
- * Automation's top-ranked monitored market) can inject a custom stream
- * value into the shared Last10Digits card — no duplicate UI. */
-export const DigitAnalysisContext = createContext<TDigitAnalysisContext | null>(null);
+const DigitAnalysisContext = createContext<TDigitAnalysisContext | null>(null);
 
 export const DigitAnalysisProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
     const stream = useDigitStream();

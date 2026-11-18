@@ -6271,29 +6271,25 @@ body.dtl-card-dragging--active .dtl__sortable {
 
 // ═══════════ Hybrid Automation — live distribution & statuses ═══════════
 
-.dtl__hy-dist-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 6px;
-}
-
-.dtl__hy-live-digit {
+.dtl__hy-lastdigit {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 26px;
-    height: 26px;
-    padding: 0 6px;
-    border-radius: 50%;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 10px;
     border: 1px solid var(--general-section-1-container);
     color: var(--text-less-prominent);
     font-weight: 700;
+    font-size: 11px;
 
-    &--live {
+    // The market's entry-trigger (least-appearing) digit just came up —
+    // visual-only highlight, never a filter.
+    &--hit {
         color: var(--text-profit-success);
         border-color: var(--text-profit-success);
+        background: rgba(16, 185, 129, 0.12);
     }
 }
 

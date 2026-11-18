@@ -201,15 +201,15 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         // reused Market Category card → the Live Market Qualification
         // Monitor directly below it. The Trade Settings and Start/Stop
         // cards arrive as the TradingPanel fragments wrapped by the lab.
-        // Live Digit Distribution sits DIRECTLY ABOVE the Live Markets
-        // ranking (task §1) — the reused OUA card fed with the top-ranked
-        // eligible market's own live stream.
+        // Prediction Settings sits DIRECTLY ABOVE the Live Markets
+        // ranking — the same slot the retired Live Digit Distribution
+        // card occupied (surgical update spec §1/§2).
         defaults: [
             'trade_settings',
             'start_stop',
             'hybrid_status',
             'market_category',
-            'hybrid_distribution',
+            'hybrid_predictions',
             'hybrid_monitor',
         ],
         titles: {
@@ -217,7 +217,7 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             start_stop: 'Start/Stop Control',
             hybrid_status: 'Hybrid Automation',
             market_category: 'Market Category',
-            hybrid_distribution: 'Live Digit Distribution',
+            hybrid_predictions: 'Prediction Settings',
             hybrid_monitor: 'Live Market Qualification Monitor',
         },
     },

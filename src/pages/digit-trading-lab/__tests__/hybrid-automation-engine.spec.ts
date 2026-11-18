@@ -3,25 +3,34 @@
 // §4–§7, §10.4–§10.9). Every rule is exercised against fixed tick
 // fixtures: raw-count equality (never rounded UI percentages),
 // deterministic tie-breaks, captured-snapshot + breakout sequencing,
-// the recovery streak/breakout edge cases (rejected digits 3/9 and 0/7,
-// shorter streaks, same-range continuations), the explicit state
+// the DYNAMIC prediction-driven recovery streak/breakout edge cases
+// (9 rejected for Over, 0 for Under, shorter streaks, streak-side
+// continuations), the explicit state
 // machine, and the deterministic candidate ranking.
 // ═══════════════════════════════════════════════════════════════════════
 
 import {
     analyzeHybridWindow,
     buildHybridMonitorEntry,
+    clampHybridOverPrediction,
+    clampHybridUnderPrediction,
     createHybridMarketTracker,
     hybridCandidateFor,
-    selectHybridDisplayMarket,
+    hybridOverBreakoutDigits,
+    hybridOverStreakDigits,
     hybridRunStateLabel,
+    hybridUnderBreakoutDigits,
+    hybridUnderStreakDigits,
     observeHybridTick,
     rankHybridCandidates,
     resetHybridMarketTracker,
+    setHybridTrackerBarriers,
     sortHybridMonitorEntries,
     transitionHybrid,
     HYBRID_OVER_BARRIER_DEFAULT,
     HYBRID_UNDER_BARRIER_DEFAULT,
+    isValidHybridOverPrediction,
+    isValidHybridUnderPrediction,
     type HybridSignal,
 } from '../hybrid-automation-engine';
 
@@ -185,11 +194,11 @@ describe('Hybrid Automation engine — differs patterns A/B/C (blueprint §5)', 
 });
 
 describe('Hybrid Automation engine — recovery streaks (blueprint §6)', () => {
-    it('Over requires ≥3 consecutive 0–2 then a breakout in 4–8; rejects 3 and 9 and shorter streaks', () => {
-        const base = { 1: 20, 2: 20, 3: 20, 4: 20, 5: 20, 6: 20, 7: 20, 8: 20, 9: 20 };
+    it('Over (default prediction 2) requires ≥3 consecutive digits strictly BELOW 2 then a breakout into 3–8; rejects 9, streak-side digits and shorter streaks', () => {
+        const base = { 2: 20, 3: 20, 4: 20, 5: 20, 6: 20, 7: 20, 8: 20, 9: 20 };
         // Two-tick streak then 5 → NO signal (streak too short). The
-        // seed's trailing run is cleared with a neutral digit 3 first.
-        const short = feed(seedForCounts({ 0: 20 }, base).concat([3]));
+        // seed's trailing run is cleared with a neutral digit 4 first.
+        const short = feed(seedForCounts({ 0: 20 }, base).concat([4]));
         const shortResult = (() => {
             const { tracker } = short;
             let next = observeHybridTick(tracker, 0, 1);
@@ -197,15 +206,6 @@ describe('Hybrid Automation engine — recovery streaks (blueprint §6)', () => 
             return observeHybridTick(next.tracker, 5, 3);
         })();
         expect(shortResult.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
-        // Three-tick streak then 3 → NO signal (3 is rejected).
-        const three = (() => {
-            const { tracker } = short;
-            let next = observeHybridTick(tracker, 0, 1);
-            next = observeHybridTick(next.tracker, 0, 2);
-            next = observeHybridTick(next.tracker, 0, 3);
-            return observeHybridTick(next.tracker, 3, 4);
-        })();
-        expect(three.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
         // Three-tick streak then 9 → NO signal (9 is rejected).
         const nine = (() => {
             const { tracker } = short;
@@ -215,13 +215,23 @@ describe('Hybrid Automation engine — recovery streaks (blueprint §6)', () => 
             return observeHybridTick(next.tracker, 9, 4);
         })();
         expect(nine.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
-        // Three-tick streak then 5 → DIGITOVER signal.
+        // Three-tick streak then 2 → NO signal (2 is streak-side, not a
+        // breakout — it continues the streak instead).
+        const streakSide = (() => {
+            const { tracker } = short;
+            let next = observeHybridTick(tracker, 0, 1);
+            next = observeHybridTick(next.tracker, 0, 2);
+            next = observeHybridTick(next.tracker, 1, 3);
+            return observeHybridTick(next.tracker, 2, 4);
+        })();
+        expect(streakSide.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
+        // Three-tick streak then 3 → DIGITOVER signal (strictly above 2).
         const valid = (() => {
             const { tracker } = short;
             let next = observeHybridTick(tracker, 0, 1);
             next = observeHybridTick(next.tracker, 1, 2);
-            next = observeHybridTick(next.tracker, 2, 3);
-            return observeHybridTick(next.tracker, 8, 4);
+            next = observeHybridTick(next.tracker, 0, 3);
+            return observeHybridTick(next.tracker, 3, 4);
         })();
         const overSignals = valid.signals.filter(signal => signal.kind === 'recovery');
         expect(overSignals).toHaveLength(1);
@@ -231,49 +241,86 @@ describe('Hybrid Automation engine — recovery streaks (blueprint §6)', () => 
             contractType: 'DIGITOVER',
             streakLength: 3,
         });
-        // 0–2 continuation after a met streak is NOT a breakout.
+        // Streak-side continuation after a met streak is NOT a breakout.
         const continuation = (() => {
             const { tracker } = short;
             let next = observeHybridTick(tracker, 0, 1);
             next = observeHybridTick(next.tracker, 0, 2);
             next = observeHybridTick(next.tracker, 0, 3);
             next = observeHybridTick(next.tracker, 0, 4);
-            return observeHybridTick(next.tracker, 0, 5);
+            return observeHybridTick(next.tracker, 1, 5);
         })();
         expect(continuation.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
+        // The tracker carries its prediction: streak digits for X=2 are
+        // exactly {0,1} — a 2 RESETS the streak (not below 2).
+        const { tracker } = short;
+        let next = observeHybridTick(tracker, 0, 1);
+        next = observeHybridTick(next.tracker, 0, 2);
+        next = observeHybridTick(next.tracker, 2, 3);
+        expect(next.tracker.overStreak).toBe(0);
     });
 
-    it('Under requires ≥2 consecutive 8–9 then a breakout in 1–6; rejects 0 and 7 and shorter streaks', () => {
+    it('the Over prediction drives detection: X=3 waits for 0–2 ×3, breaks out into 4–8 and purchases DIGITOVER 3 (prediction settings §2 example)', () => {
+        const { tracker } = feed(seedForCounts({ 0: 20 }, { 3: 20, 4: 20, 5: 20, 6: 20, 7: 20, 8: 20, 9: 20 }));
+        const over3 = createHybridMarketTracker('R_10', 1000, 3, 8);
+        expect(over3.overBarrier).toBe(3);
+        // 0–2 are streak digits for X=3 (strictly below 3).
+        expect(hybridOverStreakDigits(3)).toEqual([0, 1, 2]);
+        // Breakout digits are strictly above 3, excluding 9 → 4–8.
+        expect(hybridOverBreakoutDigits(3)).toEqual([4, 5, 6, 7, 8]);
+        let next = observeHybridTick(over3, 2, 1);
+        next = observeHybridTick(next.tracker, 2, 2);
+        next = observeHybridTick(next.tracker, 2, 3);
+        expect(next.tracker.overStreak).toBe(3);
+        // 4 is a valid breakout → DIGITOVER (the purchase barrier comes
+        // from the configured prediction in the controller).
+        const fired = observeHybridTick(next.tracker, 4, 4);
+        const overSignals = fired.signals.filter(signal => signal.kind === 'recovery');
+        expect(overSignals).toHaveLength(1);
+        expect(overSignals[0]).toMatchObject({ side: 'over', contractType: 'DIGITOVER', streakLength: 3 });
+        // 9 is NEVER a breakout for any Over prediction.
+        const nine = observeHybridTick(
+            feed(seedForCounts({ 2: 20 }, { 3: 20, 4: 20, 5: 20, 6: 20, 7: 20, 8: 20, 9: 20 })).tracker && over3,
+            9,
+            9
+        );
+        expect(nine.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
+        void tracker;
+    });
+
+    it('Under (default prediction 8) requires ≥2 consecutive digits strictly ABOVE 8 (i.e. 9s) then a breakout into 1–7; rejects 0, streak-side digits and shorter streaks', () => {
         const base = { 0: 20, 1: 20, 2: 20, 3: 20, 4: 20, 5: 20, 6: 20, 7: 20 };
         // One-tick streak then 4 → NO signal.
         const single = (() => {
-            const { tracker } = feed(seedForCounts({ 8: 20 }, base).concat([3]));
-            const next = observeHybridTick(tracker, 8, 1);
+            const { tracker } = feed(seedForCounts({ 9: 20 }, base).concat([3]));
+            const next = observeHybridTick(tracker, 9, 1);
             return observeHybridTick(next.tracker, 4, 2);
         })();
         expect(single.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
         // Two-tick streak then 0 → NO signal (0 rejected).
         const zero = (() => {
-            const { tracker } = feed(seedForCounts({ 8: 20 }, base).concat([3]));
-            let next = observeHybridTick(tracker, 8, 1);
+            const { tracker } = feed(seedForCounts({ 9: 20 }, base).concat([3]));
+            let next = observeHybridTick(tracker, 9, 1);
             next = observeHybridTick(next.tracker, 9, 2);
             return observeHybridTick(next.tracker, 0, 3);
         })();
         expect(zero.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
-        // Two-tick streak then 7 → NO signal (7 rejected).
-        const seven = (() => {
-            const { tracker } = feed(seedForCounts({ 8: 20 }, base).concat([3]));
-            let next = observeHybridTick(tracker, 8, 1);
-            next = observeHybridTick(next.tracker, 9, 2);
-            return observeHybridTick(next.tracker, 7, 3);
-        })();
-        expect(seven.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
-        // Two-tick streak then 4 → DIGITUNDER signal.
-        const valid = (() => {
-            const { tracker } = feed(seedForCounts({ 8: 20 }, base).concat([3]));
+        // Two-tick streak then 8 → NO signal (8 is streak-side — it is
+        // NOT strictly above 8, so it continues the streak).
+        const streakSide = (() => {
+            const { tracker } = feed(seedForCounts({ 9: 20 }, base).concat([3]));
             let next = observeHybridTick(tracker, 9, 1);
             next = observeHybridTick(next.tracker, 9, 2);
-            return observeHybridTick(next.tracker, 4, 3);
+            return observeHybridTick(next.tracker, 8, 3);
+        })();
+        expect(streakSide.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
+        // Two-tick streak then 7 → DIGITUNDER signal (7 is strictly
+        // below 8 and not 0 — valid breakout under the new default).
+        const valid = (() => {
+            const { tracker } = feed(seedForCounts({ 9: 20 }, base).concat([3]));
+            let next = observeHybridTick(tracker, 9, 1);
+            next = observeHybridTick(next.tracker, 9, 2);
+            return observeHybridTick(next.tracker, 7, 3);
         })();
         const underSignals = valid.signals.filter(signal => signal.kind === 'recovery');
         expect(underSignals).toHaveLength(1);
@@ -285,12 +332,29 @@ describe('Hybrid Automation engine — recovery streaks (blueprint §6)', () => 
         });
     });
 
+    it('the Under prediction drives detection: X=7 waits for 8–9 ×2, breaks out into 1–6 (prediction settings §3 example)', () => {
+        // Streak digits strictly above 7 = {8,9}; breakout strictly
+        // below 7 excluding 0 = {1..6}.
+        expect(hybridUnderStreakDigits(7)).toEqual([8, 9]);
+        expect(hybridUnderBreakoutDigits(7)).toEqual([1, 2, 3, 4, 5, 6]);
+        const under7 = createHybridMarketTracker('R_10', 1000, 2, 7);
+        expect(under7.underBarrier).toBe(7);
+        let next = observeHybridTick(under7, 8, 1);
+        next = observeHybridTick(next.tracker, 9, 2);
+        expect(next.tracker.underStreak).toBe(2);
+        const fired = observeHybridTick(next.tracker, 4, 3);
+        const underSignals = fired.signals.filter(signal => signal.kind === 'recovery');
+        expect(underSignals).toHaveLength(1);
+        expect(underSignals[0]).toMatchObject({ side: 'under', contractType: 'DIGITUNDER', streakLength: 2 });
+    });
+
     it('a tick in one range resets the other direction’s streak', () => {
         const base = { 0: 10, 1: 10, 2: 10, 3: 10, 4: 10, 5: 10, 6: 10, 7: 10, 8: 10 };
         const { tracker } = feed(seedForCounts({ 9: 10 }, base).concat([3]));
-        let next = observeHybridTick(tracker, 8, 1);
+        let next = observeHybridTick(tracker, 9, 1);
         expect(next.tracker.underStreak).toBe(1);
-        // A 0–2 tick resets the under streak and builds the over streak.
+        // A below-2 tick resets the under streak and builds the over
+        // streak (1 is strictly below the Over prediction 2).
         next = observeHybridTick(next.tracker, 1, 2);
         expect(next.tracker.underStreak).toBe(0);
         expect(next.tracker.overStreak).toBe(1);
@@ -460,7 +524,7 @@ describe('Hybrid Automation engine — live monitor model (blueprint §3)', () =
                 seedForCounts({ 8: 19, 9: 21 }, { 0: 10, 1: 10, 2: 10, 3: 10, 4: 10, 5: 10, 6: 10, 7: 10 })
             ).tracker;
             next = observeHybridTick(next, 3, 900).tracker; // clears both streaks
-            next = observeHybridTick(next, 8, 901).tracker; // under streak 1
+            next = observeHybridTick(next, 9, 901).tracker; // under streak 1 (9 is strictly above 8)
             return next;
         })();
         const nearRow = buildHybridMonitorEntry(
@@ -488,31 +552,68 @@ describe('Hybrid Automation engine — live monitor model (blueprint §3)', () =
         expect(ordered[1].symbol).toBe('R_20');
     });
 
-    it('selectHybridDisplayMarket returns the top-ranked eligible market (task §2/§7.C)', () => {
-        const qualifiedRow = buildHybridMonitorEntry(
-            'R_10',
-            'Volatility 10',
-            true,
-            (() => {
-                const { tracker } = feed(
-                    seedForCounts({ 1: 30, 2: 30, 0: 5, 3: 19, 4: 19, 5: 19, 6: 19, 7: 19, 8: 19, 9: 19 })
-                );
-                return observeHybridTick(tracker, 0, 1).tracker;
-            })(),
-            undefined
-        );
-        const disabledRow = buildHybridMonitorEntry('R_90', 'Off', false, undefined, undefined);
-        expect(selectHybridDisplayMarket([disabledRow, qualifiedRow])).toEqual({
-            symbol: 'R_10',
-            displayName: 'Volatility 10',
-        });
-        expect(selectHybridDisplayMarket([disabledRow])).toBeNull();
-        expect(selectHybridDisplayMarket([])).toBeNull();
+    it('monitor rows carry the market’s LIVE last digit (surgical update §2)', () => {
+        const { tracker } = feed(seedForCounts({ 0: 20 }, { 3: 20, 4: 20, 5: 20, 6: 20, 7: 20, 8: 20, 9: 20 }));
+        const observed = observeHybridTick(tracker, 7, 1).tracker;
+        const row = buildHybridMonitorEntry('R_10', 'Live', true, observed, analyzeHybridWindow(observed.window));
+        expect(row.lastDigit).toBe(7);
+        const empty = buildHybridMonitorEntry('R_20', 'Cold', true, undefined, undefined);
+        expect(empty.lastDigit).toBeNull();
     });
 
-    it('keeps the default recovery barriers at Over 2 / Under 7 (never Under 6 or Under 8)', () => {
+    it('prediction validation rejects values that make the required breakout impossible (prediction settings §3)', () => {
+        // Over X: streak digits below X need X ≥ 1; breakout digits above
+        // X (never 9) need X ≤ 7.
+        expect(isValidHybridOverPrediction(0)).toBe(false);
+        expect(isValidHybridOverPrediction(1)).toBe(true);
+        expect(isValidHybridOverPrediction(7)).toBe(true);
+        expect(isValidHybridOverPrediction(8)).toBe(false);
+        expect(isValidHybridOverPrediction(9)).toBe(false);
+        // Under X: streak digits above X need X ≤ 8; breakout digits
+        // below X (never 0) need X ≥ 2.
+        expect(isValidHybridUnderPrediction(0)).toBe(false);
+        expect(isValidHybridUnderPrediction(1)).toBe(false);
+        expect(isValidHybridUnderPrediction(2)).toBe(true);
+        expect(isValidHybridUnderPrediction(8)).toBe(true);
+        expect(isValidHybridUnderPrediction(9)).toBe(false);
+        // Clamping routes any stray value to the nearest valid one.
+        expect(clampHybridOverPrediction(0)).toBe(1);
+        expect(clampHybridOverPrediction(9)).toBe(7);
+        expect(clampHybridUnderPrediction(1)).toBe(2);
+        expect(clampHybridUnderPrediction(9)).toBe(8);
+    });
+
+    it('defaults are Over 2 / Under 8 (prediction settings §1)', () => {
         expect(HYBRID_OVER_BARRIER_DEFAULT).toBe(2);
-        expect(HYBRID_UNDER_BARRIER_DEFAULT).toBe(7);
+        expect(HYBRID_UNDER_BARRIER_DEFAULT).toBe(8);
+        expect(hybridOverStreakDigits(HYBRID_OVER_BARRIER_DEFAULT)).toEqual([0, 1]);
+        expect(hybridOverBreakoutDigits(HYBRID_OVER_BARRIER_DEFAULT)).toEqual([3, 4, 5, 6, 7, 8]);
+        expect(hybridUnderStreakDigits(HYBRID_UNDER_BARRIER_DEFAULT)).toEqual([9]);
+        expect(hybridUnderBreakoutDigits(HYBRID_UNDER_BARRIER_DEFAULT)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    });
+
+    it('setHybridTrackerBarriers retunes detection IN PLACE from the market’s own window (no reset, no stale signal)', () => {
+        const tracker = createHybridMarketTracker('R_10', 1000, 2, 8);
+        let next = observeHybridTick(tracker, 0, 1).tracker;
+        next = observeHybridTick(next, 1, 2).tracker;
+        next = observeHybridTick(next, 2, 3).tracker; // 2 breaks a below-2 streak
+        next = observeHybridTick(next, 2, 4).tracker;
+        expect(next.overStreak).toBe(0);
+        // Raise the Over prediction to 5: 0,1,2,2 are ALL strictly below
+        // 5 → the trailing run recomputes to 4 — the NEXT breakout
+        // (>5, never 9) can fire with the new ranges.
+        const retuned = setHybridTrackerBarriers(next, 5, 8);
+        expect(retuned).not.toBe(next);
+        expect(retuned.overBarrier).toBe(5);
+        expect(retuned.underBarrier).toBe(8);
+        expect(retuned.overStreak).toBe(4);
+        expect(retuned.window).toEqual(next.window); // window untouched
+        expect(retuned.differsArm).toEqual(next.differsArm); // differs logic untouched
+        // The breakout now fires under the NEW prediction.
+        const fired = observeHybridTick(retuned, 6, 5);
+        expect(fired.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(1);
+        // Same-value retune is a no-op returning the SAME tracker.
+        expect(setHybridTrackerBarriers(retuned, 5, 8)).toBe(retuned);
     });
 });
 

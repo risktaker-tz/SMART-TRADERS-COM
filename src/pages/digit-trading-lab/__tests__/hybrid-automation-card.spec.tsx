@@ -19,9 +19,9 @@ import {
     resetHybridCardOrder,
     resetHybridFoldStates,
 } from '../hybrid-automation-reset';
-import { HybridAutomationWorkspace, HybridLiveDistributionCard, HybridMonitorCard } from '../hybrid-automation-card';
+import { HybridAutomationWorkspace, HybridMonitorCard, HybridPredictionSettingsCard } from '../hybrid-automation-card';
 import type { HybridControllerSnapshot } from '../hybrid-automation-controller';
-import { selectHybridDisplayMarket, type HybridMonitorEntry } from '../hybrid-automation-engine';
+import type { HybridMonitorEntry } from '../hybrid-automation-engine';
 
 afterEach(() => {
     localStorage.clear();
@@ -47,15 +47,17 @@ describe('Hybrid Automation registration (blueprint §10.1)', () => {
             'start_stop',
             'hybrid_status',
             'market_category',
-            'hybrid_distribution',
+            'hybrid_predictions',
             'hybrid_monitor',
         ]);
         expect(entry.titles.hybrid_status).toBe('Hybrid Automation');
         expect(entry.titles.market_category).toBe('Market Category');
-        // The Live Digit Distribution card sits DIRECTLY ABOVE the Live
-        // Markets ranking (task §1).
-        expect(entry.titles.hybrid_distribution).toBe('Live Digit Distribution');
-        expect(entry.defaults.indexOf('hybrid_distribution')).toBe(entry.defaults.indexOf('hybrid_monitor') - 1);
+        // Prediction Settings occupies the slot DIRECTLY ABOVE the Live
+        // Markets ranking — the same slot the retired Live Digit
+        // Distribution card held (surgical update §1/§2).
+        expect(entry.titles.hybrid_predictions).toBe('Prediction Settings');
+        expect(entry.defaults.indexOf('hybrid_predictions')).toBe(entry.defaults.indexOf('hybrid_monitor') - 1);
+        expect(entry.defaults).not.toContain('hybrid_distribution');
         expect(entry.titles.hybrid_monitor).toBe('Live Market Qualification Monitor');
         // Other tools' registry entries are untouched.
         expect(CARD_REGISTRY.signal_seeker.defaults[0]).toBe('trade_settings');
@@ -70,7 +72,7 @@ describe('Hybrid Automation money-management default isolation (blueprint §1.3/
         const defaults = buildHybridAutomationDefaultConfig();
         expect(defaults.mmType).toBe('martingale');
         expect(defaults.hybridOverBarrier).toBe(2);
-        expect(defaults.hybridUnderBarrier).toBe(7);
+        expect(defaults.hybridUnderBarrier).toBe(8);
     });
 
     it('loadAllConfigs: first use gives Hybrid Martingale; a stored user choice always wins', () => {
@@ -79,7 +81,7 @@ describe('Hybrid Automation money-management default isolation (blueprint §1.3/
         const fresh = loadAllConfigs();
         expect(fresh.hybrid_automation.mmType).toBe('martingale');
         expect(fresh.hybrid_automation.hybridOverBarrier).toBe(2);
-        expect(fresh.hybrid_automation.hybridUnderBarrier).toBe(7);
+        expect(fresh.hybrid_automation.hybridUnderBarrier).toBe(8);
         expect(fresh.differs_tool.mmType).toBe('none');
 
         // A stored user choice (any supported MM method) is preserved.
@@ -215,6 +217,7 @@ describe('HybridMonitorCard — Live Market Qualification Monitor (blueprint §3
         enabled: true,
         status: 'qualified',
         ready: true,
+        lastDigit: 0,
         observedAt: Date.now(),
         sampleSize: 160,
         topThree: [
@@ -238,6 +241,7 @@ describe('HybridMonitorCard — Live Market Qualification Monitor (blueprint §3
         enabled: false,
         status: 'not_qualified',
         ready: false,
+        lastDigit: null,
         observedAt: 0,
         sampleSize: 0,
         topThree: [],
@@ -314,116 +318,107 @@ describe('HybridMonitorCard — Live Market Qualification Monitor (blueprint §3
     });
 });
 
-describe('HybridLiveDistributionCard — reused OUA card above Live Markets (task §1/§2/§7.A/§7.B)', () => {
-    const FRESH = Date.now();
-    const QUOTES = [
-        6410.2351, 6410.2353, 6410.2355, 6410.2357, 6410.2351, 6410.2353, 6410.2355, 6410.2359, 6410.2351, 6410.2353,
-    ];
-    const DIGITS = [1, 3, 5, 7, 1, 3, 5, 9, 1, 3];
-
-    it('shows the top-ranked market in the header with its live status (task §7.A)', () => {
-        render(
-            <HybridLiveDistributionCard
-                symbol='R_10'
-                displayName='Volatility 10 Index'
-                quotes={QUOTES}
-                digits={DIGITS}
-                precision={4}
-                owned
-                observedAt={FRESH}
-                tickCount={1000}
-            />
-        );
-        expand('Live Digit Distribution');
-        expect(screen.getAllByText(/Monitoring Volatility 10 Index — LIVE/).length).toBeGreaterThan(0);
-        expect(screen.getAllByText(/Top-ranked market: Volatility 10 Index \(R_10\)/).length).toBeGreaterThan(0);
+describe('Live Market Monitor — live last digit + entry-trigger highlight (surgical update §2)', () => {
+    const row = (over: Partial<HybridMonitorEntry>): HybridMonitorEntry => ({
+        symbol: 'R_10',
+        displayName: 'Volatility 10 Index',
+        enabled: true,
+        status: 'qualified',
+        ready: true,
+        lastDigit: 0,
+        observedAt: Date.now(),
+        sampleSize: 500,
+        topThree: [],
+        leastDigit: 0,
+        leastPercentage: 2.1,
+        pattern: null,
+        breakoutState: 'absent',
+        overStreak: 0,
+        underStreak: 0,
+        differsEligible: false,
+        recoveryEligible: false,
+        reason: 'Waiting',
+        ...over,
     });
 
-    it('renders the digit circles with real percentages and highlights the last received digit (task §7.A/§7.B)', () => {
-        render(
-            <HybridLiveDistributionCard
-                symbol='R_10'
-                displayName='Volatility 10 Index'
-                quotes={QUOTES}
-                digits={DIGITS}
-                precision={4}
-                owned
-                observedAt={FRESH}
-                tickCount={1000}
-            />
-        );
-        expand('Live Digit Distribution');
-        // 1 appears 3/10 times; 9 appears 1/10 — real percentages from
-        // the market's own rolling window.
-        expect(screen.getAllByText('30.0%').length).toBeGreaterThan(0);
-        expect(screen.getAllByText('10.0%').length).toBeGreaterThan(0);
-        // The active (last-received) digit cell is marked.
-        expect(document.querySelectorAll('.digit-cycle__cell--active').length).toBe(1);
-        expect(document.querySelector('.digit-cycle__cell--active')?.textContent).toContain('3');
-        // The live last-digit chip shows 3.
-        expect(document.querySelector('.dtl__hy-live-digit')?.textContent).toContain('3');
+    it('shows each market’s LIVE last digit and highlights it when it matches the entry-trigger digit', () => {
+        // leastDigit 0 and lastDigit 0 → highlighted; a second market on
+        // a different stream does NOT light up (per-market isolation).
+        const other = row({ symbol: 'R_20', displayName: 'Volatility 20 Index', leastDigit: 4, lastDigit: 7 });
+        render(<HybridMonitorCard entries={[row({}), other]} statusText='' emptyMessage='' />);
+        expand('Live Market Qualification Monitor');
+        const hits = document.querySelectorAll('.dtl__hy-lastdigit--hit');
+        expect(hits.length).toBe(1);
+        expect(hits[0].textContent).toContain('0');
+        expect(hits[0].getAttribute('title')).toContain('matches entry-trigger digit 0');
     });
 
-    it('reports a connecting state (never another market’s data) when the feed is not owned yet', () => {
-        render(
-            <HybridLiveDistributionCard
-                symbol='R_25'
-                displayName='Volatility 25 Index'
-                quotes={[]}
-                digits={[]}
-                precision={-1}
-                owned={false}
-                observedAt={0}
-                tickCount={1000}
-            />
-        );
-        expand('Live Digit Distribution');
-        expect(screen.getAllByText(/Monitoring Volatility 25 Index/).length).toBeGreaterThan(0);
-        // The reused card body shows its honest loading state — never
-        // another market's digits.
-        expect(screen.getAllByText('Loading...').length).toBeGreaterThan(0);
-        expect(document.querySelectorAll('.digit-cycle__cell--active').length).toBe(0);
+    it('clears the highlight when the live digit no longer matches the trigger digit', () => {
+        render(<HybridMonitorCard entries={[row({ lastDigit: 5 })]} statusText='' emptyMessage='' />);
+        expand('Live Market Qualification Monitor');
+        expect(document.querySelectorAll('.dtl__hy-lastdigit--hit').length).toBe(0);
+        const chip = document.querySelector('.dtl__hy-lastdigit');
+        expect(chip?.textContent).toContain('5');
+        expect(chip?.getAttribute('title')).toBe('Live digit 5');
     });
 
-    it('selectHybridDisplayMarket follows the ranking and never returns a disabled market (task §7.C)', () => {
-        const disabledRow: HybridMonitorEntry = {
-            symbol: 'R_90',
-            displayName: 'Jump 90 Index',
-            enabled: false,
-            status: 'not_qualified',
-            ready: false,
-            observedAt: 0,
-            sampleSize: 0,
-            topThree: [],
-            leastDigit: null,
-            leastPercentage: 0,
-            pattern: null,
-            breakoutState: 'absent',
-            overStreak: 0,
-            underStreak: 0,
-            differsEligible: false,
-            recoveryEligible: false,
-            reason: 'Disabled / Not monitored',
-        };
-        const nearRow: HybridMonitorEntry = {
-            ...disabledRow,
-            enabled: true,
-            status: 'near',
-            ready: true,
-            symbol: 'R_25',
-            displayName: 'Volatility 25 Index',
-        };
-        const qualifiedRow: HybridMonitorEntry = {
-            ...nearRow,
-            status: 'qualified',
-            symbol: 'R_10',
-            displayName: 'Volatility 10 Index',
-        };
-        expect(selectHybridDisplayMarket([disabledRow, nearRow, qualifiedRow])).toEqual({
-            symbol: 'R_10',
-            displayName: 'Volatility 10 Index',
-        });
-        expect(selectHybridDisplayMarket([disabledRow])).toBeNull();
-        expect(selectHybridDisplayMarket([])).toBeNull();
+    it('shows an honest dash before the first live tick arrives', () => {
+        render(<HybridMonitorCard entries={[row({ lastDigit: null })]} statusText='' emptyMessage='' />);
+        expand('Live Market Qualification Monitor');
+        const chip = document.querySelector('.dtl__hy-lastdigit');
+        expect(chip?.textContent).toContain('–');
+        expect(chip?.getAttribute('title')).toBe('Waiting for the first live tick');
+    });
+});
+
+describe('Prediction Settings — replaces the Live Digit Distribution card (prediction settings §1)', () => {
+    it('renders both prediction dropdowns with the defaults and the effective dynamic ranges', () => {
+        render(
+            <HybridPredictionSettingsCard
+                overBarrier={2}
+                underBarrier={8}
+                onOverBarrierChange={() => undefined}
+                onUnderBarrierChange={() => undefined}
+            />
+        );
+        expand('Prediction Settings');
+        expect(screen.getAllByText('Over Prediction').length).toBeGreaterThan(0);
+        expect(screen.getAllByText('Under Prediction').length).toBeGreaterThan(0);
+        // The dynamic detection ranges are spelled out for the current
+        // values: Over 2 → streak below 2, breakout 3–8; Under 8 →
+        // streak 9, breakout 1–7.
+        expect(screen.getAllByText(/buys DIGITOVER 2/).length).toBeGreaterThan(0);
+        expect(screen.getAllByText(/buys DIGITUNDER 8/).length).toBeGreaterThan(0);
+    });
+
+    it('user changes flow through to the callbacks (custom dropdown interaction)', () => {
+        const onOver = jest.fn();
+        const onUnder = jest.fn();
+        render(
+            <HybridPredictionSettingsCard
+                overBarrier={2}
+                underBarrier={8}
+                onOverBarrierChange={onOver}
+                onUnderBarrierChange={onUnder}
+            />
+        );
+        expand('Prediction Settings');
+        // Open the Over dropdown (custom trigger button with an
+        // aria-label) and pick Over 3 — only VALID digits are offered.
+        fireEvent.click(screen.getByLabelText('Over Prediction'));
+        fireEvent.click(screen.getByText('Over 3'));
+        expect(onOver).toHaveBeenCalledWith(3);
+        fireEvent.click(screen.getByLabelText('Under Prediction'));
+        fireEvent.click(screen.getByText('Under 6'));
+        expect(onUnder).toHaveBeenCalledWith(6);
+        // Impossible values are not offered: Over spans 1–7, Under 2–8.
+        fireEvent.click(screen.getByLabelText('Over Prediction'));
+        expect(screen.queryByText('Over 8')).toBeNull();
+        expect(screen.queryByText('Over 9')).toBeNull();
+        expect(screen.getByText('Over 7')).toBeTruthy();
+        fireEvent.click(screen.getByLabelText('Under Prediction'));
+        expect(screen.queryByText('Under 1')).toBeNull();
+        expect(screen.queryByText('Under 9')).toBeNull();
+        expect(screen.getByText('Under 2')).toBeTruthy();
     });
 });

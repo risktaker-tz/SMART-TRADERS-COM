@@ -391,15 +391,17 @@ import {
 import {
     analyzeHybridWindow,
     buildHybridMonitorEntry,
+    clampHybridOverPrediction,
+    clampHybridUnderPrediction,
     createHybridMarketTracker,
     observeHybridTick,
-    selectHybridDisplayMarket,
+    setHybridTrackerBarriers,
     sortHybridMonitorEntries,
     HYBRID_OVER_BARRIER_DEFAULT,
     HYBRID_UNDER_BARRIER_DEFAULT,
     type HybridMonitorEntry,
 } from './hybrid-automation-engine';
-import { HybridAutomationWorkspace, HybridLiveDistributionCard, HybridMonitorCard } from './hybrid-automation-card';
+import { HybridAutomationWorkspace, HybridMonitorCard, HybridPredictionSettingsCard } from './hybrid-automation-card';
 import {
     buildHybridAutomationDefaultConfig,
     resetHybridCardOrder,
@@ -2041,10 +2043,6 @@ const DigitTradingLabInner = () => {
     const [hybridSnapshot, setHybridSnapshot] = useState<HybridControllerSnapshot | null>(null);
     const [hybridMonitorEntries, setHybridMonitorEntries] = useState<HybridMonitorEntry[]>([]);
     const [hybridMonitorStatus, setHybridMonitorStatus] = useState('Monitoring enabled markets…');
-    /** Live-render revision of the DISPLAYED market — bumped on every
-     * accepted tick so the reused Last10Digits card updates immediately. */
-    const [hybridDisplayRevision, setHybridDisplayRevision] = useState(0);
-    const hybridDisplaySymbolRef = useRef<string | null>(null);
     const [hybridFeedEpoch, setHybridFeedEpoch] = useState(0);
     const [hybridResetEpoch, setHybridResetEpoch] = useState(0);
     const hybridStartRunRef = useRef<(generation: number) => void>(() => {});
@@ -2056,9 +2054,6 @@ const DigitTradingLabInner = () => {
             string,
             {
                 digits: number[];
-                /** Raw quotes (oldest → newest, ≤ window) powering the
-                 * reused Live Digit Distribution card. */
-                quotes: Array<number | string>;
                 observedAt: number;
                 precision: number;
                 lastEpoch: number | null;
@@ -2073,6 +2068,9 @@ const DigitTradingLabInner = () => {
     /** Lab-side trackers for the MONITOR rows (the controller keeps its
      * own trackers from the same events). */
     const hybridTrackersRef = useRef<Map<string, ReturnType<typeof createHybridMarketTracker>>>(new Map());
+    /** Latest monitor publisher (set by the live scanner effect) so the
+     * prediction-retune effect can republish immediately. */
+    const hybridPublishMonitorRef = useRef<((force?: boolean) => void) | null>(null);
     const hybridMonitorPublishAtRef = useRef(0);
     const hybridPrecisionRef = useRef<Map<string, number>>(new Map());
 
@@ -2136,7 +2134,6 @@ const DigitTradingLabInner = () => {
             if (!feed) {
                 feed = {
                     digits: [],
-                    quotes: [],
                     observedAt: 0,
                     precision: -1,
                     lastEpoch: null,
@@ -2189,6 +2186,15 @@ const DigitTradingLabInner = () => {
         const feeds = hybridFeedsRef.current;
         const trackers = hybridTrackersRef.current;
         let cancelled = false;
+        // The tracker-creation barriers come from the LIVE config ref —
+        // never from stale defaults (prediction settings spec §5).
+        const configuredBarriers = () => {
+            const hybrid = configsRef.current.hybrid_automation;
+            return {
+                over: clampHybridOverPrediction(hybrid?.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT),
+                under: clampHybridUnderPrediction(hybrid?.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT),
+            };
+        };
         const publishMonitor = (force = false): void => {
             const now = Date.now();
             if (!force && now - hybridMonitorPublishAtRef.current < 250) return;
@@ -2216,14 +2222,7 @@ const DigitTradingLabInner = () => {
             feed.lastEpoch = epoch;
             feed.seq += 1;
             feed.digits = [...feed.digits.slice(Math.max(0, feed.digits.length - windowSize + 1)), digit];
-            feed.quotes = [...feed.quotes.slice(Math.max(0, feed.quotes.length - windowSize + 1)), quote];
             feed.observedAt = epoch * 1000;
-            // Re-render the distribution card ONLY for the displayed
-            // market (a ~1 Hz state bump, never a filter — the trackers
-            // and signal machines below run for EVERY market regardless).
-            if (symbol === hybridDisplaySymbolRef.current) {
-                setHybridDisplayRevision(revision => revision + 1);
-            }
             const tracker = trackers.get(symbol);
             if (tracker) {
                 trackers.set(symbol, observeHybridTick(tracker, digit, feed.seq, feed.observedAt).tracker);
@@ -2238,7 +2237,6 @@ const DigitTradingLabInner = () => {
             if (!feed) {
                 feed = {
                     digits: [],
-                    quotes: [],
                     observedAt: 0,
                     precision: -1,
                     lastEpoch: null,
@@ -2251,7 +2249,10 @@ const DigitTradingLabInner = () => {
                 feeds.set(symbol, feed);
             }
             if (feed.owned) return;
-            if (!trackers.has(symbol)) trackers.set(symbol, createHybridMarketTracker(symbol, windowSize));
+            if (!trackers.has(symbol)) {
+                const barriers = configuredBarriers();
+                trackers.set(symbol, createHybridMarketTracker(symbol, windowSize, barriers.over, barriers.under));
+            }
             feed.owned = true;
             const api = api_base.api;
             if (!api) return;
@@ -2307,12 +2308,12 @@ const DigitTradingLabInner = () => {
                         quote => extractRawDigit(quote, precision)
                     );
                     feed.digits = digits;
-                    feed.quotes = (response.history.prices ?? []).slice(-windowSize);
                     feed.lastEpoch = lastEpoch;
                     feed.observedAt = lastEpoch !== null ? lastEpoch * 1000 : 0;
-                    setHybridDisplayRevision(revision => revision + 1);
-                    // Seed the tracker (history context — no signals).
-                    trackers.set(symbol, createHybridMarketTracker(symbol, windowSize));
+                    // Seed the tracker (history context — no signals) with
+                    // the CONFIGURED predictions.
+                    const barriers = configuredBarriers();
+                    trackers.set(symbol, createHybridMarketTracker(symbol, windowSize, barriers.over, barriers.under));
                     const tracker = trackers.get(symbol);
                     if (tracker) {
                         let cursor = -digits.length;
@@ -2332,6 +2333,7 @@ const DigitTradingLabInner = () => {
                 }
             })();
         };
+        hybridPublishMonitorRef.current = publishMonitor;
         for (const market of eligible) ensureFeed(market.symbol);
         for (const symbol of [...feeds.keys()]) {
             if (!eligible.some(market => market.symbol === symbol)) {
@@ -2390,6 +2392,7 @@ const DigitTradingLabInner = () => {
         return () => {
             cancelled = true;
             clearInterval(watchdog);
+            if (hybridPublishMonitorRef.current === publishMonitor) hybridPublishMonitorRef.current = null;
             try {
                 messageSubscription?.unsubscribe?.();
             } catch {
@@ -2406,6 +2409,29 @@ const DigitTradingLabInner = () => {
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [contractType, tickCount, hybridFeedEpoch, digitMarkets, getHybridEligibleMarkets]);
+
+    // Prediction settings → detection retune. When the user changes
+    // either prediction, EVERY market's tracker adopts the new ranges
+    // IN PLACE: streaks are recomputed from each market's own window
+    // (setHybridTrackerBarriers), the monitor republishes immediately,
+    // and no subscription, window or differs arm is touched — so no
+    // stale signal can execute under the old ranges (prediction
+    // settings spec §5). Purely settings; never a filter.
+    useEffect(() => {
+        const hybrid = configsRef.current.hybrid_automation;
+        const over = clampHybridOverPrediction(hybrid?.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT);
+        const under = clampHybridUnderPrediction(hybrid?.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT);
+        let changed = false;
+        for (const [symbol, tracker] of hybridTrackersRef.current) {
+            const next = setHybridTrackerBarriers(tracker, over, under);
+            if (next !== tracker) {
+                hybridTrackersRef.current.set(symbol, next);
+                changed = true;
+            }
+        }
+        if (changed) hybridPublishMonitorRef.current?.(true);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [configs.hybrid_automation?.hybridOverBarrier, configs.hybrid_automation?.hybridUnderBarrier]);
 
     // ── High/Low Tick + Auto Market Trend Scanner shared state ──
     // `trendScannerResultRef` mirrors the AutoMarketTrendScanner's
@@ -14154,15 +14180,6 @@ const DigitTradingLabInner = () => {
                                     setHybridSnapshot(null);
                                     setHybridResetEpoch(epoch => epoch + 1);
                                 };
-                                // The DISPLAYED market is the top-ranked
-                                // eligible market of the live ranking —
-                                // pure derivation (no subscription churn,
-                                // no reset of any market's analysis).
-                                const hyDisplayed = selectHybridDisplayMarket(hybridMonitorEntries);
-                                hybridDisplaySymbolRef.current = hyDisplayed?.symbol ?? null;
-                                const hyDisplayFeed = hyDisplayed
-                                    ? hybridFeedsRef.current.get(hyDisplayed.symbol)
-                                    : undefined;
                                 return (
                                     <React.Fragment key={hybridResetEpoch}>
                                         {/* Cards 2+3 — the EXISTING shared Trade
@@ -14201,12 +14218,12 @@ const DigitTradingLabInner = () => {
                                             underBarrier={hyConfig.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT}
                                             onOverBarrierChange={digit =>
                                                 updateConfig('hybrid_automation', {
-                                                    hybridOverBarrier: Math.min(9, Math.max(0, Math.round(digit))),
+                                                    hybridOverBarrier: clampHybridOverPrediction(digit),
                                                 })
                                             }
                                             onUnderBarrierChange={digit =>
                                                 updateConfig('hybrid_automation', {
-                                                    hybridUnderBarrier: Math.min(9, Math.max(0, Math.round(digit))),
+                                                    hybridUnderBarrier: clampHybridUnderPrediction(digit),
                                                 })
                                             }
                                             onReset={handleHybridReset}
@@ -14260,32 +14277,39 @@ const DigitTradingLabInner = () => {
                                                 foldLegacyKeys={['digit_trading_lab_auto_market_monitor_open']}
                                             />
                                         </SortableCard>
-                                        {/* Card 6 — Live Digit Distribution, DIRECTLY
-                                ABOVE the Live Markets ranking (task §1): the
-                                REUSED Over & Under Automation card body fed
-                                with the top-ranked market's OWN live stream.
-                                The displayed market follows the ranking
-                                automatically; every other market keeps its
-                                independent analysis (task §2/§3). */}
-                                        <SortableCard id='hybrid_distribution' title='Live Digit Distribution'>
-                                            <HybridLiveDistributionCard
-                                                symbol={hyDisplayed?.symbol ?? null}
-                                                displayName={hyDisplayed?.displayName ?? null}
-                                                quotes={hyDisplayFeed?.quotes ?? []}
-                                                digits={hyDisplayFeed?.digits ?? []}
-                                                precision={hyDisplayFeed?.precision ?? -1}
-                                                owned={hyDisplayFeed?.owned ?? false}
-                                                observedAt={hyDisplayFeed?.observedAt ?? 0}
-                                                tickCount={tickCount}
-                                                foldPersistenceKey={hyFoldKey('hybrid_distribution')}
+                                        {/* Card 6 — Prediction Settings, in the SAME
+                                slot the retired Live Digit Distribution card
+                                occupied, DIRECTLY ABOVE the Live Markets
+                                ranking: two independently editable
+                                predictions (Over default 2, Under default 8)
+                                wired into the engine's dynamic entry
+                                detection and the purchase barrier. */}
+                                        <SortableCard id='hybrid_predictions' title='Prediction Settings'>
+                                            <HybridPredictionSettingsCard
+                                                overBarrier={hyConfig.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT}
+                                                underBarrier={
+                                                    hyConfig.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT
+                                                }
+                                                onOverBarrierChange={digit =>
+                                                    updateConfig('hybrid_automation', {
+                                                        hybridOverBarrier: clampHybridOverPrediction(digit),
+                                                    })
+                                                }
+                                                onUnderBarrierChange={digit =>
+                                                    updateConfig('hybrid_automation', {
+                                                        hybridUnderBarrier: clampHybridUnderPrediction(digit),
+                                                    })
+                                                }
+                                                foldPersistenceKey={hyFoldKey('hybrid_predictions')}
                                                 foldDefaultOpen={false}
-                                                key={`${hyDisplayed?.symbol ?? 'none'}-${hybridDisplayRevision}`}
                                             />
                                         </SortableCard>
                                         {/* Card 7 — Live Market Qualification Monitor,
-                                positioned DIRECTLY below the Live Digit
-                                Distribution card: every category market,
-                                qualified first, closest-to-qualifying next,
+                                positioned DIRECTLY below the Prediction
+                                Settings card: every category market with its
+                                LIVE last digit (highlighted when it matches
+                                the market's entry-trigger digit), ranked by
+                                the existing qualification criteria with
                                 honest statuses (Qualified / Near
                                 Qualification / Not Qualified / Insufficient
                                 Data / Disconnected), disabled markets

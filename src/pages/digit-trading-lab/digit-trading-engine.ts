@@ -860,11 +860,11 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     signalSeekerMarkets: {},
     // Hybrid Automation defaults — Martingale money management is THIS
     // tool's default only (blueprint §1.3/§8); every other tool keeps
-    // its own default. Recovery barriers default to Over 2 / Under 7.
+    // its own default. Predictions default to Over 2 / Under 8.
     hybridMarketGroups: normalizeAutoMarketGroups(),
     hybridMarkets: {},
     hybridOverBarrier: 2,
-    hybridUnderBarrier: 7,
+    hybridUnderBarrier: 8,
     // Advanced Over & Under Pro Tool defaults — see field docs in
     // ContractTypeConfig. Mirrors the Differs Tool's defaults with the
     // OUP-specific additions (over/under barriers, direction selector).
