@@ -23,21 +23,25 @@ import React from 'react';
 import classNames from 'classnames';
 import Text from '@/components/shared_ui/text';
 import CollapsibleCard from './collapsible-card';
-import { DropdownField, HintsBehindQuestion, NumberField } from './form-fields';
+import { DropdownField } from './form-fields';
 import type { HybridControllerSnapshot, HybridTradeRecord } from './hybrid-automation-controller';
 import {
-    clampHybridMinStreak,
-    HYBRID_MIN_STREAK_MAX,
-    HYBRID_MIN_STREAK_MIN,
     HYBRID_MONITOR_STATUS_LABELS,
     HYBRID_OVER_PREDICTION_MAX,
     HYBRID_OVER_PREDICTION_MIN,
+    HYBRID_OVER_STREAK_MIN,
     HYBRID_UNDER_PREDICTION_MAX,
     HYBRID_UNDER_PREDICTION_MIN,
+    HYBRID_UNDER_STREAK_MIN,
+    hybridOverBreakoutDigits,
+    hybridUnderBreakoutDigits,
+    hybridUnderStreakDigits,
     type HybridBreakoutState,
     type HybridMonitorEntry,
     sortHybridMonitorEntries,
 } from './hybrid-automation-engine';
+
+const DIGIT_OPTIONS = Array.from({ length: 10 }, (_, digit) => ({ value: String(digit), label: `Digit ${digit}` }));
 
 const formatSignedProfit = (profit: number): string => `${profit >= 0 ? '+' : ''}${profit.toFixed(2)}`;
 
@@ -184,22 +188,26 @@ export const HybridAutomationWorkspace = ({
                     ) : null}
                 </div>
                 <div className='dtl__ss-section'>
+                    <Text size='xxs' color='less-prominent'>
+                        Recovery prediction barriers — detection ranges stay fixed (Over needs ≥3 consecutive 0–2 then a
+                        4–8 breakout; Under needs ≥2 consecutive 8–9 then a 1–6 breakout).
+                    </Text>
                     <div className='dtl__hy-barriers'>
                         <DropdownField
                             label='Over barrier'
                             value={String(overBarrier)}
-                            options={OVER_PREDICTION_OPTIONS}
+                            options={DIGIT_OPTIONS}
                             onChange={value => onOverBarrierChange(Number(value))}
                             disabled={resetBlocked}
-                            hint='The DIGITOVER prediction purchased on a qualified Over breakout. Detection adapts: the configured minimum consecutive digits strictly below it, then a breakout strictly above it (9 excluded).'
+                            hint='The DIGITOVER prediction purchased on a qualified Over breakout.'
                         />
                         <DropdownField
                             label='Under barrier'
                             value={String(underBarrier)}
-                            options={UNDER_PREDICTION_OPTIONS}
+                            options={DIGIT_OPTIONS}
                             onChange={value => onUnderBarrierChange(Number(value))}
                             disabled={resetBlocked}
-                            hint='The DIGITUNDER prediction purchased on a qualified Under breakout. Detection adapts: the configured minimum consecutive digits strictly above it, then a breakout strictly below it (0 excluded).'
+                            hint='The DIGITUNDER prediction purchased on a qualified Under breakout.'
                         />
                     </div>
                     <div className='dtl__hy-actions'>
@@ -404,7 +412,27 @@ export const HybridMonitorCard = ({
     return wrapCard ? wrapCard(card, 'hybrid_monitor') : card;
 };
 
-// ───────────── Prediction Settings (thresholds task §1/§3) ─────────────
+// ───────────── Prediction Settings (prediction settings spec §1) ─────────────
+
+/** "4–8" for consecutive runs, "4, 6, 8" otherwise — compact hint text. */
+const formatDigitRuns = (digits: number[]): string => {
+    if (!digits.length) return '—';
+    const parts: string[] = [];
+    let start = digits[0];
+    let previous = digits[0];
+    for (const digit of digits.slice(1)) {
+        if (digit === previous + 1) {
+            previous = digit;
+            // eslint-disable-next-line no-continue
+            continue;
+        }
+        parts.push(start === previous ? `${start}` : `${start}–${previous}`);
+        start = digit;
+        previous = digit;
+    }
+    parts.push(start === previous ? `${start}` : `${start}–${previous}`);
+    return parts.join(', ');
+};
 
 const OVER_PREDICTION_OPTIONS = Array.from(
     { length: HYBRID_OVER_PREDICTION_MAX - HYBRID_OVER_PREDICTION_MIN + 1 },
@@ -425,12 +453,8 @@ const UNDER_PREDICTION_OPTIONS = Array.from(
 export type HybridPredictionSettingsCardProps = {
     overBarrier: number;
     underBarrier: number;
-    overMinStreak: number;
-    underMinStreak: number;
     onOverBarrierChange: (digit: number) => void;
     onUnderBarrierChange: (digit: number) => void;
-    onOverMinStreakChange: (minDigits: number) => void;
-    onUnderMinStreakChange: (minDigits: number) => void;
     foldPersistenceKey?: string;
     foldLegacyKeys?: string[];
     foldDefaultOpen?: boolean;
@@ -439,75 +463,54 @@ export type HybridPredictionSettingsCardProps = {
 
 /** Prediction Settings — compact card in the SAME slot the retired Live
  * Digit Distribution card occupied, DIRECTLY ABOVE the Live Markets
- * ranking. Four independently editable settings wired DIRECTLY into the
- * entry engine: the streak/breakout detection ranges derive from the
- * predictions, the minimum consecutive digits drive the entry
- * thresholds, and the purchase barrier uses the predictions. Values
- * that would make the required breakout impossible are rejected by only
- * offering valid digits (Over 1–7, Under 2–8; thresholds 1–10). A
- * change retunes every market's tracker in place — no stale signals, no
- * reset, no resubscription. Minimal visible text: every explanation
- * lives behind the (?) hint icon beside its field. */
+ * ranking. Two independently editable predictions wired DIRECTLY into
+ * the entry engine: the streak/breakout detection ranges derive from
+ * them and the purchase barrier uses them. Values that would make the
+ * required breakout impossible are rejected by only offering valid
+ * digits (Over 1–7, Under 2–8). A change retunes every market's
+ * tracker in place — no stale signals, no reset, no resubscription. */
 export const HybridPredictionSettingsCard = ({
     overBarrier,
     underBarrier,
-    overMinStreak,
-    underMinStreak,
     onOverBarrierChange,
     onUnderBarrierChange,
-    onOverMinStreakChange,
-    onUnderMinStreakChange,
     foldPersistenceKey,
     foldLegacyKeys,
     foldDefaultOpen = false,
     wrapCard,
 }: HybridPredictionSettingsCardProps) => {
+    const overBreakout = formatDigitRuns(hybridOverBreakoutDigits(overBarrier));
+    const underStreak = formatDigitRuns(hybridUnderStreakDigits(underBarrier));
+    const underBreakout = formatDigitRuns(hybridUnderBreakoutDigits(underBarrier));
     const card = (
         <CollapsibleCard
             title='Prediction Settings'
-            subtitle='Dynamic entry thresholds for Over & Under'
+            subtitle='Dynamic entry predictions — Over default 2, Under default 8'
             persistenceKey={foldPersistenceKey}
             legacyKeys={foldLegacyKeys}
             defaultOpen={foldDefaultOpen}
         >
             <div className='dtl__ss-layout'>
                 <div className='dtl__ss-section'>
-                    <HintsBehindQuestion>
-                        <div className='dtl__hy-barriers'>
-                            <DropdownField
-                                label='Over Prediction'
-                                value={String(overBarrier)}
-                                options={OVER_PREDICTION_OPTIONS}
-                                onChange={value => onOverBarrierChange(Number(value))}
-                                hint='Purchases DIGITOVER with this prediction. Entry waits for the configured minimum consecutive digits strictly below it, then ONE breakout tick strictly above it (9 excluded).'
-                            />
-                            <NumberField
-                                label='Over Minimum Digits'
-                                value={overMinStreak}
-                                min={HYBRID_MIN_STREAK_MIN}
-                                max={HYBRID_MIN_STREAK_MAX}
-                                step={1}
-                                onChange={value => onOverMinStreakChange(clampHybridMinStreak(value))}
-                                hint='Minimum consecutive digits strictly below the Over Prediction before a breakout is awaited (1–10). Digits at or above the prediction reset the count.'
-                            />
-                            <DropdownField
-                                label='Under Prediction'
-                                value={String(underBarrier)}
-                                options={UNDER_PREDICTION_OPTIONS}
-                                onChange={value => onUnderBarrierChange(Number(value))}
-                                hint='Purchases DIGITUNDER with this prediction. Entry waits for the configured minimum consecutive digits strictly above it, then ONE breakout tick strictly below it (0 excluded).'
-                            />
-                            <NumberField
-                                label='Under Minimum Digits'
-                                value={underMinStreak}
-                                min={HYBRID_MIN_STREAK_MIN}
-                                max={HYBRID_MIN_STREAK_MAX}
-                                step={1}
-                                onChange={value => onUnderMinStreakChange(clampHybridMinStreak(value))}
-                                hint='Minimum consecutive digits strictly above the Under Prediction before a breakout is awaited (1–10). Digits at or below the prediction reset the count.'
-                            />
-                        </div>
-                    </HintsBehindQuestion>
+                    <Text size='xxs' color='less-prominent'>
+                        {`Detection adapts to each prediction: Over waits for ${HYBRID_OVER_STREAK_MIN}+ consecutive digits strictly below ${overBarrier}, then a breakout into ${overBreakout} (never 9) — buys DIGITOVER ${overBarrier}. Under waits for ${HYBRID_UNDER_STREAK_MIN}+ consecutive digits strictly above ${underBarrier} (${underStreak}), then a breakout into ${underBreakout} (never 0) — buys DIGITUNDER ${underBarrier}.`}
+                    </Text>
+                    <div className='dtl__hy-barriers'>
+                        <DropdownField
+                            label='Over Prediction'
+                            value={String(overBarrier)}
+                            options={OVER_PREDICTION_OPTIONS}
+                            onChange={value => onOverBarrierChange(Number(value))}
+                            hint='3+ consecutive digits strictly below this, then a breakout strictly above it (9 excluded) — purchases DIGITOVER with this prediction.'
+                        />
+                        <DropdownField
+                            label='Under Prediction'
+                            value={String(underBarrier)}
+                            options={UNDER_PREDICTION_OPTIONS}
+                            onChange={value => onUnderBarrierChange(Number(value))}
+                            hint='2+ consecutive digits strictly above this, then a breakout strictly below it (0 excluded) — purchases DIGITUNDER with this prediction.'
+                        />
+                    </div>
                 </div>
             </div>
         </CollapsibleCard>

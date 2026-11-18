@@ -104,8 +104,6 @@ describe('Hybrid Automation controller', () => {
             activationTrigger: 'loss',
             hybridOverBarrier: 2,
             hybridUnderBarrier: 8,
-            hybridOverMinStreak: 3,
-            hybridUnderMinStreak: 2,
         };
         const session: SessionState = {
             ...DEFAULT_SESSION,
@@ -485,31 +483,6 @@ describe('Hybrid Automation controller', () => {
         await new Promise(resolve => setTimeout(resolve, 600));
         expect(local.purchases).toHaveLength(3); // no 4th purchase — 7 is streak-side now
     });
-
-    it('editable minimum consecutive digits drive detection end-to-end (thresholds task §2/§4)', async () => {
-        // Enter recovery, then RAISE the Over threshold to 4.
-        fireDiffersSignal('R_10');
-        await local.waitForPurchases(1);
-        await local.settleLast(-1);
-        local.patchConfig({ hybridOverMinStreak: 4 });
-        // 0,0,0 then a valid breakout — the OLD default (3) would fire,
-        // the NEW threshold (4) must NOT.
-        for (const digit of [0, 0, 0, 7]) local.emitTick('R_20', digit);
-        await new Promise(resolve => setTimeout(resolve, 600));
-        expect(local.purchases).toHaveLength(1);
-        // NOTE: the 7 above is breakout-side, so it RESET the streak —
-        // a FRESH four-digit run is required.
-        for (const digit of [0, 0, 0, 0, 7]) local.emitTick('R_20', digit);
-        await local.waitForPurchases(2);
-        expect(local.purchases[1]).toMatchObject({ symbol: 'R_20', contractType: 'DIGITOVER', barrier: 2 });
-        // Lower the Under threshold to 1: a SINGLE 9 (strictly above 8)
-        // then a breakout into 1–7 fires DIGITUNDER 8.
-        await local.settleLast(-2); // recovery LOSS → stays in Scanning Recovery
-        local.patchConfig({ hybridUnderMinStreak: 1 });
-        for (const digit of [9, 4]) local.emitTick('R_30', digit);
-        await local.waitForPurchases(3);
-        expect(local.purchases[2]).toMatchObject({ symbol: 'R_30', contractType: 'DIGITUNDER', barrier: 8 });
-    }, 20000);
 
     it('keeps ONE live execution: no second purchase before the open contract settles', async () => {
         fireDiffersSignal('R_10');

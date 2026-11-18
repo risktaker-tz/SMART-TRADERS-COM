@@ -73,8 +73,6 @@ describe('Hybrid Automation money-management default isolation (blueprint §1.3/
         expect(defaults.mmType).toBe('martingale');
         expect(defaults.hybridOverBarrier).toBe(2);
         expect(defaults.hybridUnderBarrier).toBe(8);
-        expect(defaults.hybridOverMinStreak).toBe(3);
-        expect(defaults.hybridUnderMinStreak).toBe(2);
     });
 
     it('loadAllConfigs: first use gives Hybrid Martingale; a stored user choice always wins', () => {
@@ -84,8 +82,6 @@ describe('Hybrid Automation money-management default isolation (blueprint §1.3/
         expect(fresh.hybrid_automation.mmType).toBe('martingale');
         expect(fresh.hybrid_automation.hybridOverBarrier).toBe(2);
         expect(fresh.hybrid_automation.hybridUnderBarrier).toBe(8);
-        expect(fresh.hybrid_automation.hybridOverMinStreak).toBe(3);
-        expect(fresh.hybrid_automation.hybridUnderMinStreak).toBe(2);
         expect(fresh.differs_tool.mmType).toBe('none');
 
         // A stored user choice (any supported MM method) is preserved.
@@ -375,51 +371,40 @@ describe('Live Market Monitor — live last digit + entry-trigger highlight (sur
     });
 });
 
-describe('Prediction Settings — compact four-field card (thresholds task §1/§3)', () => {
-    const noop = () => undefined;
-    const renderCard = (
-        overrides: {
-            onOverBarrierChange?: (digit: number) => void;
-            onUnderBarrierChange?: (digit: number) => void;
-            onOverMinStreakChange?: (minDigits: number) => void;
-            onUnderMinStreakChange?: (minDigits: number) => void;
-        } = {}
-    ) =>
+describe('Prediction Settings — replaces the Live Digit Distribution card (prediction settings §1)', () => {
+    it('renders both prediction dropdowns with the defaults and the effective dynamic ranges', () => {
         render(
             <HybridPredictionSettingsCard
                 overBarrier={2}
                 underBarrier={8}
-                overMinStreak={3}
-                underMinStreak={2}
-                onOverBarrierChange={overrides.onOverBarrierChange ?? noop}
-                onUnderBarrierChange={overrides.onUnderBarrierChange ?? noop}
-                onOverMinStreakChange={overrides.onOverMinStreakChange ?? noop}
-                onUnderMinStreakChange={overrides.onUnderMinStreakChange ?? noop}
+                onOverBarrierChange={() => undefined}
+                onUnderBarrierChange={() => undefined}
             />
         );
-
-    it('shows ONLY the four essential fields with (?) hint icons — no descriptive paragraphs (thresholds task §3)', () => {
-        renderCard();
         expand('Prediction Settings');
-        for (const label of ['Over Prediction', 'Over Minimum Digits', 'Under Prediction', 'Under Minimum Digits']) {
-            expect(screen.getAllByText(label).length).toBeGreaterThan(0);
-        }
-        // Every explanation lives behind a (?) hint icon beside its
-        // field (QuestionHint buttons).
-        expect(screen.getAllByLabelText('What is "Over Prediction" for?').length).toBeGreaterThan(0);
-        expect(screen.getAllByLabelText('What is "Over Minimum Digits" for?').length).toBeGreaterThan(0);
-        expect(screen.getAllByLabelText('What is "Under Prediction" for?').length).toBeGreaterThan(0);
-        expect(screen.getAllByLabelText('What is "Under Minimum Digits" for?').length).toBeGreaterThan(0);
-        // The old visible descriptive paragraph is gone.
-        expect(screen.queryByText(/consecutive digits strictly below/)).toBeNull();
-        expect(screen.queryByText(/buys DIGITOVER/)).toBeNull();
+        expect(screen.getAllByText('Over Prediction').length).toBeGreaterThan(0);
+        expect(screen.getAllByText('Under Prediction').length).toBeGreaterThan(0);
+        // The dynamic detection ranges are spelled out for the current
+        // values: Over 2 → streak below 2, breakout 3–8; Under 8 →
+        // streak 9, breakout 1–7.
+        expect(screen.getAllByText(/buys DIGITOVER 2/).length).toBeGreaterThan(0);
+        expect(screen.getAllByText(/buys DIGITUNDER 8/).length).toBeGreaterThan(0);
     });
 
-    it('prediction changes flow through to the callbacks — only valid digits offered (prediction settings §1)', () => {
+    it('user changes flow through to the callbacks (custom dropdown interaction)', () => {
         const onOver = jest.fn();
         const onUnder = jest.fn();
-        renderCard({ onOverBarrierChange: onOver, onUnderBarrierChange: onUnder });
+        render(
+            <HybridPredictionSettingsCard
+                overBarrier={2}
+                underBarrier={8}
+                onOverBarrierChange={onOver}
+                onUnderBarrierChange={onUnder}
+            />
+        );
         expand('Prediction Settings');
+        // Open the Over dropdown (custom trigger button with an
+        // aria-label) and pick Over 3 — only VALID digits are offered.
         fireEvent.click(screen.getByLabelText('Over Prediction'));
         fireEvent.click(screen.getByText('Over 3'));
         expect(onOver).toHaveBeenCalledWith(3);
@@ -435,20 +420,5 @@ describe('Prediction Settings — compact four-field card (thresholds task §1/�
         expect(screen.queryByText('Under 1')).toBeNull();
         expect(screen.queryByText('Under 9')).toBeNull();
         expect(screen.getByText('Under 2')).toBeTruthy();
-    });
-
-    it('minimum-digit thresholds are editable numerical inputs wired to the callbacks (thresholds task §1/§2)', () => {
-        const onOverMin = jest.fn();
-        const onUnderMin = jest.fn();
-        renderCard({ onOverMinStreakChange: onOverMin, onUnderMinStreakChange: onUnderMin });
-        expand('Prediction Settings');
-        const overMin = screen.getByLabelText('Over Minimum Digits') as HTMLInputElement;
-        expect(overMin.value).toBe('3');
-        fireEvent.change(overMin, { target: { value: '5' } });
-        expect(onOverMin).toHaveBeenCalledWith(5);
-        const underMin = screen.getByLabelText('Under Minimum Digits') as HTMLInputElement;
-        expect(underMin.value).toBe('2');
-        fireEvent.change(underMin, { target: { value: '1' } });
-        expect(onUnderMin).toHaveBeenCalledWith(1);
     });
 });

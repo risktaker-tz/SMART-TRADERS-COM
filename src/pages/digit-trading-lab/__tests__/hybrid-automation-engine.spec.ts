@@ -12,7 +12,6 @@
 import {
     analyzeHybridWindow,
     buildHybridMonitorEntry,
-    clampHybridMinStreak,
     clampHybridOverPrediction,
     clampHybridUnderPrediction,
     createHybridMarketTracker,
@@ -25,14 +24,11 @@ import {
     observeHybridTick,
     rankHybridCandidates,
     resetHybridMarketTracker,
-    setHybridTrackerSettings,
+    setHybridTrackerBarriers,
     sortHybridMonitorEntries,
     transitionHybrid,
     HYBRID_OVER_BARRIER_DEFAULT,
-    HYBRID_OVER_STREAK_MIN,
     HYBRID_UNDER_BARRIER_DEFAULT,
-    HYBRID_UNDER_STREAK_MIN,
-    isValidHybridMinStreak,
     isValidHybridOverPrediction,
     isValidHybridUnderPrediction,
     type HybridSignal,
@@ -587,18 +583,16 @@ describe('Hybrid Automation engine — live monitor model (blueprint §3)', () =
         expect(clampHybridUnderPrediction(9)).toBe(8);
     });
 
-    it('defaults are Over 2 / Under 8 with minimum consecutive digits 3 / 2 (prediction settings §1, thresholds task §1)', () => {
+    it('defaults are Over 2 / Under 8 (prediction settings §1)', () => {
         expect(HYBRID_OVER_BARRIER_DEFAULT).toBe(2);
         expect(HYBRID_UNDER_BARRIER_DEFAULT).toBe(8);
-        expect(HYBRID_OVER_STREAK_MIN).toBe(3);
-        expect(HYBRID_UNDER_STREAK_MIN).toBe(2);
         expect(hybridOverStreakDigits(HYBRID_OVER_BARRIER_DEFAULT)).toEqual([0, 1]);
         expect(hybridOverBreakoutDigits(HYBRID_OVER_BARRIER_DEFAULT)).toEqual([3, 4, 5, 6, 7, 8]);
         expect(hybridUnderStreakDigits(HYBRID_UNDER_BARRIER_DEFAULT)).toEqual([9]);
         expect(hybridUnderBreakoutDigits(HYBRID_UNDER_BARRIER_DEFAULT)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     });
 
-    it('setHybridTrackerSettings retunes detection IN PLACE from the market’s own window (no reset, no stale signal)', () => {
+    it('setHybridTrackerBarriers retunes detection IN PLACE from the market’s own window (no reset, no stale signal)', () => {
         const tracker = createHybridMarketTracker('R_10', 1000, 2, 8);
         let next = observeHybridTick(tracker, 0, 1).tracker;
         next = observeHybridTick(next, 1, 2).tracker;
@@ -608,12 +602,10 @@ describe('Hybrid Automation engine — live monitor model (blueprint §3)', () =
         // Raise the Over prediction to 5: 0,1,2,2 are ALL strictly below
         // 5 → the trailing run recomputes to 4 — the NEXT breakout
         // (>5, never 9) can fire with the new ranges.
-        const retuned = setHybridTrackerSettings(next, 5, 8);
+        const retuned = setHybridTrackerBarriers(next, 5, 8);
         expect(retuned).not.toBe(next);
         expect(retuned.overBarrier).toBe(5);
         expect(retuned.underBarrier).toBe(8);
-        expect(retuned.overMinStreak).toBe(3);
-        expect(retuned.underMinStreak).toBe(2);
         expect(retuned.overStreak).toBe(4);
         expect(retuned.window).toEqual(next.window); // window untouched
         expect(retuned.differsArm).toEqual(next.differsArm); // differs logic untouched
@@ -621,67 +613,7 @@ describe('Hybrid Automation engine — live monitor model (blueprint §3)', () =
         const fired = observeHybridTick(retuned, 6, 5);
         expect(fired.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(1);
         // Same-value retune is a no-op returning the SAME tracker.
-        expect(setHybridTrackerSettings(retuned, 5, 8, 3, 2)).toBe(retuned);
-    });
-
-    it('editable minimum consecutive digits: thresholds drive the FIRE condition and a change invalidates incompatible pending signals (thresholds task §2)', () => {
-        const tracker = createHybridMarketTracker('R_10', 1000, 2, 8, 4, 2); // Over needs FOUR 0–1s
-        expect(tracker.overMinStreak).toBe(4);
-        expect(tracker.underMinStreak).toBe(2);
-        let next = observeHybridTick(tracker, 0, 1).tracker;
-        next = observeHybridTick(next, 1, 2).tracker;
-        next = observeHybridTick(next, 0, 3).tracker;
-        expect(next.overStreak).toBe(3);
-        // Three below-2 digits then a valid breakout → NO signal (the
-        // configured minimum is 4).
-        const short = observeHybridTick(next, 3, 4);
-        expect(short.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
-        // A FOUR-digit run then a breakout → signal.
-        let four = observeHybridTick(tracker, 0, 1).tracker;
-        four = observeHybridTick(four, 1, 2).tracker;
-        four = observeHybridTick(four, 0, 3).tracker;
-        four = observeHybridTick(four, 1, 4).tracker;
-        const fired = observeHybridTick(four, 3, 5);
-        const overSignals = fired.signals.filter(signal => signal.kind === 'recovery');
-        expect(overSignals).toHaveLength(1);
-        expect(overSignals[0]).toMatchObject({
-            side: 'over',
-            contractType: 'DIGITOVER',
-            streakLength: 4,
-            minStreak: 4,
-        });
-        // Lowering the threshold to 1 makes a SINGLE streak digit enough.
-        const under1 = createHybridMarketTracker('R_20', 1000, 2, 8, 3, 1);
-        const single = observeHybridTick(under1, 9, 1);
-        expect(single.tracker.underStreak).toBe(1);
-        const firedSingle = observeHybridTick(single.tracker, 4, 2);
-        const underSignals = firedSingle.signals.filter(signal => signal.kind === 'recovery');
-        expect(underSignals).toHaveLength(1);
-        expect(underSignals[0]).toMatchObject({
-            side: 'under',
-            contractType: 'DIGITUNDER',
-            streakLength: 1,
-            minStreak: 1,
-        });
-        // Threshold-only retune invalidates a pending entry: the armed
-        // 3-streak can no longer fire when the minimum rises to 4.
-        const pending = createHybridMarketTracker('R_30', 1000, 2, 8, 3, 2);
-        let armed = observeHybridTick(pending, 0, 1).tracker;
-        armed = observeHybridTick(armed, 1, 2).tracker;
-        armed = observeHybridTick(armed, 0, 3).tracker;
-        const raised = setHybridTrackerSettings(armed, 2, 8, 4, 2);
-        expect(raised).not.toBe(armed);
-        expect(raised.overMinStreak).toBe(4);
-        expect(raised.overStreak).toBe(3); // streak counters untouched by a threshold change
-        const blocked = observeHybridTick(raised, 5, 4);
-        expect(blocked.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
-        // Threshold validation: 1–10 only, stray values clamp.
-        expect(isValidHybridMinStreak(0)).toBe(false);
-        expect(isValidHybridMinStreak(1)).toBe(true);
-        expect(isValidHybridMinStreak(10)).toBe(true);
-        expect(isValidHybridMinStreak(11)).toBe(false);
-        expect(clampHybridMinStreak(0)).toBe(1);
-        expect(clampHybridMinStreak(99)).toBe(10);
+        expect(setHybridTrackerBarriers(retuned, 5, 8)).toBe(retuned);
     });
 });
 

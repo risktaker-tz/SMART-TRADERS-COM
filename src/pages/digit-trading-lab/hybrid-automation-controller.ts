@@ -30,14 +30,11 @@ import type {
     TickSpeed,
 } from './digit-trading-engine';
 import {
-    clampHybridMinStreak,
     clampHybridOverPrediction,
     clampHybridUnderPrediction,
     createHybridMarketTracker,
     HYBRID_OVER_BARRIER_DEFAULT,
-    HYBRID_OVER_STREAK_MIN,
     HYBRID_UNDER_BARRIER_DEFAULT,
-    HYBRID_UNDER_STREAK_MIN,
     type HybridCandidate,
     hybridCandidateFor,
     type HybridPhase,
@@ -46,7 +43,7 @@ import {
     observeHybridTick,
     rankHybridCandidates,
     resetHybridMarketTracker,
-    setHybridTrackerSettings,
+    setHybridTrackerBarriers,
     transitionHybrid,
 } from './hybrid-automation-engine';
 
@@ -239,39 +236,33 @@ export const createHybridAutomationController = (
     const trackerFor = (symbol: string): ReturnType<typeof createHybridMarketTracker> => {
         let tracker = trackers.get(symbol);
         if (!tracker) {
-            // New trackers adopt the CURRENTLY configured predictions
-            // and thresholds — never stale defaults.
+            // New trackers adopt the CURRENTLY configured predictions —
+            // never stale defaults (prediction settings spec §5).
             const config = engine.getConfig();
             tracker = createHybridMarketTracker(
                 symbol,
                 engine.getTickWindow(),
                 clampHybridOverPrediction(config.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT),
-                clampHybridUnderPrediction(config.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT),
-                clampHybridMinStreak(config.hybridOverMinStreak ?? HYBRID_OVER_STREAK_MIN),
-                clampHybridMinStreak(config.hybridUnderMinStreak ?? HYBRID_UNDER_STREAK_MIN)
+                clampHybridUnderPrediction(config.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT)
             );
             trackers.set(symbol, tracker);
         }
         return tracker;
     };
 
-    /** Adopt the CURRENTLY configured predictions AND minimum-streak
-     * thresholds before observing a tick: setHybridTrackerSettings is a
-     * no-op when the tracker already matches, so this is a per-tick
-     * settings sync — a prediction or threshold change retunes detection
-     * (streaks recomputed from the market's own window; the new
-     * thresholds govern the very next breakout evaluation) with no
-     * reset and no stale signal. */
+    /** Adopt the CURRENTLY configured predictions before observing a
+     * tick: setHybridTrackerBarriers is a no-op when the tracker already
+     * matches, so this is a per-tick settings sync — a prediction change
+     * retunes detection (streaks recomputed from the market's own
+     * window) with no reset and no stale signal. */
     const retuned = (
         tracker: ReturnType<typeof createHybridMarketTracker>
     ): ReturnType<typeof createHybridMarketTracker> => {
         const config = engine.getConfig();
-        return setHybridTrackerSettings(
+        return setHybridTrackerBarriers(
             tracker,
             clampHybridOverPrediction(config.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT),
-            clampHybridUnderPrediction(config.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT),
-            clampHybridMinStreak(config.hybridOverMinStreak ?? HYBRID_OVER_STREAK_MIN),
-            clampHybridMinStreak(config.hybridUnderMinStreak ?? HYBRID_UNDER_STREAK_MIN)
+            clampHybridUnderPrediction(config.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT)
         );
     };
 

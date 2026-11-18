@@ -391,17 +391,14 @@ import {
 import {
     analyzeHybridWindow,
     buildHybridMonitorEntry,
-    clampHybridMinStreak,
     clampHybridOverPrediction,
     clampHybridUnderPrediction,
     createHybridMarketTracker,
     observeHybridTick,
-    setHybridTrackerSettings,
+    setHybridTrackerBarriers,
     sortHybridMonitorEntries,
     HYBRID_OVER_BARRIER_DEFAULT,
-    HYBRID_OVER_STREAK_MIN,
     HYBRID_UNDER_BARRIER_DEFAULT,
-    HYBRID_UNDER_STREAK_MIN,
     type HybridMonitorEntry,
 } from './hybrid-automation-engine';
 import { HybridAutomationWorkspace, HybridMonitorCard, HybridPredictionSettingsCard } from './hybrid-automation-card';
@@ -2189,15 +2186,13 @@ const DigitTradingLabInner = () => {
         const feeds = hybridFeedsRef.current;
         const trackers = hybridTrackersRef.current;
         let cancelled = false;
-        // Tracker-creation settings come from the LIVE config ref —
-        // never from stale defaults.
-        const configuredSettings = () => {
+        // The tracker-creation barriers come from the LIVE config ref —
+        // never from stale defaults (prediction settings spec §5).
+        const configuredBarriers = () => {
             const hybrid = configsRef.current.hybrid_automation;
             return {
                 over: clampHybridOverPrediction(hybrid?.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT),
                 under: clampHybridUnderPrediction(hybrid?.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT),
-                overMin: clampHybridMinStreak(hybrid?.hybridOverMinStreak ?? HYBRID_OVER_STREAK_MIN),
-                underMin: clampHybridMinStreak(hybrid?.hybridUnderMinStreak ?? HYBRID_UNDER_STREAK_MIN),
             };
         };
         const publishMonitor = (force = false): void => {
@@ -2255,18 +2250,8 @@ const DigitTradingLabInner = () => {
             }
             if (feed.owned) return;
             if (!trackers.has(symbol)) {
-                const settings = configuredSettings();
-                trackers.set(
-                    symbol,
-                    createHybridMarketTracker(
-                        symbol,
-                        windowSize,
-                        settings.over,
-                        settings.under,
-                        settings.overMin,
-                        settings.underMin
-                    )
-                );
+                const barriers = configuredBarriers();
+                trackers.set(symbol, createHybridMarketTracker(symbol, windowSize, barriers.over, barriers.under));
             }
             feed.owned = true;
             const api = api_base.api;
@@ -2326,19 +2311,9 @@ const DigitTradingLabInner = () => {
                     feed.lastEpoch = lastEpoch;
                     feed.observedAt = lastEpoch !== null ? lastEpoch * 1000 : 0;
                     // Seed the tracker (history context — no signals) with
-                    // the CONFIGURED predictions and thresholds.
-                    const settings = configuredSettings();
-                    trackers.set(
-                        symbol,
-                        createHybridMarketTracker(
-                            symbol,
-                            windowSize,
-                            settings.over,
-                            settings.under,
-                            settings.overMin,
-                            settings.underMin
-                        )
-                    );
+                    // the CONFIGURED predictions.
+                    const barriers = configuredBarriers();
+                    trackers.set(symbol, createHybridMarketTracker(symbol, windowSize, barriers.over, barriers.under));
                     const tracker = trackers.get(symbol);
                     if (tracker) {
                         let cursor = -digits.length;
@@ -2435,22 +2410,20 @@ const DigitTradingLabInner = () => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [contractType, tickCount, hybridFeedEpoch, digitMarkets, getHybridEligibleMarkets]);
 
-    // Prediction/threshold settings → detection retune. When the user
-    // changes ANY entry setting, EVERY market's tracker adopts the new
-    // settings IN PLACE: streaks are recomputed from each market's own
-    // window (setHybridTrackerSettings), the monitor republishes
-    // immediately, and no subscription, window or differs arm is
-    // touched — so no pending entry signal incompatible with the new
-    // settings can execute. Purely settings; never a filter.
+    // Prediction settings → detection retune. When the user changes
+    // either prediction, EVERY market's tracker adopts the new ranges
+    // IN PLACE: streaks are recomputed from each market's own window
+    // (setHybridTrackerBarriers), the monitor republishes immediately,
+    // and no subscription, window or differs arm is touched — so no
+    // stale signal can execute under the old ranges (prediction
+    // settings spec §5). Purely settings; never a filter.
     useEffect(() => {
         const hybrid = configsRef.current.hybrid_automation;
         const over = clampHybridOverPrediction(hybrid?.hybridOverBarrier ?? HYBRID_OVER_BARRIER_DEFAULT);
         const under = clampHybridUnderPrediction(hybrid?.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT);
-        const overMin = clampHybridMinStreak(hybrid?.hybridOverMinStreak ?? HYBRID_OVER_STREAK_MIN);
-        const underMin = clampHybridMinStreak(hybrid?.hybridUnderMinStreak ?? HYBRID_UNDER_STREAK_MIN);
         let changed = false;
         for (const [symbol, tracker] of hybridTrackersRef.current) {
-            const next = setHybridTrackerSettings(tracker, over, under, overMin, underMin);
+            const next = setHybridTrackerBarriers(tracker, over, under);
             if (next !== tracker) {
                 hybridTrackersRef.current.set(symbol, next);
                 changed = true;
@@ -2458,12 +2431,7 @@ const DigitTradingLabInner = () => {
         }
         if (changed) hybridPublishMonitorRef.current?.(true);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [
-        configs.hybrid_automation?.hybridOverBarrier,
-        configs.hybrid_automation?.hybridUnderBarrier,
-        configs.hybrid_automation?.hybridOverMinStreak,
-        configs.hybrid_automation?.hybridUnderMinStreak,
-    ]);
+    }, [configs.hybrid_automation?.hybridOverBarrier, configs.hybrid_automation?.hybridUnderBarrier]);
 
     // ── High/Low Tick + Auto Market Trend Scanner shared state ──
     // `trendScannerResultRef` mirrors the AutoMarketTrendScanner's
@@ -14322,10 +14290,6 @@ const DigitTradingLabInner = () => {
                                                 underBarrier={
                                                     hyConfig.hybridUnderBarrier ?? HYBRID_UNDER_BARRIER_DEFAULT
                                                 }
-                                                overMinStreak={hyConfig.hybridOverMinStreak ?? HYBRID_OVER_STREAK_MIN}
-                                                underMinStreak={
-                                                    hyConfig.hybridUnderMinStreak ?? HYBRID_UNDER_STREAK_MIN
-                                                }
                                                 onOverBarrierChange={digit =>
                                                     updateConfig('hybrid_automation', {
                                                         hybridOverBarrier: clampHybridOverPrediction(digit),
@@ -14334,16 +14298,6 @@ const DigitTradingLabInner = () => {
                                                 onUnderBarrierChange={digit =>
                                                     updateConfig('hybrid_automation', {
                                                         hybridUnderBarrier: clampHybridUnderPrediction(digit),
-                                                    })
-                                                }
-                                                onOverMinStreakChange={minDigits =>
-                                                    updateConfig('hybrid_automation', {
-                                                        hybridOverMinStreak: clampHybridMinStreak(minDigits),
-                                                    })
-                                                }
-                                                onUnderMinStreakChange={minDigits =>
-                                                    updateConfig('hybrid_automation', {
-                                                        hybridUnderMinStreak: clampHybridMinStreak(minDigits),
                                                     })
                                                 }
                                                 foldPersistenceKey={hyFoldKey('hybrid_predictions')}

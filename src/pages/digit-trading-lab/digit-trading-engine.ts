@@ -289,12 +289,6 @@ export interface ContractTypeConfig {
     hybridMarkets: Record<string, boolean>;
     hybridOverBarrier: number;
     hybridUnderBarrier: number;
-    /** Minimum consecutive digits strictly below the Over prediction
-     * before its breakout is awaited (editable entry threshold). */
-    hybridOverMinStreak: number;
-    /** Minimum consecutive digits strictly above the Under prediction
-     * before its breakout is awaited (editable entry threshold). */
-    hybridUnderMinStreak: number;
     // ─── Advanced Over & Under Pro Tool ───
     // Surgical sibling of the Differs Tool. Ranks markets by the OUP
     // directional + four-rank gap qualification rule (Strong Over /
@@ -866,14 +860,11 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     signalSeekerMarkets: {},
     // Hybrid Automation defaults — Martingale money management is THIS
     // tool's default only (blueprint §1.3/§8); every other tool keeps
-    // its own default. Predictions default to Over 2 / Under 8 with
-    // minimum consecutive-digit thresholds 3 / 2.
+    // its own default. Predictions default to Over 2 / Under 8.
     hybridMarketGroups: normalizeAutoMarketGroups(),
     hybridMarkets: {},
     hybridOverBarrier: 2,
     hybridUnderBarrier: 8,
-    hybridOverMinStreak: 3,
-    hybridUnderMinStreak: 2,
     // Advanced Over & Under Pro Tool defaults — see field docs in
     // ContractTypeConfig. Mirrors the Differs Tool's defaults with the
     // OUP-specific additions (over/under barriers, direction selector).
