@@ -44,15 +44,21 @@ import { getSettlementPollInterval } from './digit-trading-engine';
 import {
     clampHybridMinDigits,
     clampHybridOverPrediction,
+    clampHybridRecoveryAttempts,
     clampHybridUnderPrediction,
+    createHybridRecoveryCycle,
+    hybridRecoveryDecision,
     createHybridMarketTracker,
     HYBRID_OVER_BARRIER_DEFAULT,
     HYBRID_OVER_MIN_DIGITS_DEFAULT,
     HYBRID_UNDER_BARRIER_DEFAULT,
     HYBRID_UNDER_MIN_DIGITS_DEFAULT,
+    normalizeHybridRecoveryMode,
+    recordHybridRecoverySettlement,
     type HybridCandidate,
     hybridCandidateFor,
     type HybridPhase,
+    type HybridRecoveryMode,
     hybridRunStateLabel,
     type HybridSignal,
     observeHybridTick,
@@ -185,6 +191,14 @@ export type HybridControllerSnapshot = {
     excludedMarket: string | null;
     reason: string | null;
     lastDigit: number | null;
+    /** The active recovery cycle (null outside recovery). Mode + limit
+     * are frozen at cycle initialization (recovery spec §4). */
+    recovery: {
+        mode: HybridRecoveryMode;
+        attemptsCompleted: number;
+        attemptsTotal: number;
+        cycleNetPl: number;
+    } | null;
 };
 
 export type HybridCallbacks = {
@@ -263,6 +277,10 @@ export const createHybridAutomationController = (
     /** The signal currently selected for execution (consumed once). */
     const recentRecords: HybridTradeRecord[] = [];
     let lastResult: HybridControllerSnapshot['lastResult'] = null;
+    /** The active recovery cycle — created ONLY by a confirmed Differs
+     * loss, updated ONLY by authoritative recovery settlements, cleared
+     * on return to Differs (and on every fresh start). */
+    let recoveryCycle: ReturnType<typeof createHybridRecoveryCycle> | null = null;
     let lastReason: string | null = null;
     let lastDigitValue: number | null = null;
     let wakeScan: (() => void) | undefined;
@@ -327,6 +345,14 @@ export const createHybridAutomationController = (
             excludedMarket: lastSettledMarket,
             reason: lastReason,
             lastDigit: current?.lastDigit ?? lastDigitValue,
+            recovery: recoveryCycle
+                ? {
+                      mode: recoveryCycle.mode,
+                      attemptsCompleted: recoveryCycle.attemptsCompleted,
+                      attemptsTotal: recoveryCycle.attemptsTotal,
+                      cycleNetPl: recoveryCycle.cycleNetPl,
+                  }
+                : null,
         };
         const key = JSON.stringify({
             s: snapshot.runState,
@@ -343,6 +369,7 @@ export const createHybridAutomationController = (
             x: snapshot.excludedMarket,
             d: snapshot.lastDigit,
             rec: snapshot.recent.length,
+            rv: snapshot.recovery,
         });
         if (!force && key === lastEmittedSnapshot) return;
         lastEmittedSnapshot = key;
@@ -729,11 +756,54 @@ export const createHybridAutomationController = (
         } as unknown as Record<string, unknown>);
         callbacks.journalResult(profit);
         callbacks.playSettlementSound(profit);
-        // Exactly ONE transition per confirmed settlement (blueprint §7).
-        phase = transitionHybrid(record.kind, outcome);
+        // Exactly ONE transition per confirmed settlement (blueprint §7),
+        // extended with the recovery-cycle decision (recovery spec §2/§3):
+        // a confirmed Differs loss STARTS a cycle with the mode + attempt
+        // limit FROZEN at initialization (settings changes apply from the
+        // NEXT cycle); each authoritative recovery settlement is recorded
+        // (rejected purchases and unpurchased signals never reach this
+        // path) and the decision — attempt count for Manual, cumulative
+        // cycle P/L for Full — decides the phase. Money management /
+        // TP-SL / stop handling below still run AFTER the decision and
+        // can stop the run at any point.
+        if (record.kind === 'differs' && outcome === 'LOSS') {
+            recoveryCycle = createHybridRecoveryCycle(
+                normalizeHybridRecoveryMode(config.hybridRecoveryMode),
+                clampHybridRecoveryAttempts(config.hybridRecoveryAttempts),
+                profit
+            );
+        }
+        if (record.kind === 'recovery' && recoveryCycle) {
+            recoveryCycle = recordHybridRecoverySettlement(recoveryCycle, profit);
+        }
+        let nextPhase = transitionHybrid(record.kind, outcome);
+        let recoveryNote = '';
+        if (record.kind === 'recovery' && recoveryCycle) {
+            const decision = hybridRecoveryDecision(
+                recoveryCycle.mode,
+                recoveryCycle.attemptsCompleted,
+                recoveryCycle.attemptsTotal,
+                recoveryCycle.cycleNetPl
+            );
+            nextPhase = decision === 'return_to_differs' ? 'SCANNING_DIFFERS' : 'SCANNING_RECOVERY';
+            recoveryNote =
+                recoveryCycle.mode === 'manual'
+                    ? ` — recovery ${recoveryCycle.attemptsCompleted}/${recoveryCycle.attemptsTotal} (Manual)`
+                    : ` — full recovery net ${recoveryCycle.cycleNetPl < 0 ? '-' : '+'}$${Math.abs(
+                          recoveryCycle.cycleNetPl
+                      ).toFixed(2)} (target $0.00+)`;
+            if (decision === 'return_to_differs') recoveryCycle = null;
+        } else if (record.kind === 'differs' && outcome === 'LOSS' && recoveryCycle) {
+            recoveryNote =
+                recoveryCycle.mode === 'manual'
+                    ? ` — Manual recovery x${recoveryCycle.attemptsTotal}`
+                    : ` — Full recovery from -$${Math.abs(recoveryCycle.triggerPl).toFixed(2)}`;
+        }
+        if (record.kind === 'differs' && outcome === 'WIN') recoveryCycle = null;
+        phase = nextPhase;
         lastReason = `${record.contractType} ${record.barrier} on ${record.symbol} settled ${outcome} (${profit}) — ${
             phase === 'SCANNING_DIFFERS' ? 'returning to Differs scanning' : 'recovery continues on a different market'
-        }`;
+        }${recoveryNote}`;
         if (processed.shouldStop) {
             callbacks.requestStop(processed.stopReason ?? 'Risk limit reached');
             stopRequested = true;
@@ -818,6 +888,7 @@ export const createHybridAutomationController = (
         if (destroyed || active) return;
         active = true;
         stopRequested = false;
+        recoveryCycle = null;
         phase = 'SCANNING_DIFFERS';
         lastReason = 'Scanning Differs — monitoring enabled markets for a qualified breakout.';
         emit(true);
@@ -876,6 +947,14 @@ export const createHybridAutomationController = (
                 excludedMarket: lastSettledMarket,
                 reason: lastReason,
                 lastDigit: lastDigitValue,
+                recovery: recoveryCycle
+                    ? {
+                          mode: recoveryCycle.mode,
+                          attemptsCompleted: recoveryCycle.attemptsCompleted,
+                          attemptsTotal: recoveryCycle.attemptsTotal,
+                          cycleNetPl: recoveryCycle.cycleNetPl,
+                      }
+                    : null,
             };
         },
     };

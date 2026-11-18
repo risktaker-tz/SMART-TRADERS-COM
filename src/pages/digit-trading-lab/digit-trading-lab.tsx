@@ -393,15 +393,22 @@ import {
     buildHybridMonitorEntry,
     clampHybridMinDigits,
     clampHybridOverPrediction,
+    clampHybridRecoveryAttempts,
     clampHybridUnderPrediction,
     createHybridMarketTracker,
+    hybridInitBackoffMs,
+    hybridMergeHistoryWithLive,
+    hybridNeedsFreshnessReown,
     observeHybridTick,
     setHybridTrackerBarriers,
     sortHybridMonitorEntries,
     HYBRID_OVER_BARRIER_DEFAULT,
     HYBRID_OVER_MIN_DIGITS_DEFAULT,
+    HYBRID_RECOVERY_ATTEMPTS_DEFAULT,
+    HYBRID_STALE_MS,
     HYBRID_UNDER_BARRIER_DEFAULT,
     HYBRID_UNDER_MIN_DIGITS_DEFAULT,
+    normalizeHybridRecoveryMode,
     type HybridMonitorEntry,
 } from './hybrid-automation-engine';
 import { HybridAutomationWorkspace, HybridMonitorCard, HybridPredictionSettingsCard } from './hybrid-automation-card';
@@ -2065,6 +2072,19 @@ const DigitTradingLabInner = () => {
                 subscriptionId: string | null;
                 listeners: Set<(event: HybridMarketEvent) => void>;
                 close: () => void;
+                /** History reliability: the ticks stream and the history
+                 * load recover INDEPENDENTLY, each with bounded
+                 * exponential backoff (task §8). */
+                historyOk: boolean;
+                historyAttempts: number;
+                historyNextAt: number;
+                ownAttempts: number;
+                ownNextAt: number;
+                /** Live ticks accepted before history arrived — merged
+                 * after the history tail so initialization loses NO
+                 * updates (task §7). */
+                pendingLive: Array<{ digit: number; epoch: number }>;
+                initPromise: Promise<void> | null;
             }
         >
     >(new Map());
@@ -2145,6 +2165,13 @@ const DigitTradingLabInner = () => {
                     subscriptionId: null,
                     listeners: new Set(),
                     close: () => {},
+                    historyOk: false,
+                    historyAttempts: 0,
+                    historyNextAt: 0,
+                    ownAttempts: 0,
+                    ownNextAt: 0,
+                    pendingLive: [],
+                    initPromise: null,
                 };
                 feeds.set(symbol, feed);
             }
@@ -2228,6 +2255,11 @@ const DigitTradingLabInner = () => {
             feed.seq += 1;
             feed.digits = [...feed.digits.slice(Math.max(0, feed.digits.length - windowSize + 1)), digit];
             feed.observedAt = epoch * 1000;
+            if (!feed.historyOk) {
+                // Held for the history merge (R4) — bounded to the tail
+                // the window can ever need.
+                feed.pendingLive = [...feed.pendingLive.slice(-64), { digit, epoch }];
+            }
             const tracker = trackers.get(symbol);
             if (tracker) {
                 trackers.set(symbol, observeHybridTick(tracker, digit, feed.seq, feed.observedAt).tracker);
@@ -2237,41 +2269,13 @@ const DigitTradingLabInner = () => {
             }
             publishMonitor();
         };
-        const ensureFeed = (symbol: string): void => {
-            let feed = feeds.get(symbol);
-            if (!feed) {
-                feed = {
-                    digits: [],
-                    observedAt: 0,
-                    precision: -1,
-                    lastEpoch: null,
-                    seq: 0,
-                    owned: false,
-                    subscriptionId: null,
-                    listeners: new Set(),
-                    close: () => {},
-                };
-                feeds.set(symbol, feed);
-            }
-            if (feed.owned) return;
-            if (!trackers.has(symbol)) {
-                const barriers = configuredBarriers();
-                trackers.set(
-                    symbol,
-                    createHybridMarketTracker(
-                        symbol,
-                        windowSize,
-                        barriers.over,
-                        barriers.under,
-                        barriers.overMin,
-                        barriers.underMin
-                    )
-                );
-            }
-            feed.owned = true;
+        type HybridFeed = NonNullable<ReturnType<typeof feeds.get>>;
+        /** Ticks ownership (R2/R5): one subscription per market; failures
+         * back off; the optimistic `owned` guard prevents duplicates. */
+        const ownTicks = (symbol: string, feed: HybridFeed): Promise<void> => {
             const api = api_base.api;
-            if (!api) return;
-            void (async () => {
+            if (!api) return Promise.resolve();
+            return (async () => {
                 try {
                     const subscription = await api.send({ ticks: symbol, subscribe: 1 });
                     if (cancelled || api_base.api !== api) {
@@ -2281,13 +2285,30 @@ const DigitTradingLabInner = () => {
                         return;
                     }
                     const subscriptionId = subscription?.subscription?.id ?? null;
-                    if (!subscriptionId || subscription.error) {
-                        feed.owned = false;
-                        return;
-                    }
+                    if (!subscriptionId || subscription.error) throw new Error('subscribe');
                     feed.subscriptionId = subscriptionId;
+                    feed.ownAttempts = 0;
+                    feed.ownNextAt = 0;
                     const first = readOuaOwnedTick(subscription, symbol, subscriptionId, feed.lastEpoch);
                     if (first) acceptTick(symbol, first.quote, first.epoch);
+                    await loadHistory(symbol, feed);
+                } catch {
+                    if (cancelled || api_base.api !== api) return;
+                    feed.owned = false;
+                    feed.ownAttempts += 1;
+                    feed.ownNextAt = Date.now() + hybridInitBackoffMs(feed.ownAttempts);
+                }
+            })();
+        };
+        /** Authoritative history (R2/R4): pip-size fallback FIRST so
+         * live ticks are never rejected while history retries; the
+         * response merges with live ticks accepted during
+         * initialization, chronologically, without loss. */
+        const loadHistory = (symbol: string, feed: HybridFeed): Promise<void> => {
+            const api = api_base.api;
+            if (!api) return Promise.resolve();
+            return (async () => {
+                try {
                     const response: {
                         error?: unknown;
                         pip_size?: number;
@@ -2302,29 +2323,40 @@ const DigitTradingLabInner = () => {
                         end: 'latest',
                         style: 'ticks',
                     });
-                    if (cancelled || api_base.api !== api || response?.error || !response?.history) {
-                        return;
-                    }
+                    if (cancelled || api_base.api !== api) return;
+                    if (response?.error || !response?.history) throw new Error('history');
                     const rawPrecision =
                         response.pip_size ??
                         response.history.pip_size ??
+                        hybridPrecisionRef.current.get(symbol) ??
                         (api_base.pip_sizes as Record<string, number> | undefined)?.[symbol];
                     const precision = Number(rawPrecision);
-                    if (!Number.isInteger(precision) || precision < 0 || precision > 100) {
-                        feed.owned = false;
-                        return;
-                    }
-                    feed.precision = precision;
-                    hybridPrecisionRef.current.set(symbol, precision);
+                    if (!Number.isInteger(precision) || precision < 0 || precision > 100) throw new Error('precision');
                     const { digits, lastEpoch } = readOuaHistory(
                         response.history.prices ?? [],
                         response.history.times ?? [],
                         windowSize,
                         quote => extractRawDigit(quote, precision)
                     );
-                    feed.digits = digits;
-                    feed.lastEpoch = lastEpoch;
-                    feed.observedAt = lastEpoch !== null ? lastEpoch * 1000 : 0;
+                    feed.precision = precision;
+                    hybridPrecisionRef.current.set(symbol, precision);
+                    // Merge WITHOUT losing live ticks accepted during
+                    // initialization (R4) — chronological, deduped by
+                    // epoch, bounded to the window (shared helper).
+                    const merged = hybridMergeHistoryWithLive(digits, lastEpoch, feed.pendingLive, windowSize).digits;
+                    const mergedLastEpoch = hybridMergeHistoryWithLive(
+                        digits,
+                        lastEpoch,
+                        feed.pendingLive,
+                        windowSize
+                    ).lastEpoch;
+                    feed.digits = merged;
+                    feed.lastEpoch = mergedLastEpoch;
+                    if (mergedLastEpoch !== null) feed.observedAt = Math.max(feed.observedAt, mergedLastEpoch * 1000);
+                    feed.historyOk = true;
+                    feed.historyAttempts = 0;
+                    feed.historyNextAt = 0;
+                    feed.pendingLive = [];
                     // Seed the tracker (history context — no signals) with
                     // the CONFIGURED predictions.
                     const barriers = configuredBarriers();
@@ -2341,25 +2373,109 @@ const DigitTradingLabInner = () => {
                     );
                     const tracker = trackers.get(symbol);
                     if (tracker) {
-                        let cursor = -digits.length;
+                        let cursor = -merged.length;
                         let next = tracker;
-                        for (const digit of digits) {
+                        for (const digit of merged) {
                             next = observeHybridTick(next, digit, cursor, feed.observedAt).tracker;
                             cursor += 1;
                         }
                         trackers.set(symbol, next);
                     }
                     for (const listener of feed.listeners) {
-                        listener({ type: 'seed', digits: [...digits], observedAt: feed.observedAt });
+                        listener({ type: 'seed', digits: [...merged], observedAt: feed.observedAt });
                     }
                     publishMonitor(true);
                 } catch {
-                    feed.owned = false;
+                    if (cancelled || api_base.api !== api) return;
+                    feed.historyAttempts += 1;
+                    feed.historyNextAt = Date.now() + hybridInitBackoffMs(feed.historyAttempts);
                 }
             })();
         };
+        const ensureFeed = (symbol: string): Promise<void> => {
+            let feed = feeds.get(symbol);
+            if (!feed) {
+                feed = {
+                    digits: [],
+                    observedAt: 0,
+                    precision: -1,
+                    lastEpoch: null,
+                    seq: 0,
+                    owned: false,
+                    subscriptionId: null,
+                    listeners: new Set(),
+                    close: () => {},
+                    historyOk: false,
+                    historyAttempts: 0,
+                    historyNextAt: 0,
+                    ownAttempts: 0,
+                    ownNextAt: 0,
+                    pendingLive: [],
+                    initPromise: null,
+                };
+                feeds.set(symbol, feed);
+            }
+            if (!trackers.has(symbol)) {
+                const barriers = configuredBarriers();
+                trackers.set(
+                    symbol,
+                    createHybridMarketTracker(
+                        symbol,
+                        windowSize,
+                        barriers.over,
+                        barriers.under,
+                        barriers.overMin,
+                        barriers.underMin
+                    )
+                );
+            }
+            // Precision fallback (R1): the app's authoritative pip-size
+            // map applies IMMEDIATELY — live ticks are never rejected
+            // while history is in flight or retrying.
+            if (feed.precision < 0) {
+                const known = hybridPrecisionRef.current.get(symbol);
+                if (known !== undefined) feed.precision = known;
+                else {
+                    const pip = Number((api_base.pip_sizes as Record<string, number> | undefined)?.[symbol]);
+                    if (Number.isInteger(pip) && pip >= 0 && pip <= 100) feed.precision = pip;
+                }
+            }
+            if (!feed.owned) {
+                if (feed.initPromise && Date.now() < feed.ownNextAt) return feed.initPromise;
+                feed.owned = true;
+                feed.initPromise = ownTicks(symbol, feed);
+                return feed.initPromise;
+            }
+            if (!feed.historyOk && Date.now() >= feed.historyNextAt) {
+                feed.initPromise = loadHistory(symbol, feed);
+                return feed.initPromise;
+            }
+            return feed.initPromise ?? Promise.resolve();
+        };
         hybridPublishMonitorRef.current = publishMonitor;
-        for (const market of eligible) ensureFeed(market.symbol);
+        // Bounded initialization concurrency (task §7): ticks + history
+        // start in small overlapping groups with a short stagger — no
+        // unbounded burst (rate limits), no sequential head-of-line
+        // blocking that made later markets wait.
+        const INIT_CONCURRENCY = 3;
+        const INIT_STAGGER_MS = 150;
+        const initQueue = eligible.map(market => market.symbol);
+        let activeInits = 0;
+        let initTimer: ReturnType<typeof setTimeout> | null = null;
+        const pumpInits = (): void => {
+            while (activeInits < INIT_CONCURRENCY && initQueue.length) {
+                const symbol = initQueue.shift() as string;
+                activeInits += 1;
+                void Promise.resolve()
+                    .then(() => ensureFeed(symbol))
+                    .catch(() => undefined)
+                    .finally(() => {
+                        activeInits -= 1;
+                        if (initQueue.length && !cancelled) initTimer = setTimeout(pumpInits, INIT_STAGGER_MS);
+                    });
+            }
+        };
+        pumpInits();
         for (const symbol of [...feeds.keys()]) {
             if (!eligible.some(market => market.symbol === symbol)) {
                 const feed = feeds.get(symbol);
@@ -2380,6 +2496,14 @@ const DigitTradingLabInner = () => {
                     for (const feed of feeds.values()) {
                         if (feed.subscriptionId && data.subscription?.id === feed.subscriptionId) {
                             for (const listener of feed.listeners) listener({ type: 'stale' });
+                            // Drop ownership so the watchdog RE-SUBSCRIBES
+                            // (the old code left owned=true → the market
+                            // stayed disconnected forever) — with a short
+                            // backoff, never a reconnect storm.
+                            feed.owned = false;
+                            feed.subscriptionId = null;
+                            feed.ownAttempts += 1;
+                            feed.ownNextAt = Date.now() + hybridInitBackoffMs(feed.ownAttempts);
                             publishMonitor(true);
                         }
                     }
@@ -2406,17 +2530,60 @@ const DigitTradingLabInner = () => {
                 );
                 if (owned) acceptTick(symbol, owned.quote, owned.epoch);
             });
-        // Subscription watchdog — every 5s, re-own any eligible feed
-        // whose initial subscription failed or was dropped (ensureFeed is
-        // a no-op for already-owned feeds, so this NEVER duplicates a
-        // subscription or pressures the API; it only fills real gaps).
+        // Subscription watchdog — every 5s: (a) freshness re-own — an
+        // OWNED feed whose freshest tick is older than the stale
+        // threshold has silently lost its stream (socket drop or a
+        // post-reconnect loss: no forget/error event arrives), so its
+        // ownership is dropped with backoff and the next pass
+        // re-subscribes; markets that never streamed (legitimately
+        // closed) are left alone; healthy streams are NEVER touched.
+        // (b) bounded ensureFeed retries for failed history/subscription
+        // starts (backoff inside ensureFeed).
         const watchdog = setInterval(() => {
             if (cancelled) return;
-            for (const market of eligible) ensureFeed(market.symbol);
+            const now = Date.now();
+            for (const market of eligible) {
+                const feed = feeds.get(market.symbol);
+                if (feed && hybridNeedsFreshnessReown(feed, now)) {
+                    for (const listener of feed.listeners) listener({ type: 'stale' });
+                    void Promise.resolve()
+                        .then(() => api_base.api?.send({ forget: feed.subscriptionId }))
+                        .catch(() => undefined);
+                    feed.owned = false;
+                    feed.subscriptionId = null;
+                    feed.ownAttempts += 1;
+                    feed.ownNextAt = now + hybridInitBackoffMs(feed.ownAttempts);
+                    publishMonitor(true);
+                }
+            }
+            for (const market of eligible) void ensureFeed(market.symbol).catch(() => undefined);
         }, 5_000);
+        // Staleness-driven monitor refresh (R7): publish ONLY when some
+        // enabled market's stale flag changed — Disconnected appears
+        // without waiting for another market's tick, with zero render
+        // churn while nothing changes.
+        let lastStaleKey = '';
+        const stalenessPublisher = setInterval(() => {
+            if (cancelled) return;
+            const now = Date.now();
+            const enabledSymbols = new Set(eligible.map(market => market.symbol));
+            const parts: string[] = [];
+            for (const [symbol, tracker] of trackers) {
+                if (!enabledSymbols.has(symbol)) continue;
+                const stale = (tracker.observedAt ?? 0) > 0 && now - tracker.observedAt > HYBRID_STALE_MS;
+                parts.push(`${symbol}:${stale ? 1 : 0}`);
+            }
+            const key = parts.sort().join('|');
+            if (key !== lastStaleKey) {
+                lastStaleKey = key;
+                publishMonitor(true);
+            }
+        }, 1_000);
         return () => {
             cancelled = true;
             clearInterval(watchdog);
+            clearInterval(stalenessPublisher);
+            if (initTimer) clearTimeout(initTimer);
             if (hybridPublishMonitorRef.current === publishMonitor) hybridPublishMonitorRef.current = null;
             try {
                 messageSubscription?.unsubscribe?.();
@@ -14201,6 +14368,7 @@ const DigitTradingLabInner = () => {
                                     excludedMarket: null,
                                     reason: null,
                                     lastDigit: null,
+                                    recovery: null,
                                 };
                                 const hyEligible = getHybridEligibleMarkets();
                                 const hyResetBlocked =
@@ -14355,6 +14523,23 @@ const DigitTradingLabInner = () => {
                                                     onUnderMinDigitsChange={count =>
                                                         updateConfig('hybrid_automation', {
                                                             hybridUnderMinDigits: clampHybridMinDigits(count),
+                                                        })
+                                                    }
+                                                    recoveryMode={
+                                                        hyConfig.hybridRecoveryMode === 'full' ? 'full' : 'manual'
+                                                    }
+                                                    recoveryAttempts={
+                                                        hyConfig.hybridRecoveryAttempts ??
+                                                        HYBRID_RECOVERY_ATTEMPTS_DEFAULT
+                                                    }
+                                                    onRecoveryModeChange={mode =>
+                                                        updateConfig('hybrid_automation', {
+                                                            hybridRecoveryMode: normalizeHybridRecoveryMode(mode),
+                                                        })
+                                                    }
+                                                    onRecoveryAttemptsChange={count =>
+                                                        updateConfig('hybrid_automation', {
+                                                            hybridRecoveryAttempts: clampHybridRecoveryAttempts(count),
                                                         })
                                                     }
                                                     foldPersistenceKey={hyFoldKey('hybrid_predictions')}

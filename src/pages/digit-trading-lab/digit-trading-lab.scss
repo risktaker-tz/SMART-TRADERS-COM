@@ -6159,6 +6159,7 @@ body.dtl-card-dragging--active .dtl__sortable {
 
 .dtl__hy-barriers {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     margin-top: 8px;
 }

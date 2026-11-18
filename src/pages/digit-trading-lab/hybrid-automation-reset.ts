@@ -17,6 +17,8 @@ import { type ContractTypeConfig, DEFAULT_CONFIG } from './digit-trading-engine'
 import {
     HYBRID_OVER_BARRIER_DEFAULT,
     HYBRID_OVER_MIN_DIGITS_DEFAULT,
+    HYBRID_RECOVERY_ATTEMPTS_DEFAULT,
+    HYBRID_RECOVERY_MODE_DEFAULT,
     HYBRID_UNDER_BARRIER_DEFAULT,
     HYBRID_UNDER_MIN_DIGITS_DEFAULT,
 } from './hybrid-automation-engine';
@@ -37,6 +39,8 @@ export const buildHybridAutomationDefaultConfig = (): ContractTypeConfig => {
     config.hybridUnderBarrier = HYBRID_UNDER_BARRIER_DEFAULT;
     config.hybridOverMinDigits = HYBRID_OVER_MIN_DIGITS_DEFAULT;
     config.hybridUnderMinDigits = HYBRID_UNDER_MIN_DIGITS_DEFAULT;
+    config.hybridRecoveryMode = HYBRID_RECOVERY_MODE_DEFAULT;
+    config.hybridRecoveryAttempts = HYBRID_RECOVERY_ATTEMPTS_DEFAULT;
     return config;
 };
 

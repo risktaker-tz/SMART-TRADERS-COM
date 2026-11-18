@@ -23,12 +23,14 @@ import React from 'react';
 import classNames from 'classnames';
 import Text from '@/components/shared_ui/text';
 import CollapsibleCard from './collapsible-card';
-import { DropdownField } from './form-fields';
+import { DropdownField, NumberField } from './form-fields';
 import type { HybridControllerSnapshot, HybridTradeRecord } from './hybrid-automation-controller';
 import {
     HYBRID_MONITOR_STATUS_LABELS,
     HYBRID_OVER_PREDICTION_MAX,
     HYBRID_OVER_PREDICTION_MIN,
+    HYBRID_RECOVERY_ATTEMPTS_MAX,
+    HYBRID_RECOVERY_ATTEMPTS_MIN,
     HYBRID_UNDER_PREDICTION_MAX,
     HYBRID_UNDER_PREDICTION_MIN,
     type HybridBreakoutState,
@@ -435,10 +437,14 @@ export type HybridPredictionSettingsCardProps = {
     underBarrier: number;
     overMinDigits: number;
     underMinDigits: number;
+    recoveryMode: 'manual' | 'full';
+    recoveryAttempts: number;
     onOverBarrierChange: (digit: number) => void;
     onUnderBarrierChange: (digit: number) => void;
     onOverMinDigitsChange: (count: number) => void;
     onUnderMinDigitsChange: (count: number) => void;
+    onRecoveryModeChange: (mode: 'manual' | 'full') => void;
+    onRecoveryAttemptsChange: (count: number) => void;
     foldPersistenceKey?: string;
     foldLegacyKeys?: string[];
     foldDefaultOpen?: boolean;
@@ -459,10 +465,14 @@ export const HybridPredictionSettingsCard = ({
     underBarrier,
     overMinDigits,
     underMinDigits,
+    recoveryMode,
+    recoveryAttempts,
     onOverBarrierChange,
     onUnderBarrierChange,
     onOverMinDigitsChange,
     onUnderMinDigitsChange,
+    onRecoveryModeChange,
+    onRecoveryAttemptsChange,
     foldPersistenceKey,
     foldLegacyKeys,
     foldDefaultOpen = false,
@@ -506,6 +516,28 @@ export const HybridPredictionSettingsCard = ({
                             options={MIN_DIGITS_OPTIONS}
                             onChange={value => onUnderMinDigitsChange(Number(value))}
                             hint='Minimum consecutive digits strictly above the Under prediction required to arm the entry (default 2). Only the UNDER side is affected.'
+                        />
+                    </div>
+                    <div className='dtl__hy-barriers'>
+                        <DropdownField
+                            label='Recovery Mode'
+                            value={recoveryMode}
+                            options={[
+                                { value: 'manual', label: 'Manual' },
+                                { value: 'full', label: 'Full Recovery' },
+                            ]}
+                            onChange={value => onRecoveryModeChange(value === 'full' ? 'full' : 'manual')}
+                            hint='Manual: after each Differs loss the bot runs the configured number of completed Over/Under recovery trades, then returns to Differs (default 1). Full Recovery: recovery trades continue until the cycle net P/L — the triggering Differs loss plus every settled recovery trade — reaches break-even or positive. A change applies from the NEXT recovery cycle.'
+                        />
+                        <NumberField
+                            label='Recovery Attempts'
+                            value={recoveryAttempts}
+                            min={HYBRID_RECOVERY_ATTEMPTS_MIN}
+                            max={HYBRID_RECOVERY_ATTEMPTS_MAX}
+                            step={1}
+                            disabled={recoveryMode === 'full'}
+                            onChange={onRecoveryAttemptsChange}
+                            hint='Completed recovery trades per Differs loss (Manual mode only, default 1). Only purchased and authoritatively settled trades count; the sequence never exits early on individual wins or a positive cycle P/L, and Stop, TP/SL and risk limits can still interrupt it. Not used in Full Recovery.'
                         />
                     </div>
                 </div>

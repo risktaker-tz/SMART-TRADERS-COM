@@ -292,6 +292,13 @@ export interface ContractTypeConfig {
     hybridUnderBarrier: number;
     hybridOverMinDigits: number;
     hybridUnderMinDigits: number;
+    /** Recovery workflow (recovery spec §1): Manual counts a configured
+     * number of completed recovery trades after each Differs loss
+     * (default 1 — the historical single-recovery behaviour); Full
+     * Recovery continues until the cycle net P/L (trigger loss + all
+     * settled recovery P/L) reaches break-even or positive. */
+    hybridRecoveryMode: 'manual' | 'full';
+    hybridRecoveryAttempts: number;
     // ─── Advanced Over & Under Pro Tool ───
     // Surgical sibling of the Differs Tool. Ranks markets by the OUP
     // directional + four-rank gap qualification rule (Strong Over /
@@ -870,6 +877,8 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     hybridUnderBarrier: 8,
     hybridOverMinDigits: 3,
     hybridUnderMinDigits: 2,
+    hybridRecoveryMode: 'manual',
+    hybridRecoveryAttempts: 1,
     // Advanced Over & Under Pro Tool defaults — see field docs in
     // ContractTypeConfig. Mirrors the Differs Tool's defaults with the
     // OUP-specific additions (over/under barriers, direction selector).

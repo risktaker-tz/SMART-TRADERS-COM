@@ -535,6 +535,91 @@ export const transitionHybrid = (kind: 'differs' | 'recovery', outcome: HybridOu
     return outcome === 'WIN' ? 'SCANNING_DIFFERS' : 'SCANNING_RECOVERY';
 };
 
+// ───────────── Recovery cycle model (recovery spec §2/§3) ─────────────
+
+/** Recovery mode: MANUAL counts a configured number of completed
+ * (purchased + authoritatively settled) Over/Under recovery trades after
+ * each Differs loss; FULL runs the same workflow until the recovery
+ * CYCLE's cumulative net P/L (the triggering Differs loss + every
+ * settled recovery trade) reaches break-even or positive. */
+export type HybridRecoveryMode = 'manual' | 'full';
+export const HYBRID_RECOVERY_MODES: HybridRecoveryMode[] = ['manual', 'full'];
+export const HYBRID_RECOVERY_MODE_DEFAULT: HybridRecoveryMode = 'manual';
+
+export const isValidHybridRecoveryMode = (value: unknown): value is HybridRecoveryMode =>
+    value === 'manual' || value === 'full';
+
+export const normalizeHybridRecoveryMode = (value: unknown): HybridRecoveryMode =>
+    isValidHybridRecoveryMode(value) ? value : HYBRID_RECOVERY_MODE_DEFAULT;
+
+export const HYBRID_RECOVERY_ATTEMPTS_MIN = 1;
+export const HYBRID_RECOVERY_ATTEMPTS_MAX = 20;
+export const HYBRID_RECOVERY_ATTEMPTS_DEFAULT = 1;
+
+export const clampHybridRecoveryAttempts = (value: unknown): number =>
+    Math.min(
+        HYBRID_RECOVERY_ATTEMPTS_MAX,
+        Math.max(HYBRID_RECOVERY_ATTEMPTS_MIN, Math.round(Number(value) || HYBRID_RECOVERY_ATTEMPTS_DEFAULT))
+    );
+
+/** Half-cent epsilon — monetary comparisons never use float equality. */
+export const HYBRID_RECOVERY_PL_EPSILON = 0.005;
+
+export type HybridRecoveryDecision = 'return_to_differs' | 'continue_recovery';
+
+/** The RECOVERY DECISION after a confirmed recovery settlement
+ * (blueprint §7's decision step, made explicit per mode). MANUAL never
+ * exits early on individual wins or a positive cycle P/L — only the
+ * completed-attempt count decides. FULL exits when the cycle net P/L
+ * reaches break-even or positive. */
+export const hybridRecoveryDecision = (
+    mode: HybridRecoveryMode,
+    attemptsCompleted: number,
+    attemptsTotal: number,
+    cycleNetPl: number
+): HybridRecoveryDecision => {
+    if (mode === 'manual')
+        return attemptsCompleted >= Math.max(HYBRID_RECOVERY_ATTEMPTS_MIN, Math.round(attemptsTotal))
+            ? 'return_to_differs'
+            : 'continue_recovery';
+    return cycleNetPl >= -HYBRID_RECOVERY_PL_EPSILON ? 'return_to_differs' : 'continue_recovery';
+};
+
+/** One recovery cycle, captured at INITIALIZATION (the confirmed
+ * Differs loss): the mode and the attempt limit are FROZEN for the
+ * cycle — settings changes apply from the NEXT cycle (task §4). */
+export type HybridRecoveryCycle = {
+    mode: HybridRecoveryMode;
+    attemptsTotal: number;
+    attemptsCompleted: number;
+    /** The triggering Differs trade's ACTUAL settled P/L (≤ 0). */
+    triggerPl: number;
+    /** Trigger loss + every settled recovery trade's actual broker P/L,
+     * half-cent precision. */
+    cycleNetPl: number;
+};
+
+export const createHybridRecoveryCycle = (
+    mode: HybridRecoveryMode,
+    attemptsTotal: number,
+    triggerPl: number
+): HybridRecoveryCycle => ({
+    mode: normalizeHybridRecoveryMode(mode),
+    attemptsTotal: clampHybridRecoveryAttempts(attemptsTotal),
+    attemptsCompleted: 0,
+    triggerPl: Math.round(triggerPl * 100) / 100,
+    cycleNetPl: Math.round(triggerPl * 100) / 100,
+});
+
+/** Record ONE settled recovery trade into the cycle. Only the single
+ * authoritative settlement path reaches this — rejected purchases,
+ * unpurchased signals and duplicate settlement events never do. */
+export const recordHybridRecoverySettlement = (cycle: HybridRecoveryCycle, profit: number): HybridRecoveryCycle => ({
+    ...cycle,
+    attemptsCompleted: cycle.attemptsCompleted + 1,
+    cycleNetPl: Math.round((cycle.cycleNetPl + profit) * 100) / 100,
+});
+
 // ───────────── Candidate ranking (blueprint §3) ─────────────
 
 /** A rotation-filtered, purchase-ready candidate built from a fired
@@ -597,6 +682,47 @@ export const HYBRID_MONITOR_STATUS_LABELS: Record<HybridMonitorStatus, string> =
     insufficient: 'Insufficient Data',
     disconnected: 'Disconnected',
 };
+
+/** Bounded exponential backoff for feed-recovery attempts (1s doubling
+ * to a 30s cap — reliable recovery without reconnect storms). */
+export const HYBRID_INIT_BACKOFF_MAX_MS = 30_000;
+export const hybridInitBackoffMs = (attempts: number): number =>
+    Math.min(HYBRID_INIT_BACKOFF_MAX_MS, 1000 * 2 ** Math.max(1, Math.round(attempts)));
+
+/** A live tick accepted before the authoritative history response
+ * arrived (held for the chronological merge). */
+export type HybridPendingLiveTick = { digit: number; epoch: number };
+
+/** Merge authoritative history with live ticks accepted during
+ * initialization WITHOUT losing updates (task §7): live ticks NEWER
+ * than the history tail keep their chronological place; overlapping
+ * (older/equal-epoch) ticks are deduped; the result is bounded to the
+ * analysis window. */
+export const hybridMergeHistoryWithLive = (
+    historyDigits: number[],
+    historyLastEpoch: number | null,
+    pendingLive: HybridPendingLiveTick[],
+    windowLimit: number
+): { digits: number[]; lastEpoch: number | null } => {
+    const limit = Math.max(1, Math.round(windowLimit));
+    const pending = pendingLive.filter(entry => historyLastEpoch === null || entry.epoch > historyLastEpoch);
+    const digits = [...historyDigits, ...pending.map(entry => entry.digit)].slice(-limit);
+    const lastEpoch = pending.length ? pending[pending.length - 1].epoch : historyLastEpoch;
+    return { digits, lastEpoch };
+};
+
+/** Freshness re-own predicate (task §8): an OWNED feed whose freshest
+ * tick is older than the stale threshold has silently lost its stream
+ * (socket drop / post-reconnect loss — no forget/error event arrives).
+ * Markets that never streamed (legitimately quiet/closed) and feeds
+ * without an established subscription are NEVER re-owned. */
+export type HybridFeedFreshness = { owned: boolean; subscriptionId: string | null; seq: number; observedAt: number };
+export const hybridNeedsFreshnessReown = (feed: HybridFeedFreshness, now: number): boolean =>
+    feed.owned &&
+    !!feed.subscriptionId &&
+    feed.seq > 0 &&
+    feed.observedAt > 0 &&
+    now - feed.observedAt > HYBRID_STALE_MS;
 
 /** A market whose freshest tick is older than this is Disconnected. */
 export const HYBRID_STALE_MS = 30_000;
@@ -793,6 +919,8 @@ export const HYBRID_AUTOMATION_CONFIG_DEFAULTS = {
     hybridUnderBarrier: HYBRID_UNDER_BARRIER_DEFAULT,
     hybridOverMinDigits: HYBRID_OVER_MIN_DIGITS_DEFAULT,
     hybridUnderMinDigits: HYBRID_UNDER_MIN_DIGITS_DEFAULT,
+    hybridRecoveryMode: HYBRID_RECOVERY_MODE_DEFAULT,
+    hybridRecoveryAttempts: HYBRID_RECOVERY_ATTEMPTS_DEFAULT,
     hybridMarketGroups: {} as Record<string, boolean>,
     hybridMarkets: {} as Record<string, boolean>,
 };

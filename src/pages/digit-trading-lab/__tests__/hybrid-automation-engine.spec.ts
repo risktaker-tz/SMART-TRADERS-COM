@@ -14,10 +14,18 @@ import {
     buildHybridMonitorEntry,
     clampHybridOverPrediction,
     clampHybridUnderPrediction,
+    clampHybridRecoveryAttempts,
     createHybridMarketTracker,
+    createHybridRecoveryCycle,
     HYBRID_OVER_BARRIER_DEFAULT,
+    HYBRID_RECOVERY_ATTEMPTS_DEFAULT,
+    HYBRID_RECOVERY_MODE_DEFAULT,
     HYBRID_UNDER_BARRIER_DEFAULT,
     hybridCandidateFor,
+    hybridInitBackoffMs,
+    hybridMergeHistoryWithLive,
+    hybridNeedsFreshnessReown,
+    hybridRecoveryDecision,
     hybridOverBreakoutDigits,
     hybridOverStreakDigits,
     hybridRunStateLabel,
@@ -26,7 +34,9 @@ import {
     hybridUnderStreakDigits,
     isValidHybridOverPrediction,
     isValidHybridUnderPrediction,
+    normalizeHybridRecoveryMode,
     observeHybridTick,
+    recordHybridRecoverySettlement,
     rankHybridCandidates,
     resetHybridMarketTracker,
     setHybridTrackerBarriers,
@@ -772,6 +782,103 @@ describe('Hybrid Automation engine — per-market isolation (blueprint §4)', ()
                 minDigits: 3,
             });
             expect(under.gap).toBe(0);
+        });
+    });
+
+    describe('Hybrid Automation engine — recovery cycle model (recovery spec §2/§3)', () => {
+        it('defaults to Manual with 1 attempt; normalizes modes and clamps attempts', () => {
+            expect(HYBRID_RECOVERY_MODE_DEFAULT).toBe('manual');
+            expect(HYBRID_RECOVERY_ATTEMPTS_DEFAULT).toBe(1);
+            expect(normalizeHybridRecoveryMode('full')).toBe('full');
+            expect(normalizeHybridRecoveryMode('bogus')).toBe('manual');
+            expect(clampHybridRecoveryAttempts(0)).toBe(1);
+            expect(clampHybridRecoveryAttempts(2.6)).toBe(3);
+            expect(clampHybridRecoveryAttempts(99)).toBe(20);
+        });
+
+        it('Manual decision counts completed attempts and NEVER exits early on wins or positive P/L', () => {
+            expect(hybridRecoveryDecision('manual', 1, 1, 5)).toBe('return_to_differs');
+            expect(hybridRecoveryDecision('manual', 1, 5, 5)).toBe('continue_recovery');
+            expect(hybridRecoveryDecision('manual', 4, 5, -9)).toBe('continue_recovery');
+            expect(hybridRecoveryDecision('manual', 5, 5, -9)).toBe('return_to_differs');
+        });
+
+        it('Full decision exits at break-even (half-cent epsilon) or positive; continues while negative', () => {
+            expect(hybridRecoveryDecision('full', 3, 0, 0)).toBe('return_to_differs');
+            expect(hybridRecoveryDecision('full', 3, 0, 1.5)).toBe('return_to_differs');
+            expect(hybridRecoveryDecision('full', 3, 0, -0.004)).toBe('return_to_differs');
+            expect(hybridRecoveryDecision('full', 3, 0, -0.01)).toBe('continue_recovery');
+            expect(hybridRecoveryDecision('full', 3, 0, -10)).toBe('continue_recovery');
+        });
+
+        it('the cycle ledger sums the trigger loss + settled recovery P/L at half-cent precision', () => {
+            let cycle = createHybridRecoveryCycle('full', 3, -10);
+            expect(cycle).toMatchObject({ mode: 'full', attemptsCompleted: 0, triggerPl: -10, cycleNetPl: -10 });
+            cycle = recordHybridRecoverySettlement(cycle, 4.123);
+            cycle = recordHybridRecoverySettlement(cycle, -2.456);
+            expect(cycle.attemptsCompleted).toBe(2);
+            // The RUNNING balance rounds at half-cent precision after every
+            // settlement: −5.877 → −5.88, then −5.88 − 2.456 = −8.336 → −8.34.
+            expect(cycle.cycleNetPl).toBeCloseTo(-8.34, 10);
+        });
+    });
+
+    describe('Hybrid Automation engine — market-data repair helpers (task §7/§8)', () => {
+        it('init backoff is bounded: doubling from 2s, capped at 30s', () => {
+            expect(hybridInitBackoffMs(0)).toBe(2000);
+            expect(hybridInitBackoffMs(1)).toBe(2000);
+            expect(hybridInitBackoffMs(2)).toBe(4000);
+            expect(hybridInitBackoffMs(5)).toBe(30000);
+            expect(hybridInitBackoffMs(99)).toBe(30000);
+        });
+
+        it('history merge keeps chronology, dedupes overlap, loses NO init ticks and bounds the window', () => {
+            expect(
+                hybridMergeHistoryWithLive(
+                    [1, 2, 3],
+                    100,
+                    [
+                        { digit: 7, epoch: 101 },
+                        { digit: 8, epoch: 102 },
+                    ],
+                    1000
+                )
+            ).toEqual({ digits: [1, 2, 3, 7, 8], lastEpoch: 102 });
+            expect(
+                hybridMergeHistoryWithLive(
+                    [1, 2],
+                    100,
+                    [
+                        { digit: 9, epoch: 100 },
+                        { digit: 5, epoch: 99 },
+                    ],
+                    1000
+                )
+            ).toEqual({ digits: [1, 2], lastEpoch: 100 });
+            expect(hybridMergeHistoryWithLive([1, 2, 3], 10, [{ digit: 4, epoch: 11 }], 3).digits).toEqual([2, 3, 4]);
+            expect(hybridMergeHistoryWithLive([], null, [{ digit: 5, epoch: 7 }], 10)).toEqual({
+                digits: [5],
+                lastEpoch: 7,
+            });
+        });
+
+        it('freshness re-own qualifies ONLY silently-dead owned+subscribed+previously-streaming feeds', () => {
+            const now = 1_000_000;
+            expect(
+                hybridNeedsFreshnessReown({ owned: true, subscriptionId: 's1', seq: 5, observedAt: now - 31_000 }, now)
+            ).toBe(true);
+            expect(
+                hybridNeedsFreshnessReown({ owned: true, subscriptionId: 's1', seq: 5, observedAt: now - 29_000 }, now)
+            ).toBe(false);
+            expect(
+                hybridNeedsFreshnessReown({ owned: true, subscriptionId: 's1', seq: 0, observedAt: now - 31_000 }, now)
+            ).toBe(false);
+            expect(
+                hybridNeedsFreshnessReown({ owned: false, subscriptionId: 's1', seq: 5, observedAt: now - 31_000 }, now)
+            ).toBe(false);
+            expect(
+                hybridNeedsFreshnessReown({ owned: true, subscriptionId: null, seq: 5, observedAt: now - 31_000 }, now)
+            ).toBe(false);
         });
     });
 });

@@ -351,25 +351,29 @@ describe('Hybrid Automation controller', () => {
         });
     });
 
-    it('a recovery LOSS stays in Scanning Recovery; a recovery WIN returns to Scanning Differs', async () => {
+    it('Manual/1: each settled recovery trade completes the single attempt and returns to Scanning Differs — win or loss (recovery spec §2)', async () => {
         fireDiffersSignal('R_10');
         await local.waitForPurchases(1);
         await local.settleLast(-1);
         fireRecoveryOverSignal('R_20');
         await local.waitForPurchases(2);
-        // Recovery loses → STAY in recovery (blueprint §6).
+        // The recovery trade loses → the one configured attempt is
+        // COMPLETE: Differs resumes (recovery spec §2.6-7).
         await local.settleLast(-2);
-        expect(local.lastSnapshot?.phase).toBe('SCANNING_RECOVERY');
-        // Another recovery signal on yet another market → Under 8 this
-        // time (the configured Under prediction default).
-        fireRecoveryUnderSignal('R_30');
+        expect(local.lastSnapshot?.phase).toBe('SCANNING_DIFFERS');
+        expect(local.lastSnapshot?.recovery).toBeNull();
+        // A second loss re-enters recovery; a recovery WIN likewise
+        // completes the attempt → Under 8 (the configured default).
+        fireDiffersSignal('R_30');
         await local.waitForPurchases(3);
-        expect(local.purchases[2]).toMatchObject({
-            symbol: 'R_30',
+        await local.settleLast(-3);
+        fireRecoveryUnderSignal('R_10');
+        await local.waitForPurchases(4);
+        expect(local.purchases[3]).toMatchObject({
+            symbol: 'R_10',
             contractType: 'DIGITUNDER',
             barrier: 8,
         });
-        // Recovery wins → back to Differs scanning.
         await local.settleLast(3);
         expect(local.lastSnapshot?.phase).toBe('SCANNING_DIFFERS');
     });
@@ -504,21 +508,34 @@ describe('Hybrid Automation controller', () => {
         for (const digit of [7, 7, 2]) local.emitTick('R_20', digit);
         await local.waitForPurchases(2);
         expect(local.purchases[1]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
-        // The recovery loss keeps the controller in Scanning Recovery.
+        // Under the Manual/1 default the recovery LOSS completes the
+        // single attempt and Differs resumes (recovery spec §2) —
+        // re-enter recovery to keep probing the retuned ranges.
         await local.settleLast(-2);
+        expect(local.lastSnapshot?.phase).toBe('SCANNING_DIFFERS');
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(3);
+        await local.settleLast(-3);
         // Another recovery signal under the NEW ranges on a fresh,
         // non-excluded market: 9,9 build the streak (strictly above 6),
         // 2 breaks out into 1–5.
         for (const digit of [9, 9, 2]) local.emitTick('R_30', digit);
-        await local.waitForPurchases(3);
-        expect(local.purchases[2]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
+        await local.waitForPurchases(4);
+        expect(local.purchases[3]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
         // An OLD-range sequence (9,9 then 7) now does NOT fire: 7 is a
         // streak digit under the new ranges (strictly above 6), so it
         // CONTINUES the streak instead of completing a breakout.
-        await local.settleLast(-3); // stay in Scanning Recovery
+        await local.settleLast(-4); // the single Manual attempt completes → Differs
+        // The UNDER trade shifted R_20's own distribution (2 joined the
+        // top three) — a reconnect-style reseed restores the canonical
+        // window so the differs arm can fire again.
+        local.reseed('R_20', DIFFERS_A_SEED);
+        fireDiffersSignal('R_20');
+        await local.waitForPurchases(5);
+        await local.settleLast(-5); // → Scanning Recovery
         for (const digit of [9, 9, 7]) local.emitTick('R_10', digit);
         await new Promise(resolve => setTimeout(resolve, 600));
-        expect(local.purchases).toHaveLength(3); // no 4th purchase — 7 is streak-side now
+        expect(local.purchases).toHaveLength(5); // no 6th purchase — 7 is streak-side now
     });
 
     it('keeps ONE live execution: no second purchase before the open contract settles', async () => {
@@ -738,5 +755,128 @@ describe('Hybrid Automation controller', () => {
             await local.waitForPurchases(before + 1);
             expect(local.purchases[before]).toMatchObject({ symbol: 'R_10', contractType: 'DIGITDIFF' });
         });
+    });
+
+    describe('Recovery modes — Manual attempts & Full cumulative P/L (recovery spec §2/§3)', () => {
+        /** Enter SCANNING_RECOVERY via a confirmed differs loss (same
+         * helper shape as the threshold suite). */
+        const enterRecovery = async (): Promise<number> => {
+            const before = local.purchases.length;
+            fireDiffersSignal('R_10');
+            await local.waitForPurchases(before + 1);
+            await local.settleLast(-1);
+            return local.purchases.length;
+        };
+        /** Settle ONE recovery trade on a specific market (rotation
+         * excludes the settled market, so calls alternate symbols). */
+        const settleOneRecovery = async (symbol: string, profit: number): Promise<void> => {
+            const before = local.purchases.length;
+            for (const digit of [0, 0, 0]) local.emitTick(symbol, digit);
+            local.emitTick(symbol, 7);
+            await local.waitForPurchases(before + 1);
+            await local.settleLast(profit);
+        };
+
+        it('defaults to Manual / 1 attempt; one settled recovery trade returns to Differs (win or loss)', async () => {
+            const cfg = local.deps.getConfig() as { hybridRecoveryMode?: string; hybridRecoveryAttempts?: number };
+            expect(cfg.hybridRecoveryMode ?? 'manual').toBe('manual');
+            expect(cfg.hybridRecoveryAttempts ?? 1).toBe(1);
+            const before = await enterRecovery();
+            expect(local.lastSnapshot?.phase).toBe('SCANNING_RECOVERY');
+            await settleOneRecovery('R_20', 2);
+            expect(local.lastSnapshot?.phase).toBe('SCANNING_DIFFERS');
+            expect(local.purchases.length).toBe(before + 1);
+        }, 15000);
+
+        it('Manual 1 with a recovery LOSS: the single attempt completes and Differs resumes (§2.6-7)', async () => {
+            await enterRecovery();
+            await settleOneRecovery('R_20', -2);
+            expect(local.lastSnapshot?.phase).toBe('SCANNING_DIFFERS');
+        }, 15000);
+
+        it('Manual 2: two qualifying, purchased, settled recovery trades — no early exit after a winning first trade', async () => {
+            local.patchConfig({ hybridRecoveryAttempts: 2 });
+            await enterRecovery();
+            await settleOneRecovery('R_20', 2);
+            expect(local.lastSnapshot?.phase).toBe('SCANNING_RECOVERY');
+            expect(local.lastSnapshot?.recovery).toMatchObject({
+                mode: 'manual',
+                attemptsCompleted: 1,
+                attemptsTotal: 2,
+            });
+            await settleOneRecovery('R_30', -2);
+            expect(local.lastSnapshot?.phase).toBe('SCANNING_DIFFERS');
+            expect(local.lastSnapshot?.recovery).toBeNull();
+        }, 15000);
+
+        it('Manual 5 completes five settled recovery trades even when every one WINS (§10.4/§10.5)', async () => {
+            local.patchConfig({ hybridRecoveryAttempts: 5 });
+            await enterRecovery();
+            const rotation = ['R_20', 'R_30', 'R_10', 'R_20', 'R_30'];
+            for (let index = 0; index < 5; index += 1) {
+                await settleOneRecovery(rotation[index], 2);
+                if (index < 4) expect(local.lastSnapshot?.phase).toBe('SCANNING_RECOVERY');
+            }
+            expect(local.lastSnapshot?.phase).toBe('SCANNING_DIFFERS');
+        }, 25000);
+
+        it('Full Recovery includes the trigger loss, continues while negative, stops at exactly break-even', async () => {
+            local.patchConfig({ hybridRecoveryMode: 'full' });
+            await enterRecovery(); // harness settles the differs loss at −1
+            expect(local.lastSnapshot?.recovery).toMatchObject({ mode: 'full', attemptsCompleted: 0, cycleNetPl: -1 });
+            await settleOneRecovery('R_20', 0.5); // −0.5 → continue
+            expect(local.lastSnapshot?.phase).toBe('SCANNING_RECOVERY');
+            expect(local.lastSnapshot?.recovery?.cycleNetPl).toBeCloseTo(-0.5, 10);
+            await settleOneRecovery('R_30', 0.5); // 0.00 → break-even → return
+            expect(local.lastSnapshot?.phase).toBe('SCANNING_DIFFERS');
+            expect(local.lastSnapshot?.recovery).toBeNull();
+        }, 20000);
+
+        it('Full Recovery stops when cumulative P/L becomes positive (§10.9)', async () => {
+            local.patchConfig({ hybridRecoveryMode: 'full' });
+            await enterRecovery(); // −1
+            await settleOneRecovery('R_20', 0.3); // −0.7 → continue
+            await settleOneRecovery('R_30', 1.2); // +0.5 → return
+            expect(local.lastSnapshot?.phase).toBe('SCANNING_DIFFERS');
+        }, 20000);
+
+        it('settings changed mid-cycle never corrupt the active cycle — mode + limit are captured at initialization (§4.11)', async () => {
+            await enterRecovery(); // captured with the DEFAULTS: manual / 1
+            local.patchConfig({ hybridRecoveryMode: 'full', hybridRecoveryAttempts: 5 });
+            await settleOneRecovery('R_20', -2); // settles under the FROZEN manual/1 cycle
+            expect(local.lastSnapshot?.phase).toBe('SCANNING_DIFFERS');
+            expect(local.lastSnapshot?.recovery).toBeNull();
+        }, 15000);
+
+        it('unpurchased signals and rejected purchases never count as attempts (§10.11)', async () => {
+            local.patchConfig({ hybridRecoveryAttempts: 2 });
+            const before = await enterRecovery();
+            // A sub-minimum streak + breakout fires NO recovery signal:
+            // no purchase, no settlement, no attempt counted.
+            for (const digit of [0, 0]) local.emitTick('R_20', digit);
+            local.emitTick('R_20', 7);
+            await new Promise(resolve => setTimeout(resolve, 600));
+            expect(local.purchases.length).toBe(before);
+            // A rejected (non-definitive) purchase: retried, fails, NO
+            // settlement → the attempt is not counted and recovery
+            // keeps scanning.
+            local.purchaseError = 'Rate limit exceeded';
+            for (const digit of [0, 0, 0]) local.emitTick('R_20', digit);
+            local.emitTick('R_20', 7);
+            await new Promise(resolve => setTimeout(resolve, 4000));
+            expect(local.purchases.length).toBe(before);
+            expect(local.lastSnapshot?.recovery).toMatchObject({ attemptsCompleted: 0, attemptsTotal: 2 });
+            // The error clears → the next qualifying signal purchases
+            // and settles → attempt 1/2.
+            local.purchaseError = null;
+            for (const digit of [0, 0, 0]) local.emitTick('R_30', digit);
+            local.emitTick('R_30', 7);
+            await local.waitForPurchases(before + 1);
+            // Only an AUTHORITATIVE settlement counts — settle the
+            // freshly purchased recovery trade, then assert the count.
+            await local.settleLast(1);
+            expect(local.lastSnapshot?.recovery).toMatchObject({ attemptsCompleted: 1, attemptsTotal: 2 });
+            expect(local.lastSnapshot?.phase).toBe('SCANNING_RECOVERY');
+        }, 30000);
     });
 });

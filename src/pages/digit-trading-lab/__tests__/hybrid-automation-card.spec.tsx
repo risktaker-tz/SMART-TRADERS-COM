@@ -13,7 +13,7 @@ import { HintsBehindQuestion } from '../form-fields';
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {} }));
 
 import { CARD_REGISTRY } from '../card-reorder';
-import { type ContractTypeConfig,DEFAULT_CONFIG, loadAllConfigs } from '../digit-trading-engine';
+import { type ContractTypeConfig, DEFAULT_CONFIG, loadAllConfigs } from '../digit-trading-engine';
 import { HybridAutomationWorkspace, HybridMonitorCard, HybridPredictionSettingsCard } from '../hybrid-automation-card';
 import type { HybridControllerSnapshot } from '../hybrid-automation-controller';
 import type { HybridMonitorEntry } from '../hybrid-automation-engine';
@@ -139,6 +139,7 @@ const idleSnapshot = (overrides: Partial<HybridControllerSnapshot> = {}): Hybrid
     excludedMarket: null,
     reason: 'No qualified breakout yet — monitoring all enabled markets.',
     lastDigit: null,
+    recovery: null,
     ...overrides,
 });
 
@@ -382,6 +383,10 @@ describe('Prediction Settings — four editable thresholds, tooltip-only hints (
         onUnderBarrierChange?: (digit: number) => void;
         onOverMinDigitsChange?: (count: number) => void;
         onUnderMinDigitsChange?: (count: number) => void;
+        recoveryMode?: 'manual' | 'full';
+        recoveryAttempts?: number;
+        onRecoveryModeChange?: (mode: 'manual' | 'full') => void;
+        onRecoveryAttemptsChange?: (count: number) => void;
     }) =>
         render(
             <HintsBehindQuestion>
@@ -390,6 +395,10 @@ describe('Prediction Settings — four editable thresholds, tooltip-only hints (
                     underBarrier={props?.underBarrier ?? 8}
                     overMinDigits={props?.overMinDigits ?? 3}
                     underMinDigits={props?.underMinDigits ?? 2}
+                    recoveryMode={props?.recoveryMode ?? 'manual'}
+                    recoveryAttempts={props?.recoveryAttempts ?? 1}
+                    onRecoveryModeChange={props?.onRecoveryModeChange ?? (() => undefined)}
+                    onRecoveryAttemptsChange={props?.onRecoveryAttemptsChange ?? (() => undefined)}
                     onOverBarrierChange={props?.onOverBarrierChange ?? (() => undefined)}
                     onUnderBarrierChange={props?.onUnderBarrierChange ?? (() => undefined)}
                     onOverMinDigitsChange={props?.onOverMinDigitsChange ?? (() => undefined)}
@@ -412,8 +421,9 @@ describe('Prediction Settings — four editable thresholds, tooltip-only hints (
         // Hint bodies are NOT in the DOM until their "?" is clicked.
         expect(screen.queryByText(/purchases OVER 3/)).toBeNull();
         expect(screen.queryByText(/purchases UNDER 7/)).toBeNull();
-        // Small (?) hint icons sit beside the settings.
-        expect(screen.getAllByLabelText(/What is "/).length).toBe(4);
+        // Small (?) hint icons sit beside the settings — four prediction
+        // hints + the recovery mode and attempts hints.
+        expect(screen.getAllByLabelText(/What is "/).length).toBe(6);
     });
 
     it('shows each explanation ONLY inside its (?) hint tooltip', () => {
@@ -456,6 +466,28 @@ describe('Prediction Settings — four editable thresholds, tooltip-only hints (
         fireEvent.click(screen.getAllByLabelText('Minimum Digits')[1]);
         fireEvent.click(within(document.querySelector('.dtl__dropdown-menu') as HTMLElement).getByText('3'));
         expect(onUnderMin).toHaveBeenCalledWith(3);
+    });
+
+    it('recovery mode and attempts flow to their callbacks; attempts is disabled in Full Recovery (recovery spec §1)', () => {
+        const onMode = jest.fn();
+        const onAttempts = jest.fn();
+        const manualRender = mount({ onRecoveryModeChange: onMode, onRecoveryAttemptsChange: onAttempts });
+        expand('Prediction Settings');
+        // Manual (default) → attempts editable: pick 3.
+        fireEvent.click(screen.getByLabelText('Recovery Mode'));
+        fireEvent.click(within(document.querySelector('.dtl__dropdown-menu') as HTMLElement).getByText('Manual'));
+        expect(onMode).toHaveBeenCalledWith('manual');
+        fireEvent.click(screen.getByLabelText('Recovery Attempts'));
+        fireEvent.change(screen.getByLabelText('Recovery Attempts'), { target: { value: '3' } });
+        expect(onAttempts).toHaveBeenCalledWith(3);
+        // Full Recovery disables the attempts control (layout stays) —
+        // the control follows the PROP, so mount with mode='full'.
+        manualRender.unmount();
+        mount({ recoveryMode: 'full' });
+        expand('Prediction Settings');
+        expect(screen.getByLabelText('Recovery Attempts')).toBeDisabled();
+        // All guidance stays inside (?) hints — no visible prose.
+        expect(screen.queryByText(/cycle net/)).toBeNull();
     });
 
     it('minimum-digit options span the feasible range 1–10', () => {
