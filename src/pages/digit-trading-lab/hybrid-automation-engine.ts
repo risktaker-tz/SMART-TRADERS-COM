@@ -88,6 +88,19 @@ export const hybridUnderBreakoutDigits = (underBarrier: number): number[] => {
 export const HYBRID_OVER_STREAK_MIN = 3;
 export const HYBRID_UNDER_STREAK_MIN = 2;
 
+/** Minimum consecutive-digit thresholds: editable 1–10 (no run can
+ * exceed 10 digits, so anything above can never fire). */
+export const HYBRID_MIN_STREAK_MIN = 1;
+export const HYBRID_MIN_STREAK_MAX = 10;
+
+export const isValidHybridMinStreak = (value: unknown): boolean =>
+    Number.isInteger(value) && (value as number) >= HYBRID_MIN_STREAK_MIN && (value as number) <= HYBRID_MIN_STREAK_MAX;
+
+export const clampHybridMinStreak = (value: unknown): number =>
+    isValidHybridMinStreak(value)
+        ? (value as number)
+        : Math.min(HYBRID_MIN_STREAK_MAX, Math.max(HYBRID_MIN_STREAK_MIN, Math.round(Number(value) || 1)));
+
 /** Shared default analysis window (blueprint §4: 1,000 ticks per market
  * when consistent with the app — the lab's "Ticks to Analyse" default). */
 export const HYBRID_DEFAULT_TICK_WINDOW = 1000;
@@ -239,8 +252,11 @@ export type HybridRecoverySignal = {
     side: 'over' | 'under';
     /** Contract for the purchase: DIGITOVER / DIGITUNDER. */
     contractType: 'DIGITOVER' | 'DIGITUNDER';
-    /** Streak length that qualified the entry (≥3 over / ≥2 under). */
+    /** Streak length that qualified the entry (≥ the configured
+     * minimum consecutive digits for the side). */
     streakLength: number;
+    /** The minimum-streak threshold in force when the signal fired. */
+    minStreak: number;
 };
 
 export type HybridSignal = HybridDiffersSignal | HybridRecoverySignal;
@@ -282,13 +298,21 @@ export type HybridMarketTracker = {
     /** The market's configured Under prediction (X) — streak digits are
      * strictly above it; breakouts land strictly below it (no 0). */
     underBarrier: number;
+    /** Minimum consecutive digits strictly below `overBarrier` before
+     * the breakout is awaited (editable entry threshold). */
+    overMinStreak: number;
+    /** Minimum consecutive digits strictly above `underBarrier` before
+     * the breakout is awaited (editable entry threshold). */
+    underMinStreak: number;
 };
 
 export const createHybridMarketTracker = (
     symbol: string,
     windowLimit = HYBRID_DEFAULT_TICK_WINDOW,
     overBarrier: number = HYBRID_OVER_BARRIER_DEFAULT,
-    underBarrier: number = HYBRID_UNDER_BARRIER_DEFAULT
+    underBarrier: number = HYBRID_UNDER_BARRIER_DEFAULT,
+    overMinStreak: number = HYBRID_OVER_STREAK_MIN,
+    underMinStreak: number = HYBRID_UNDER_STREAK_MIN
 ): HybridMarketTracker => ({
     symbol,
     window: [],
@@ -302,21 +326,36 @@ export const createHybridMarketTracker = (
     underStreak: 0,
     overBarrier: clampHybridOverPrediction(overBarrier),
     underBarrier: clampHybridUnderPrediction(underBarrier),
+    overMinStreak: clampHybridMinStreak(overMinStreak),
+    underMinStreak: clampHybridMinStreak(underMinStreak),
 });
 
-/** Apply newly configured predictions to a tracker WITHOUT resetting
- * its analysis: the streak counters are recomputed from the market's
- * OWN window under the new ranges, so the next breakout evaluation is
- * never stale (prediction settings spec §5). Returns the SAME tracker
- * object when nothing changed. */
-export const setHybridTrackerBarriers = (
+/** Apply newly configured predictions AND minimum-streak thresholds to
+ * a tracker WITHOUT resetting its analysis: the streak counters are
+ * recomputed from the market's OWN window under the new ranges, and the
+ * new thresholds govern the very next breakout evaluation — so no
+ * pending entry signal that is incompatible with the new settings can
+ * fire (prediction settings spec §5 / thresholds task §2). Returns the
+ * SAME tracker object when nothing changed. */
+export const setHybridTrackerSettings = (
     tracker: HybridMarketTracker,
     overBarrier: number,
-    underBarrier: number
+    underBarrier: number,
+    overMinStreak: number = tracker.overMinStreak,
+    underMinStreak: number = tracker.underMinStreak
 ): HybridMarketTracker => {
     const over = clampHybridOverPrediction(overBarrier);
     const under = clampHybridUnderPrediction(underBarrier);
-    if (tracker.overBarrier === over && tracker.underBarrier === under) return tracker;
+    const overMin = clampHybridMinStreak(overMinStreak);
+    const underMin = clampHybridMinStreak(underMinStreak);
+    if (
+        tracker.overBarrier === over &&
+        tracker.underBarrier === under &&
+        tracker.overMinStreak === overMin &&
+        tracker.underMinStreak === underMin
+    ) {
+        return tracker;
+    }
     const trailingRun = (digits: number[]): number => {
         let run = 0;
         for (let index = tracker.window.length - 1; index >= 0; index -= 1) {
@@ -329,6 +368,8 @@ export const setHybridTrackerBarriers = (
         ...tracker,
         overBarrier: over,
         underBarrier: under,
+        overMinStreak: overMin,
+        underMinStreak: underMin,
         overStreak: trailingRun(hybridOverStreakDigits(over)),
         underStreak: trailingRun(hybridUnderStreakDigits(under)),
     };
@@ -374,7 +415,7 @@ export const observeHybridTick = (
     //    Over X breaks out strictly ABOVE X (9 rejected), Under X
     //    breaks out strictly BELOW X (0 rejected); shorter streaks and
     //    streak-side continuations never fire.
-    if (tracker.overStreak >= HYBRID_OVER_STREAK_MIN && hybridOverBreakoutDigits(tracker.overBarrier).includes(digit)) {
+    if (tracker.overStreak >= tracker.overMinStreak && hybridOverBreakoutDigits(tracker.overBarrier).includes(digit)) {
         signals.push({
             kind: 'recovery',
             tickId,
@@ -382,10 +423,11 @@ export const observeHybridTick = (
             side: 'over',
             contractType: 'DIGITOVER',
             streakLength: tracker.overStreak,
+            minStreak: tracker.overMinStreak,
         });
     }
     if (
-        tracker.underStreak >= HYBRID_UNDER_STREAK_MIN &&
+        tracker.underStreak >= tracker.underMinStreak &&
         hybridUnderBreakoutDigits(tracker.underBarrier).includes(digit)
     ) {
         signals.push({
@@ -395,6 +437,7 @@ export const observeHybridTick = (
             side: 'under',
             contractType: 'DIGITUNDER',
             streakLength: tracker.underStreak,
+            minStreak: tracker.underMinStreak,
         });
     }
     // 3. Advance the window and the trackers with THIS tick.
@@ -493,10 +536,7 @@ export const hybridCandidateFor = (signal: HybridSignal): HybridCandidate => {
     return {
         signal,
         patternScore: signal.side === 'over' ? 2 : 1,
-        gap:
-            signal.side === 'over'
-                ? signal.streakLength - HYBRID_OVER_STREAK_MIN
-                : signal.streakLength - HYBRID_UNDER_STREAK_MIN,
+        gap: signal.streakLength - signal.minStreak,
     };
 };
 
@@ -610,12 +650,12 @@ export const buildHybridMonitorEntry = (
     // progress; otherwise absent.
     let breakoutState: HybridBreakoutState = 'absent';
     if (tracker.differsArm) breakoutState = 'ready';
-    else if (tracker.overStreak >= HYBRID_OVER_STREAK_MIN || tracker.underStreak >= HYBRID_UNDER_STREAK_MIN)
+    else if (tracker.overStreak >= tracker.overMinStreak || tracker.underStreak >= tracker.underMinStreak)
         breakoutState = 'ready';
     else if (distribution.pattern || tracker.overStreak > 0 || tracker.underStreak > 0 || distribution.equalityGap <= 2)
         breakoutState = 'in_progress';
     const recoveryEligible =
-        tracker.overStreak >= HYBRID_OVER_STREAK_MIN || tracker.underStreak >= HYBRID_UNDER_STREAK_MIN;
+        tracker.overStreak >= tracker.overMinStreak || tracker.underStreak >= tracker.underMinStreak;
     const reasonParts: string[] = [];
     if (distribution.pattern) {
         reasonParts.push(
@@ -626,10 +666,14 @@ export const buildHybridMonitorEntry = (
                   : 'Rank2–rank3 tie (Pattern C)'
         );
     }
-    if (tracker.overStreak >= HYBRID_OVER_STREAK_MIN)
-        reasonParts.push(`Over streak ${tracker.overStreak}× 0–2 — awaiting 4–8 breakout`);
-    if (tracker.underStreak >= HYBRID_UNDER_STREAK_MIN)
-        reasonParts.push(`Under streak ${tracker.underStreak}× 8–9 — awaiting 1–6 breakout`);
+    if (tracker.overStreak >= tracker.overMinStreak)
+        reasonParts.push(
+            `Over streak ${tracker.overStreak}× 0–${tracker.overBarrier - 1} — awaiting ${tracker.overBarrier + 1}–8 breakout`
+        );
+    if (tracker.underStreak >= tracker.underMinStreak)
+        reasonParts.push(
+            `Under streak ${tracker.underStreak}× ${tracker.underBarrier + 1}–9 — awaiting 1–${tracker.underBarrier - 1} breakout`
+        );
     if (!reasonParts.length && distribution.equalityGap > 0)
         reasonParts.push(`Top-three gap ${distribution.equalityGap} count(s) from a tie`);
     // Status ladder — Qualified only on a LIVE qualifying condition,
@@ -715,6 +759,8 @@ export const HYBRID_AUTOMATION_CONFIG_DEFAULTS = {
     mmType: 'martingale' as const,
     hybridOverBarrier: HYBRID_OVER_BARRIER_DEFAULT,
     hybridUnderBarrier: HYBRID_UNDER_BARRIER_DEFAULT,
+    hybridOverMinStreak: HYBRID_OVER_STREAK_MIN,
+    hybridUnderMinStreak: HYBRID_UNDER_STREAK_MIN,
     hybridMarketGroups: {} as Record<string, boolean>,
     hybridMarkets: {} as Record<string, boolean>,
 };

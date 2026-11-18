@@ -5,8 +5,8 @@
 // action (the Hybrid workspace card's Reset button). Scope is Hybrid
 // Automation ONLY:
 //   • the tool's own config entry  → its true baseline defaults
-//     (Martingale money management, Over 2 / Under 7 recovery barriers,
-//     the shared trading defaults),
+//     (Martingale money management, Over 2 / Under 8 predictions with
+//     3 / 2 minimum consecutive digits, the shared trading defaults),
 //   • the Hybrid fold-state keys   → documented defaults,
 //   • the Hybrid card-order view   → default placement,
 // and NEVER: trading history, P/L, journals, other tools, global keys.
@@ -14,13 +14,18 @@
 
 import { CARD_ORDER_STORAGE_KEY } from './card-reorder';
 import { type ContractTypeConfig, DEFAULT_CONFIG } from './digit-trading-engine';
-import { HYBRID_OVER_BARRIER_DEFAULT, HYBRID_UNDER_BARRIER_DEFAULT } from './hybrid-automation-engine';
+import {
+    HYBRID_OVER_BARRIER_DEFAULT,
+    HYBRID_OVER_STREAK_MIN,
+    HYBRID_UNDER_BARRIER_DEFAULT,
+    HYBRID_UNDER_STREAK_MIN,
+} from './hybrid-automation-engine';
 
 /** A deep copy of the tool's true baseline config: the shared trading
  * defaults with Hybrid's own overrides — Martingale money management is
- * THIS tool's default only, the recovery predictions default to
- * Over 2 / Under 7, and the category selection starts at the shared
- * application defaults. JSON round-trip is safe (the config holds only
+ * THIS tool's default only, the predictions default to Over 2 / Under 8
+ * with 3 / 2 minimum consecutive digits, and the category selection
+ * starts at the shared application defaults. JSON round-trip is safe (the config holds only
  * JSON values) and guarantees the caller can never mutate the shared
  * DEFAULT_CONFIG. */
 export const buildHybridAutomationDefaultConfig = (): ContractTypeConfig => {
@@ -30,6 +35,8 @@ export const buildHybridAutomationDefaultConfig = (): ContractTypeConfig => {
     config.executionMode = 'continuous';
     config.hybridOverBarrier = HYBRID_OVER_BARRIER_DEFAULT;
     config.hybridUnderBarrier = HYBRID_UNDER_BARRIER_DEFAULT;
+    config.hybridOverMinStreak = HYBRID_OVER_STREAK_MIN;
+    config.hybridUnderMinStreak = HYBRID_UNDER_STREAK_MIN;
     return config;
 };
 
