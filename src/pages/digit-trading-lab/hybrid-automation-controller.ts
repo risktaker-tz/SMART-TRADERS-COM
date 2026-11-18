@@ -710,7 +710,13 @@ export const createHybridAutomationController = (
                 contract => callbacks.publishLiveContract(contract),
                 expectedSettleEpoch,
                 {
-                    completeOnExpiry: false,
+                    // The standard Over/Under contract's tuning: settle at
+                    // the broker's authoritative is_expired push (finite
+                    // profit already final for digit contracts) instead of
+                    // waiting one more poll cycle for the sale ledger.
+                    // Exactly-once stays guaranteed by the engine's
+                    // settled-once guard; refreshOnExpiry still reconciles.
+                    completeOnExpiry: true,
                     refreshOnExpiry: true,
                     traceTiming: engine.traceSettlementTiming === true,
                 }

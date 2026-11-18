@@ -610,8 +610,12 @@ describe('Hybrid Automation controller', () => {
             expect(computeExpiry).toHaveBeenCalledWith(1_700_000_000, 1, 't');
             expect(subscription.expectedSettleEpoch).toBe(1_700_000_100);
             // A missed final push is recovered at expiry; completion stays
-            // exclusively on real broker data.
-            expect(subscription.options).toMatchObject({ refreshOnExpiry: true, completeOnExpiry: false });
+            // exclusively on real broker data. Expiry completion matches
+            // the standard Over/Under contract: settle at the broker's
+            // authoritative is_expired push (finite profit) instead of
+            // waiting one more poll cycle for the sale ledger — exactly
+            // once, guarded by the transport's settled-once flag.
+            expect(subscription.options).toMatchObject({ refreshOnExpiry: true, completeOnExpiry: true });
         });
 
         it('transitions signal→request→accepted→subscribed→settled→next WITHOUT artificial waits, and records the stages (spec §4/§5)', async () => {
