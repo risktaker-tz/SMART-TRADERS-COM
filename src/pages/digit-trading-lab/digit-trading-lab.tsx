@@ -2093,6 +2093,10 @@ const DigitTradingLabInner = () => {
                  * never re-owned again until a tick arrives. */
                 reownedAt: number;
                 ticksSinceReown: number;
+                /** A freshness liveness probe is subscribed and its
+                 * outcome is pending — the monitor stays calm for the
+                 * market until the probe resolves. */
+                probePending: boolean;
                 /** The first authoritative live tick ever (perf mark). */
                 firstTickAt: number;
             }
@@ -2184,6 +2188,7 @@ const DigitTradingLabInner = () => {
                     initPromise: null,
                     reownedAt: 0,
                     ticksSinceReown: 0,
+                    probePending: false,
                     firstTickAt: 0,
                 };
                 feeds.set(symbol, feed);
@@ -2256,7 +2261,16 @@ const DigitTradingLabInner = () => {
                     enabled,
                     tracker,
                     distribution,
-                    feed ? { everLive: feed.seq > 0, loading: !feed.historyOk } : undefined
+                    feed
+                        ? {
+                              everLive: feed.seq > 0,
+                              loading: !feed.historyOk,
+                              owned: feed.owned,
+                              subscribed: !!feed.subscriptionId,
+                              ownAttempts: feed.ownAttempts,
+                              probePending: feed.probePending,
+                          }
+                        : undefined
                 );
             });
             setHybridMonitorEntries(sortHybridMonitorEntries(rows));
@@ -2316,6 +2330,7 @@ const DigitTradingLabInner = () => {
                     feed.subscriptionId = subscriptionId;
                     feed.ownAttempts = 0;
                     feed.ownNextAt = 0;
+                    feed.probePending = false;
                     hybridPerfMark('feed.sub_ack', symbol);
                     const first = readOuaOwnedTick(subscription, symbol, subscriptionId, feed.lastEpoch);
                     if (first) acceptTick(symbol, first.quote, first.epoch);
@@ -2323,6 +2338,7 @@ const DigitTradingLabInner = () => {
                 } catch {
                     if (cancelled || api_base.api !== api) return;
                     hybridPerfMark('feed.sub_fail', symbol);
+                    feed.probePending = false;
                     feed.owned = false;
                     feed.ownAttempts += 1;
                     feed.ownNextAt = Date.now() + hybridInitBackoffMs(feed.ownAttempts);
@@ -2444,6 +2460,7 @@ const DigitTradingLabInner = () => {
                     initPromise: null,
                     reownedAt: 0,
                     ticksSinceReown: 0,
+                    probePending: false,
                     firstTickAt: 0,
                 };
                 feeds.set(symbol, feed);
@@ -2533,6 +2550,7 @@ const DigitTradingLabInner = () => {
                             // (the old code left owned=true → the market
                             // stayed disconnected forever) — with a short
                             // backoff, never a reconnect storm.
+                            feed.probePending = false;
                             feed.owned = false;
                             feed.subscriptionId = null;
                             feed.ownAttempts += 1;
@@ -2563,14 +2581,15 @@ const DigitTradingLabInner = () => {
                 );
                 if (owned) acceptTick(symbol, owned.quote, owned.epoch);
             });
-        // Subscription watchdog — every 5s: (a) freshness re-own — an
+        // Subscription watchdog — every 5s: (a) freshness probe — an
         // OWNED feed whose freshest tick is older than the stale
         // threshold has silently lost its stream (socket drop or a
-        // post-reconnect loss: no forget/error event arrives), so its
-        // ownership is dropped with backoff and the next pass
-        // re-subscribes; markets that never streamed (legitimately
-        // closed) are left alone; healthy streams are NEVER touched.
-        // (b) bounded ensureFeed retries for failed history/subscription
+        // post-reconnect loss: no forget/error event arrives), so a
+        // liveness probe re-subscribes it IMMEDIATELY (no backoff, no
+        // failure marking — the monitor row stays calm until the probe
+        // resolves); markets that never streamed (legitimately closed)
+        // are left alone; healthy streams are NEVER touched. (b)
+        // bounded ensureFeed retries for failed history/subscription
         // starts (backoff inside ensureFeed).
         // Reconnect listener restoration: a socket 'open' on a connection
         // OTHER than the one we wired at mount means the shared socket was
@@ -2590,6 +2609,7 @@ const DigitTradingLabInner = () => {
                 feed.subscriptionId = null;
                 feed.reownedAt = 0;
                 feed.ticksSinceReown = 0;
+                feed.probePending = false;
                 feed.ownNextAt = Date.now() + index * 200;
                 index += 1;
             }
@@ -2623,14 +2643,21 @@ const DigitTradingLabInner = () => {
                     void Promise.resolve()
                         .then(() => api_base.api?.send({ forget: feed.subscriptionId }))
                         .catch(() => undefined);
+                    // A liveness probe on a HEALTHY socket — not a
+                    // failure: ownAttempts (the monitor's failure
+                    // evidence) stays untouched and the row stays calm
+                    // until the probe resolves. Bounded by the reown
+                    // predicate — one probe per silent period plus the
+                    // 60s re-arm, never a storm.
                     feed.owned = false;
                     feed.subscriptionId = null;
-                    feed.ownAttempts += 1;
-                    feed.ownNextAt = now + hybridInitBackoffMs(feed.ownAttempts);
+                    feed.probePending = true;
+                    feed.ownNextAt = now;
                     feed.reownedAt = now;
                     feed.ticksSinceReown = 0;
                     hybridPerfMark('feed.freshness_reown', market.symbol);
                     publishMonitor(true);
+                    void ensureFeed(market.symbol).catch(() => undefined);
                 }
             }
             for (const market of eligible) void ensureFeed(market.symbol).catch(() => undefined);

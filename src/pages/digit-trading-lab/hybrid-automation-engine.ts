@@ -736,7 +736,11 @@ export const hybridNeedsFreshnessReown = (feed: HybridFeedFreshness, now: number
     feed.seq > 0 &&
     feed.observedAt > 0 &&
     now - feed.observedAt > HYBRID_STALE_MS &&
-    (feed.reownedAt === 0 || feed.ticksSinceReown > 0);
+    // Probe a silent owned stream once per silent period; if it stayed
+    // silent even after the probe, keep verifying on the slower re-arm
+    // cadence so a dead stream is always probed again (bounded — one
+    // probe per interval, never a storm).
+    (feed.reownedAt === 0 || feed.ticksSinceReown > 0 || now - feed.reownedAt > HYBRID_REOWN_REARM_MS);
 
 /** Lightweight market-data latency marks (dev-safe instrumentation):
  * bounded in-memory buffer, no console output, no UI. Pairs of marks
@@ -763,7 +767,14 @@ export const HYBRID_HISTORY_REQUEST_SHAPE = {
     adjust_start_time: 1,
 } as const;
 
-/** A market whose freshest tick is older than this is Disconnected. */
+/** A market whose freshest tick is older than this has an unusually
+ * long tick gap — the freshness probe verifies its stream (bounded:
+ * at most one probe per silent period plus this re-arm interval). */
+export const HYBRID_REOWN_REARM_MS = 60_000;
+/** A market whose freshest tick is older than this MIGHT be stale —
+ * whether it is REPORTED as Disconnected is decided by
+ * hybridStaleFeedDisconnected (failure evidence), never by silence
+ * alone. */
 export const HYBRID_STALE_MS = 30_000;
 /** Below this sample size a market has Insufficient Data. */
 export const HYBRID_MIN_SAMPLE = 50;
@@ -800,7 +811,38 @@ const percent1 = (value: number): number => Math.round(value * 10) / 10;
  * refresh: a market that has NEVER streamed a live tick is still
  * Connecting/Loading — quiet history epochs must not read as a
  * disconnection (disconnection-repair task §3). */
-export type HybridFeedLiveState = { everLive: boolean; loading: boolean };
+/** The lab's live view of one market's feed. The optional evidence
+ * fields (owned/subscribed/ownAttempts/probePending) let the monitor
+ * distinguish a GENUINE disconnection from ordinary tick silence:
+ * silence on a healthy owned stream (quiet/closed market) is never
+ * reported as Disconnected — only lost ownership without a probe in
+ * flight, or failing resubscription attempts, are. */
+export type HybridFeedLiveState = {
+    everLive: boolean;
+    loading: boolean;
+    owned?: boolean;
+    subscribed?: boolean;
+    ownAttempts?: number;
+    probePending?: boolean;
+};
+
+/** True ONLY when tick silence is backed by failure evidence:
+ *  • resubscription attempts failing (ownAttempts > 0), or
+ *  • ownership lost (forget/error/reconnect restore) with no freshness
+ *    probe in flight (probePending).
+ * A feed still reporting ownership (with or without a probe) is a
+ * healthy stream awaiting the next tick — quiet markets, closed
+ * sessions and throttled tabs must NOT flash Disconnected. Callers
+ * that pass only the legacy {everLive, loading} shape keep the
+ * historical silence-based semantics. */
+export const hybridStaleFeedDisconnected = (feed: HybridFeedLiveState | undefined): boolean => {
+    if (!feed || feed.everLive !== true) return false;
+    if ((feed.ownAttempts ?? 0) > 0) return true;
+    const evidenceProvided =
+        feed.owned !== undefined || feed.subscribed !== undefined || feed.probePending !== undefined;
+    if (!evidenceProvided) return true;
+    return feed.owned !== true && feed.probePending !== true;
+};
 
 export const buildHybridMonitorEntry = (
     symbol: string,
@@ -820,11 +862,15 @@ export const buildHybridMonitorEntry = (
             feed?.everLive === true &&
             (tracker?.observedAt ?? 0) > 0 &&
             Date.now() - (tracker?.observedAt ?? 0) > HYBRID_STALE_MS;
+        // Silence alone is not disconnection: a quiet market with its
+        // subscription intact keeps honest statuses (comparative
+        // repair — the reference monitor never flags silence).
+        const disconnected = stale && hybridStaleFeedDisconnected(feed);
         return {
             symbol,
             displayName,
             enabled,
-            status: !enabled ? 'not_qualified' : stale ? 'disconnected' : 'insufficient',
+            status: !enabled ? 'not_qualified' : disconnected ? 'disconnected' : 'insufficient',
             ready: false,
             lastDigit: tracker?.lastDigit ?? null,
             observedAt: tracker?.observedAt ?? 0,
@@ -840,7 +886,7 @@ export const buildHybridMonitorEntry = (
             recoveryEligible: false,
             reason: !enabled
                 ? 'Disabled / Not monitored'
-                : stale
+                : disconnected
                   ? 'Disconnected — waiting for fresh ticks'
                   : feed?.loading
                     ? 'Collecting tick history…'
@@ -892,10 +938,12 @@ export const buildHybridMonitorEntry = (
     // Status ladder — Qualified only on a LIVE qualifying condition,
     // Near Qualification on real building state, Insufficient Data below
     // the minimum sample, Disconnected ONLY when a previously-live feed
-    // went silent beyond the stale threshold.
+    // went silent AND failure evidence exists (lost ownership without a
+    // probe in flight, or failing resubscription attempts). Ordinary
+    // tick silence on an owned stream is not a disconnection.
     const stale = feed?.everLive === true && Date.now() - tracker.observedAt > HYBRID_STALE_MS;
     let status: HybridMonitorStatus;
-    if (stale) {
+    if (stale && hybridStaleFeedDisconnected(feed)) {
         status = 'disconnected';
     } else if (distribution.sampleSize < HYBRID_MIN_SAMPLE) {
         status = 'insufficient';

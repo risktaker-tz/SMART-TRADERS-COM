@@ -37,6 +37,7 @@ import {
     isValidHybridUnderPrediction,
     normalizeHybridRecoveryMode,
     HYBRID_HISTORY_REQUEST_SHAPE,
+    HYBRID_REOWN_REARM_MS,
     HYBRID_OVER_MIN_DIGITS_DEFAULT,
     HYBRID_UNDER_MIN_DIGITS_DEFAULT,
     observeHybridTick,
@@ -948,6 +949,104 @@ describe('Hybrid Automation engine — per-market isolation (blueprint §4)', ()
                 loading: false,
             });
             expect(entry.status).toBe('qualified');
+        });
+
+        it('tick SILENCE on a healthy owned stream is NOT Disconnected (comparative stability repair)', () => {
+            const tracker = createHybridMarketTracker('M', 1000, 2, 8, 3, 3);
+            tracker.observedAt = now - staleMs;
+            // Ownership intact, no failed attempts, no probe in flight —
+            // a quiet/closed market, exactly what the reference monitor
+            // never alarms on.
+            const entry = buildHybridMonitorEntry('M', 'Market', true, tracker, { sampleSize: 0 } as never, {
+                everLive: true,
+                loading: false,
+                owned: true,
+                subscribed: true,
+                ownAttempts: 0,
+                probePending: false,
+            });
+            expect(entry.status).toBe('insufficient');
+            expect(entry.reason).toBe('Awaiting live ticks…');
+        });
+
+        it('a freshness probe in flight keeps the row calm until it resolves', () => {
+            const tracker = createHybridMarketTracker('M', 1000, 2, 8, 3, 3);
+            tracker.observedAt = now - staleMs;
+            const entry = buildHybridMonitorEntry('M', 'Market', true, tracker, { sampleSize: 0 } as never, {
+                everLive: true,
+                loading: false,
+                owned: false,
+                subscribed: false,
+                ownAttempts: 0,
+                probePending: true,
+            });
+            expect(entry.status).toBe('insufficient');
+        });
+
+        it('failure evidence disconnects: failed resubscription attempts', () => {
+            const tracker = createHybridMarketTracker('M', 1000, 2, 8, 3, 3);
+            tracker.observedAt = now - staleMs;
+            const entry = buildHybridMonitorEntry('M', 'Market', true, tracker, { sampleSize: 0 } as never, {
+                everLive: true,
+                loading: false,
+                owned: false,
+                subscribed: false,
+                ownAttempts: 2,
+                probePending: false,
+            });
+            expect(entry.status).toBe('disconnected');
+        });
+
+        it('failure evidence disconnects: ownership lost with no probe in flight', () => {
+            const tracker = createHybridMarketTracker('M', 1000, 2, 8, 3, 3);
+            tracker.observedAt = now - staleMs;
+            const entry = buildHybridMonitorEntry('M', 'Market', true, tracker, { sampleSize: 0 } as never, {
+                everLive: true,
+                loading: false,
+                owned: false,
+                subscribed: false,
+                ownAttempts: 0,
+                probePending: false,
+            });
+            expect(entry.status).toBe('disconnected');
+        });
+
+        it('a full-sample market that goes silent on a healthy stream keeps its REAL stats, not Disconnected', () => {
+            const tracker = createHybridMarketTracker('M', 1000, 2, 8, 3, 3);
+            tracker.observedAt = now - staleMs;
+            const distribution = {
+                sampleSize: 120,
+                counts: Array.from({ length: 10 }, () => 12),
+                ranks: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+                percentages: Array.from({ length: 10 }, () => 10),
+                equalityGap: 0,
+                pattern: 'B' as const,
+            } as never;
+            const entry = buildHybridMonitorEntry('M', 'Market', true, tracker, distribution, {
+                everLive: true,
+                loading: false,
+                owned: true,
+                subscribed: true,
+                ownAttempts: 0,
+                probePending: false,
+            });
+            // Genuine disconnection would hide a working market's data;
+            // quiet silence keeps the ladder on the real sample.
+            expect(entry.status).toBe('qualified');
+        });
+
+        it('the freshness probe re-arms on silent owned feeds so dead streams are always re-probed', () => {
+            const feed = {
+                owned: true,
+                subscriptionId: 'sub-1',
+                seq: 5,
+                observedAt: now - 31_000,
+                reownedAt: now - HYBRID_REOWN_REARM_MS - 5_000,
+                ticksSinceReown: 0,
+            };
+            expect(hybridNeedsFreshnessReown(feed, now)).toBe(true);
+            const recentlyProbed = { ...feed, reownedAt: now - 10_000 };
+            expect(hybridNeedsFreshnessReown(recentlyProbed, now)).toBe(false);
         });
     });
 
