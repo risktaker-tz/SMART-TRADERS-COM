@@ -4,6 +4,7 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import {
     applyTradingLabDefaultsV2,
     applyTradingLabDefaultsV3,
+    applyTradingLabDefaultsV4,
     calculateNextStake,
     canOpenBeforeSettlement,
     checkBarrierCountCondition,
@@ -51,9 +52,12 @@ describe('Trading Lab entry condition', () => {
         localStorage.removeItem('digit_trading_lab_config');
         expect(loadAllConfigs().over_under_automation.ouAutomationPullbacks).toBe(2);
 
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
-            over_under_automation: { ouAutomationPullbacks: 1 },
-        }));
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                over_under_automation: { ouAutomationPullbacks: 1 },
+            })
+        );
         expect(loadAllConfigs().over_under_automation.ouAutomationPullbacks).toBe(1);
         localStorage.removeItem('digit_trading_lab_config');
     });
@@ -78,9 +82,12 @@ describe('Trading Lab entry condition', () => {
     });
 
     it('preserves an existing Matches Tool execution-mode preference', () => {
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
-            matches_tool: { executionMode: 'conditions' },
-        }));
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                matches_tool: { executionMode: 'conditions' },
+            })
+        );
 
         expect(loadAllConfigs().matches_tool.executionMode).toBe('conditions');
         localStorage.removeItem('digit_trading_lab_config');
@@ -261,14 +268,16 @@ describe('Accumulator configuration — zip-faithful fixed stake', () => {
 });
 
 describe('Trading Lab defaults migration v3 — Accumulators default growth 1% → 3%', () => {
-    const readBlob = (): Record<string, any> =>
-        JSON.parse(localStorage.getItem('digit_trading_lab_config') || '{}');
+    const readBlob = (): Record<string, any> => JSON.parse(localStorage.getItem('digit_trading_lab_config') || '{}');
 
     it('flips the old implicit 1% default to 3% exactly once and writes the marker', () => {
         localStorage.clear();
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
-            accumulators: { accumulatorGrowthRate: 0.01, mmType: 'none' },
-        }));
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                accumulators: { accumulatorGrowthRate: 0.01, mmType: 'none' },
+            })
+        );
         const configs = loadAllConfigs();
         // The chart's growing barriers follow the standalone app's
         // canonical 3% per tick unless the user changes it.
@@ -279,9 +288,12 @@ describe('Trading Lab defaults migration v3 — Accumulators default growth 1% �
 
     it('preserves every explicitly-chosen growth rate other than the old default', () => {
         localStorage.clear();
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
-            accumulators: { accumulatorGrowthRate: 0.05 },
-        }));
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                accumulators: { accumulatorGrowthRate: 0.05 },
+            })
+        );
         expect(loadAllConfigs().accumulators.accumulatorGrowthRate).toBe(0.05);
         expect(readBlob().accumulators.accumulatorGrowthRate).toBe(0.05);
         expect(readBlob().dtl_defaults_v3_applied).toBe(true);
@@ -289,9 +301,12 @@ describe('Trading Lab defaults migration v3 — Accumulators default growth 1% �
 
     it('never re-flips after the marker exists — re-choosing 1% sticks', () => {
         localStorage.clear();
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
-            accumulators: { accumulatorGrowthRate: 0.01 },
-        }));
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                accumulators: { accumulatorGrowthRate: 0.01 },
+            })
+        );
         loadAllConfigs(); // first run flips 0.01 → 0.03 + marks
         // The user deliberately re-chooses 1% afterwards.
         const blob = readBlob();
@@ -316,8 +331,7 @@ describe('Trading Lab defaults migration v3 — Accumulators default growth 1% �
 });
 
 describe('Trading Lab defaults migration v2', () => {
-    const readBlob = (): Record<string, any> =>
-        JSON.parse(localStorage.getItem('digit_trading_lab_config') || '{}');
+    const readBlob = (): Record<string, any> => JSON.parse(localStorage.getItem('digit_trading_lab_config') || '{}');
 
     it('loads the new defaults for a fresh install (sound on, duration 1, back-to-back, countdown off)', () => {
         localStorage.clear();
@@ -334,13 +348,16 @@ describe('Trading Lab defaults migration v2', () => {
 
     it('flips the legacy implicit defaults exactly once and writes the marker', () => {
         localStorage.clear();
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
-            settlementSoundsEnabled: false,
-            rise_fall: { purchaseDuration: 3, executionMode: 'conditions', riseFallHedgeCountdown: true },
-            even_odd: { executionMode: 'conditions' },
-            over_under: { executionMode: 'conditions' },
-            matches_tool: { executionMode: 'conditions' },
-        }));
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                settlementSoundsEnabled: false,
+                rise_fall: { purchaseDuration: 3, executionMode: 'conditions', riseFallHedgeCountdown: true },
+                even_odd: { executionMode: 'conditions' },
+                over_under: { executionMode: 'conditions' },
+                matches_tool: { executionMode: 'conditions' },
+            })
+        );
         const configs = loadAllConfigs();
         expect(configs.rise_fall.purchaseDuration).toBe(1);
         expect(configs.rise_fall.riseFallHedgeCountdown).toBe(false);
@@ -356,9 +373,12 @@ describe('Trading Lab defaults migration v2', () => {
 
     it('never re-flips after the marker exists — explicit re-choices stick', () => {
         localStorage.clear();
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
-            rise_fall: { purchaseDuration: 3, executionMode: 'conditions' },
-        }));
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                rise_fall: { purchaseDuration: 3, executionMode: 'conditions' },
+            })
+        );
         loadAllConfigs(); // first run flips + marks
         // The user deliberately re-chooses the old values afterwards.
         const blob = readBlob();
@@ -372,10 +392,13 @@ describe('Trading Lab defaults migration v2', () => {
 
     it('preserves stored values that differ from the old defaults', () => {
         localStorage.clear();
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
-            rise_fall: { purchaseDuration: 5, executionMode: 'continuous_recovery_analysis' },
-            even_odd: { executionMode: 'continuous' },
-        }));
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                rise_fall: { purchaseDuration: 5, executionMode: 'continuous_recovery_analysis' },
+                even_odd: { executionMode: 'continuous' },
+            })
+        );
         const configs = loadAllConfigs();
         expect(configs.rise_fall.purchaseDuration).toBe(5);
         expect(configs.rise_fall.executionMode).toBe('continuous_recovery_analysis');
@@ -384,10 +407,13 @@ describe('Trading Lab defaults migration v2', () => {
 
     it('is idempotent — running it twice changes nothing the second time', () => {
         localStorage.clear();
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
-            settlementSoundsEnabled: false,
-            rise_fall: { purchaseDuration: 3, executionMode: 'conditions' },
-        }));
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                settlementSoundsEnabled: false,
+                rise_fall: { purchaseDuration: 3, executionMode: 'conditions' },
+            })
+        );
         applyTradingLabDefaultsV2();
         const afterFirst = readBlob();
         applyTradingLabDefaultsV2();
@@ -420,12 +446,15 @@ describe('Trading Lab digit barrier count trigger', () => {
     });
 
     it('restores legacy saved strategies without barrier-count fields using safe defaults', () => {
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
-            over_under: {
-                prediction: 'over',
-                entryPoint: { enabled: true, digitTrigger: 'most_1', lookback: 500 },
-            },
-        }));
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                over_under: {
+                    prediction: 'over',
+                    entryPoint: { enabled: true, digitTrigger: 'most_1', lookback: 500 },
+                },
+            })
+        );
 
         const restored = loadAllConfigs().over_under;
 
@@ -504,7 +533,10 @@ describe('Trading Lab digit barrier count trigger', () => {
 
         expect(breakout.matched).toBe(true);
         expect(breakout.qualifyingCount).toBe(2);
-        expect(checkBarrierCountCondition([3, 7, 6], settings({ matchMode: 'exact', direction: 'above', barrier: 6 })).matched).toBe(false);
+        expect(
+            checkBarrierCountCondition([3, 7, 6], settings({ matchMode: 'exact', direction: 'above', barrier: 6 }))
+                .matched
+        ).toBe(false);
     });
 
     it('Test G — exact fires immediately on the Xth qualifying digit for ABOVE with no breakout', () => {
@@ -618,11 +650,7 @@ describe('Trading Lab purchase serialization', () => {
     });
 
     it('prefers another qualified auto market after a completed cycle', () => {
-        const candidates = [
-            { symbol: '1HZ10V' },
-            { symbol: 'R_25' },
-            { symbol: 'R_50' },
-        ];
+        const candidates = [{ symbol: '1HZ10V' }, { symbol: 'R_25' }, { symbol: 'R_50' }];
 
         expect(getPreferredAutoMarketCandidateIndex(candidates, null)).toBe(0);
         expect(getPreferredAutoMarketCandidateIndex(candidates, '1HZ10V')).toBe(1);
@@ -630,16 +658,18 @@ describe('Trading Lab purchase serialization', () => {
     });
 
     it('rotates fresh auto-market scanning after the previous cycle market', () => {
-        const markets = [
-            { symbol: '1HZ10V' },
-            { symbol: 'R_25' },
-            { symbol: 'R_50' },
-        ];
+        const markets = [{ symbol: '1HZ10V' }, { symbol: 'R_25' }, { symbol: 'R_50' }];
 
-        expect(rotateAutoMarketsAfterSymbol(markets, '1HZ10V').map(market => market.symbol))
-            .toEqual(['R_25', 'R_50', '1HZ10V']);
-        expect(rotateAutoMarketsAfterSymbol(markets, 'R_50').map(market => market.symbol))
-            .toEqual(['1HZ10V', 'R_25', 'R_50']);
+        expect(rotateAutoMarketsAfterSymbol(markets, '1HZ10V').map(market => market.symbol)).toEqual([
+            'R_25',
+            'R_50',
+            '1HZ10V',
+        ]);
+        expect(rotateAutoMarketsAfterSymbol(markets, 'R_50').map(market => market.symbol)).toEqual([
+            '1HZ10V',
+            'R_25',
+            'R_50',
+        ]);
         expect(markets.map(market => market.symbol)).toEqual(['1HZ10V', 'R_25', 'R_50']);
     });
 
@@ -650,11 +680,13 @@ describe('Trading Lab purchase serialization', () => {
         //            contracts settle in the background and never block the
         //            next purchase (default-bot fastTickExecutionEnabled).
         // The money-management type shapes the stake only — never the cadence.
-        (['none', 'martingale', 'add', 'percentage', 'compound_win', 'compound_loss', 'cwr'] as const).forEach(mmType => {
-            expect(canOpenBeforeSettlement('fast', mmType)).toBe(true);
-            expect(canOpenBeforeSettlement('medium', mmType)).toBe(false);
-            expect(canOpenBeforeSettlement('normal', mmType)).toBe(false);
-        });
+        (['none', 'martingale', 'add', 'percentage', 'compound_win', 'compound_loss', 'cwr'] as const).forEach(
+            mmType => {
+                expect(canOpenBeforeSettlement('fast', mmType)).toBe(true);
+                expect(canOpenBeforeSettlement('medium', mmType)).toBe(false);
+                expect(canOpenBeforeSettlement('normal', mmType)).toBe(false);
+            }
+        );
     });
 
     it('keeps Medium result-serial (one trade at a time) while Fast mirrors the default bot overlap', () => {
@@ -714,10 +746,18 @@ describe('Trading Lab money management', () => {
             activationCount: 2,
         };
 
-        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 1, currentStake: 9 }, 100)).toBe(0.35);
-        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 2, currentStake: 9 }, 100)).toBe(0.7);
-        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 3, currentStake: 9 }, 100)).toBe(1.4);
-        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 4, currentStake: 9 }, 100)).toBe(2.8);
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 1, currentStake: 9 }, 100)).toBe(
+            0.35
+        );
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 2, currentStake: 9 }, 100)).toBe(
+            0.7
+        );
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 3, currentStake: 9 }, 100)).toBe(
+            1.4
+        );
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 4, currentStake: 9 }, 100)).toBe(
+            2.8
+        );
     });
 
     it('uses the current available balance when percentage MM activates', () => {
@@ -806,20 +846,25 @@ describe('Trading Lab money management', () => {
     });
 
     it('reports a cycle reset when cycle-relative profit reaches the configured reset target', () => {
-        const result = processTradeResult(0.5, {
-            ...DEFAULT_CONFIG,
-            mmType: 'martingale',
-            takeProfit: 0,
-            resetStakeEnabled: true,
-            resetStakeTrigger: 'profit_gte',
-            resetStakeProfitMode: 'custom',
-            resetStakeProfitThreshold: 0.5,
-        }, {
-            ...DEFAULT_SESSION,
-            sessionPnl: 10,
-            mmCycleStartPnl: 10,
-            currentStake: 0.7,
-        }, 100);
+        const result = processTradeResult(
+            0.5,
+            {
+                ...DEFAULT_CONFIG,
+                mmType: 'martingale',
+                takeProfit: 0,
+                resetStakeEnabled: true,
+                resetStakeTrigger: 'profit_gte',
+                resetStakeProfitMode: 'custom',
+                resetStakeProfitThreshold: 0.5,
+            },
+            {
+                ...DEFAULT_SESSION,
+                sessionPnl: 10,
+                mmCycleStartPnl: 10,
+                currentStake: 0.7,
+            },
+            100
+        );
 
         expect(result.mmCycleJustReset).toBe(true);
         expect(result.session.currentStake).toBe(0.35);
@@ -833,19 +878,24 @@ describe('Trading Lab money management', () => {
         ['compound_win', 0.7],
         ['compound_loss', 0.7],
     ] as const)('uses base stake as the Profit >= X reset threshold for %s', (mmType, currentStake) => {
-        const result = processTradeResult(0.35, {
-            ...DEFAULT_CONFIG,
-            mmType,
-            activationTrigger: 'loss',
-            resetStakeEnabled: true,
-            resetStakeTrigger: 'profit_gte',
-            resetStakeProfitMode: 'base_stake',
-        }, {
-            ...DEFAULT_SESSION,
-            currentStake,
-            sessionPnl: 4,
-            mmCycleStartPnl: 4,
-        }, 100);
+        const result = processTradeResult(
+            0.35,
+            {
+                ...DEFAULT_CONFIG,
+                mmType,
+                activationTrigger: 'loss',
+                resetStakeEnabled: true,
+                resetStakeTrigger: 'profit_gte',
+                resetStakeProfitMode: 'base_stake',
+            },
+            {
+                ...DEFAULT_SESSION,
+                currentStake,
+                sessionPnl: 4,
+                mmCycleStartPnl: 4,
+            },
+            100
+        );
 
         expect(result.mmCycleJustReset).toBe(true);
         expect(result.session.currentStake).toBe(0.35);
@@ -1052,10 +1102,9 @@ describe('Trading Lab money management', () => {
         expect(recoveryWin.mmCycleJustReset).toBe(true);
         expect(recoveryWin.session.currentStake).toBe(0.35);
         expect(recoveryWin.session.isRecoveryMode).toBe(false);
-        expect(shouldResumeAnalysisAfterCycleReset(
-            'continuous_recovery_analysis',
-            recoveryWin.mmCycleJustReset,
-        )).toBe(true);
+        expect(shouldResumeAnalysisAfterCycleReset('continuous_recovery_analysis', recoveryWin.mmCycleJustReset)).toBe(
+            true
+        );
     });
 
     it('resets after one configured recovery loss without counting the activation loss', () => {
@@ -1075,10 +1124,9 @@ describe('Trading Lab money management', () => {
         expect(recoveryLoss.mmCycleJustReset).toBe(true);
         expect(recoveryLoss.session.currentStake).toBe(0.35);
         expect(recoveryLoss.session.isRecoveryMode).toBe(false);
-        expect(shouldResumeAnalysisAfterCycleReset(
-            'continuous_recovery_analysis',
-            recoveryLoss.mmCycleJustReset,
-        )).toBe(true);
+        expect(shouldResumeAnalysisAfterCycleReset('continuous_recovery_analysis', recoveryLoss.mmCycleJustReset)).toBe(
+            true
+        );
     });
 
     it('uses the shared cycle-relative profit reset during active CWR recovery', () => {
@@ -1147,12 +1195,14 @@ describe('Trading Lab proposal payloads', () => {
     it('matches numeric Deriv settlement IDs to string purchase IDs without fabricating a timeout result', async () => {
         let messageHandler: ((message: unknown) => void) | null = null;
         const send = jest.fn().mockResolvedValue({});
-        (api_base as unknown as {
-            api: {
-                send: jest.Mock;
-                onMessage: jest.Mock;
-            };
-        }).api = {
+        (
+            api_base as unknown as {
+                api: {
+                    send: jest.Mock;
+                    onMessage: jest.Mock;
+                };
+            }
+        ).api = {
             send,
             onMessage: jest.fn(() => ({
                 subscribe: jest.fn((handler: (message: unknown) => void) => {
@@ -1175,10 +1225,7 @@ describe('Trading Lab proposal payloads', () => {
             },
         });
 
-        expect(onSettled).toHaveBeenCalledWith(
-            0.25,
-            expect.objectContaining({ contract_id: 12345, is_sold: 1 })
-        );
+        expect(onSettled).toHaveBeenCalledWith(0.25, expect.objectContaining({ contract_id: 12345, is_sold: 1 }));
         settlement.unsubscribe();
     });
 
@@ -1216,27 +1263,33 @@ describe('Trading Lab proposal payloads', () => {
                 subscription: { id: `sub-${proposalSeq}` },
             });
         });
-        (api_base as unknown as {
-            api: {
-                send: jest.Mock;
-                onMessage: jest.Mock;
-            };
-        }).api = {
+        (
+            api_base as unknown as {
+                api: {
+                    send: jest.Mock;
+                    onMessage: jest.Mock;
+                };
+            }
+        ).api = {
             send,
             onMessage: jest.fn(() => ({ subscribe: jest.fn(() => ({ unsubscribe })) })),
         };
 
-        const purchaseWithStake = (stake: number) => purchaseDigitContract({
-            symbol: 'R_100',
-            currency: 'USD',
-            stake,
-            contractType: 'DIGITEVEN',
-            duration: 1,
-            durationUnit: 't',
-        }, { useHotProposal: true });
+        const purchaseWithStake = (stake: number) =>
+            purchaseDigitContract(
+                {
+                    symbol: 'R_100',
+                    currency: 'USD',
+                    stake,
+                    contractType: 'DIGITEVEN',
+                    duration: 1,
+                    durationUnit: 't',
+                },
+                { useHotProposal: true }
+            );
 
         // Nine distinct stakes — one past the stream limit.
-        const stakes = [0.35, 0.36, 0.37, 0.38, 0.39, 0.40, 0.41, 0.42, 0.43];
+        const stakes = [0.35, 0.36, 0.37, 0.38, 0.39, 0.4, 0.41, 0.42, 0.43];
         for (const stake of stakes) {
             const result = await purchaseWithStake(stake);
             expect(result?.error).toBeUndefined();
@@ -1256,7 +1309,8 @@ describe('Trading Lab proposal payloads', () => {
 
     it('opens a subscribed hot proposal stream after accepting a Fast Tick purchase', async () => {
         const unsubscribe = jest.fn();
-        const send = jest.fn()
+        const send = jest
+            .fn()
             .mockResolvedValueOnce({
                 proposal: { id: 'hot-proposal-1', ask_price: '0.35' },
             })
@@ -1265,24 +1319,29 @@ describe('Trading Lab proposal payloads', () => {
                 proposal: { id: 'hot-proposal-2', ask_price: '0.35' },
                 subscription: { id: 'hot-sub-1' },
             });
-        (api_base as unknown as {
-            api: {
-                send: jest.Mock;
-                onMessage: jest.Mock;
-            };
-        }).api = {
+        (
+            api_base as unknown as {
+                api: {
+                    send: jest.Mock;
+                    onMessage: jest.Mock;
+                };
+            }
+        ).api = {
             send,
             onMessage: jest.fn(() => ({ subscribe: jest.fn(() => ({ unsubscribe })) })),
         };
 
-        await purchaseDigitContract({
-            symbol: 'R_100',
-            currency: 'USD',
-            stake: 0.35,
-            contractType: 'DIGITEVEN',
-            duration: 1,
-            durationUnit: 't',
-        }, { useHotProposal: true });
+        await purchaseDigitContract(
+            {
+                symbol: 'R_100',
+                currency: 'USD',
+                stake: 0.35,
+                contractType: 'DIGITEVEN',
+                duration: 1,
+                durationUnit: 't',
+            },
+            { useHotProposal: true }
+        );
 
         expect(send.mock.calls[0][0]).toMatchObject({ proposal: 1 });
         expect(send.mock.calls[0][0].subscribe).toBeUndefined();
@@ -1340,7 +1399,13 @@ describe('Trading Lab proposal payloads', () => {
             // One more proposal push arrives, then the stream goes quiet while
             // time advances past the freshness window (server-side the quoted
             // id is already dead).
-            subscribers[0]?.({ data: { msg_type: 'proposal', proposal: { id: 'stale-1', ask_price: '0.35' }, subscription: { id: 'hot-sub-2' } } });
+            subscribers[0]?.({
+                data: {
+                    msg_type: 'proposal',
+                    proposal: { id: 'stale-1', ask_price: '0.35' },
+                    subscription: { id: 'hot-sub-2' },
+                },
+            });
             nowSpy.mockReturnValue(1_000_000 + 5_000);
 
             // The second purchase must NEVER buy the dead id: the quiet stream
@@ -1411,7 +1476,13 @@ describe('Trading Lab proposal payloads', () => {
 
             // Let post-acceptance warm-up finish before simulating a quiet stream.
             for (let turn = 0; turn < 4; turn++) await Promise.resolve();
-            subscribers[0]?.({ data: { msg_type: 'proposal', proposal: { id: 'stale-1', ask_price: '0.35' }, subscription: { id: 'hot-sub-2' } } });
+            subscribers[0]?.({
+                data: {
+                    msg_type: 'proposal',
+                    proposal: { id: 'stale-1', ask_price: '0.35' },
+                    subscription: { id: 'hot-sub-2' },
+                },
+            });
             nowSpy.mockReturnValue(1_000_000 + 5_000);
             hangRearm = true;
 
@@ -1438,11 +1509,16 @@ describe('Trading Lab proposal payloads', () => {
     });
 
     it('recovers an unknown-proposal buy rejection with one immediate fresh proposal and buy', async () => {
-        const send = jest.fn()
+        const send = jest
+            .fn()
             .mockResolvedValueOnce({ proposal: { id: 'p-1', ask_price: '0.35' } })
-            .mockResolvedValueOnce({ error: { code: 'UnknownContractProposal', message: 'Unknown contract proposal.' } })
+            .mockResolvedValueOnce({
+                error: { code: 'UnknownContractProposal', message: 'Unknown contract proposal.' },
+            })
             .mockResolvedValueOnce({ proposal: { id: 'p-2', ask_price: '0.36' } })
-            .mockResolvedValueOnce({ buy: { contract_id: 'c-2', buy_price: '0.36', payout: '0.70', balance_after: '100' } });
+            .mockResolvedValueOnce({
+                buy: { contract_id: 'c-2', buy_price: '0.36', payout: '0.70', balance_after: '100' },
+            });
         (api_base as unknown as { api: unknown }).api = { send };
 
         const result = await purchaseDigitContract({
@@ -1464,9 +1540,12 @@ describe('Trading Lab proposal payloads', () => {
     });
 
     it('surfaces a proposal rejection honestly when the unknown-proposal recovery itself fails', async () => {
-        const send = jest.fn()
+        const send = jest
+            .fn()
             .mockResolvedValueOnce({ proposal: { id: 'p-9', ask_price: '0.35' } })
-            .mockResolvedValueOnce({ error: { code: 'UnknownContractProposal', message: 'Unknown contract proposal.' } })
+            .mockResolvedValueOnce({
+                error: { code: 'UnknownContractProposal', message: 'Unknown contract proposal.' },
+            })
             .mockResolvedValueOnce({ error: { code: 'RateLimit', message: 'Too many requests' } });
         (api_base as unknown as { api: unknown }).api = { send };
 
@@ -1484,7 +1563,8 @@ describe('Trading Lab proposal payloads', () => {
     });
 
     it('omits barrier for contracts that do not accept one', async () => {
-        const send = jest.fn()
+        const send = jest
+            .fn()
             .mockResolvedValueOnce({ proposal: { id: 'proposal-1', ask_price: '0.35' } })
             .mockResolvedValueOnce({ buy: { contract_id: 'contract-1', buy_price: '0.35' } });
         (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
@@ -1512,7 +1592,8 @@ describe('Trading Lab proposal payloads', () => {
     });
 
     it('includes barrier only for contracts that require it', async () => {
-        const send = jest.fn()
+        const send = jest
+            .fn()
             .mockResolvedValueOnce({ proposal: { id: 'proposal-2', ask_price: '0.35' } })
             .mockResolvedValueOnce({ buy: { contract_id: 'contract-2', buy_price: '0.35' } });
         (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
@@ -1532,16 +1613,25 @@ describe('Trading Lab proposal payloads', () => {
 
     it('does not submit a buy when Stop occurs while the proposal is pending', async () => {
         let resolveProposal: (value: unknown) => void = () => undefined;
-        const proposal = new Promise(resolve => { resolveProposal = resolve; });
-        const send = jest.fn((request: Record<string, unknown>) => request.proposal
-            ? proposal
-            : Promise.resolve({ buy: { contract_id: 'must-not-buy' } }));
+        const proposal = new Promise(resolve => {
+            resolveProposal = resolve;
+        });
+        const send = jest.fn((request: Record<string, unknown>) =>
+            request.proposal ? proposal : Promise.resolve({ buy: { contract_id: 'must-not-buy' } })
+        );
         (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
         let running = true;
 
-        const pending = purchaseDigitContract({
-            symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITEVEN', duration: 1,
-        }, { shouldContinue: () => running });
+        const pending = purchaseDigitContract(
+            {
+                symbol: 'R_100',
+                currency: 'USD',
+                stake: 0.35,
+                contractType: 'DIGITEVEN',
+                duration: 1,
+            },
+            { shouldContinue: () => running }
+        );
         running = false;
         resolveProposal({ proposal: { id: 'proposal-stop', ask_price: '0.35' } });
         const result = await pending;
@@ -1552,16 +1642,25 @@ describe('Trading Lab proposal payloads', () => {
 
     it('uses the abort signal as a hard stop before a pending proposal can become a buy', async () => {
         let resolveProposal: (value: unknown) => void = () => undefined;
-        const proposal = new Promise(resolve => { resolveProposal = resolve; });
-        const send = jest.fn((request: Record<string, unknown>) => request.proposal
-            ? proposal
-            : Promise.resolve({ buy: { contract_id: 'must-not-buy' } }));
+        const proposal = new Promise(resolve => {
+            resolveProposal = resolve;
+        });
+        const send = jest.fn((request: Record<string, unknown>) =>
+            request.proposal ? proposal : Promise.resolve({ buy: { contract_id: 'must-not-buy' } })
+        );
         (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
         const controller = new AbortController();
 
-        const pending = purchaseDigitContract({
-            symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITEVEN', duration: 1,
-        }, { signal: controller.signal });
+        const pending = purchaseDigitContract(
+            {
+                symbol: 'R_100',
+                currency: 'USD',
+                stake: 0.35,
+                contractType: 'DIGITEVEN',
+                duration: 1,
+            },
+            { signal: controller.signal }
+        );
         controller.abort();
         resolveProposal({ proposal: { id: 'proposal-stop', ask_price: '0.35' } });
         const result = await pending;
@@ -1599,9 +1698,11 @@ describe('Trading Lab proposal payloads', () => {
     });
 
     it('does not buy any hedge leg when one proposal is rejected', async () => {
-        const send = jest.fn((request: Record<string, unknown>) => request.contract_type === 'DIGITOVER'
-            ? Promise.resolve({ error: { message: 'Unavailable' } })
-            : Promise.resolve({ proposal: { id: 'proposal-under', ask_price: '0.35' } }));
+        const send = jest.fn((request: Record<string, unknown>) =>
+            request.contract_type === 'DIGITOVER'
+                ? Promise.resolve({ error: { message: 'Unavailable' } })
+                : Promise.resolve({ proposal: { id: 'proposal-under', ask_price: '0.35' } })
+        );
         (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
 
         const results = await purchaseDigitContractsBatch([
@@ -1614,16 +1715,21 @@ describe('Trading Lab proposal payloads', () => {
     });
 
     it('does not submit hedge buys when Stop occurs after proposal validation', async () => {
-        const send = jest.fn((request: Record<string, unknown>) => request.proposal
-            ? Promise.resolve({ proposal: { id: String(request.contract_type), ask_price: '0.35' } })
-            : Promise.resolve({ buy: { contract_id: 'must-not-buy' } }));
+        const send = jest.fn((request: Record<string, unknown>) =>
+            request.proposal
+                ? Promise.resolve({ proposal: { id: String(request.contract_type), ask_price: '0.35' } })
+                : Promise.resolve({ buy: { contract_id: 'must-not-buy' } })
+        );
         (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
         let running = true;
 
-        const pending = purchaseDigitContractsBatch([
-            { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITUNDER', barrier: 4, duration: 1 },
-            { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITOVER', barrier: 5, duration: 1 },
-        ], { shouldContinue: () => running });
+        const pending = purchaseDigitContractsBatch(
+            [
+                { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITUNDER', barrier: 4, duration: 1 },
+                { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITOVER', barrier: 5, duration: 1 },
+            ],
+            { shouldContinue: () => running }
+        );
         running = false;
         const results = await pending;
 
@@ -1645,9 +1751,11 @@ describe('Trading Lab proposal payloads', () => {
     });
 
     it('rejects a malformed buy response without a contract id', async () => {
-        const send = jest.fn((request: Record<string, unknown>) => request.proposal
-            ? Promise.resolve({ proposal: { id: String(request.contract_type), ask_price: '0.35' } })
-            : Promise.resolve({ buy: { buy_price: '0.35' } }));
+        const send = jest.fn((request: Record<string, unknown>) =>
+            request.proposal
+                ? Promise.resolve({ proposal: { id: String(request.contract_type), ask_price: '0.35' } })
+                : Promise.resolve({ buy: { buy_price: '0.35' } })
+        );
         (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
 
         const results = await purchaseDigitContractsBatch([
@@ -1673,13 +1781,16 @@ describe('Trading Lab supported-market discovery', () => {
             { symbol: 'frxEURUSD', display_name: 'EUR/USD', market: 'forex' },
         ];
         mockedApiBase.api = {
-            send: jest.fn(({ contracts_for }: { contracts_for: string }) => Promise.resolve({
-                contracts_for: {
-                    available: contracts_for === 'JD10'
-                        ? [{ contract_type: 'CALL' }]
-                        : [{ contract_type: 'DIGITMATCH' }, { contract_type: 'DIGITDIFF' }],
-                },
-            })),
+            send: jest.fn(({ contracts_for }: { contracts_for: string }) =>
+                Promise.resolve({
+                    contracts_for: {
+                        available:
+                            contracts_for === 'JD10'
+                                ? [{ contract_type: 'CALL' }]
+                                : [{ contract_type: 'DIGITMATCH' }, { contract_type: 'DIGITDIFF' }],
+                    },
+                })
+            ),
         };
 
         const markets = await discoverDigitMarkets();
@@ -1762,27 +1873,36 @@ describe('Trading Lab Differs Tool defaults and lifecycle', () => {
     });
 
     it('loadAllConfigs preserves a user-overridden differsMaximumRuns', () => {
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
-            differs_tool: { differsMaximumRuns: 5 },
-        }));
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                differs_tool: { differsMaximumRuns: 5 },
+            })
+        );
         const configs = loadAllConfigs();
         expect(configs.differs_tool.differsMaximumRuns).toBe(5);
         localStorage.removeItem('digit_trading_lab_config');
     });
 
     it('loadAllConfigs clamps an invalid differsMaximumRuns to 1', () => {
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
-            differs_tool: { differsMaximumRuns: 0 },
-        }));
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                differs_tool: { differsMaximumRuns: 0 },
+            })
+        );
         const configs = loadAllConfigs();
         expect(configs.differs_tool.differsMaximumRuns).toBe(1);
         localStorage.removeItem('digit_trading_lab_config');
     });
 
     it('loadAllConfigs falls back to 10 for a NaN stored differsMaximumRuns', () => {
-        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
-            differs_tool: { differsMaximumRuns: 'not-a-number' },
-        }));
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                differs_tool: { differsMaximumRuns: 'not-a-number' },
+            })
+        );
         const configs = loadAllConfigs();
         expect(configs.differs_tool.differsMaximumRuns).toBe(10);
         localStorage.removeItem('digit_trading_lab_config');
@@ -1935,7 +2055,7 @@ describe('Trading Lab Stake List money management', () => {
         const config = makeStakeListConfig(); // reset back to base after 1 win
         let session = DEFAULT_SESSION;
         session = processTradeResult(-0.35, config, session, 100).session; // next: 0.7
-        session = processTradeResult(-0.7, config, session, 100).session;  // next: 1.5
+        session = processTradeResult(-0.7, config, session, 100).session; // next: 1.5
         const win = processTradeResult(0.5, config, session, 100);
         expect(win.mmCycleJustReset).toBe(true);
         expect(win.nextStake).toBe(0.35);
@@ -1950,7 +2070,7 @@ describe('Trading Lab Stake List money management', () => {
         const config = makeStakeListConfig({ resetStakeEnabled: false });
         let session = DEFAULT_SESSION;
         session = processTradeResult(-0.35, config, session, 100).session; // consumed values[0]
-        session = processTradeResult(-0.7, config, session, 100).session;  // consumed values[1]
+        session = processTradeResult(-0.7, config, session, 100).session; // consumed values[1]
         // A win lapses the after-loss activation (basis stake next) but the
         // position is only ever reset by the configured reset rule.
         const win = processTradeResult(0.5, config, session, 100);
@@ -1989,14 +2109,22 @@ describe('Trading Lab Stake List money management', () => {
     });
 
     it('works with the existing activation triggers without any new trigger type', () => {
-        const drawdown = makeStakeListConfig({ activationTrigger: 'drawdown', activationCount: 0.5, resetStakeEnabled: false });
+        const drawdown = makeStakeListConfig({
+            activationTrigger: 'drawdown',
+            activationCount: 0.5,
+            resetStakeEnabled: false,
+        });
         let session = DEFAULT_SESSION;
         session = processTradeResult(-1, drawdown, session, 100).session;
         expect(calculateNextStake(drawdown, session, 100)).toBe(0.7);
         session = processTradeResult(-0.7, drawdown, session, 100).session;
         expect(calculateNextStake(drawdown, session, 100)).toBe(1.5);
 
-        const byTrades = makeStakeListConfig({ activationTrigger: 'total_trades', activationCount: 1, resetStakeEnabled: false });
+        const byTrades = makeStakeListConfig({
+            activationTrigger: 'total_trades',
+            activationCount: 1,
+            resetStakeEnabled: false,
+        });
         let tradesSession = DEFAULT_SESSION;
         tradesSession = processTradeResult(0.2, byTrades, tradesSession, 100).session;
         expect(calculateNextStake(byTrades, tradesSession, 100)).toBe(0.7);
@@ -2052,5 +2180,57 @@ describe('Trading Lab Stake List money management', () => {
         const reloaded = loadAllConfigs();
         expect(reloaded.over_under.stakeList).toBe('1, 2, 3');
         localStorage.removeItem('digit_trading_lab_config');
+    });
+
+    describe('applyTradingLabDefaultsV4 — Hybrid UNDER minimum-digits 2 → 3 (one-time)', () => {
+        beforeEach(() => {
+            localStorage.clear();
+        });
+
+        it('migrates the old shipped default 2 to 3 and records the marker', () => {
+            localStorage.setItem(
+                'digit_trading_lab_config',
+                JSON.stringify({ hybrid_automation: { hybridUnderMinDigits: 2 } })
+            );
+            applyTradingLabDefaultsV4();
+            const blob = JSON.parse(localStorage.getItem('digit_trading_lab_config') as string);
+            expect(blob.hybrid_automation.hybridUnderMinDigits).toBe(3);
+            expect(blob.dtl_defaults_v4_applied).toBe(true);
+        });
+
+        it('preserves deliberate non-default choices (1, 4) untouched', () => {
+            localStorage.setItem(
+                'digit_trading_lab_config',
+                JSON.stringify({ hybrid_automation: { hybridUnderMinDigits: 4 } })
+            );
+            applyTradingLabDefaultsV4();
+            const blob = JSON.parse(localStorage.getItem('digit_trading_lab_config') as string);
+            expect(blob.hybrid_automation.hybridUnderMinDigits).toBe(4);
+        });
+
+        it('never runs twice: a later explicit 2 is a user choice and stays', () => {
+            localStorage.setItem(
+                'digit_trading_lab_config',
+                JSON.stringify({ hybrid_automation: { hybridUnderMinDigits: 2 }, dtl_defaults_v4_applied: true })
+            );
+            applyTradingLabDefaultsV4();
+            const blob = JSON.parse(localStorage.getItem('digit_trading_lab_config') as string);
+            expect(blob.hybrid_automation.hybridUnderMinDigits).toBe(2);
+        });
+
+        it('records the marker on a fresh install and never throws on malformed storage', () => {
+            localStorage.setItem('digit_trading_lab_config', 'not-json');
+            expect(() => applyTradingLabDefaultsV4()).not.toThrow();
+            localStorage.removeItem('digit_trading_lab_config');
+            expect(() => applyTradingLabDefaultsV4()).not.toThrow();
+            expect(JSON.parse(localStorage.getItem('digit_trading_lab_config') as string).dtl_defaults_v4_applied).toBe(
+                true
+            );
+        });
+
+        it('DEFAULT_CONFIG exposes the 3/3 minimum-digit defaults', () => {
+            expect(DEFAULT_CONFIG.hybridOverMinDigits).toBe(3);
+            expect(DEFAULT_CONFIG.hybridUnderMinDigits).toBe(3);
+        });
     });
 });

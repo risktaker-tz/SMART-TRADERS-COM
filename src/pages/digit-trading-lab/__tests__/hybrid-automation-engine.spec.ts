@@ -21,6 +21,7 @@ import {
     HYBRID_RECOVERY_ATTEMPTS_DEFAULT,
     HYBRID_RECOVERY_MODE_DEFAULT,
     HYBRID_UNDER_BARRIER_DEFAULT,
+    HYBRID_UNDER_STREAK_MIN,
     hybridCandidateFor,
     hybridInitBackoffMs,
     hybridMergeHistoryWithLive,
@@ -35,6 +36,8 @@ import {
     isValidHybridOverPrediction,
     isValidHybridUnderPrediction,
     normalizeHybridRecoveryMode,
+    HYBRID_OVER_MIN_DIGITS_DEFAULT,
+    HYBRID_UNDER_MIN_DIGITS_DEFAULT,
     observeHybridTick,
     recordHybridRecoverySettlement,
     rankHybridCandidates,
@@ -298,7 +301,7 @@ describe('Hybrid Automation engine — recovery streaks (blueprint §6)', () => 
         void tracker;
     });
 
-    it('Under (default prediction 8) requires ≥2 consecutive digits strictly ABOVE 8 (i.e. 9s) then a breakout into 1–7; rejects 0, streak-side digits and shorter streaks', () => {
+    it('Under (default prediction 8, default minimum 3) requires ≥3 consecutive digits strictly ABOVE 8 (i.e. 9s) then a breakout into 1–7; rejects 0, streak-side digits and shorter streaks', () => {
         const base = { 0: 20, 1: 20, 2: 20, 3: 20, 4: 20, 5: 20, 6: 20, 7: 20 };
         // One-tick streak then 4 → NO signal.
         const single = (() => {
@@ -324,13 +327,23 @@ describe('Hybrid Automation engine — recovery streaks (blueprint §6)', () => 
             return observeHybridTick(next.tracker, 8, 3);
         })();
         expect(streakSide.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
-        // Two-tick streak then 7 → DIGITUNDER signal (7 is strictly
+        // Two-tick streak then 7 → NO signal at the new default minimum
+        // of 3 (the streak is shorter than the configured minimum).
+        const twoStreak = (() => {
+            const { tracker } = feed(seedForCounts({ 9: 20 }, base).concat([3]));
+            let next = observeHybridTick(tracker, 9, 1);
+            next = observeHybridTick(next.tracker, 9, 2);
+            return observeHybridTick(next.tracker, 7, 3);
+        })();
+        expect(twoStreak.signals.filter(signal => signal.kind === 'recovery')).toHaveLength(0);
+        // Three-tick streak then 7 → DIGITUNDER signal (7 is strictly
         // below 8 and not 0 — valid breakout under the new default).
         const valid = (() => {
             const { tracker } = feed(seedForCounts({ 9: 20 }, base).concat([3]));
             let next = observeHybridTick(tracker, 9, 1);
             next = observeHybridTick(next.tracker, 9, 2);
-            return observeHybridTick(next.tracker, 7, 3);
+            next = observeHybridTick(next.tracker, 9, 3);
+            return observeHybridTick(next.tracker, 7, 4);
         })();
         const underSignals = valid.signals.filter(signal => signal.kind === 'recovery');
         expect(underSignals).toHaveLength(1);
@@ -338,7 +351,7 @@ describe('Hybrid Automation engine — recovery streaks (blueprint §6)', () => 
             kind: 'recovery',
             side: 'under',
             contractType: 'DIGITUNDER',
-            streakLength: 2,
+            streakLength: 3,
         });
     });
 
@@ -347,7 +360,7 @@ describe('Hybrid Automation engine — recovery streaks (blueprint §6)', () => 
         // below 7 excluding 0 = {1..6}.
         expect(hybridUnderStreakDigits(7)).toEqual([8, 9]);
         expect(hybridUnderBreakoutDigits(7)).toEqual([1, 2, 3, 4, 5, 6]);
-        const under7 = createHybridMarketTracker('R_10', 1000, 2, 7);
+        const under7 = createHybridMarketTracker('R_10', 1000, 2, 7, 3, 2);
         expect(under7.underBarrier).toBe(7);
         let next = observeHybridTick(under7, 8, 1);
         next = observeHybridTick(next.tracker, 9, 2);
@@ -501,7 +514,8 @@ describe('Hybrid Automation engine — live monitor model (blueprint §3)', () =
             'Volatility 30',
             true,
             staleTracker,
-            analyzeHybridWindow(staleTracker.window)
+            analyzeHybridWindow(staleTracker.window),
+            { everLive: true, loading: false }
         );
         expect(staleRow.status).toBe('disconnected');
         // Not Qualified: fresh, enough data, no condition anywhere —
@@ -554,7 +568,8 @@ describe('Hybrid Automation engine — live monitor model (blueprint §3)', () =
             'Stale',
             true,
             { ...createHybridMarketTracker('R_20'), observedAt: Date.now() - 60_000 },
-            undefined
+            undefined,
+            { everLive: true, loading: false }
         );
         expect(stale.status).toBe('disconnected');
         const ordered = sortHybridMonitorEntries([stale, fresh]);
@@ -647,9 +662,9 @@ describe('Hybrid Automation engine — per-market isolation (blueprint §4)', ()
     });
 
     describe('Hybrid Automation engine — configured minimum-digit thresholds (prediction settings §3/§4)', () => {
-        it('creates trackers with the DEFAULT thresholds 3 (over) / 2 (under) and clamps invalid values', () => {
+        it('creates trackers with the DEFAULT thresholds 3 (over) / 3 (under) and clamps invalid values', () => {
             expect(createHybridMarketTracker('M').overMinDigits).toBe(3);
-            expect(createHybridMarketTracker('M').underMinDigits).toBe(2);
+            expect(createHybridMarketTracker('M').underMinDigits).toBe(3);
             const clamped = createHybridMarketTracker('M', 1000, 2, 8, 0, 99);
             expect(clamped.overMinDigits).toBe(1);
             expect(clamped.underMinDigits).toBe(10);
@@ -864,21 +879,87 @@ describe('Hybrid Automation engine — per-market isolation (blueprint §4)', ()
 
         it('freshness re-own qualifies ONLY silently-dead owned+subscribed+previously-streaming feeds', () => {
             const now = 1_000_000;
-            expect(
-                hybridNeedsFreshnessReown({ owned: true, subscriptionId: 's1', seq: 5, observedAt: now - 31_000 }, now)
-            ).toBe(true);
-            expect(
-                hybridNeedsFreshnessReown({ owned: true, subscriptionId: 's1', seq: 5, observedAt: now - 29_000 }, now)
-            ).toBe(false);
-            expect(
-                hybridNeedsFreshnessReown({ owned: true, subscriptionId: 's1', seq: 0, observedAt: now - 31_000 }, now)
-            ).toBe(false);
-            expect(
-                hybridNeedsFreshnessReown({ owned: false, subscriptionId: 's1', seq: 5, observedAt: now - 31_000 }, now)
-            ).toBe(false);
-            expect(
-                hybridNeedsFreshnessReown({ owned: true, subscriptionId: null, seq: 5, observedAt: now - 31_000 }, now)
-            ).toBe(false);
+            const feed = {
+                owned: true,
+                subscriptionId: 's1',
+                seq: 5,
+                observedAt: now - 31_000,
+                reownedAt: 0,
+                ticksSinceReown: 5,
+            };
+            expect(hybridNeedsFreshnessReown(feed, now)).toBe(true);
+            expect(hybridNeedsFreshnessReown({ ...feed, observedAt: now - 29_000 }, now)).toBe(false);
+            expect(hybridNeedsFreshnessReown({ ...feed, seq: 0 }, now)).toBe(false);
+            expect(hybridNeedsFreshnessReown({ ...feed, owned: false }, now)).toBe(false);
+            expect(hybridNeedsFreshnessReown({ ...feed, subscriptionId: null }, now)).toBe(false);
+            // Churn-free: silent since the last re-own → left alone; a
+            // tick after the re-own re-arms eligibility.
+            expect(hybridNeedsFreshnessReown({ ...feed, reownedAt: now - 40_000, ticksSinceReown: 0 }, now)).toBe(
+                false
+            );
+            expect(hybridNeedsFreshnessReown({ ...feed, reownedAt: now - 40_000, ticksSinceReown: 1 }, now)).toBe(true);
+        });
+    });
+
+    describe('Hybrid Automation engine — feed-aware monitor statuses (disconnection repair §3)', () => {
+        const now = Date.now();
+        const staleMs = 31_000;
+
+        it('a market that NEVER streamed live ticks is never Disconnected — quiet history epochs read as Awaiting live ticks', () => {
+            const tracker = createHybridMarketTracker('M', 1000, 2, 8, 3, 3);
+            tracker.observedAt = now - staleMs;
+            const entry = buildHybridMonitorEntry('M', 'Market', true, tracker, { sampleSize: 0 } as never, {
+                everLive: false,
+                loading: false,
+            });
+            expect(entry.status).toBe('insufficient');
+            expect(entry.reason).toBe('Awaiting live ticks…');
+            const loading = buildHybridMonitorEntry('M', 'Market', true, tracker, { sampleSize: 0 } as never, {
+                everLive: false,
+                loading: true,
+            });
+            expect(loading.reason).toBe('Collecting tick history…');
+        });
+
+        it('a market that WAS live and went silent beyond the threshold IS Disconnected', () => {
+            const tracker = createHybridMarketTracker('M', 1000, 2, 8, 3, 3);
+            tracker.observedAt = now - staleMs;
+            const entry = buildHybridMonitorEntry('M', 'Market', true, tracker, { sampleSize: 0 } as never, {
+                everLive: true,
+                loading: false,
+            });
+            expect(entry.status).toBe('disconnected');
+        });
+
+        it('a live market with sufficient sample qualifies through the unchanged ladder', () => {
+            const tracker = createHybridMarketTracker('M', 1000, 2, 8, 3, 3);
+            tracker.observedAt = now - 1_000;
+            const distribution = {
+                sampleSize: 120,
+                counts: Array.from({ length: 10 }, () => 12),
+                ranks: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+                percentages: Array.from({ length: 10 }, () => 10),
+                equalityGap: 0,
+                pattern: 'B' as const,
+            } as never;
+            const entry = buildHybridMonitorEntry('M', 'Market', true, tracker, distribution, {
+                everLive: true,
+                loading: false,
+            });
+            expect(entry.status).toBe('qualified');
+        });
+    });
+
+    describe('Hybrid Automation engine — 3/3 minimum-digit defaults (defaults task §6)', () => {
+        it('defaults are 3 for BOTH sides; trackers pick them up', () => {
+            expect(HYBRID_OVER_MIN_DIGITS_DEFAULT).toBe(3);
+            expect(HYBRID_UNDER_MIN_DIGITS_DEFAULT).toBe(3);
+            expect(createHybridMarketTracker('M').overMinDigits).toBe(3);
+            expect(createHybridMarketTracker('M').underMinDigits).toBe(3);
+        });
+
+        it('the UNDER streak floor constant stays untouched (signal rules unchanged)', () => {
+            expect(HYBRID_UNDER_STREAK_MIN).toBe(2);
         });
     });
 });

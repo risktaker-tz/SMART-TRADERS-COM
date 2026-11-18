@@ -876,7 +876,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     hybridOverBarrier: 2,
     hybridUnderBarrier: 8,
     hybridOverMinDigits: 3,
-    hybridUnderMinDigits: 2,
+    hybridUnderMinDigits: 3,
     hybridRecoveryMode: 'manual',
     hybridRecoveryAttempts: 1,
     // Advanced Over & Under Pro Tool defaults — see field docs in
@@ -4859,12 +4859,49 @@ const NEW_FAMILY_CONFIG_ENTRIES = (
     })(),
 });
 
+// ───────────── Defaults migration v4 (one-time) ─────────────
+// Hybrid Automation's UNDER minimum-digits default moved from 2 to 3
+// (matching Over). A stored 2 was the old shipped default — persisted
+// automatically, never a deliberate choice — so it flips to 3 exactly
+// once per browser. Any value stored AFTER this migration ran (marker
+// inside the same blob) is a genuine user choice and is preserved,
+// including a deliberate re-selection of 2.
+const DEFAULTS_MIGRATION_V4_MARKER = 'dtl_defaults_v4_applied';
+const OLD_HYBRID_UNDER_MIN_DEFAULT = 2;
+
+export function applyTradingLabDefaultsV4(): void {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({ [DEFAULTS_MIGRATION_V4_MARKER]: true }));
+            return;
+        }
+        const blob = JSON.parse(raw) as Record<string, any>;
+        if (typeof blob !== 'object' || blob === null || Array.isArray(blob)) return;
+        if (blob[DEFAULTS_MIGRATION_V4_MARKER] === true) return;
+        const hybrid = blob.hybrid_automation;
+        if (
+            typeof hybrid === 'object' &&
+            hybrid !== null &&
+            hybrid.hybridUnderMinDigits === OLD_HYBRID_UNDER_MIN_DEFAULT
+        ) {
+            hybrid.hybridUnderMinDigits = 3;
+        }
+        blob[DEFAULTS_MIGRATION_V4_MARKER] = true;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(blob));
+    } catch {
+        // Malformed or unavailable storage: fresh-default paths already
+        // produce the v4 defaults, so failing silently is safe.
+    }
+}
+
 export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> {
     try {
         // One-time defaults migrations — run BEFORE the blob is read so
         // both this load and every later read see the migrated values.
         applyTradingLabDefaultsV2();
         applyTradingLabDefaultsV3();
+        applyTradingLabDefaultsV4();
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw)
             return {

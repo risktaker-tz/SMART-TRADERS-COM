@@ -394,7 +394,7 @@ describe('Prediction Settings — four editable thresholds, tooltip-only hints (
                     overBarrier={props?.overBarrier ?? 2}
                     underBarrier={props?.underBarrier ?? 8}
                     overMinDigits={props?.overMinDigits ?? 3}
-                    underMinDigits={props?.underMinDigits ?? 2}
+                    underMinDigits={props?.underMinDigits ?? 3}
                     recoveryMode={props?.recoveryMode ?? 'manual'}
                     recoveryAttempts={props?.recoveryAttempts ?? 1}
                     onRecoveryModeChange={props?.onRecoveryModeChange ?? (() => undefined)}

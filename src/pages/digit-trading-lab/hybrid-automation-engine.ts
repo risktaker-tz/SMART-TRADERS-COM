@@ -105,7 +105,10 @@ export const hybridUnderBreakoutDigits = (underBarrier: number): number[] => {
 export const HYBRID_OVER_STREAK_MIN = 3;
 export const HYBRID_UNDER_STREAK_MIN = 2;
 export const HYBRID_OVER_MIN_DIGITS_DEFAULT = HYBRID_OVER_STREAK_MIN;
-export const HYBRID_UNDER_MIN_DIGITS_DEFAULT = HYBRID_UNDER_STREAK_MIN;
+/** The UNDER minimum-digits DEFAULT moved to 3 (matching Over) — the
+ * signal machinery keeps reading the CONFIGURED value, so this changes
+ * defaults only, never the entry rules. */
+export const HYBRID_UNDER_MIN_DIGITS_DEFAULT = 3;
 
 /** Compact digit-range text ("0–2", "4, 6, 8") for monitor reasons. */
 export const formatHybridDigitRuns = (digits: number[]): string => {
@@ -715,14 +718,40 @@ export const hybridMergeHistoryWithLive = (
  * tick is older than the stale threshold has silently lost its stream
  * (socket drop / post-reconnect loss — no forget/error event arrives).
  * Markets that never streamed (legitimately quiet/closed) and feeds
- * without an established subscription are NEVER re-owned. */
-export type HybridFeedFreshness = { owned: boolean; subscriptionId: string | null; seq: number; observedAt: number };
+ * without an established subscription are NEVER re-owned; a feed that
+ * stayed silent after its LAST re-own is left alone (a genuine quiet
+ * market, not a dead socket) and becomes eligible again the moment a
+ * tick arrives — reconnect storms are impossible. */
+export type HybridFeedFreshness = {
+    owned: boolean;
+    subscriptionId: string | null;
+    seq: number;
+    observedAt: number;
+    reownedAt: number;
+    ticksSinceReown: number;
+};
 export const hybridNeedsFreshnessReown = (feed: HybridFeedFreshness, now: number): boolean =>
     feed.owned &&
     !!feed.subscriptionId &&
     feed.seq > 0 &&
     feed.observedAt > 0 &&
-    now - feed.observedAt > HYBRID_STALE_MS;
+    now - feed.observedAt > HYBRID_STALE_MS &&
+    (feed.reownedAt === 0 || feed.ticksSinceReown > 0);
+
+/** Lightweight market-data latency marks (dev-safe instrumentation):
+ * bounded in-memory buffer, no console output, no UI. Pairs of marks
+ * (e.g. feed.sub_req → feed.sub_ack) measure the API round trip; the
+ * remaining gaps measure application-side processing. */
+export type HybridPerfMark = { stage: string; symbol: string | null; at: number };
+export const HYBRID_PERF_BUFFER_MAX = 240;
+let hybridPerfMarks: HybridPerfMark[] = [];
+export const hybridPerfMark = (stage: string, symbol: string | null = null): void => {
+    hybridPerfMarks = [...hybridPerfMarks.slice(-(HYBRID_PERF_BUFFER_MAX - 1)), { stage, symbol, at: Date.now() }];
+};
+export const getHybridPerfMarks = (): HybridPerfMark[] => [...hybridPerfMarks];
+export const clearHybridPerfMarks = (): void => {
+    hybridPerfMarks = [];
+};
 
 /** A market whose freshest tick is older than this is Disconnected. */
 export const HYBRID_STALE_MS = 30_000;
@@ -757,18 +786,30 @@ export type HybridMonitorEntry = {
 const percent1 = (value: number): number => Math.round(value * 10) / 10;
 
 /** Build one monitor row from a tracker (or a disabled placeholder). */
+/** The feed's live provenance, supplied by the lab for every monitor
+ * refresh: a market that has NEVER streamed a live tick is still
+ * Connecting/Loading — quiet history epochs must not read as a
+ * disconnection (disconnection-repair task §3). */
+export type HybridFeedLiveState = { everLive: boolean; loading: boolean };
+
 export const buildHybridMonitorEntry = (
     symbol: string,
     displayName: string,
     enabled: boolean,
     tracker: HybridMarketTracker | undefined,
-    distribution: HybridDistribution | undefined
+    distribution: HybridDistribution | undefined,
+    feed?: HybridFeedLiveState
 ): HybridMonitorEntry => {
     if (!enabled || !tracker || !distribution || distribution.sampleSize === 0) {
-        // Stale-with-data: the feed went quiet (or was lost) — the
+        // Stale-with-data: a market that WAS live and went silent — the
         // monitor says Disconnected rather than showing stale numbers.
+        // A market that never streamed live ticks is Connecting/Loading
+        // (Insufficient Data), never Disconnected.
         const stale =
-            enabled && (tracker?.observedAt ?? 0) > 0 && Date.now() - (tracker?.observedAt ?? 0) > HYBRID_STALE_MS;
+            enabled &&
+            feed?.everLive === true &&
+            (tracker?.observedAt ?? 0) > 0 &&
+            Date.now() - (tracker?.observedAt ?? 0) > HYBRID_STALE_MS;
         return {
             symbol,
             displayName,
@@ -791,7 +832,11 @@ export const buildHybridMonitorEntry = (
                 ? 'Disabled / Not monitored'
                 : stale
                   ? 'Disconnected — waiting for fresh ticks'
-                  : 'Collecting tick history…',
+                  : feed?.loading
+                    ? 'Collecting tick history…'
+                    : (tracker?.observedAt ?? 0) > 0
+                      ? 'Awaiting live ticks…'
+                      : 'Collecting tick history…',
         };
     }
     const topThree = distribution.ranks.slice(0, 3).map(digit => ({
@@ -836,8 +881,9 @@ export const buildHybridMonitorEntry = (
         reasonParts.push(`Top-three gap ${distribution.equalityGap} count(s) from a tie`);
     // Status ladder — Qualified only on a LIVE qualifying condition,
     // Near Qualification on real building state, Insufficient Data below
-    // the minimum sample, Disconnected when the feed went stale.
-    const stale = Date.now() - tracker.observedAt > HYBRID_STALE_MS;
+    // the minimum sample, Disconnected ONLY when a previously-live feed
+    // went silent beyond the stale threshold.
+    const stale = feed?.everLive === true && Date.now() - tracker.observedAt > HYBRID_STALE_MS;
     let status: HybridMonitorStatus;
     if (stale) {
         status = 'disconnected';

@@ -66,7 +66,7 @@ const RECOVERY_OVER_TICKS = [0, 0, 0, 7];
 
 /** Drive a recovery Under signal under the DEFAULT Under prediction 8:
  * two 9s (strictly above 8) then a breakout into 1–7 (never 0). */
-const RECOVERY_UNDER_TICKS = [9, 9, 4];
+const RECOVERY_UNDER_TICKS = [9, 9, 9, 4];
 
 describe('Hybrid Automation controller', () => {
     let harness: {
@@ -503,9 +503,9 @@ describe('Hybrid Automation controller', () => {
         // detection and barrier adapt together, with no stale signal
         // from the previous ranges.
         local.patchConfig({ hybridUnderBarrier: 6 });
-        // 7,7 build a streak under the NEW ranges (7 < barrier+1... they
-        // are strictly above 6); 2 is a valid breakout (1–5, never 0).
-        for (const digit of [7, 7, 2]) local.emitTick('R_20', digit);
+        // 7,7,7 build a streak under the NEW ranges (7,8,9 are strictly
+        // above 6); 2 is a valid breakout (1–5, never 0).
+        for (const digit of [7, 7, 7, 2]) local.emitTick('R_20', digit);
         await local.waitForPurchases(2);
         expect(local.purchases[1]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
         // Under the Manual/1 default the recovery LOSS completes the
@@ -517,9 +517,9 @@ describe('Hybrid Automation controller', () => {
         await local.waitForPurchases(3);
         await local.settleLast(-3);
         // Another recovery signal under the NEW ranges on a fresh,
-        // non-excluded market: 9,9 build the streak (strictly above 6),
-        // 2 breaks out into 1–5.
-        for (const digit of [9, 9, 2]) local.emitTick('R_30', digit);
+        // non-excluded market: 9,9,9 build the streak (strictly above
+        // 6), 2 breaks out into 1–5.
+        for (const digit of [9, 9, 9, 2]) local.emitTick('R_30', digit);
         await local.waitForPurchases(4);
         expect(local.purchases[3]).toMatchObject({ contractType: 'DIGITUNDER', barrier: 6 });
         // An OLD-range sequence (9,9 then 7) now does NOT fire: 7 is a
@@ -533,7 +533,7 @@ describe('Hybrid Automation controller', () => {
         fireDiffersSignal('R_20');
         await local.waitForPurchases(5);
         await local.settleLast(-5); // → Scanning Recovery
-        for (const digit of [9, 9, 7]) local.emitTick('R_10', digit);
+        for (const digit of [9, 9, 9, 7]) local.emitTick('R_10', digit);
         await new Promise(resolve => setTimeout(resolve, 600));
         expect(local.purchases).toHaveLength(5); // no 6th purchase — 7 is streak-side now
     });
