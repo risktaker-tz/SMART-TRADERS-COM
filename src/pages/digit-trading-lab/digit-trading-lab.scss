@@ -6268,3 +6268,63 @@ body.dtl-card-dragging--active .dtl__sortable {
     font-size: 10px;
     color: var(--text-less-prominent);
 }
+
+// ═══════════ Hybrid Automation — live distribution & statuses ═══════════
+
+.dtl__hy-dist-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.dtl__hy-live-digit {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 26px;
+    height: 26px;
+    padding: 0 6px;
+    border-radius: 50%;
+    border: 1px solid var(--general-section-1-container);
+    color: var(--text-less-prominent);
+    font-weight: 700;
+
+    &--live {
+        color: var(--text-profit-success);
+        border-color: var(--text-profit-success);
+    }
+}
+
+.dtl__hy-status {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 3px;
+
+    &--qualified {
+        color: var(--text-profit-success);
+        border: 1px solid var(--text-profit-success);
+    }
+
+    &--near {
+        color: var(--text-general);
+        border: 1px solid var(--text-general);
+    }
+
+    &--disconnected {
+        color: var(--text-loss-danger);
+        border: 1px solid var(--text-loss-danger);
+    }
+
+    &--plain {
+        color: var(--text-less-prominent);
+        border: 1px solid var(--general-section-1-container);
+    }
+}
+
+.dtl__hy-freshness {
+    font-size: 10px;
+    color: var(--text-less-prominent);
+}

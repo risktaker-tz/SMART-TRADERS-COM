@@ -13,6 +13,7 @@ import {
     buildHybridMonitorEntry,
     createHybridMarketTracker,
     hybridCandidateFor,
+    selectHybridDisplayMarket,
     hybridRunStateLabel,
     observeHybridTick,
     rankHybridCandidates,
@@ -398,6 +399,115 @@ describe('Hybrid Automation engine — live monitor model (blueprint §3)', () =
         const rows = sortHybridMonitorEntries([disabled, collecting]);
         expect(rows[0].enabled).toBe(true);
         expect(rows[1].enabled).toBe(false);
+    });
+
+    it('derives the ranking statuses from REAL current data (task §5/§7.J)', () => {
+        const base = { 1: 30, 2: 30, 0: 5, 3: 19, 4: 19, 5: 19, 6: 19, 7: 19, 8: 19, 9: 19 };
+        const { tracker } = feed(seedForCounts(base));
+        const armed = observeHybridTick(tracker, 0, 1);
+        // Qualified: a live pattern exists (fresh ticks, big sample).
+        const qualifiedRow = buildHybridMonitorEntry(
+            'R_10',
+            'Volatility 10',
+            true,
+            armed.tracker,
+            analyzeHybridWindow(armed.tracker.window)
+        );
+        expect(qualifiedRow.status).toBe('qualified');
+        // Insufficient Data: fresh but tiny sample.
+        const tinyTracker = createHybridMarketTracker('R_20');
+        let tiny = tinyTracker;
+        for (let i = 0; i < 10; i += 1) tiny = observeHybridTick(tiny, i % 10, i).tracker;
+        const tinyRow = buildHybridMonitorEntry('R_20', 'Volatility 20', true, tiny, analyzeHybridWindow(tiny.window));
+        expect(tinyRow.status).toBe('insufficient');
+        // Disconnected: the freshest tick is older than the stale bound.
+        const staleTracker = { ...armed.tracker, observedAt: Date.now() - 60_000 };
+        const staleRow = buildHybridMonitorEntry(
+            'R_30',
+            'Volatility 30',
+            true,
+            staleTracker,
+            analyzeHybridWindow(staleTracker.window)
+        );
+        expect(staleRow.status).toBe('disconnected');
+        // Not Qualified: fresh, enough data, no condition anywhere —
+        // strictly descending top-three with gaps > 5 and NO streaks
+        // (the trailing neutral digit clears the seed's tail run).
+        const neutralSeed = seedForCounts({
+            0: 40,
+            1: 30,
+            2: 20,
+            3: 15,
+            4: 14,
+            5: 13,
+            6: 12,
+            7: 11,
+            8: 10,
+            9: 9,
+        }).concat([3]);
+        const neutral = feed(neutralSeed);
+        const neutralRow = buildHybridMonitorEntry(
+            'R_40',
+            'Volatility 40',
+            true,
+            neutral.tracker,
+            analyzeHybridWindow(neutral.tracker.window)
+        );
+        expect(neutralRow.status).toBe('not_qualified');
+        // Near Qualification: a real building streak, no qualification yet.
+        const nearTrackerState = (() => {
+            let next = feed(
+                seedForCounts({ 8: 19, 9: 21 }, { 0: 10, 1: 10, 2: 10, 3: 10, 4: 10, 5: 10, 6: 10, 7: 10 })
+            ).tracker;
+            next = observeHybridTick(next, 3, 900).tracker; // clears both streaks
+            next = observeHybridTick(next, 8, 901).tracker; // under streak 1
+            return next;
+        })();
+        const nearRow = buildHybridMonitorEntry(
+            'R_50',
+            'Volatility 50',
+            true,
+            nearTrackerState,
+            analyzeHybridWindow(nearTrackerState.window)
+        );
+        expect(nearRow.status).toBe('near');
+    });
+
+    it('sinks Disconnected rows below fresh rows in the display order (task §5)', () => {
+        const fresh = buildHybridMonitorEntry('R_10', 'Fresh', true, undefined, undefined);
+        const stale = buildHybridMonitorEntry(
+            'R_20',
+            'Stale',
+            true,
+            { ...createHybridMarketTracker('R_20'), observedAt: Date.now() - 60_000 },
+            undefined
+        );
+        expect(stale.status).toBe('disconnected');
+        const ordered = sortHybridMonitorEntries([stale, fresh]);
+        expect(ordered[0].symbol).toBe('R_10');
+        expect(ordered[1].symbol).toBe('R_20');
+    });
+
+    it('selectHybridDisplayMarket returns the top-ranked eligible market (task §2/§7.C)', () => {
+        const qualifiedRow = buildHybridMonitorEntry(
+            'R_10',
+            'Volatility 10',
+            true,
+            (() => {
+                const { tracker } = feed(
+                    seedForCounts({ 1: 30, 2: 30, 0: 5, 3: 19, 4: 19, 5: 19, 6: 19, 7: 19, 8: 19, 9: 19 })
+                );
+                return observeHybridTick(tracker, 0, 1).tracker;
+            })(),
+            undefined
+        );
+        const disabledRow = buildHybridMonitorEntry('R_90', 'Off', false, undefined, undefined);
+        expect(selectHybridDisplayMarket([disabledRow, qualifiedRow])).toEqual({
+            symbol: 'R_10',
+            displayName: 'Volatility 10',
+        });
+        expect(selectHybridDisplayMarket([disabledRow])).toBeNull();
+        expect(selectHybridDisplayMarket([])).toBeNull();
     });
 
     it('keeps the default recovery barriers at Over 2 / Under 7 (never Under 6 or Under 8)', () => {

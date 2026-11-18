@@ -19,9 +19,9 @@ import {
     resetHybridCardOrder,
     resetHybridFoldStates,
 } from '../hybrid-automation-reset';
-import { HybridAutomationWorkspace, HybridMonitorCard } from '../hybrid-automation-card';
+import { HybridAutomationWorkspace, HybridLiveDistributionCard, HybridMonitorCard } from '../hybrid-automation-card';
 import type { HybridControllerSnapshot } from '../hybrid-automation-controller';
-import type { HybridMonitorEntry } from '../hybrid-automation-engine';
+import { selectHybridDisplayMarket, type HybridMonitorEntry } from '../hybrid-automation-engine';
 
 afterEach(() => {
     localStorage.clear();
@@ -47,10 +47,15 @@ describe('Hybrid Automation registration (blueprint §10.1)', () => {
             'start_stop',
             'hybrid_status',
             'market_category',
+            'hybrid_distribution',
             'hybrid_monitor',
         ]);
         expect(entry.titles.hybrid_status).toBe('Hybrid Automation');
         expect(entry.titles.market_category).toBe('Market Category');
+        // The Live Digit Distribution card sits DIRECTLY ABOVE the Live
+        // Markets ranking (task §1).
+        expect(entry.titles.hybrid_distribution).toBe('Live Digit Distribution');
+        expect(entry.defaults.indexOf('hybrid_distribution')).toBe(entry.defaults.indexOf('hybrid_monitor') - 1);
         expect(entry.titles.hybrid_monitor).toBe('Live Market Qualification Monitor');
         // Other tools' registry entries are untouched.
         expect(CARD_REGISTRY.signal_seeker.defaults[0]).toBe('trade_settings');
@@ -208,6 +213,7 @@ describe('HybridMonitorCard — Live Market Qualification Monitor (blueprint §3
         symbol: 'R_10',
         displayName: 'Volatility 10 Index',
         enabled: true,
+        status: 'qualified',
         ready: true,
         observedAt: Date.now(),
         sampleSize: 160,
@@ -230,6 +236,7 @@ describe('HybridMonitorCard — Live Market Qualification Monitor (blueprint §3
         symbol: 'R_90',
         displayName: 'Jump 90 Index',
         enabled: false,
+        status: 'not_qualified',
         ready: false,
         observedAt: 0,
         sampleSize: 0,
@@ -248,6 +255,7 @@ describe('HybridMonitorCard — Live Market Qualification Monitor (blueprint §3
         ...qualified,
         symbol: 'R_25',
         displayName: 'Volatility 25 Index',
+        status: 'near',
         pattern: null,
         breakoutState: 'in_progress',
         differsEligible: false,
@@ -285,5 +293,137 @@ describe('HybridMonitorCard — Live Market Qualification Monitor (blueprint §3
         );
         expand('Live Market Qualification Monitor');
         expect(screen.getAllByText('No markets yet.').length).toBeGreaterThan(0);
+    });
+
+    it('renders the ranking statuses (Qualified / Near / Disconnected badges)', () => {
+        const disconnected: HybridMonitorEntry = {
+            ...qualified,
+            symbol: 'R_30',
+            displayName: 'Jump 30 Index',
+            status: 'disconnected',
+            pattern: null,
+            observedAt: Date.now() - 60_000,
+        };
+        render(
+            <HybridMonitorCard entries={[qualified, waiting, disabled, disconnected]} statusText='' emptyMessage='' />
+        );
+        expand('Live Market Qualification Monitor');
+        expect(screen.getAllByText('Qualified').length).toBeGreaterThan(0);
+        expect(screen.getAllByText('Near Qualification').length).toBeGreaterThan(0);
+        expect(screen.getAllByText('Disconnected').length).toBeGreaterThan(0);
+    });
+});
+
+describe('HybridLiveDistributionCard — reused OUA card above Live Markets (task §1/§2/§7.A/§7.B)', () => {
+    const FRESH = Date.now();
+    const QUOTES = [
+        6410.2351, 6410.2353, 6410.2355, 6410.2357, 6410.2351, 6410.2353, 6410.2355, 6410.2359, 6410.2351, 6410.2353,
+    ];
+    const DIGITS = [1, 3, 5, 7, 1, 3, 5, 9, 1, 3];
+
+    it('shows the top-ranked market in the header with its live status (task §7.A)', () => {
+        render(
+            <HybridLiveDistributionCard
+                symbol='R_10'
+                displayName='Volatility 10 Index'
+                quotes={QUOTES}
+                digits={DIGITS}
+                precision={4}
+                owned
+                observedAt={FRESH}
+                tickCount={1000}
+            />
+        );
+        expand('Live Digit Distribution');
+        expect(screen.getAllByText(/Monitoring Volatility 10 Index — LIVE/).length).toBeGreaterThan(0);
+        expect(screen.getAllByText(/Top-ranked market: Volatility 10 Index \(R_10\)/).length).toBeGreaterThan(0);
+    });
+
+    it('renders the digit circles with real percentages and highlights the last received digit (task §7.A/§7.B)', () => {
+        render(
+            <HybridLiveDistributionCard
+                symbol='R_10'
+                displayName='Volatility 10 Index'
+                quotes={QUOTES}
+                digits={DIGITS}
+                precision={4}
+                owned
+                observedAt={FRESH}
+                tickCount={1000}
+            />
+        );
+        expand('Live Digit Distribution');
+        // 1 appears 3/10 times; 9 appears 1/10 — real percentages from
+        // the market's own rolling window.
+        expect(screen.getAllByText('30.0%').length).toBeGreaterThan(0);
+        expect(screen.getAllByText('10.0%').length).toBeGreaterThan(0);
+        // The active (last-received) digit cell is marked.
+        expect(document.querySelectorAll('.digit-cycle__cell--active').length).toBe(1);
+        expect(document.querySelector('.digit-cycle__cell--active')?.textContent).toContain('3');
+        // The live last-digit chip shows 3.
+        expect(document.querySelector('.dtl__hy-live-digit')?.textContent).toContain('3');
+    });
+
+    it('reports a connecting state (never another market’s data) when the feed is not owned yet', () => {
+        render(
+            <HybridLiveDistributionCard
+                symbol='R_25'
+                displayName='Volatility 25 Index'
+                quotes={[]}
+                digits={[]}
+                precision={-1}
+                owned={false}
+                observedAt={0}
+                tickCount={1000}
+            />
+        );
+        expand('Live Digit Distribution');
+        expect(screen.getAllByText(/Monitoring Volatility 25 Index/).length).toBeGreaterThan(0);
+        // The reused card body shows its honest loading state — never
+        // another market's digits.
+        expect(screen.getAllByText('Loading...').length).toBeGreaterThan(0);
+        expect(document.querySelectorAll('.digit-cycle__cell--active').length).toBe(0);
+    });
+
+    it('selectHybridDisplayMarket follows the ranking and never returns a disabled market (task §7.C)', () => {
+        const disabledRow: HybridMonitorEntry = {
+            symbol: 'R_90',
+            displayName: 'Jump 90 Index',
+            enabled: false,
+            status: 'not_qualified',
+            ready: false,
+            observedAt: 0,
+            sampleSize: 0,
+            topThree: [],
+            leastDigit: null,
+            leastPercentage: 0,
+            pattern: null,
+            breakoutState: 'absent',
+            overStreak: 0,
+            underStreak: 0,
+            differsEligible: false,
+            recoveryEligible: false,
+            reason: 'Disabled / Not monitored',
+        };
+        const nearRow: HybridMonitorEntry = {
+            ...disabledRow,
+            enabled: true,
+            status: 'near',
+            ready: true,
+            symbol: 'R_25',
+            displayName: 'Volatility 25 Index',
+        };
+        const qualifiedRow: HybridMonitorEntry = {
+            ...nearRow,
+            status: 'qualified',
+            symbol: 'R_10',
+            displayName: 'Volatility 10 Index',
+        };
+        expect(selectHybridDisplayMarket([disabledRow, nearRow, qualifiedRow])).toEqual({
+            symbol: 'R_10',
+            displayName: 'Volatility 10 Index',
+        });
+        expect(selectHybridDisplayMarket([disabledRow])).toBeNull();
+        expect(selectHybridDisplayMarket([])).toBeNull();
     });
 });

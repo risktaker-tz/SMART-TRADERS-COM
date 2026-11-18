@@ -415,12 +415,31 @@ export const rankHybridCandidates = (candidates: HybridCandidate[]): HybridCandi
 
 export type HybridBreakoutState = 'ready' | 'in_progress' | 'absent';
 
+/** Live Markets ranking status (task §5). Derived ONLY from real,
+ * current data — a market is never labelled Qualified without a live
+ * qualifying condition. */
+export type HybridMonitorStatus = 'qualified' | 'near' | 'not_qualified' | 'insufficient' | 'disconnected';
+
+export const HYBRID_MONITOR_STATUS_LABELS: Record<HybridMonitorStatus, string> = {
+    qualified: 'Qualified',
+    near: 'Near Qualification',
+    not_qualified: 'Not Qualified',
+    insufficient: 'Insufficient Data',
+    disconnected: 'Disconnected',
+};
+
+/** A market whose freshest tick is older than this is Disconnected. */
+export const HYBRID_STALE_MS = 30_000;
+/** Below this sample size a market has Insufficient Data. */
+export const HYBRID_MIN_SAMPLE = 50;
+
 export type HybridMonitorEntry = {
     symbol: string;
     displayName: string;
     /** Enabled in the Market Category selection — disabled markets are
      * listed as `Disabled / Not monitored`, never hidden. */
     enabled: boolean;
+    status: HybridMonitorStatus;
     ready: boolean;
     observedAt: number;
     sampleSize: number;
@@ -447,10 +466,15 @@ export const buildHybridMonitorEntry = (
     distribution: HybridDistribution | undefined
 ): HybridMonitorEntry => {
     if (!enabled || !tracker || !distribution || distribution.sampleSize === 0) {
+        // Stale-with-data: the feed went quiet (or was lost) — the
+        // monitor says Disconnected rather than showing stale numbers.
+        const stale =
+            enabled && (tracker?.observedAt ?? 0) > 0 && Date.now() - (tracker?.observedAt ?? 0) > HYBRID_STALE_MS;
         return {
             symbol,
             displayName,
             enabled,
+            status: !enabled ? 'not_qualified' : stale ? 'disconnected' : 'insufficient',
             ready: false,
             observedAt: tracker?.observedAt ?? 0,
             sampleSize: distribution?.sampleSize ?? 0,
@@ -463,7 +487,11 @@ export const buildHybridMonitorEntry = (
             underStreak: tracker?.underStreak ?? 0,
             differsEligible: false,
             recoveryEligible: false,
-            reason: enabled ? 'Collecting tick history…' : 'Disabled / Not monitored',
+            reason: !enabled
+                ? 'Disabled / Not monitored'
+                : stale
+                  ? 'Disconnected — waiting for fresh ticks'
+                  : 'Collecting tick history…',
         };
     }
     const topThree = distribution.ranks.slice(0, 3).map(digit => ({
@@ -498,10 +526,31 @@ export const buildHybridMonitorEntry = (
         reasonParts.push(`Under streak ${tracker.underStreak}× 8–9 — awaiting 1–6 breakout`);
     if (!reasonParts.length && distribution.equalityGap > 0)
         reasonParts.push(`Top-three gap ${distribution.equalityGap} count(s) from a tie`);
+    // Status ladder — Qualified only on a LIVE qualifying condition,
+    // Near Qualification on real building state, Insufficient Data below
+    // the minimum sample, Disconnected when the feed went stale.
+    const stale = Date.now() - tracker.observedAt > HYBRID_STALE_MS;
+    let status: HybridMonitorStatus;
+    if (stale) {
+        status = 'disconnected';
+    } else if (distribution.sampleSize < HYBRID_MIN_SAMPLE) {
+        status = 'insufficient';
+    } else if (distribution.pattern || tracker.differsArm || recoveryEligible) {
+        status = 'qualified';
+    } else if (
+        tracker.overStreak > 0 ||
+        tracker.underStreak > 0 ||
+        (distribution.equalityGap > 0 && distribution.equalityGap <= 5)
+    ) {
+        status = 'near';
+    } else {
+        status = 'not_qualified';
+    }
     return {
         symbol,
         displayName,
         enabled: true,
+        status,
         ready: true,
         observedAt: tracker.observedAt,
         sampleSize: distribution.sampleSize,
@@ -524,6 +573,8 @@ export const buildHybridMonitorEntry = (
 export const sortHybridMonitorEntries = (entries: HybridMonitorEntry[]): HybridMonitorEntry[] =>
     [...entries].sort((left, right) => {
         if (left.enabled !== right.enabled) return left.enabled ? -1 : 1;
+        const disconnectedDelta = Number(left.status === 'disconnected') - Number(right.status === 'disconnected');
+        if (disconnectedDelta) return disconnectedDelta;
         const readyDelta = Number(right.ready) - Number(left.ready);
         if (readyDelta) return readyDelta;
         const leftQualified = left.breakoutState === 'ready' ? 1 : 0;
@@ -544,6 +595,17 @@ export const sortHybridMonitorEntries = (entries: HybridMonitorEntry[]): HybridM
         }
         return left.symbol.localeCompare(right.symbol);
     });
+
+/** The currently monitored TOP-RANKED eligible market: the first
+ * enabled row of the deterministic monitor ranking. The Live Digit
+ * Distribution card displays EXACTLY this market — switching it never
+ * touches subscriptions or other markets' trackers (pure derivation). */
+export const selectHybridDisplayMarket = (
+    entries: HybridMonitorEntry[]
+): { symbol: string; displayName: string } | null => {
+    const displayed = sortHybridMonitorEntries(entries).find(entry => entry.enabled);
+    return displayed ? { symbol: displayed.symbol, displayName: displayed.displayName } : null;
+};
 
 // ───────────── Config defaults (blueprint §2/§8) ─────────────
 

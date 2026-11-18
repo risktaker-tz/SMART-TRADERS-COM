@@ -393,12 +393,13 @@ import {
     buildHybridMonitorEntry,
     createHybridMarketTracker,
     observeHybridTick,
+    selectHybridDisplayMarket,
     sortHybridMonitorEntries,
     HYBRID_OVER_BARRIER_DEFAULT,
     HYBRID_UNDER_BARRIER_DEFAULT,
     type HybridMonitorEntry,
 } from './hybrid-automation-engine';
-import { HybridAutomationWorkspace, HybridMonitorCard } from './hybrid-automation-card';
+import { HybridAutomationWorkspace, HybridLiveDistributionCard, HybridMonitorCard } from './hybrid-automation-card';
 import {
     buildHybridAutomationDefaultConfig,
     resetHybridCardOrder,
@@ -2040,6 +2041,10 @@ const DigitTradingLabInner = () => {
     const [hybridSnapshot, setHybridSnapshot] = useState<HybridControllerSnapshot | null>(null);
     const [hybridMonitorEntries, setHybridMonitorEntries] = useState<HybridMonitorEntry[]>([]);
     const [hybridMonitorStatus, setHybridMonitorStatus] = useState('Monitoring enabled markets…');
+    /** Live-render revision of the DISPLAYED market — bumped on every
+     * accepted tick so the reused Last10Digits card updates immediately. */
+    const [hybridDisplayRevision, setHybridDisplayRevision] = useState(0);
+    const hybridDisplaySymbolRef = useRef<string | null>(null);
     const [hybridFeedEpoch, setHybridFeedEpoch] = useState(0);
     const [hybridResetEpoch, setHybridResetEpoch] = useState(0);
     const hybridStartRunRef = useRef<(generation: number) => void>(() => {});
@@ -2051,13 +2056,15 @@ const DigitTradingLabInner = () => {
             string,
             {
                 digits: number[];
+                /** Raw quotes (oldest → newest, ≤ window) powering the
+                 * reused Live Digit Distribution card. */
+                quotes: Array<number | string>;
                 observedAt: number;
                 precision: number;
                 lastEpoch: number | null;
                 seq: number;
                 owned: boolean;
                 subscriptionId: string | null;
-                buffered: Array<{ quote: number | string; epoch: number }>;
                 listeners: Set<(event: HybridMarketEvent) => void>;
                 close: () => void;
             }
@@ -2129,13 +2136,13 @@ const DigitTradingLabInner = () => {
             if (!feed) {
                 feed = {
                     digits: [],
+                    quotes: [],
                     observedAt: 0,
                     precision: -1,
                     lastEpoch: null,
                     seq: 0,
                     owned: false,
                     subscriptionId: null,
-                    buffered: [],
                     listeners: new Set(),
                     close: () => {},
                 };
@@ -2209,7 +2216,14 @@ const DigitTradingLabInner = () => {
             feed.lastEpoch = epoch;
             feed.seq += 1;
             feed.digits = [...feed.digits.slice(Math.max(0, feed.digits.length - windowSize + 1)), digit];
+            feed.quotes = [...feed.quotes.slice(Math.max(0, feed.quotes.length - windowSize + 1)), quote];
             feed.observedAt = epoch * 1000;
+            // Re-render the distribution card ONLY for the displayed
+            // market (a ~1 Hz state bump, never a filter — the trackers
+            // and signal machines below run for EVERY market regardless).
+            if (symbol === hybridDisplaySymbolRef.current) {
+                setHybridDisplayRevision(revision => revision + 1);
+            }
             const tracker = trackers.get(symbol);
             if (tracker) {
                 trackers.set(symbol, observeHybridTick(tracker, digit, feed.seq, feed.observedAt).tracker);
@@ -2224,13 +2238,13 @@ const DigitTradingLabInner = () => {
             if (!feed) {
                 feed = {
                     digits: [],
+                    quotes: [],
                     observedAt: 0,
                     precision: -1,
                     lastEpoch: null,
                     seq: 0,
                     owned: false,
                     subscriptionId: null,
-                    buffered: [],
                     listeners: new Set(),
                     close: () => {},
                 };
@@ -2293,8 +2307,10 @@ const DigitTradingLabInner = () => {
                         quote => extractRawDigit(quote, precision)
                     );
                     feed.digits = digits;
+                    feed.quotes = (response.history.prices ?? []).slice(-windowSize);
                     feed.lastEpoch = lastEpoch;
                     feed.observedAt = lastEpoch !== null ? lastEpoch * 1000 : 0;
+                    setHybridDisplayRevision(revision => revision + 1);
                     // Seed the tracker (history context — no signals).
                     trackers.set(symbol, createHybridMarketTracker(symbol, windowSize));
                     const tracker = trackers.get(symbol);
@@ -2342,7 +2358,13 @@ const DigitTradingLabInner = () => {
                     }
                     return;
                 }
+                // The FULL message must reach readOuaOwnedTick — it
+                // verifies `message.subscription?.id === subscriptionId`,
+                // so stripping the wrapper here (an earlier defect) made
+                // EVERY live tick be silently rejected: trackers froze,
+                // no breakout could ever fire, the bot sat idle.
                 const tick = data as unknown as {
+                    subscription?: { id?: string };
                     tick?: { symbol?: string; quote?: number | string; epoch?: number };
                 };
                 const symbol = tick?.tick?.symbol;
@@ -2350,15 +2372,24 @@ const DigitTradingLabInner = () => {
                 const feed = feeds.get(symbol);
                 if (!feed?.subscriptionId) return;
                 const owned = readOuaOwnedTick(
-                    { tick: tick.tick } as unknown as Parameters<typeof readOuaOwnedTick>[0],
+                    data as unknown as Parameters<typeof readOuaOwnedTick>[0],
                     symbol,
                     feed.subscriptionId,
                     feed.lastEpoch
                 );
                 if (owned) acceptTick(symbol, owned.quote, owned.epoch);
             });
+        // Subscription watchdog — every 5s, re-own any eligible feed
+        // whose initial subscription failed or was dropped (ensureFeed is
+        // a no-op for already-owned feeds, so this NEVER duplicates a
+        // subscription or pressures the API; it only fills real gaps).
+        const watchdog = setInterval(() => {
+            if (cancelled) return;
+            for (const market of eligible) ensureFeed(market.symbol);
+        }, 5_000);
         return () => {
             cancelled = true;
+            clearInterval(watchdog);
             try {
                 messageSubscription?.unsubscribe?.();
             } catch {
@@ -14123,6 +14154,15 @@ const DigitTradingLabInner = () => {
                                     setHybridSnapshot(null);
                                     setHybridResetEpoch(epoch => epoch + 1);
                                 };
+                                // The DISPLAYED market is the top-ranked
+                                // eligible market of the live ranking —
+                                // pure derivation (no subscription churn,
+                                // no reset of any market's analysis).
+                                const hyDisplayed = selectHybridDisplayMarket(hybridMonitorEntries);
+                                hybridDisplaySymbolRef.current = hyDisplayed?.symbol ?? null;
+                                const hyDisplayFeed = hyDisplayed
+                                    ? hybridFeedsRef.current.get(hyDisplayed.symbol)
+                                    : undefined;
                                 return (
                                     <React.Fragment key={hybridResetEpoch}>
                                         {/* Cards 2+3 — the EXISTING shared Trade
@@ -14220,11 +14260,35 @@ const DigitTradingLabInner = () => {
                                                 foldLegacyKeys={['digit_trading_lab_auto_market_monitor_open']}
                                             />
                                         </SortableCard>
-                                        {/* Card 6 — Live Market Qualification Monitor,
-                                positioned DIRECTLY below the Market Category
-                                card (blueprint §2.6): every category market,
+                                        {/* Card 6 — Live Digit Distribution, DIRECTLY
+                                ABOVE the Live Markets ranking (task §1): the
+                                REUSED Over & Under Automation card body fed
+                                with the top-ranked market's OWN live stream.
+                                The displayed market follows the ranking
+                                automatically; every other market keeps its
+                                independent analysis (task §2/§3). */}
+                                        <SortableCard id='hybrid_distribution' title='Live Digit Distribution'>
+                                            <HybridLiveDistributionCard
+                                                symbol={hyDisplayed?.symbol ?? null}
+                                                displayName={hyDisplayed?.displayName ?? null}
+                                                quotes={hyDisplayFeed?.quotes ?? []}
+                                                digits={hyDisplayFeed?.digits ?? []}
+                                                precision={hyDisplayFeed?.precision ?? -1}
+                                                owned={hyDisplayFeed?.owned ?? false}
+                                                observedAt={hyDisplayFeed?.observedAt ?? 0}
+                                                tickCount={tickCount}
+                                                foldPersistenceKey={hyFoldKey('hybrid_distribution')}
+                                                foldDefaultOpen={false}
+                                                key={`${hyDisplayed?.symbol ?? 'none'}-${hybridDisplayRevision}`}
+                                            />
+                                        </SortableCard>
+                                        {/* Card 7 — Live Market Qualification Monitor,
+                                positioned DIRECTLY below the Live Digit
+                                Distribution card: every category market,
                                 qualified first, closest-to-qualifying next,
-                                honest waiting states, disabled markets
+                                honest statuses (Qualified / Near
+                                Qualification / Not Qualified / Insufficient
+                                Data / Disconnected), disabled markets
                                 listed as `Disabled / Not monitored`. */}
                                         <SortableCard id='hybrid_monitor' title='Live Market Qualification Monitor'>
                                             <HybridMonitorCard

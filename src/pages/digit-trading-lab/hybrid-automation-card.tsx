@@ -21,11 +21,17 @@
 
 import React from 'react';
 import classNames from 'classnames';
+import {
+    DigitAnalysisContext,
+    type TDigitAnalysisContext,
+} from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import Text from '@/components/shared_ui/text';
+import Last10Digits from '@/pages/analysis-tool/tabs/tick-analyser/components/last-10-digits';
 import CollapsibleCard from './collapsible-card';
 import { DropdownField } from './form-fields';
 import type { HybridControllerSnapshot, HybridTradeRecord } from './hybrid-automation-controller';
 import {
+    HYBRID_MONITOR_STATUS_LABELS,
     type HybridBreakoutState,
     type HybridMonitorEntry,
     sortHybridMonitorEntries,
@@ -255,6 +261,14 @@ const freshnessLabel = (observedAt: number): string => {
     return ageSeconds < 5 ? 'live' : `${ageSeconds}s ago`;
 };
 
+const STATUS_BADGE_CLASS: Record<string, string> = {
+    qualified: 'dtl__hy-status--qualified',
+    near: 'dtl__hy-status--near',
+    not_qualified: 'dtl__hy-status--plain',
+    insufficient: 'dtl__hy-status--plain',
+    disconnected: 'dtl__hy-status--disconnected',
+};
+
 const HybridMonitorRow = ({ entry }: { entry: HybridMonitorEntry }) => (
     <div className={classNames('dtl__hy-monitor-row', { 'dtl__hy-monitor-row--disabled': !entry.enabled })}>
         <div className='dtl__hy-monitor-head'>
@@ -263,10 +277,13 @@ const HybridMonitorRow = ({ entry }: { entry: HybridMonitorEntry }) => (
             </Text>
             {!entry.enabled ? (
                 <span className='dtl__ss-badge dtl__ss-badge--idle'>DISABLED / NOT MONITORED</span>
-            ) : !entry.ready ? (
-                <span className='dtl__ss-badge dtl__ss-badge--queued'>COLLECTING</span>
             ) : (
-                <span className='dtl__ss-badge dtl__ss-badge--queued'>{freshnessLabel(entry.observedAt)}</span>
+                <>
+                    <span className={classNames('dtl__hy-status', STATUS_BADGE_CLASS[entry.status])}>
+                        {HYBRID_MONITOR_STATUS_LABELS[entry.status]}
+                    </span>
+                    <span className='dtl__hy-freshness'>{freshnessLabel(entry.observedAt)}</span>
+                </>
             )}
         </div>
         {entry.enabled && entry.ready ? (
@@ -365,4 +382,96 @@ export const HybridMonitorCard = ({
         </CollapsibleCard>
     );
     return wrapCard ? wrapCard(card, 'hybrid_monitor') : card;
+};
+
+// ───────────── Live Digit Distribution (reused OUA card) ─────────────
+
+/** The LIVE last digit of the displayed market, highlighted next to the
+ * header (the digit circles below update from the same stream). */
+const HybridLiveDigit = ({ latestDigit, connected }: { latestDigit: number | null; connected: boolean }) => (
+    <span className={classNames('dtl__hy-live-digit', { 'dtl__hy-live-digit--live': connected })}>
+        {latestDigit !== null ? latestDigit : '–'}
+    </span>
+);
+
+export type HybridLiveDistributionCardProps = {
+    symbol: string | null;
+    displayName: string | null;
+    quotes: Array<number | string>;
+    digits: number[];
+    precision: number;
+    owned: boolean;
+    observedAt: number;
+    tickCount: number;
+    /** Presentation-only display override (tests / future manual pick);
+     * production derives the market from the monitor ranking. */
+    displayOverride?: { symbol: string; displayName: string } | null;
+    foldPersistenceKey?: string;
+    foldLegacyKeys?: string[];
+    foldDefaultOpen?: boolean;
+    wrapCard?: (node: React.ReactNode, slot: string) => React.ReactNode;
+};
+
+/** Live Digit Distribution — positioned DIRECTLY ABOVE the Live Markets
+ * ranking. Reuses the Over & Under Automation tool's EXACT card body
+ * (`Last10Digits`: digit circles 0–9, live percentages, rank styling,
+ * insights) via a context INJECTION carrying THIS tool's own stream for
+ * the top-ranked eligible market — no duplicate subscriptions, no
+ * duplicate UI. The displayed market is purely derived state: switching
+ * it never unsubscribes or resets any market's analysis. */
+export const HybridLiveDistributionCard = ({
+    symbol,
+    displayName,
+    quotes,
+    digits,
+    precision,
+    owned,
+    observedAt,
+    tickCount,
+    displayOverride,
+    foldPersistenceKey,
+    foldLegacyKeys,
+    foldDefaultOpen = false,
+    wrapCard,
+}: HybridLiveDistributionCardProps) => {
+    const displayed = displayOverride ?? (symbol ? { symbol, displayName: displayName ?? symbol } : null);
+    const connected = Boolean(owned) && observedAt > 0 && Date.now() - observedAt < 30_000;
+    const latestDigit = digits.length ? digits[digits.length - 1] : null;
+    const streamValue: TDigitAnalysisContext = {
+        symbol: displayed?.symbol,
+        digits,
+        quotes: quotes as number[],
+        latestDigit,
+        isLoading: !quotes.length,
+        error: connected ? null : displayed ? 'Waiting for a live connection…' : null,
+        decimalPlaces: precision >= 0 ? precision : null,
+    };
+    const card = (
+        <CollapsibleCard
+            title='Live Digit Distribution'
+            subtitle={
+                displayed
+                    ? `Monitoring ${displayed.displayName} — ${connected ? 'LIVE' : 'connecting…'}`
+                    : 'No eligible market selected yet'
+            }
+            persistenceKey={foldPersistenceKey}
+            legacyKeys={foldLegacyKeys}
+            defaultOpen={foldDefaultOpen}
+        >
+            <div className='dtl__ss-section'>
+                <div className='dtl__hy-dist-head'>
+                    <Text size='xxs' color='less-prominent'>
+                        {displayed
+                            ? `Top-ranked market: ${displayed.displayName} (${displayed.symbol}) · ${tickCount}-tick window`
+                            : 'Enable markets in the Market Category card — the top-ranked one streams here.'}
+                    </Text>
+                    <HybridLiveDigit latestDigit={latestDigit} connected={connected} />
+                </div>
+                <DigitAnalysisContext.Provider value={streamValue}>
+                    <Last10Digits tickCount={tickCount} />
+                </DigitAnalysisContext.Provider>
+            </div>
+        </CollapsibleCard>
+    );
+    return wrapCard ? wrapCard(card, 'hybrid_distribution') : card;
 };
