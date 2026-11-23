@@ -5,6 +5,7 @@ import { unrecoverable_errors } from '../../../constants/messages';
 import { observer as globalObserver } from '../../../utils/observer';
 import { api_base } from '../../api/api-base';
 import Interface from '../Interface';
+import { prepareBuilderInterpreterInterface } from '../../../utils/builder-interpreter-interface';
 import { createScope } from './cliTools';
 
 JSInterpreter.prototype.takeStateSnapshot = function () {
@@ -123,8 +124,9 @@ const Interpreter = () => {
     }
 
     function initFunc(js_interpreter, scope) {
-        const bot_interface = bot.getInterface();
-        const { getTicksInterface, alert, prompt, sleep, console: custom_console } = bot_interface;
+        const { botInterface: bot_interface, globalConsole: custom_console } =
+            prepareBuilderInterpreterInterface(bot.getInterface(), bot.tradeEngine);
+        const { getTicksInterface, alert, prompt, sleep } = bot_interface;
         const ticks_interface = getTicksInterface;
 
         for (const name of ['getVolatilityRotationSymbols', 'switchVolatilityRotationMarket', 'waitForVolatilityRotationTick', 'startQualifiedDigitMonitor', 'nextQualifiedDigitSignal', 'purchaseQualifiedDigit', 'startLeastDigitMonitor', 'purchaseLeastDigit']) {

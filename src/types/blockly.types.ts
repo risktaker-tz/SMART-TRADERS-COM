@@ -15,6 +15,7 @@ export interface BlocklyBlock {
 }
 
 export interface BlocklyWorkspace {
+    getAllVariables: () => import('blockly').VariableModel[];
     getAllBlocks: () => BlocklyBlock[];
     addChangeListener: (listener: (event: BlocklyEvent) => void) => void;
     removeChangeListener: (listener: (event: BlocklyEvent) => void) => void;
@@ -36,6 +37,13 @@ export interface BlocklyWorkspace {
     cached_xml?: { main: string };
     strategy_to_load?: string;
     current_strategy_id?: string;
+    current_strategy_revision?: number;
+    builder_mode?: 'advanced' | 'deriv_default';
+    mode_is_switching?: boolean;
+    mode_is_preparing?: boolean;
+    strategy_is_loading?: boolean;
+    strategy_hydration_epoch?: number;
+    strategy_load_pending?: number;
     RTL?: boolean;
     isFlyoutVisible?: boolean;
     horizontalLayout?: boolean;
@@ -87,6 +95,7 @@ export interface BlocklyEvents {
 }
 
 export interface BlocklyXml {
+    variablesToDom: (variables: import('blockly').VariableModel[]) => Element;
     domToWorkspace: (xml: Element, workspace: BlocklyWorkspace) => void;
     clearWorkspaceAndLoadFromXml: (xml: Element, workspace: BlocklyWorkspace) => void;
     textToDom: (text: string) => Element;
@@ -122,6 +131,7 @@ export interface BlocklyThemes {
 }
 
 export interface BlocklyXmlValues {
+    builder_mode?: 'advanced' | 'deriv_default';
     strategy_id?: string;
     convertedDom: Element;
     block_string?: string;
@@ -159,6 +169,7 @@ declare global {
             Procedures: BlocklyProcedures;
             DataCategory: BlocklyDataCategory & ((workspace: BlocklyWorkspace) => any[]);
             Blocks: { [key: string]: any };
+            JavaScript: { javascriptGenerator: typeof import('blockly/javascript').javascriptGenerator };
             HorizontalFlyout: any;
             VerticalFlyout: any;
             Options: any;

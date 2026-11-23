@@ -1,0 +1,238 @@
+<xml xmlns="https://developers.google.com/blockly/xml" builder_mode="advanced" strategy_schema_version="1" is_dbot="true" collection="false">
+  <variables>
+    <variable id="smart_stake_mode">Smart Traders: Stake Mode</variable>
+    <variable id="smart_base_stake">Smart Traders: Base Stake</variable>
+    <variable id="smart_balance_percent">Smart Traders: Balance Percentage</variable>
+    <variable id="smart_current_stake">Smart Traders: Current Stake</variable>
+    <variable id="smart_mm_system">Smart Traders: Money Management</variable>
+    <variable id="smart_mm_trigger">Smart Traders: MM Trigger</variable>
+    <variable id="smart_mm_trigger_count">Smart Traders: MM Trigger Count</variable>
+    <variable id="smart_mm_parameter">Smart Traders: MM Parameter</variable>
+    <variable id="smart_hedge_leg_a_stake">Smart Traders: Hedge Leg A Stake</variable>
+    <variable id="smart_hedge_leg_b_stake">Smart Traders: Hedge Leg B Stake</variable>
+    <variable id="smart_hedge_leg_a_mm">Smart Traders: Hedge Leg A Money Management</variable>
+    <variable id="smart_hedge_leg_b_mm">Smart Traders: Hedge Leg B Money Management</variable>
+    <variable id="acceptance-unused-variable">Acceptance unused variable</variable>
+  </variables>
+  <block type="trade_definition" id="=0=aZeN;S_]0/z[OKgYl" deletable="false" x="0" y="60">
+    <statement name="TRADE_OPTIONS">
+      <block type="trade_definition_market" id=",2nWq^L5?s)e_@ri{swT" deletable="false" movable="false">
+        <field name="MARKET_LIST">synthetic_index</field>
+        <field name="SUBMARKET_LIST">random_index</field>
+        <field name="SYMBOL_LIST">1HZ10V</field>
+        <field name="MARKET_CYCLING_ENABLED">FALSE</field>
+        <field name="FAST_TICK_EXECUTION_ENABLED">FALSE</field>
+        <block type="trade_definition_tradetype" id="QQITz]Hn}1jR[u)9lB3$" deletable="false" movable="false">
+          <field name="TRADETYPECAT_LIST">callput</field>
+          <field name="TRADETYPE_LIST">callput</field>
+          <next>
+            <block type="trade_definition_contracttype" id="3prP%?:?r^NU0:{pt!pI" deletable="false" movable="false">
+              <field name="TYPE_LIST">both</field>
+              <next>
+                <block type="trade_definition_candleinterval" id="r.$y[clTPch117Ut`8H)" deletable="false" movable="false">
+                  <field name="CANDLEINTERVAL_LIST">60</field>
+                  <next>
+                    <block type="trade_definition_restartbuysell" id="_s3F!mm{I}|qMjUu3tTb" deletable="false" movable="false">
+                      <field name="TIME_MACHINE_ENABLED">FALSE</field>
+                      <next>
+                        <block type="trade_definition_restartonerror" id="%6zzPO(neSC@xyJ0.a48" deletable="false" movable="false">
+                          <field name="RESTARTONERROR">TRUE</field>
+                        </block>
+                      </next>
+                    </block>
+                  </next>
+                </block>
+              </next>
+            </block>
+          </next>
+        </block>
+      </block>
+    </statement>
+    <statement name="INITIALIZATION">
+      <block type="trade_definition_stake" id="h4/+EQzs-`xF_Txn+%|f" deletable="false" movable="false">
+        <field name="MODE">fixed</field>
+        <field name="VALUE">2.75</field>
+        <next>
+          <block type="money_management_config" id="-tJE^+v5b}Y1kK2[]utG">
+            <field name="SYSTEM">martingale</field>
+            <field name="TRIGGER_COUNT">1</field>
+            <field name="TRIGGER">loss</field>
+            <field name="PARAMETER">3.5</field>
+            <field name="RECOVERY_MODE">martingale</field>
+            <field name="RECOVERY_PARAMETER">2</field>
+            <next>
+              <block type="trade_definition_entry_trigger" id="VrbDM_-5s.kPB~Cp41Fe">
+                <field name="MODE">none</field>
+                <field name="DIGIT">0</field>
+                <field name="RANK_TARGET">most_1</field>
+                <field name="RANK_LOOKBACK">1000</field>
+                <field name="RANK_ORDER">most</field>
+                <field name="RANK_INDEX">1</field>
+                <field name="RISE_FALL_COUNT">2</field>
+                <field name="RISE_FALL_DIRECTION">rise</field>
+                <field name="GROUP_LOOKBACK">1000</field>
+                <field name="GROUP_ORDER">top</field>
+                <field name="GROUP_SIZE">2</field>
+                <field name="CHECK_EACH_TRADE">TRUE</field>
+              </block>
+            </next>
+          </block>
+        </next>
+      </block>
+    </statement>
+    <statement name="SUBMARKET">
+      <block type="trade_definition_tradeoptions" id="+jh1:1=0B`H@0N|Z./{P">
+        <mutation xmlns="http://www.w3.org/1999/xhtml" has_first_barrier="false" has_second_barrier="false" has_prediction="false" prediction_mode="synchronized" hedge_mode="standard" custom_hedge_legs="2" hedge_entry_conditions="1">
+        </mutation>
+        <field name="PREDICTION_MODE">synchronized</field>
+        <field name="DURATIONTYPE_LIST">t</field>
+        <field name="HEDGE_MODE">standard</field>
+        <field name="HEDGE_STANDARD_PREDICTION_VALUE">5</field>
+        <field name="HEDGE_LEG_A_CONTRACT">NONE</field>
+        <field name="HEDGE_LEG_A_PREDICTION_SOURCE">custom</field>
+        <field name="HEDGE_LEG_A_PREDICTION">5</field>
+        <field name="HEDGE_LEG_A_PREDICTION_LOOKBACK">1000</field>
+        <field name="HEDGE_LEG_A_DURATION">2</field>
+        <field name="HEDGE_LEG_A_DURATION_UNIT">t</field>
+        <field name="HEDGE_LEG_A_BARRIER_TYPE">+</field>
+        <field name="HEDGE_LEG_A_BARRIER">0.1</field>
+        <field name="HEDGE_LEG_A_SECOND_BARRIER_TYPE">+</field>
+        <field name="HEDGE_LEG_A_SECOND_BARRIER">0.1</field>
+        <field name="HEDGE_LEG_A_MM">martingale</field>
+        <field name="HEDGE_LEG_A_MM_VALUE">2</field>
+        <field name="HEDGE_LEG_A_RECOVERY_MODE">martingale</field>
+        <field name="HEDGE_LEG_B_CONTRACT">NONE</field>
+        <field name="HEDGE_LEG_B_PREDICTION_SOURCE">custom</field>
+        <field name="HEDGE_LEG_B_PREDICTION">4</field>
+        <field name="HEDGE_LEG_B_PREDICTION_LOOKBACK">1000</field>
+        <field name="HEDGE_LEG_B_DURATION">2</field>
+        <field name="HEDGE_LEG_B_DURATION_UNIT">t</field>
+        <field name="HEDGE_LEG_B_BARRIER_TYPE">+</field>
+        <field name="HEDGE_LEG_B_BARRIER">0.1</field>
+        <field name="HEDGE_LEG_B_SECOND_BARRIER_TYPE">+</field>
+        <field name="HEDGE_LEG_B_SECOND_BARRIER">0.1</field>
+        <field name="HEDGE_LEG_B_MM">martingale</field>
+        <field name="HEDGE_LEG_B_MM_VALUE">2</field>
+        <field name="HEDGE_LEG_B_RECOVERY_MODE">martingale</field>
+        <field name="HEDGE_ENTRY_TRIGGER_MODE">none</field>
+        <field name="HEDGE_ENTRY_DIGIT_VALUE">0</field>
+        <field name="HEDGE_ENTRY_RANK_LOOKBACK">1000</field>
+        <field name="HEDGE_ENTRY_RANK_ORDER">most</field>
+        <field name="HEDGE_ENTRY_RANK_INDEX">1</field>
+        <field name="HEDGE_ENTRY_GROUP_LOOKBACK">1000</field>
+        <field name="HEDGE_ENTRY_GROUP_ORDER">top</field>
+        <field name="HEDGE_ENTRY_GROUP_SIZE">2</field>
+        <field name="HEDGE_ENTRY_CONDITION_SOURCE_VALUE">digits</field>
+        <field name="HEDGE_ENTRY_CONDITION_COUNT">2</field>
+        <field name="HEDGE_ENTRY_CONDITION_COUNT_MODE">exact</field>
+        <field name="HEDGE_ENTRY_CONDITION_OPERATOR">equal</field>
+        <field name="HEDGE_ENTRY_CONDITION_VALUE">0</field>
+        <field name="HEDGE_ENTRY_CONDITION_CUSTOM_GROUP">0,1,2,3,4</field>
+        <field name="HEDGE_ENTRY_MATCH_TARGET_VALUE">custom</field>
+        <field name="HEDGE_ENTRY_MATCH_DIGIT">0</field>
+        <field name="HEDGE_ENTRY_MATCH_LOOKBACK">1000</field>
+        <field name="HEDGE_ENTRY_MATCH_GROUP_SIZE">2</field>
+        <field name="HEDGE_ENTRY_PERCENTAGE_LOOKBACK">1000</field>
+        <field name="HEDGE_ENTRY_PERCENTAGE_RANK">1</field>
+        <field name="HEDGE_ENTRY_PERCENTAGE_ORDER">most</field>
+        <field name="HEDGE_ENTRY_PERCENTAGE_OPERATOR">equal</field>
+        <field name="HEDGE_ENTRY_PERCENTAGE_VALUE">0</field>
+        <field name="HEDGE_ENTRY_PERCENTAGE_TARGET_VALUE">custom</field>
+        <field name="HEDGE_ENTRY_PERCENTAGE_TARGET_DIGIT">0</field>
+        <field name="HEDGE_ENTRY_PERCENTAGE_TARGET_GROUP_SIZE">2</field>
+        <field name="HEDGE_ENTRY_PERCENTAGE_TOLERANCE">0.2</field>
+        <field name="HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_ENABLED">FALSE</field>
+        <field name="HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_TARGET">custom</field>
+        <field name="HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_VALUE">0</field>
+        <field name="HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_GROUP_SIZE">2</field>
+        <field name="HEDGE_ENTRY_CONFIRMATION_MODE">none</field>
+        <field name="HEDGE_ENTRY_BREAKOUT_TICKS">1</field>
+        <field name="HEDGE_ENTRY_REAPPEARANCE_TICKS">1</field>
+        <field name="HEDGE_ENTRY_BREAKOUT_LANDING_ENABLED">FALSE</field>
+        <field name="HEDGE_ENTRY_BREAKOUT_LANDING_TYPE">any</field>
+        <field name="HEDGE_ENTRY_BREAKOUT_LANDING_VALUE">0</field>
+        <field name="HEDGE_ENTRY_BREAKOUT_LANDING_RANK">custom</field>
+        <field name="HEDGE_ENTRY_BREAKOUT_LANDING_LOOKBACK">1000</field>
+        <field name="HEDGE_ENTRY_BREAKOUT_LANDING_GROUP_SIZE">2</field>
+        <field name="HEDGE_ENTRY_REAPPEARANCE_LANDING_ENABLED">FALSE</field>
+        <field name="HEDGE_ENTRY_REAPPEARANCE_LANDING_TYPE">any</field>
+        <field name="HEDGE_ENTRY_REAPPEARANCE_LANDING_VALUE">0</field>
+        <field name="HEDGE_ENTRY_REAPPEARANCE_LANDING_RANK">custom</field>
+        <field name="HEDGE_ENTRY_REAPPEARANCE_LANDING_LOOKBACK">1000</field>
+        <field name="HEDGE_ENTRY_REAPPEARANCE_LANDING_GROUP_SIZE">2</field>
+        <field name="HEDGE_ENTRY_CONDITION_LOGIC">all</field>
+        <field name="HEDGE_CHECK_CONDITIONS_EACH_TRADE">TRUE</field>
+        <field name="HEDGE_RECOVER_FIRST_ENABLED">FALSE</field>
+        <field name="HEDGE_AUTO_MARKET_MONITOR_ENABLED">FALSE</field>
+        <field name="HEDGE_AUTO_MARKET_GROUP_CONTINUOUS_INDICES">TRUE</field>
+        <field name="HEDGE_AUTO_MARKET_INCLUDE_1S">TRUE</field>
+        <field name="HEDGE_AUTO_MARKET_GROUP_DAILY_RESET_INDICES">TRUE</field>
+        <field name="HEDGE_AUTO_MARKET_GROUP_CRASH_BOOM">TRUE</field>
+        <field name="HEDGE_AUTO_MARKET_GROUP_JUMP_INDICES">TRUE</field>
+        <field name="HEDGE_AUTO_MARKET_GROUP_RANGE_BREAK_INDICES">TRUE</field>
+        <field name="HEDGE_AUTO_MARKET_GROUP_STEP_INDICES">TRUE</field>
+        <field name="HEDGE_AUTO_MARKET_GROUP_FOREX_BASKET">TRUE</field>
+        <field name="HEDGE_AUTO_MARKET_GROUP_COMMODITY_BASKET">TRUE</field>
+        <field name="SYNCHRONIZED_ENTRY_TIMEFRAME">CUSTOM</field>
+        <field name="SYNCHRONIZED_ENTRY_CUSTOM_SECONDS">47</field>
+        <field name="SYNCHRONIZED_SNIPER_ENABLED">FALSE</field>
+        <field name="SYNCHRONIZED_SNIPER_TIMING">beginning</field>
+        <field name="SYNCHRONIZED_SNIPER_VALUE">5</field>
+        <field name="SYNCHRONIZED_CHECK_CONDITIONS_EACH_TRADE">TRUE</field>
+        <field name="SYNCHRONIZED_RECOVER_FIRST_ENABLED">FALSE</field>
+        <field name="STRATEGY_CHECK_CONDITIONS_EACH_TRADE">TRUE</field>
+        <field name="STRATEGY_RECOVER_FIRST_ENABLED">FALSE</field>
+        <field name="ADVANCED_SYNCHRONIZED_CHECK_CONDITIONS_EACH_TRADE">TRUE</field>
+        <field name="ADVANCED_SYNCHRONIZED_RECOVER_FIRST_ENABLED">FALSE</field>
+        <field name="DEFAULT_AUTO_MARKET_MONITOR_ENABLED">FALSE</field>
+        <field name="DEFAULT_AUTO_MARKET_GROUP_CONTINUOUS_INDICES">TRUE</field>
+        <field name="DEFAULT_AUTO_MARKET_INCLUDE_1S">TRUE</field>
+        <field name="DEFAULT_AUTO_MARKET_GROUP_DAILY_RESET_INDICES">TRUE</field>
+        <field name="DEFAULT_AUTO_MARKET_GROUP_CRASH_BOOM">TRUE</field>
+        <field name="DEFAULT_AUTO_MARKET_GROUP_JUMP_INDICES">TRUE</field>
+        <field name="DEFAULT_AUTO_MARKET_GROUP_RANGE_BREAK_INDICES">TRUE</field>
+        <field name="DEFAULT_AUTO_MARKET_GROUP_STEP_INDICES">TRUE</field>
+        <field name="DEFAULT_AUTO_MARKET_GROUP_FOREX_BASKET">TRUE</field>
+        <field name="DEFAULT_AUTO_MARKET_GROUP_COMMODITY_BASKET">TRUE</field>
+        <value name="DURATION">
+          <shadow type="math_number_positive" id="l8[2imdsE^.Xn??c(:tk">
+            <field name="NUM">1</field>
+          </shadow>
+        </value>
+        <value name="AMOUNT">
+          <block type="money_current_stake" id="[s93YeI(u7YDd0y0#meW">
+          </block>
+        </value>
+      </block>
+    </statement>
+  </block>
+  <block type="during_purchase" id="}6@H+r%DKc6P6Sphg9Wf" x="794" y="60">
+    <statement name="DURING_PURCHASE_STACK">
+      <block type="controls_if" id="_,xoxkK@X79lNi.{D(f8">
+        <value name="IF0">
+          <block type="check_sell" id="j/w4Nvszng=ZyT~X:fd]">
+          </block>
+        </value>
+      </block>
+    </statement>
+  </block>
+  <block type="after_purchase" id="~.6nHkt|S%k4KPHaz[]T" x="794" y="292">
+    <statement name="AFTERPURCHASE_STACK">
+      <block type="trade_again" id="Xg`@dO9jie4.~(~@`w3R">
+      </block>
+    </statement>
+  </block>
+  <block type="before_purchase" id="+jGIDA8P.DkYw[NSsnA1" deletable="false" x="0" y="832">
+    <statement name="BEFOREPURCHASE_STACK">
+      <block type="purchase" id="vSLsL@}YkO.Z.r@_=lQA">
+        <field name="PURCHASE_LIST">CALL</field>
+        <field name="BULK_ENABLED">FALSE</field>
+        <value name="BULK_COUNT">
+          <shadow type="math_number_positive" id="u-J[sA]l|2!QCu$jjjjP">
+            <field name="NUM">5</field>
+          </shadow>
+        </value>
+      </block>
+    </statement>
+  </block>
+</xml>

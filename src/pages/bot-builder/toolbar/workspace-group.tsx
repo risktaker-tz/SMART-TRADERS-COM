@@ -20,7 +20,7 @@ import { useDevice } from '@deriv-com/ui';
 import ToolbarIcon from './toolbar-icon';
 
 const WorkspaceGroup = observer(() => {
-    const { dashboard, toolbar, load_modal, save_modal } = useStore();
+    const { dashboard, toolbar, load_modal, save_modal, run_panel, blockly_store } = useStore();
     const { setPreviewOnPopup, setChartModalVisibility, setTradingViewModalVisibility } = dashboard;
     const { has_redo_stack, has_undo_stack, onResetClick, onSortClick, onUndoClick, onZoomInOutClick } = toolbar;
     const { toggleSaveModal } = save_modal;
@@ -180,6 +180,25 @@ const WorkspaceGroup = observer(() => {
                         >
                             <LabelPairedMagnifyingGlassMinusMdRegularIcon />
                         </span>
+                    }
+                />
+                <ToolbarIcon
+                    popover_message={toolbar.builder_mode === 'deriv_default' ? localize('Advanced') : localize('Default Deriv')}
+                    icon={
+                        <button
+                            type='button'
+                            className='toolbar__icon toolbar__mode-switch'
+                            id='db-toolbar__builder-mode'
+                            data-testid='dt_toolbar_builder_mode'
+                            aria-label={toolbar.builder_mode === 'deriv_default' ? localize('Advanced') : localize('Default Deriv')}
+                            aria-pressed={toolbar.builder_mode === 'deriv_default'}
+                            disabled={toolbar.is_mode_switching || run_panel.is_running || run_panel.has_open_contract || blockly_store?.is_loading}
+                            onClick={toolbar.toggleBuilderMode}
+                        >
+                            <svg width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='currentColor' strokeWidth='1.5' aria-hidden='true'>
+                                <path d='M2 5h11m-3-3 3 3-3 3M14 11H3m3-3-3 3 3 3' />
+                            </svg>
+                        </button>
                     }
                 />
             </div>

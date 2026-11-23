@@ -78,7 +78,7 @@ const AppWrapper = observer(() => {
         setActiveTour,
         setTourDialogVisibility,
     } = dashboard;
-    const { dashboard_strategies, resetBotBuilderStrategy } = load_modal;
+    const { dashboard_strategies } = load_modal;
     const {
         is_dialog_open,
         is_drawer_open,
@@ -417,9 +417,7 @@ const AppWrapper = observer(() => {
         (tab_index: number) => {
             if (tab_index === DBOT_TABS.FREE_BOTS && !flags.free_bots_enabled) return;
             if (tab_index === DBOT_TABS.PAYMENTS && !flags.payment_agents_enabled) return;
-            if (tab_index === BOT_BUILDER && active_tab !== BOT_BUILDER) {
-                resetBotBuilderStrategy();
-            }
+            // Tab navigation resumes the editor; only explicit Reset/Delete may replace its source.
             setActiveTab(tab_index);
             const el_id = TAB_IDS[tab_index];
             if (el_id) {

@@ -123,6 +123,26 @@ export default class TransactionsStore {
         // Use accountID from contract data (set by broadcastContract with api_base.account_info.loginid)
         // With single source of truth, this WILL match client.loginid (no comparison needed)
         const current_account = (data.accountID || this.core?.client?.loginid) as string;
+        const previous = this.elements[current_account]?.find(item => typeof item.data === 'object' &&
+            getTransactionIdentity(item.data) === getTransactionIdentity(data))?.data;
+        const snapshot = this.root_store.run_panel.dbot?.runSnapshot;
+        const activeContract = this.root_store.run_panel.dbot?.interpreter?.bot?.tradeEngine?.contractId;
+        const sourceProvenance = data.run_snapshot_id ? {
+            strategy_id: data.strategy_id,
+            strategy_revision: data.strategy_revision,
+            run_snapshot_id: data.run_snapshot_id,
+        } : snapshot && (!snapshot.accountId || snapshot.accountId === current_account) &&
+            activeContract && String(activeContract) === String(data.contract_id) ? {
+                strategy_id: snapshot.strategyId,
+                strategy_revision: snapshot.revision,
+                run_snapshot_id: snapshot.id,
+            } : {};
+        const provenance = previous && typeof previous === 'object' && previous.run_snapshot_id ? {
+            run_id: previous.run_id,
+            strategy_id: previous.strategy_id,
+            strategy_revision: previous.strategy_revision,
+            run_snapshot_id: previous.run_snapshot_id,
+        } : { ...sourceProvenance, ...(previous && typeof previous === 'object' ? { run_id: previous.run_id } : {}) };
 
         const entry_spot =
             data.entry_tick_display_value ??
@@ -139,6 +159,7 @@ export default class TransactionsStore {
             ...data,
             is_completed,
             run_id,
+            ...provenance,
             date_start: formatDate(data.date_start, 'YYYY-M-D HH:mm:ss [GMT]'),
             entry_tick: entry_spot,
             entry_tick_time: data.entry_tick_time && formatDate(data.entry_tick_time, 'YYYY-M-D HH:mm:ss [GMT]'),

@@ -1,0 +1,38 @@
+[
+  {
+    "id": "dt_toolbar_reset_button",
+    "receivesCenter": true
+  },
+  {
+    "id": "dt_toolbar_import_button",
+    "receivesCenter": true
+  },
+  {
+    "id": "dt_toolbar_save_button",
+    "receivesCenter": true
+  },
+  {
+    "id": "dt_toolbar_sort_button",
+    "receivesCenter": true
+  },
+  {
+    "id": "dt_toolbar_undo_button",
+    "receivesCenter": true
+  },
+  {
+    "id": "dt_toolbar_redo_button",
+    "receivesCenter": true
+  },
+  {
+    "id": "dt_toolbar_zoom_in_button",
+    "receivesCenter": true
+  },
+  {
+    "id": "dt_toolbar_zoom_out_button",
+    "receivesCenter": true
+  },
+  {
+    "id": "dt_toolbar_builder_mode",
+    "receivesCenter": true
+  }
+]

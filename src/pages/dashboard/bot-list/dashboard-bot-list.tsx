@@ -1,6 +1,4 @@
 import React from 'react';
-import localForage from 'localforage';
-import LZString from 'lz-string';
 import { observer } from 'mobx-react-lite';
 import { NOTIFICATION_TYPE } from '@/components/bot-notification/bot-notification-utils';
 import Button from '@/components/shared_ui/button';
@@ -9,7 +7,7 @@ import Dialog from '@/components/shared_ui/dialog';
 import Text from '@/components/shared_ui/text';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { getSavedWorkspaces } from '@/external/bot-skeleton';
-import { getUsedWorkspaces } from '@/external/bot-skeleton/utils/workspace-selection';
+import { deleteStrategies } from '@/external/bot-skeleton/utils/strategy-repository';
 import { useStore } from '@/hooks/useStore';
 import { TStrategy } from '@/types';
 import { Localize, localize } from '@deriv-com/translations';
@@ -43,10 +41,11 @@ const HEADERS: THeader[] = [
 ];
 
 export const getDashboardManageableStrategies = (strategies: TStrategy[] = []) =>
-    getUsedWorkspaces(strategies).filter((strategy: TStrategy) => {
+    strategies.filter((strategy: TStrategy) => {
         const name = (strategy?.name || '').trim();
         const xml = (strategy?.xml || '').trim();
         const saveType = (strategy?.save_type || '').trim().toLowerCase();
+        if (!strategy.has_run && !['local', 'google drive'].includes(saveType)) return false;
 
         if (!xml) return false;
         if (!name) return false;
@@ -148,19 +147,19 @@ const DashboardBotList = observer(() => {
         const selected_ids = new Set(selected_manageable_strategy_ids);
         const workspaces = await getSavedWorkspaces();
         const deleted_selected_strategy = workspaces.find((strategy: TStrategy) => strategy.id === selected_strategy_id);
-        const updated_workspaces = workspaces.filter((strategy: TStrategy) => !selected_ids.has(strategy.id));
+        const updated_workspaces = await deleteStrategies([...selected_ids]);
 
-        setDashboardStrategies(updated_workspaces);
-        await localForage.setItem('saved_workspaces', LZString.compress(JSON.stringify(updated_workspaces)));
+        load_modal.updateListStrategies(updated_workspaces);
+
 
         if (selected_ids.has(selected_strategy_id)) {
             if (isDefaultUnsavedStrategy(deleted_selected_strategy)) {
-                resetBotBuilderStrategy();
+                await resetBotBuilderStrategy();
             } else if (updated_workspaces.length) {
                 setSelectedStrategyId(updated_workspaces[0].id);
                 await loadStrategyToBuilder(updated_workspaces[0]);
             } else {
-                resetBotBuilderStrategy();
+                await resetBotBuilderStrategy();
             }
         } else if (updated_workspaces.length) {
             await refreshStrategiesTheme();

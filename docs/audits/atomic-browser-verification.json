@@ -1,0 +1,67 @@
+{
+  "checks": [
+    {
+      "name": "Exactly one competing revision is committed",
+      "passed": true
+    },
+    {
+      "name": "The competing writer receives a conflict",
+      "passed": true
+    },
+    {
+      "name": "Saved content matches the acknowledged writer",
+      "passed": true
+    },
+    {
+      "name": "The last valid revision is backed up",
+      "passed": true
+    },
+    {
+      "name": "A reused run identity authorizes only one capture",
+      "passed": true
+    },
+    {
+      "name": "The immutable snapshot matches the successful capture",
+      "passed": true
+    },
+    {
+      "name": "Capturing a run does not replace editor settings",
+      "passed": true
+    },
+    {
+      "name": "Unsupported snapshot data rejects the commit",
+      "passed": true
+    },
+    {
+      "name": "Failure rolls back strategy and backup together",
+      "passed": true
+    },
+    {
+      "name": "Failure leaves no partial immutable run record",
+      "passed": true
+    },
+    {
+      "name": "A stale container cannot overwrite a newer save",
+      "passed": true
+    },
+    {
+      "name": "A corrupt existing run identity is retained, never overwritten",
+      "passed": true
+    },
+    {
+      "name": "Repeated acknowledgements retain the exact immutable run",
+      "passed": true
+    },
+    {
+      "name": "Late acknowledgements preserve the newer edited source",
+      "passed": true
+    },
+    {
+      "name": "An unsafe storage driver blocks writes and retains both valid copies",
+      "passed": true
+    }
+  ],
+  "status": "PASS — 15 actual IndexedDB assertions",
+  "database": "dbot-dual-mode-audit-20261122",
+  "scope": "Actual IndexedDB, two independent repository instances/connections; Web Locks disabled only in the isolated fixture. Storage driver fault deliberately injected for its negative check. This is not a full signed-in two-tab UI conflict test."
+}

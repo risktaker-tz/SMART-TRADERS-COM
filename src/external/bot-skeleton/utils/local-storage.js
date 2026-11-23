@@ -1,112 +1,84 @@
-import localForage from 'localforage';
-import LZString from 'lz-string';
 import { getProtectedBotRuntime } from '../../../utils/protected-bot';
 import { config } from '../constants';
 import { save_types } from '../constants/save-type';
 import DBotStore from '../scratch/dbot-store';
-import {
-    findWorkspaceForSuccessfulRun,
-    getWorkspaceStrategySignature,
-    removeDuplicateUsedWorkspaces,
-} from './workspace-selection';
+import { getWorkspaceStrategySignature } from './workspace-selection';
+import { readStrategies, writeStrategy, deleteStrategies } from './strategy-repository';
+import { observer } from './observer';
 
-/**
- * Save workspace to localStorage
- * @param {String} save_type // constants/save_types.js (unsaved, local, googledrive)
- * @param {window.Blockly.Events} event // Blockly event object
- */
-export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED, options = {}) => {
-    const mark_as_used = options.mark_as_used === true;
-    const protected_runtime = getProtectedBotRuntime();
-    const xml_dom = convertStrategyToIsDbot(xml);
-    // Ensure strategies don't go through expensive conversion.
-    xml.setAttribute('is_dbot', true);
-    const {
-        load_modal: { updateListStrategies },
-        save_modal,
-    } = DBotStore.instance;
+let saves = Promise.resolve();
+let draftTimer;
+let draftSave;
+let activeDraft;
 
-    let workspace_id = window.Blockly.derivWorkspace.current_strategy_id || window.Blockly.utils.idGenerator.genUid();
-    const workspaces = await getSavedWorkspaces();
-    const current_xml = Blockly.Xml.domToText(xml_dom);
-    const strategy_signature = getWorkspaceStrategySignature(current_xml);
-    const current_timestamp = Date.now();
-    let current_workspace_index = mark_as_used
-        ? findWorkspaceForSuccessfulRun(workspaces, workspace_id, current_xml)
-        : workspaces.findIndex(workspace => workspace.id === workspace_id);
+export const scheduleWorkspaceSave = save => {
+    clearTimeout(draftTimer);
+    draftSave = save;
+    draftTimer = setTimeout(() => { void flushWorkspaceSave().catch(error => {
+        observer.emit('ui.log.error', error.message);
+    }); }, 300);
+};
 
-    if (current_workspace_index >= 0 && mark_as_used && workspaces[current_workspace_index].id !== workspace_id) {
-        workspace_id = workspaces[current_workspace_index].id;
-        window.Blockly.derivWorkspace.current_strategy_id = workspace_id;
+export const flushWorkspaceSave = async () => {
+    clearTimeout(draftTimer);
+    const save = draftSave;
+    draftSave = undefined;
+    if (save) {
+        const previous = activeDraft ?? Promise.resolve();
+        const task = previous.catch(() => {}).then(save);
+        activeDraft = task;
+        try { await task; }
+        finally { if (activeDraft === task) activeDraft = undefined; }
+    } else if (activeDraft) {
+        await activeDraft;
     }
+    await saves;
+};
 
-    if (current_workspace_index >= 0) {
-        const current_workspace = workspaces[current_workspace_index];
-        current_workspace.xml = current_xml;
-        current_workspace.strategy_signature = strategy_signature;
-        current_workspace.name = save_modal.bot_name;
-        current_workspace.timestamp = current_timestamp;
-        current_workspace.save_type = mark_as_used && current_workspace.save_type ? current_workspace.save_type : save_type;
-        current_workspace.smart_traders_protected_runtime = protected_runtime || null;
-        if (mark_as_used) {
-            current_workspace.has_run = true;
-            current_workspace.last_run_at = current_timestamp;
-        }
-    } else {
-        workspaces.push({
-            id: workspace_id,
-            timestamp: current_timestamp,
-            name: save_modal.bot_name || config().default_file_name,
-            xml: current_xml,
-            strategy_signature,
-            save_type,
-            has_run: mark_as_used,
-            last_run_at: mark_as_used ? current_timestamp : 0,
-            smart_traders_protected_runtime: protected_runtime || null,
-        });
-    }
-
-    const persisted_workspaces = mark_as_used
-        ? removeDuplicateUsedWorkspaces(workspaces, workspace_id, strategy_signature)
-        : workspaces;
-
-    persisted_workspaces
-        .sort((a, b) => {
-            return new Date(a.timestamp) - new Date(b.timestamp);
-        })
-        .reverse();
-
-    if (persisted_workspaces.length > 10) {
-        persisted_workspaces.pop();
-    }
-    updateListStrategies(persisted_workspaces);
-    await localForage.setItem('saved_workspaces', LZString.compress(JSON.stringify(persisted_workspaces)));
+/** @param {Element} xml @param {string} save_type */
+export const saveWorkspaceToRecent = (xml, save_type = save_types.UNSAVED, options = {}) => {
+    if (!xml) return Promise.reject(new Error('There is no valid workspace to save.'));
+    const workspace = window.Blockly.derivWorkspace;
+    if (workspace?.strategy_is_loading) return Promise.reject(new Error('Wait for the strategy to finish loading before saving.'));
+    const xml_dom = convertStrategyToIsDbot(xml.cloneNode(true));
+    const current_xml = window.Blockly.Xml.domToText(xml_dom);
+    const workspace_id = options.workspace_id || workspace.current_strategy_id || window.Blockly.utils.idGenerator.genUid();
+    if (!options.workspace_id) workspace.current_strategy_id = workspace_id;
+    const { load_modal, save_modal } = DBotStore.instance;
+    const captured = {
+        id: workspace_id,
+        xml: current_xml,
+        mode: xml_dom.getAttribute('builder_mode') || 'advanced',
+        name: options.name ?? (save_modal.bot_name || config().default_file_name),
+        save_type,
+        strategy_signature: getWorkspaceStrategySignature(current_xml),
+        smart_traders_protected_runtime: (options.protected_runtime === undefined
+            ? getProtectedBotRuntime() : options.protected_runtime) || null,
+        ...(options.mark_as_used ? { has_run: true, last_run_at: Date.now() } : {}),
+    };
+    const persist = async () => {
+        const expected = options.expected_revision ?? (
+            workspace.current_strategy_id === workspace_id ? workspace.current_strategy_revision ?? 0 : undefined
+        );
+        const records = await writeStrategy(captured, expected);
+        const saved = records.find(record => record.id === workspace_id);
+        if (workspace.current_strategy_id === workspace_id) workspace.current_strategy_revision = saved.revision;
+        load_modal.updateListStrategies(records);
+        return saved;
+    };
+    const result = saves.then(persist, persist);
+    saves = result.catch(() => {});
+    return result;
 };
 
 export const getSavedWorkspaces = async () => {
-    try {
-        return JSON.parse(LZString.decompress(await localForage.getItem('saved_workspaces'))) || [];
-    } catch {
-        return [];
-    }
+    await flushWorkspaceSave();
+    return readStrategies();
 };
-
-export const removeExistingWorkspace = async workspace_id => {
-    const workspaces = await getSavedWorkspaces();
-    const current_workspace_index = workspaces.findIndex(workspace => workspace.id === workspace_id);
-
-    if (current_workspace_index >= 0) {
-        workspaces.splice(current_workspace_index, 1);
-    }
-
-    await localForage.setItem('saved_workspaces', LZString.compress(JSON.stringify(workspaces)));
-};
+export const removeExistingWorkspace = workspace_id => deleteStrategies([workspace_id]);
 
 export const convertStrategyToIsDbot = xml_dom => {
     if (!xml_dom) return;
-    if (xml_dom.hasAttribute('collection') && xml_dom.getAttribute('collection') === 'true') {
-        xml_dom.setAttribute('collection', 'true');
-    }
     xml_dom.setAttribute('is_dbot', 'true');
     return xml_dom;
 };
