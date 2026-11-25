@@ -263,3 +263,48 @@ describe('Under Development badge — new contract families only', () => {
         expect(screen.queryByText('Selected Market')).not.toBeInTheDocument();
     });
 });
+
+describe('Live Chart card — Open Trading View', () => {
+    it('offers the action on the card header and opens the selected market full view', () => {
+        renderChartCard();
+        // The action is a header action: available even while collapsed.
+        fireEvent.click(screen.getByRole('button', { name: 'Open Trading View' }));
+        const frame = screen.getByTitle('Trading View — Random 100 Index (R_100)');
+        expect(frame).toHaveAttribute('src', expect.stringContaining('symbol=DERIVVOLATILITY_100_INDEX'));
+        expect(frame).toHaveAttribute('src', expect.stringContaining('interval=60'));
+        expect(frame).toHaveAttribute('src', expect.stringContaining('theme=dark')); // follows the app theme store
+        // Escape route 1: the back button returns to the lab exactly as it was.
+        fireEvent.click(screen.getByRole('button', { name: /Back to Trading Lab/ }));
+        expect(screen.queryByTitle(/Trading View — /)).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Expand Live Chart' })).toBeInTheDocument();
+    });
+
+    it('closes on the Escape key and remembers the interval across sessions', () => {
+        const first = renderChartCard();
+        fireEvent.click(screen.getByRole('button', { name: 'Open Trading View' }));
+        fireEvent.click(screen.getByRole('button', { name: '15m' }));
+        expect(screen.getByTitle(/Trading View — /)).toHaveAttribute('src', expect.stringContaining('interval=15'));
+        // Escape route 2: the Escape key.
+        fireEvent.keyDown(window, { key: 'Escape' });
+        expect(screen.queryByTitle(/Trading View — /)).not.toBeInTheDocument();
+        first.unmount();
+        // The interval choice is remembered (localStorage) for the next open.
+        renderChartCard();
+        fireEvent.click(screen.getByRole('button', { name: 'Open Trading View' }));
+        expect(screen.getByTitle(/Trading View — /)).toHaveAttribute('src', expect.stringContaining('interval=15'));
+    });
+
+    it('stays hidden for markets TradingView does not carry', () => {
+        render(
+            <NewContractLiveChartCard
+                family='multipliers'
+                contractLabel='Multipliers'
+                sideLabel='Multiplier Up'
+                symbol='UNKNOWN_MKT'
+                symbolDisplayName='Unknown Market'
+            />,
+        );
+        expect(screen.queryByRole('button', { name: 'Open Trading View' })).not.toBeInTheDocument();
+        expect(screen.queryByTitle(/Trading View — /)).not.toBeInTheDocument();
+    });
+});
