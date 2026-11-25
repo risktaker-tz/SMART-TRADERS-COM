@@ -6766,9 +6766,11 @@ const DigitTradingLabInner = () => {
     // While a sniper-configured run waits for its next candle event, a
     // one-second interval keeps ONE journal line updated in place (the
     // same replace_key pattern as the Purchase Timing countdown): Opening
-    // Candle mode shows the time to the next opening; Closed Candle mode
-    // shows qualification progress and the time to the current candle's
-    // close. The interval reads the live config each tick, so a timeframe
+    // Candle mode counts down to the next opening; Closed Candle mode
+    // counts down to the CURRENT candle's final second (the execution
+    // window) with qualification progress. The sniper re-arms after every
+    // settlement, so this line stays live for the whole run in both
+    // modes. The interval reads the live config each tick, so a timeframe
     // or mode change is reflected immediately and countdowns never go
     // negative or drift; it stops itself when the run ends, the view
     // changes, or the Entry Point is switched off.
@@ -6809,7 +6811,7 @@ const DigitTradingLabInner = () => {
                     Math.max(1, entry.candleCount)
                 );
                 safeEmit('ui.log.notify', {
-                    message: `Candle Sniper (${intervalLabel} candles, Closed Candle): ${qualifying}/${Math.max(1, entry.candleCount)} candles qualified — current candle closes in ${secondsToBoundary}s.`,
+                    message: `Candle Sniper (${intervalLabel} candles, Closed Candle): ${qualifying}/${Math.max(1, entry.candleCount)} candles qualified — current candle closes in ${secondsToBoundary}s — session active.`,
                     replace_key: `sniper-countdown:${ct}`,
                 });
             }, 1000);
@@ -7929,7 +7931,15 @@ const DigitTradingLabInner = () => {
             if (
                 ct !== 'strategy_builder' &&
                 config.entryPoint.enabled &&
-                !(isContinuous && continuousExecutionReadyRef.current[ct])
+                // The Candle Sniper is a TIMING gate: it must re-arm after
+                // every settlement (Settlement/Recovery → Re-armed), so the
+                // back-to-back continuous shortcut never bypasses it — each
+                // next purchase waits for its candle window while the
+                // existing money management, recovery and pacing stay
+                // authoritative. Manual Trigger keeps the original
+                // run-start semantics.
+                (config.entryPoint.mode === 'sniper' ||
+                    !(isContinuous && continuousExecutionReadyRef.current[ct]))
             ) {
                 const entryPointMatched = await evaluateFixedEntryPoint(ct, tradeSymbol, config);
                 if (!isRunActive(ct, generation, runId)) {
