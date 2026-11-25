@@ -6666,17 +6666,21 @@ const DigitTradingLabInner = () => {
             // ─── Candle Sniper Entry ───
             // Event-driven candle-boundary entries (REPLACED the retired
             // Smart Trigger adaptive learner). Opening Candle mode fires
-            // once per newly formed candle of the selected timeframe;
-            // Closed Candle mode fires once per qualifying completion of
-            // the latest N fully closed candles (Bullish, Bearish or Any).
-            // Eligibility only GATES the purchase: the event is consumed
-            // when the purchase is actually SUBMITTED (see fireTrade), so a
-            // purchase that is temporarily not permitted (in-flight or
-            // settlement wait) retries at every fresh tick while the entry
-            // window stays open — the same take-the-trade behaviour as the
-            // default bot's synchronized entry. An opening whose window
-            // expired never trades late; the engine simply waits for the
-            // next opening (a past epoch can never re-qualify).
+            // at the candle boundary itself — as soon as the current
+            // candle closes, which IS the opening of the new candle; the
+            // eligible window is the boundary second only, never a wait
+            // into the new candle. Closed Candle mode fires in the FINAL
+            // second of the current candle (never the next candle's first
+            // second), qualifying on the latest N genuinely completed
+            // candles (Bullish, Bearish or Any). Eligibility only GATES
+            // the purchase: the event is consumed when the purchase is
+            // actually SUBMITTED (see fireTrade), so a purchase that is
+            // temporarily not permitted (in-flight or settlement wait)
+            // retries within its single-second window — the same
+            // take-the-trade behaviour as the default bot's synchronized
+            // entry. A window that expired never trades late; the engine
+            // simply waits for the next candle boundary (a past epoch can
+            // never re-qualify).
             // The clock is the LIVE local epoch: the core store's
             // common.server_time stays frozen until the boot time response
             // lands (and freezes again if that call errors), which silently
@@ -6698,9 +6702,12 @@ const DigitTradingLabInner = () => {
                     return true;
                 }
 
-                // Closed Candle mode — evaluate the latest completed candles.
-                // One candle-history download per candle period (bucketed by
-                // the forming candle's opening epoch), never per poll.
+                // Closed Candle mode — execute in the FINAL SECOND of the
+                // CURRENT candle (never the next candle's first second),
+                // qualifying on the latest N genuinely completed candles
+                // (the forming candle is always excluded). One candle-
+                // history download per candle period (bucketed by the
+                // forming candle's opening epoch), never per poll.
                 const bucket = Math.floor(now / granularity);
                 const cache = fixedEntrySniperCandleCacheRef.current[ct];
                 let closedCandles: SniperCandle[] =
@@ -6731,25 +6738,22 @@ const DigitTradingLabInner = () => {
                     closedCandles,
                     entry.candleDirection,
                     entry.candleCount,
-                    bucket * granularity,
+                    now,
                     granularity,
                     fixedEntrySniperClosedEpochRef.current[ct] ?? null
                 );
                 if (verdict.decision === 'stale') {
-                    // The completion happened during an outage — skip it
-                    // silently (consume it); never a late trade after
+                    // A candle period was missed while disconnected — skip
+                    // the window silently; never a late trade after
                     // reconnects.
-                    fixedEntrySniperClosedEpochRef.current[ct] = verdict.lastClosedEpoch ?? undefined;
                     return false;
                 }
                 if (verdict.decision !== 'eligible') return false;
-                // Stage the event for consumption AT submission — a blocked
-                // purchase retries on the next tick (the qualification
-                // persists for the whole candle period).
-                fixedEntrySniperCandidateRef.current[ct] = {
-                    kind: 'closed',
-                    epoch: verdict.lastClosedEpoch ?? 0,
-                };
+                // Stage the closing window (identified by the current
+                // candle's opening epoch) for consumption AT submission —
+                // a blocked purchase retries within the final second and
+                // the window is never replayed afterwards.
+                fixedEntrySniperCandidateRef.current[ct] = { kind: 'closed', epoch: verdict.entryEpoch };
                 return true;
             }
 
@@ -7933,7 +7937,12 @@ const DigitTradingLabInner = () => {
                     return;
                 }
                 if (!entryPointMatched) {
-                    if (!isFast) scheduleTrade(ct, generation, 250);
+                    // The Candle Sniper entry windows are a single candle
+                    // second wide (the boundary second for Opening Candle,
+                    // the final second for Closed Candle), so the 250 ms
+                    // re-poll must run in BOTH speed modes — tick-driven
+                    // fires alone can skip a whole second on slower feeds.
+                    if (!isFast || config.entryPoint.mode === 'sniper') scheduleTrade(ct, generation, 250);
                     // Candle Sniper Entry keeps a live countdown in the
                     // journal while it waits for the next candle event.
                     if (config.entryPoint.mode === 'sniper') ensureSniperCountdown(ct, generation, runId);

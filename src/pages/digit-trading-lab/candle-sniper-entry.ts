@@ -4,32 +4,37 @@
 // Replaces the retired Smart Trigger adaptive learner inside the lab's
 // Entry Point (FixedEntryPointEditor). Two event-driven modes:
 //
-//   • Opening Candle — the engine fires once per NEW candle opening of
-//     the selected timeframe. Eligibility is pure boundary math on the
-//     authoritative server clock: the current candle's opening epoch is
-//     `floor(now / granularity) * granularity`; an opening is eligible
-//     only within a small window after the boundary (the fireTrade loop
-//     re-polls every 250 ms, so the earliest valid event opportunity is
-//     taken). An opening that could not be executed within the window
-//     is reported as MISSED — never replayed later, never purchased
-//     late. Each opening epoch is consumed exactly once, so a purchase
-//     can never repeat for the same opening event.
+//   • Opening Candle — the engine fires at the CANDLE BOUNDARY itself:
+//     as soon as the current candle closes, the new candle opens, so
+//     the trigger is that closing instant — there is no waiting into
+//     the new candle. With integer epochs the boundary second
+//     `[S, S+1)` maps exactly to `now === S`, and the fireTrade loop
+//     re-polls every 250 ms, so the purchase goes out within a quarter
+//     second of the close. An opening whose boundary second passed
+//     without execution is MISSED — skipped, never replayed later,
+//     never purchased late. Each opening epoch is consumed exactly
+//     once, so a purchase can never repeat for the same opening event.
 //
-//   • Closed Candle — the engine evaluates the latest N fully completed
-//     candles (the forming candle is always excluded) against the
-//     selected direction: Bullish, Bearish or Any. Qualification is the
-//     TRAILING consecutive run of matching candles reaching the required
-//     count. A completion event (one candle epoch) can produce at most
-//     one purchase: acted-upon completions are consumed, and a
-//     completion that happened during an outage (older than the previous
-//     boundary) is STALE — reported, never purchased on reconnect.
+//   • Closed Candle — the engine fires in the FINAL SECOND of the
+//     CURRENT candle (`[E-1, E)`, before the next candle begins —
+//     never the next candle's first second). Qualification uses the
+//     latest N GENUINELY COMPLETED candles (the forming candle is
+//     always excluded) against the selected direction: Bullish,
+//     Bearish or Any (a doji matches Any only). Unqualified windows
+//     are skipped; each closing window is identified by the current
+//     candle's opening epoch and consumed exactly once, and a
+//     completion that happened during an outage (older than the
+//     previous boundary) is STALE — never purchased on reconnect.
 //
 // The requested candle timeframe is separate from the contract
 // duration: the engine never touches duration settings. Granularities
 // are snapped DOWN to the candle intervals the provider actually
 // serves (ticks_history style 'candles'), so no unsupported interval is
 // ever requested. Pure functions only — no API, no state, no clocks:
-// callers pass the authoritative server time.
+// callers pass the authoritative time. For one-second candles the
+// opening and closing windows coincide (every second is both) — the
+// selected mode alone decides, and the per-window consumption prevents
+// duplicate execution.
 // ═══════════════════════════════════════════════════════════════════
 
 // The candle granularities the provider serves for ticks_history
@@ -39,12 +44,15 @@ export const SNIPER_CANDLE_GRANULARITIES = [
     60, 120, 180, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 86400,
 ] as const;
 
-// A newly formed candle's opening stays actionable for this long after
-// the boundary. The fireTrade loop re-polls every 250 ms; the window
-// absorbs candle-fetch latency and an in-flight purchase without ever
-// submitting a late trade — past the window the opening is reported as
-// missed instead.
-export const SNIPER_OPEN_WINDOW_SECONDS = 10;
+// The Opening Candle window is the BOUNDARY SECOND `[S, S+1)` itself:
+// an integer epoch `now === S` covers exactly that wall-clock second,
+// so eligibility is `secondsSinceOpen === 0`. As soon as the current
+// candle closes the new one opens — there is no waiting into the new
+// candle. The fireTrade loop re-polls every 250 ms (in both speed
+// modes), so the trade is submitted within a quarter second of the
+// close; past the boundary second the opening is MISSED — skipped,
+// never purchased late.
+export const SNIPER_OPEN_WINDOW_SECONDS = 0;
 
 const SNIPER_UNIT_SECONDS = { s: 1, m: 60, h: 3600, d: 86400 } as const;
 
@@ -87,8 +95,13 @@ export interface SniperOpeningVerdict {
 }
 
 // Opening Candle mode: decide what the current candle boundary means.
-//   eligible — a fresh opening inside the actionable window (fire once)
-//   missed   — a fresh opening whose window already expired (report, consume)
+// The close of the current candle IS the opening of the next one, so
+// the engine fires on that instant — eligible only while
+// `secondsSinceOpen === 0` (the boundary second `[S, S+1)`; an integer
+// `now === S` covers exactly that wall-clock second).
+//   eligible — the boundary second of a fresh opening (fire once)
+//   missed   — a fresh opening whose boundary second already passed
+//              (skip; never replayed, never purchased late)
 //   waiting  — inside a candle that was already acted upon
 export const evaluateSniperOpening = (
     nowSeconds: number,
@@ -138,41 +151,63 @@ export interface SniperClosedVerdict {
     decision: SniperClosedDecision;
     qualifyingCount: number;
     lastClosedEpoch: number | null;
+    // The closing window's stable identifier: the CURRENT candle's
+    // opening epoch. Consumed exactly once at purchase submission, so
+    // one closing window can never produce two purchases.
+    entryEpoch: number;
 }
 
-// Closed Candle mode: decide what the latest completion event means.
-// `closedCandles` must contain ONLY fully completed candles (epoch +
-// granularity <= now) ordered oldest → newest; `currentOpenEpoch` is the
-// forming candle's opening epoch (floor(now/granularity)*granularity).
-//   eligible    — fresh completion, qualification met (fire once, consume)
-//   unqualified — fresh completion, qualification not met (no purchase)
+// Closed Candle mode: decide what the current candle boundary means.
+// `closedCandles` must contain the provider's latest candles (oldest →
+// newest) — genuinely completed candles are filtered internally
+// (`epoch + granularity <= now`), so the forming candle can never be
+// counted. The execution window is the FINAL SECOND of the CURRENT
+// candle (`offset === granularity - 1`): the trade goes out before the
+// next candle begins, never in the next candle's first second.
+//   eligible    — final second, qualification met (fire once, consume
+//                 the window epoch)
+//   unqualified — final second, qualification not met or history
+//                 insufficient (skip this window; re-evaluate at the
+//                 next candle's final second)
 //   stale       — the newest completion predates the previous boundary:
-//                 it happened during an outage; reported, never purchased
-//   waiting     — insufficient history, or this completion already handled
+//                 it happened during an outage; never purchased
+//   waiting     — outside the final second, or this window already
+//                 handled
 export const evaluateSniperClosed = (
     closedCandles: SniperCandle[],
     direction: SniperCandleDirection,
     required: number,
-    currentOpenEpoch: number,
+    nowSeconds: number,
     granularity: number,
-    consumedClosedEpoch: number | null
+    consumedWindowEpoch: number | null
 ): SniperClosedVerdict => {
+    const currentOpenEpoch = Math.floor(nowSeconds / granularity) * granularity;
+    const offset = nowSeconds - currentOpenEpoch;
+    const entryEpoch = currentOpenEpoch;
     const needed = Math.max(1, Math.floor(required));
-    const lastClosedEpoch = closedCandles.length ? closedCandles[closedCandles.length - 1].epoch : null;
-    const qualifyingCount = getSniperQualifyingCount(closedCandles, direction, needed);
-    if (lastClosedEpoch === null || closedCandles.length < needed) {
-        return { decision: 'waiting', qualifyingCount, lastClosedEpoch };
+    const completed = closedCandles.filter(candle => candle.epoch + granularity <= nowSeconds);
+    const lastClosedEpoch = completed.length ? completed[completed.length - 1].epoch : null;
+    const qualifyingCount = getSniperQualifyingCount(completed, direction, needed);
+    // The current candle's final second — the only execution window.
+    // For one-second candles this holds every second (the windows
+    // coincide; the selected mode and the window consumption keep
+    // execution single-shot).
+    if (offset !== granularity - 1) {
+        return { decision: 'waiting', qualifyingCount, lastClosedEpoch, entryEpoch };
     }
-    if (consumedClosedEpoch !== null && consumedClosedEpoch >= lastClosedEpoch) {
-        return { decision: 'waiting', qualifyingCount, lastClosedEpoch };
+    if (lastClosedEpoch !== null && lastClosedEpoch + granularity < currentOpenEpoch) {
+        return { decision: 'stale', qualifyingCount, lastClosedEpoch, entryEpoch };
     }
-    if (lastClosedEpoch < currentOpenEpoch - granularity) {
-        return { decision: 'stale', qualifyingCount, lastClosedEpoch };
+    if (consumedWindowEpoch !== null && consumedWindowEpoch >= entryEpoch) {
+        return { decision: 'waiting', qualifyingCount, lastClosedEpoch, entryEpoch };
+    }
+    if (lastClosedEpoch === null || completed.length < needed) {
+        return { decision: 'unqualified', qualifyingCount, lastClosedEpoch, entryEpoch };
     }
     if (qualifyingCount >= needed) {
-        return { decision: 'eligible', qualifyingCount, lastClosedEpoch };
+        return { decision: 'eligible', qualifyingCount, lastClosedEpoch, entryEpoch };
     }
-    return { decision: 'unqualified', qualifyingCount, lastClosedEpoch };
+    return { decision: 'unqualified', qualifyingCount, lastClosedEpoch, entryEpoch };
 };
 
 // Human label for a supported granularity ("1m", "2h", "1d") — used by
