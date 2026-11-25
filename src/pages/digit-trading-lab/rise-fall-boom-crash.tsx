@@ -18,7 +18,6 @@ import {
     BoomCrashDiscoverySnapshot,
     BoomCrashMarket,
     BoomCrashUnitRanges,
-    formatBoomCrashRanges,
     isBoomCrashMarketFresh,
     validateBoomCrashDuration,
     type BoomCrashUnit,
@@ -142,7 +141,6 @@ export const BoomCrashDurationFields: React.FC<{
     const units = ranges ? BOOM_CRASH_UNIT_ORDER.filter(entry => ranges[entry]?.length) : [];
     const shown = draft ?? String(duration);
     const check = ranges ? validateBoomCrashDuration(ranges, Number(shown), unit as BoomCrashUnit) : null;
-    const summary = ranges ? formatBoomCrashRanges(ranges) : '';
 
     return (
         <>
@@ -171,7 +169,9 @@ export const BoomCrashDurationFields: React.FC<{
                 <div className='dtl__mm-hint'>
                     {!ranges
                         ? 'Select a Boom/Crash index first — Deriv sets the allowed duration for each market'
-                        : `${summary}${check && !check.ok ? ` — not valid: ${check.reason}` : ''}`}
+                        : check && !check.ok
+                          ? `Not valid: ${check.reason}`
+                          : ''}
                 </div>
             </div>
             <DropdownField
