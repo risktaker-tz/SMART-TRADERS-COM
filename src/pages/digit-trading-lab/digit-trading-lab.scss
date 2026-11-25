@@ -6343,46 +6343,32 @@ body.dtl-card-dragging--active .dtl__sortable {
     }
 }
 
+// Full-view Trading View — the app's OWN chart (the same charts.deriv.com
+// embed the app's Trading View tab uses), rendered through a body-level
+// portal right below the app header. The header keeps its normal flow
+// (Reports / live tick price) and carries the escape route while the view
+// is open; the tab bar and page content stay covered underneath.
 .dtl__tv-view {
     position: fixed;
-    top: 0;
+    // Set at runtime to the measured app header bottom — follows the
+    // header height on every breakpoint (4.9rem desktop / 4rem mobile).
+    top: var(--dtl-tv-top, 78px);
     right: 0;
     bottom: 0;
     left: 0;
-    // Above the app chrome (header/toolbar layers sit at 4000), below the
-    // app-level dialogs (≥ 9998) so account/system dialogs still surface.
-    z-index: 5000;
-    display: flex;
-    flex-direction: column;
-    background: var(--general-section-1-container);
+    // Above the page content (tab bar included), below app-level dialogs
+    // (≥ 9998) so account/system dialogs still surface.
+    z-index: 4000;
+    overflow: hidden;
+    background: var(--general-main-1);
 
-    &-bar {
-        display: flex;
-        align-items: center;
-        padding: 8px 12px;
-        border-bottom: 1px solid var(--text-less-prominent);
-    }
-
-    &-back {
-        font-size: 12px;
-        font-weight: 700;
-        color: var(--text-general);
-        background: transparent;
-        border: 1px solid var(--text-less-prominent);
-        border-radius: 4px;
-        padding: 4px 12px;
-        cursor: pointer;
-        white-space: nowrap;
-
-        &:hover {
-            border-color: var(--text-general);
-        }
-    }
-
-    &-frame {
-        flex: 1;
-        width: 100%;
-        border: 0;
-        background: #ffffff;
+    // Reclaim the hosted page's "deriv" word strip for the chart: the strip
+    // above the chart measures 72px on every breakpoint (verified live on
+    // charts.deriv.com), so the embed is shifted up behind the layer's top
+    // edge and the chart — not the branding — owns that space. Scoped to
+    // this layer; the app's Trading View tab is untouched.
+    .trading-view-chart {
+        height: calc(100% + 72px);
+        margin-top: -72px;
     }
 }

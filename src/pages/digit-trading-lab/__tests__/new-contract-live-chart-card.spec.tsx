@@ -78,6 +78,10 @@ import { ContractTypeConfig } from '../digit-trading-engine';
 import { LiveBarrierUpdatesCard } from '../new-contract-cards';
 import NewContractLiveChartCard from '../new-contract-live-chart-card';
 import UnderDevelopmentBadge from '../under-development-badge';
+import {
+    isTradingViewFullViewOpen,
+    setTradingViewFullViewOpen,
+} from '@/components/trading-view-chart/full-view-bus';
 
 jest.mock('../digit-trading-engine', () => {
     const actual = jest.requireActual('../digit-trading-engine');
@@ -265,43 +269,19 @@ describe('Under Development badge — new contract families only', () => {
 });
 
 describe('Live Chart card — Open Trading View', () => {
-    it('offers the action on the card header and opens the selected market full view', () => {
+    afterEach(() => {
+        setTradingViewFullViewOpen(false);
+    });
+
+    it('always offers the action on the card header and opens the shared full view', () => {
         renderChartCard();
+        expect(isTradingViewFullViewOpen()).toBe(false);
         // The action is a header action: available even while collapsed.
         fireEvent.click(screen.getByRole('button', { name: 'Open Trading View' }));
-        const frame = screen.getByTitle('Trading View — Random 100 Index (R_100)');
-        // The canonical TradingView symbol form (exchange colon notation).
-        expect(frame).toHaveAttribute('src', expect.stringContaining('symbol=DERIV%3AVOLATILITY_100_INDEX'));
-        expect(frame).toHaveAttribute('src', expect.stringContaining('theme=dark')); // follows the app theme store
-        // Escape route 1: the back button returns to the lab exactly as it was.
-        fireEvent.click(screen.getByRole('button', { name: /Back to Trading Lab/ }));
-        expect(screen.queryByTitle(/Trading View — /)).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Expand Live Chart' })).toBeInTheDocument();
-    });
-
-    it('closes on the Escape key', () => {
-        renderChartCard();
-        fireEvent.click(screen.getByRole('button', { name: 'Open Trading View' }));
-        expect(screen.getByTitle(/Trading View — /)).toBeInTheDocument();
-        // Escape route 2: the Escape key.
-        fireEvent.keyDown(window, { key: 'Escape' });
-        expect(screen.queryByTitle(/Trading View — /)).not.toBeInTheDocument();
-    });
-
-    it('always offers the action; markets without a TradingView counterpart open TradingView unforced', () => {
-        render(
-            <NewContractLiveChartCard
-                family='multipliers'
-                contractLabel='Multipliers'
-                sideLabel='Multiplier Up'
-                symbol='UNKNOWN_MKT'
-                symbolDisplayName='Unknown Market'
-            />,
-        );
-        // The action is never hidden — TradingView itself can load any symbol.
-        fireEvent.click(screen.getByRole('button', { name: 'Open Trading View' }));
-        const frame = screen.getByTitle('Trading View — Unknown Market (UNKNOWN_MKT)');
-        expect(frame).toHaveAttribute('src', expect.not.stringContaining('symbol='));
-        expect(frame).toHaveAttribute('src', expect.stringContaining('theme=dark'));
+        expect(isTradingViewFullViewOpen()).toBe(true);
+        // The overlay itself (the app's own Trading View) is rendered once
+        // by the lab page — covered in trading-view-full-view.spec.tsx.
+        setTradingViewFullViewOpen(false);
+        expect(isTradingViewFullViewOpen()).toBe(false);
     });
 });

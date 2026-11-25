@@ -453,6 +453,7 @@ import {
 } from './new-contract-cards';
 import NewContractLiveChartCard from './new-contract-live-chart-card';
 import AccumulatorLiveChartCard from './accumulator-live-chart-card';
+import TradingViewFullView from './trading-view-full-view';
 import UnderDevelopmentBadge from './under-development-badge';
 // Card reordering — presentation-only card arrangement (drag handles,
 // per-view order persistence). The first card stays pinned; the Strategy
@@ -26405,6 +26406,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
 const DigitTradingLab = () => (
     <DigitAnalysisProvider>
         <DigitTradingLabInner />
+        {/* One shared full-view Trading View for every Live Chart card's
+        "Open Trading View" action — a portal below the app header, which
+        carries the escape route while the view is open. */}
+        <TradingViewFullView />
     </DigitAnalysisProvider>
 );
 

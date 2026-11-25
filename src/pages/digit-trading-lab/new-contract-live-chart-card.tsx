@@ -12,10 +12,13 @@
 //     disabled via topWidgets — the market can only be changed from the
 //     lab's own Market Selection above, which keeps the card stable and
 //     prevents the chart from drifting to a symbol the lab doesn't know.
-//   • The header also carries an "Open Trading View" action: TradingView's
-//     hosted advanced chart in a full-view overlay, opened on the selected
-//     market whenever TradingView carries it (any market otherwise) — the
-//     SmartCharts embedding itself is untouched.
+//   • The header also carries an "Open Trading View" action: the app's OWN
+//     Trading View (the same charts.deriv.com embed the app's Trading View
+//     tab uses) in a full-view layer below the app header, whose escape
+//     route ("Back to Trading Lab", right after the live tick price) lives
+//     in the app header while the view is open. The hosted chart loads and
+//     remembers its own state and its built-in symbol search can load any
+//     market — the SmartCharts embedding itself is untouched.
 //   • It mounts ONLY when the user unfolds the card (collapsed by
 //     default, remembered per family) and is fully interactive:
 //     chart type, granularity, studies, views, draw tools, zoom/pan.
@@ -39,8 +42,7 @@ import { SmartChart } from '@deriv-com/derivatives-charts';
 import { useDevice } from '@deriv-com/ui';
 import CollapsibleCard from './collapsible-card';
 import { NewContractFamily } from './deriv-contract-catalog';
-import { toTradingViewSymbol } from './trading-view-embed';
-import TradingViewFullView from './trading-view-full-view';
+import { setTradingViewFullViewOpen } from '@/components/trading-view-chart/full-view-bus';
 import UnderDevelopmentBadge from './under-development-badge';
 import '@deriv-com/derivatives-charts/dist/smartcharts.css';
 
@@ -83,14 +85,6 @@ const NewContractLiveChartCard: React.FC<NewContractLiveChartCardProps> = ({
     const store = useStore();
     const isDarkMode = Boolean(store?.ui?.is_dark_mode_on);
     const { isDesktop, isMobile } = useDevice();
-    const [tradingViewOpen, setTradingViewOpen] = useState(false);
-    // The action is ALWAYS offered — TradingView itself can load any symbol.
-    // When the selected market has a TradingView counterpart (TradingView's
-    // own symbol search, exchange "Deriv" — verified 2026-11-25) the view
-    // opens directly on it; otherwise it opens on TradingView's own last
-    // symbol so the user can pick any market from there. The SmartCharts
-    // card above remains untouched either way.
-    const tradingViewSymbol = toTradingViewSymbol(symbol);
     const [chartType, setChartType] = useState('line');
     const [granularity, setGranularity] = useState(60);
     // chart_api.api is created asynchronously during app bootstrap —
@@ -162,7 +156,7 @@ const NewContractLiveChartCard: React.FC<NewContractLiveChartCardProps> = ({
                     <button
                         type='button'
                         className='dtl__tv-open'
-                        onClick={() => setTradingViewOpen(true)}
+                        onClick={() => setTradingViewFullViewOpen(true)}
                     >
                         Open Trading View
                     </button>
@@ -240,15 +234,6 @@ const NewContractLiveChartCard: React.FC<NewContractLiveChartCardProps> = ({
                     </div>
                 </div>
             </CollapsibleCard>
-            {tradingViewOpen && (
-                <TradingViewFullView
-                    symbol={symbol}
-                    tvSymbol={tradingViewSymbol}
-                    displayName={symbolDisplayName || symbol}
-                    dark={isDarkMode}
-                    onClose={() => setTradingViewOpen(false)}
-                />
-            )}
         </>
     );
 };
