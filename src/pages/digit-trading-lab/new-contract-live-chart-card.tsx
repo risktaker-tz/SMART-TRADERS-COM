@@ -13,8 +13,9 @@
 //     lab's own Market Selection above, which keeps the card stable and
 //     prevents the chart from drifting to a symbol the lab doesn't know.
 //   • The header also carries an "Open Trading View" action: TradingView's
-//     hosted advanced chart in a full-view overlay for the same selected
-//     market (the SmartCharts embedding itself is untouched).
+//     hosted advanced chart in a full-view overlay, opened on the selected
+//     market whenever TradingView carries it (any market otherwise) — the
+//     SmartCharts embedding itself is untouched.
 //   • It mounts ONLY when the user unfolds the card (collapsed by
 //     default, remembered per family) and is fully interactive:
 //     chart type, granularity, studies, views, draw tools, zoom/pan.
@@ -83,10 +84,12 @@ const NewContractLiveChartCard: React.FC<NewContractLiveChartCardProps> = ({
     const isDarkMode = Boolean(store?.ui?.is_dark_mode_on);
     const { isDesktop, isMobile } = useDevice();
     const [tradingViewOpen, setTradingViewOpen] = useState(false);
-    // TradingView carries every Deriv synthetic index (symbol search,
-    // exchange "Deriv" — verified 2026-11-25); when the selected market is
-    // not on TradingView the action stays hidden and the SmartCharts card
-    // remains the analysis surface.
+    // The action is ALWAYS offered — TradingView itself can load any symbol.
+    // When the selected market has a TradingView counterpart (TradingView's
+    // own symbol search, exchange "Deriv" — verified 2026-11-25) the view
+    // opens directly on it; otherwise it opens on TradingView's own last
+    // symbol so the user can pick any market from there. The SmartCharts
+    // card above remains untouched either way.
     const tradingViewSymbol = toTradingViewSymbol(symbol);
     const [chartType, setChartType] = useState('line');
     const [granularity, setGranularity] = useState(60);
@@ -156,15 +159,13 @@ const NewContractLiveChartCard: React.FC<NewContractLiveChartCardProps> = ({
             <CollapsibleCard
                 title='Live Chart'
                 headerActions={
-                    tradingViewSymbol ? (
-                        <button
-                            type='button'
-                            className='dtl__tv-open'
-                            onClick={() => setTradingViewOpen(true)}
-                        >
-                            Open Trading View
-                        </button>
-                    ) : undefined
+                    <button
+                        type='button'
+                        className='dtl__tv-open'
+                        onClick={() => setTradingViewOpen(true)}
+                    >
+                        Open Trading View
+                    </button>
                 }
                 subtitle={
                     <>
@@ -239,7 +240,7 @@ const NewContractLiveChartCard: React.FC<NewContractLiveChartCardProps> = ({
                     </div>
                 </div>
             </CollapsibleCard>
-            {tradingViewOpen && tradingViewSymbol && (
+            {tradingViewOpen && (
                 <TradingViewFullView
                     symbol={symbol}
                     tvSymbol={tradingViewSymbol}

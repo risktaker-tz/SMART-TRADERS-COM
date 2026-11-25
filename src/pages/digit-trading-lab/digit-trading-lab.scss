@@ -6349,8 +6349,9 @@ body.dtl-card-dragging--active .dtl__sortable {
     right: 0;
     bottom: 0;
     left: 0;
-    // Above every lab card layer (≤99), below app-level dialogs.
-    z-index: 500;
+    // Above the app chrome (header/toolbar layers sit at 4000), below the
+    // app-level dialogs (≥ 9998) so account/system dialogs still surface.
+    z-index: 5000;
     display: flex;
     flex-direction: column;
     background: var(--general-section-1-container);
@@ -6358,8 +6359,6 @@ body.dtl-card-dragging--active .dtl__sortable {
     &-bar {
         display: flex;
         align-items: center;
-        gap: 12px;
-        flex-wrap: wrap;
         padding: 8px 12px;
         border-bottom: 1px solid var(--text-less-prominent);
     }
@@ -6380,60 +6379,10 @@ body.dtl-card-dragging--active .dtl__sortable {
         }
     }
 
-    &-market {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-    }
-
-    &-market-label {
-        font-size: 10px;
-        color: var(--text-less-prominent);
-    }
-
-    &-market-name {
-        font-size: 12px;
-        font-weight: 700;
-        color: var(--text-general);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    &-intervals {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        margin-left: auto;
-        overflow-x: auto;
-    }
-
-    &-interval {
-        font-size: 11px;
-        color: var(--text-general);
-        background: transparent;
-        border: 1px solid transparent;
-        border-radius: 4px;
-        padding: 3px 8px;
-        cursor: pointer;
-
-        &--active {
-            font-weight: 700;
-            border-color: var(--text-general);
-        }
-    }
-
     &-frame {
         flex: 1;
         width: 100%;
         border: 0;
         background: #ffffff;
-    }
-}
-
-@media (max-width: 640px) {
-    .dtl__tv-view-intervals {
-        margin-left: 0;
-        width: 100%;
     }
 }

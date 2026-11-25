@@ -1,31 +1,26 @@
-// Trading View embedding helpers — symbol mapping, embed URL, interval
-// persistence. The mapping table mirrors TradingView's own symbol search
-// for exchange "Deriv" (verified 2026-11-25).
-import {
-    buildTradingViewEmbedUrl,
-    readTradingViewInterval,
-    toTradingViewSymbol,
-    TRADINGVIEW_DEFAULT_INTERVAL,
-    writeTradingViewInterval,
-} from '../trading-view-embed';
+// Trading View embedding helpers — symbol mapping + embed URL. The mapping
+// mirrors TradingView's own symbol search for exchange "Deriv", expressed in
+// TradingView's canonical `<EXCHANGE>:<SYMBOL>` form (verified live: bare
+// concatenated names render "This symbol doesn't exist").
+import { buildTradingViewEmbedUrl, toTradingViewSymbol } from '../trading-view-embed';
 
 describe('Trading View symbol mapping', () => {
     it.each([
-        ['BOOM1000', 'DERIVBOOM_1000_INDEX'],
-        ['BOOM500', 'DERIVBOOM_500_INDEX'],
-        ['BOOM150N', 'DERIVBOOM_150_INDEX'],
-        ['BOOM100', 'DERIVBOOM_100_INDEX'],
-        ['BOOM99', 'DERIVBOOM_99_INDEX'],
-        ['CRASH600', 'DERIVCRASH_600_INDEX'],
-        ['CRASH150N', 'DERIVCRASH_150_INDEX'],
-        ['CRASH1000', 'DERIVCRASH_1000_INDEX'],
-        ['CRASH99', 'DERIVCRASH_99_INDEX'],
-        ['R_100', 'DERIVVOLATILITY_100_INDEX'],
-        ['R_25', 'DERIVVOLATILITY_25_INDEX'],
-        ['1HZ10V', 'DERIVVOLATILITY_10_1S_INDEX'],
-        ['1HZ100V', 'DERIVVOLATILITY_100_1S_INDEX'],
-        ['JD25', 'DERIVJUMP_25_INDEX'],
-        ['STEPIDX', 'DERIVSTEP_INDEX'],
+        ['BOOM1000', 'DERIV:BOOM_1000_INDEX'],
+        ['BOOM500', 'DERIV:BOOM_500_INDEX'],
+        ['BOOM150N', 'DERIV:BOOM_150_INDEX'],
+        ['BOOM100', 'DERIV:BOOM_100_INDEX'],
+        ['BOOM99', 'DERIV:BOOM_99_INDEX'],
+        ['CRASH600', 'DERIV:CRASH_600_INDEX'],
+        ['CRASH150N', 'DERIV:CRASH_150_INDEX'],
+        ['CRASH1000', 'DERIV:CRASH_1000_INDEX'],
+        ['CRASH99', 'DERIV:CRASH_99_INDEX'],
+        ['R_100', 'DERIV:VOLATILITY_100_INDEX'],
+        ['R_25', 'DERIV:VOLATILITY_25_INDEX'],
+        ['1HZ10V', 'DERIV:VOLATILITY_10_1S_INDEX'],
+        ['1HZ100V', 'DERIV:VOLATILITY_100_1S_INDEX'],
+        ['JD25', 'DERIV:JUMP_25_INDEX'],
+        ['STEPIDX', 'DERIV:STEP_INDEX'],
     ])('maps %s to %s', (deriv, tradingView) => {
         expect(toTradingViewSymbol(deriv)).toBe(tradingView);
     });
@@ -38,36 +33,24 @@ describe('Trading View symbol mapping', () => {
 });
 
 describe('Trading View embed URL', () => {
-    it('opens the selected market directly, with drawing tools and symbol change allowed', () => {
-        const url = buildTradingViewEmbedUrl({ tvSymbol: 'DERIVBOOM_600_INDEX', interval: '15', dark: true });
-        expect(url).toContain('https://www.tradingview.com/widgetembed/?symbol=DERIVBOOM_600_INDEX');
-        expect(url).toContain('interval=15');
+    it('opens the selected market directly, in the canonical exchange form, with symbol change allowed', () => {
+        const url = buildTradingViewEmbedUrl({ tvSymbol: 'DERIV:BOOM_600_INDEX', dark: true });
+        expect(url).toContain('https://www.tradingview.com/widgetembed/?symbol=DERIV%3ABOOM_600_INDEX');
         expect(url).toContain('theme=dark');
         expect(url).toContain('allow_symbol_change=1');
-        expect(url).toContain('hide_side_toolbar=0');
-        expect(url).toContain('withdateranges=1');
+        expect(url).not.toContain('interval='); // TradingView native behaviour
     });
 
     it('follows the app theme', () => {
-        expect(
-            buildTradingViewEmbedUrl({ tvSymbol: 'DERIVVOLATILITY_100_INDEX', interval: '60', dark: false })
-        ).toContain('theme=light');
-    });
-});
-
-describe('Trading View interval persistence', () => {
-    beforeEach(() => {
-        window.localStorage.clear();
+        expect(buildTradingViewEmbedUrl({ tvSymbol: 'DERIV:VOLATILITY_100_INDEX', dark: false })).toContain(
+            'theme=light'
+        );
     });
 
-    it('falls back to the default and remembers the user choice', () => {
-        expect(readTradingViewInterval()).toBe(TRADINGVIEW_DEFAULT_INTERVAL);
-        writeTradingViewInterval('240');
-        expect(readTradingViewInterval()).toBe('240');
-    });
-
-    it('ignores unknown stored intervals', () => {
-        window.localStorage.setItem('digit_trading_lab_tradingview_interval', '777');
-        expect(readTradingViewInterval()).toBe(TRADINGVIEW_DEFAULT_INTERVAL);
+    it('omits the symbol for markets TradingView does not carry — TradingView opens its own', () => {
+        const url = buildTradingViewEmbedUrl({ tvSymbol: null, dark: true });
+        expect(url).not.toContain('symbol=');
+        expect(url).toContain('theme=dark');
+        expect(url).toContain('allow_symbol_change=1');
     });
 });
