@@ -123,7 +123,12 @@ export type MmType =
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
 export type ExecutionMode = 'conditions' | 'continuous' | 'continuous_recovery_analysis';
-export type FixedEntryPointMode = 'manual' | 'smart';
+// The fixed Entry Point trigger modes. 'sniper' is the Candle Sniper
+// Entry engine (Opening Candle / Closed Candle modes) — it REPLACED the
+// retired Smart Trigger adaptive learner; saved configs still carrying
+// 'smart' migrate to 'sniper' on load (normalizeFixedEntryPoint).
+export type FixedEntryPointMode = 'manual' | 'sniper';
+export type FixedSniperMode = 'opening' | 'closed';
 export type FixedEntryPointSource = 'digits' | 'percentage' | 'movements' | 'candles';
 export type FixedDigitTrigger =
     | 'exact'
@@ -151,11 +156,12 @@ export interface FixedEntryPointConfig {
     barrierDigit: number; // Digit Barrier Count trigger: the barrier digit itself (never qualifies)
     movementDirection: 'rise' | 'fall';
     movementCount: number;
-    candleDirection: 'bullish' | 'bearish';
+    candleDirection: 'bullish' | 'bearish' | 'any';
     candleCount: number;
     candleTimeframe: number;
     candleTimeframeUnit: 's' | 'm' | 'h' | 'd';
-    analysisWindowSeconds: number;
+    sniperMode: FixedSniperMode; // Candle Sniper Entry: Opening Candle or Closed Candle qualification
+    analysisWindowSeconds: number; // retired Smart Trigger setting — kept so stored configs load harmlessly
 }
 export type DurationUnit = 't' | 's' | 'm' | 'h' | 'd';
 
@@ -778,8 +784,34 @@ export const DEFAULT_ENTRY_POINT: FixedEntryPointConfig = {
     candleCount: 1,
     candleTimeframe: 1,
     candleTimeframeUnit: 'm',
+    sniperMode: 'opening',
     analysisWindowSeconds: 15,
 };
+
+// ─── Entry Point normalization (persistence migration) ───
+// Stored configs may predate the Candle Sniper Entry replacement of the
+// Smart Trigger: a saved 'smart' mode migrates to 'sniper' (the sniper's
+// Opening Candle default), unknown sniper modes and candle directions
+// fall back to their defaults, and every other saved value passes
+// through untouched.
+export const normalizeFixedEntryPoint = (entryPoint: FixedEntryPointConfig): FixedEntryPointConfig => ({
+    ...entryPoint,
+    // The retired Smart Trigger migrates to the Candle Sniper Entry; any
+    // other unknown value falls back to the safe Manual Trigger default.
+    mode:
+        entryPoint.mode === 'manual' || entryPoint.mode === 'sniper'
+            ? entryPoint.mode
+            : entryPoint.mode === 'smart'
+              ? 'sniper'
+              : 'manual',
+    sniperMode: entryPoint.sniperMode === 'closed' ? 'closed' : 'opening',
+    candleDirection:
+        entryPoint.candleDirection === 'bullish' ||
+        entryPoint.candleDirection === 'bearish' ||
+        entryPoint.candleDirection === 'any'
+            ? entryPoint.candleDirection
+            : 'bullish',
+});
 
 export const resolveParityEntryTrigger = (
     entryPoint: Pick<FixedEntryPointConfig, 'digitTrigger'>,
@@ -4301,7 +4333,7 @@ const mergeStoredConfig = (
         // the defaults keep the master toggle disabled (opt-in) and unused
         // contract types simply carry the disabled object harmlessly.
         stepIndexHedging: normalizeStepIndexHedgingSettings(stored?.stepIndexHedging),
-        entryPoint: { ...DEFAULT_ENTRY_POINT, ...stored?.entryPoint },
+        entryPoint: normalizeFixedEntryPoint({ ...DEFAULT_ENTRY_POINT, ...stored?.entryPoint }),
         matchesEntryMode: stored?.matchesEntryMode === 'manual' ? 'manual' : 'ranked',
         matchesEntryDigit: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.matchesEntryDigit, 0)))),
         matchesEntryRank: normalizeMatchesRank(stored?.matchesEntryRank, 'most_1'),

@@ -51,7 +51,6 @@ import {
     ACTIVATION_OPTIONS,
     ActivationTrigger,
     applyTradingLabDefaultsV2,
-    BarrierCountDirection,
     BarrierCountMatchMode,
     BarrierMode,
     canOpenBeforeSettlement,
@@ -77,8 +76,6 @@ import {
     ENTRY_CONDITION_OPTIONS,
     EntryCondition,
     ExecutionMode,
-    FixedEntryPointMode,
-    FixedEntryPointSource,
     formatCountdown,
     createOverUnderHedgeLegSessions,
     createRiseFallHedgeLegSessions,
@@ -152,6 +149,15 @@ import {
     TickSpeed,
     waitForPurchaseRetry,
 } from './digit-trading-engine';
+import {
+    evaluateSniperClosed,
+    evaluateSniperOpening,
+    formatSniperInterval,
+    getSniperQualifyingCount,
+    resolveSniperGranularity,
+} from './candle-sniper-entry';
+import type { SniperCandle } from './candle-sniper-entry';
+import { FixedEntryPointEditor } from './fixed-entry-point-editor';
 import {
     actionRequiresBarrier,
     APPLIED_PRICE_OPTIONS,
@@ -724,15 +730,6 @@ type StrategyJournalEntry = {
     profit: number | null;
 };
 
-type FixedEntrySmartState = {
-    symbol: string;
-    startedAt: number;
-    lastRevision: number;
-    previousContext: string | null;
-    transitions: Record<string, { favourable: number; total: number }>;
-    armedContext: string | null;
-};
-
 type TradingLabRunContext = { id: string; generation: number; controller: AbortController };
 
 type MatchesScannerMarketState = {
@@ -1189,8 +1186,19 @@ const DigitTradingLabInner = () => {
         reset_call_put: 0,
         accumulators: 0,
     });
-    const fixedEntrySmartStateRef = useRef<Partial<Record<DigitContractType, FixedEntrySmartState>>>({});
     const fixedEntryManualRevisionRef = useRef<Partial<Record<DigitContractType, number>>>({});
+    // Candle Sniper Entry — per-contract event dedupe and countdown state.
+    // Consumed opening/closure epochs make every candle event fire at most
+    // once; the candle cache buckets downloads per candle period; the
+    // countdown handle prevents interval stacking.
+    const fixedEntrySniperOpenEpochRef = useRef<Partial<Record<DigitContractType, number>>>({});
+    const fixedEntrySniperClosedEpochRef = useRef<Partial<Record<DigitContractType, number>>>({});
+    const fixedEntrySniperCountdownRef = useRef<
+        Partial<Record<DigitContractType, ReturnType<typeof setInterval>>>
+    >({});
+    const fixedEntrySniperCandleCacheRef = useRef<
+        Partial<Record<DigitContractType, { bucket: number; symbol: string; candles: SniperCandle[] }>>
+    >({});
     const lastStrategySignalRef = useRef<Record<string, string>>({});
     const pendingStrategySignalsRef = useRef<StrategySignalCandidate[]>([]);
     const strategyRuntimeRef = useRef<Record<string, StrategyChainRuntimeState>>({});
@@ -6542,7 +6550,6 @@ const DigitTradingLabInner = () => {
             if (ct === 'strategy_builder' || ct === 'high_low_tick' || !config.entryPoint.enabled) return true;
             const entry = config.entryPoint;
             const numericQuotes = quotesRef.current.map(Number).filter(Number.isFinite);
-            const latestQuote = numericQuotes[numericQuotes.length - 1];
             const liveDigits = (
                 digitsRef.current.length
                     ? digitsRef.current
@@ -6621,12 +6628,17 @@ const DigitTradingLabInner = () => {
                         .filter((candle: any) => Number(candle.epoch) + granularity <= now)
                         .slice(-Math.max(1, entry.candleCount));
                     const direction = entry.candleDirection;
+                    // 'any' removes the bullish-versus-bearish restriction
+                    // while every other condition (count, closure) still
+                    // applies — a doji keeps failing bullish and bearish.
                     matched =
                         closed.length === Math.max(1, entry.candleCount) &&
                         closed.every((candle: any) =>
                             direction === 'bullish'
                                 ? Number(candle.close) > Number(candle.open)
-                                : Number(candle.close) < Number(candle.open)
+                                : direction === 'bearish'
+                                  ? Number(candle.close) < Number(candle.open)
+                                  : true
                         );
                 } catch {
                     matched = false;
@@ -6639,119 +6651,157 @@ const DigitTradingLabInner = () => {
                 return true;
             }
 
-            const isFavourable = (digit: number, previousQuote: number, quote: number): boolean => {
-                switch (config.prediction) {
-                    case 'over':
-                        return digit > barrierRef.current;
-                    case 'under':
-                        return digit < barrierRef.current;
-                    case 'matches':
-                        return digit === barrierRef.current;
-                    case 'differs':
-                        return digit !== barrierRef.current;
-                    case 'even':
-                        return digit % 2 === 0;
-                    case 'odd':
-                        return digit % 2 !== 0;
-                    case 'rise':
-                    case 'only_ups':
-                        return quote > previousQuote;
-                    case 'fall':
-                    case 'only_downs':
-                        return quote < previousQuote;
-                    default:
+            // ─── Candle Sniper Entry ───
+            // Event-driven candle-boundary entries (REPLACED the retired
+            // Smart Trigger adaptive learner). Opening Candle mode fires
+            // once per newly formed candle of the selected timeframe;
+            // Closed Candle mode fires once per qualifying completion of
+            // the latest N fully closed candles (Bullish, Bearish or Any).
+            // Both still run INSIDE fireTrade's existing gates, so the
+            // configured contract direction, trade limits, stake, money
+            // management and concurrency rules all apply unchanged.
+            if (entry.mode === 'sniper' && api_base?.api) {
+                const granularity = resolveSniperGranularity(entry.candleTimeframe, entry.candleTimeframeUnit);
+                const intervalLabel = formatSniperInterval(granularity);
+                const now = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
+                const sniperEventKey = `sniper-event:${ct}`;
+
+                if (entry.sniperMode === 'opening') {
+                    const verdict = evaluateSniperOpening(
+                        now,
+                        granularity,
+                        fixedEntrySniperOpenEpochRef.current[ct] ?? null
+                    );
+                    if (verdict.decision === 'waiting') return false;
+                    // Consume the opening epoch on ANY verdict — an eligible
+                    // opening is attempted now; a missed one is reported and
+                    // never replayed later.
+                    fixedEntrySniperOpenEpochRef.current[ct] = verdict.openEpoch;
+                    if (verdict.decision === 'missed') {
+                        safeEmit('ui.log.notify', {
+                            message: `Candle Sniper (${intervalLabel} candles, Opening Candle): the ${intervalLabel} opening was missed — purchasing was not permitted within the entry window. Waiting for the next opening.`,
+                            replace_key: sniperEventKey,
+                        });
                         return false;
+                    }
+                    safeEmit('ui.log.notify', {
+                        message: `Candle Sniper (${intervalLabel} candles, Opening Candle): opening reached — executing the configured purchase.`,
+                        replace_key: sniperEventKey,
+                    });
+                    return true;
                 }
-            };
-            const parityContext = (digits: number[]): string | null => {
-                if (!digits.length) return null;
-                const parity = Math.abs(digits[digits.length - 1] % 2);
-                let streak = 1;
-                for (let index = digits.length - 2; index >= 0 && streak < 20; index -= 1) {
-                    if (Math.abs(digits[index] % 2) !== parity) break;
-                    streak += 1;
-                }
-                return `parity:${parity}:${streak}`;
-            };
-            const movementContext = (prices: number[]): string | null => {
-                if (prices.length < 2) return null;
-                const lastDirection =
-                    prices[prices.length - 1] > prices[prices.length - 2]
-                        ? 'rise'
-                        : prices[prices.length - 1] < prices[prices.length - 2]
-                          ? 'fall'
-                          : 'flat';
-                if (lastDirection === 'flat') return null;
-                let streak = 1;
-                for (let index = prices.length - 2; index > 0 && streak < 20; index -= 1) {
-                    const direction =
-                        prices[index] > prices[index - 1]
-                            ? 'rise'
-                            : prices[index] < prices[index - 1]
-                              ? 'fall'
-                              : 'flat';
-                    if (direction !== lastDirection) break;
-                    streak += 1;
-                }
-                return `movement:${lastDirection}:${streak}`;
-            };
-            const contextFor = (digits: number[], prices: number[]): string | null => {
-                if (ct === 'over_under' || ct === 'matches_differs') {
-                    return digits.length ? `digit:${digits[digits.length - 1]}` : null;
-                }
-                if (ct === 'even_odd') return parityContext(digits);
-                return movementContext(prices);
-            };
 
-            const now = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
-            const existing = fixedEntrySmartStateRef.current[ct];
-            const state =
-                !existing || existing.symbol !== symbol
-                    ? {
-                          symbol,
-                          startedAt: now,
-                          lastRevision: -1,
-                          previousContext: null,
-                          transitions: {},
-                          armedContext: null,
-                      }
-                    : existing;
-            if (state.lastRevision === revision) return false;
-
-            const currentContext = contextFor(liveDigits, numericQuotes);
-            if (state.armedContext && currentContext === state.armedContext) {
-                delete fixedEntrySmartStateRef.current[ct];
+                // Closed Candle mode — evaluate the latest completed candles.
+                // One candle-history download per candle period (bucketed by
+                // the forming candle's opening epoch), never per poll.
+                const bucket = Math.floor(now / granularity);
+                const cache = fixedEntrySniperCandleCacheRef.current[ct];
+                let closedCandles: SniperCandle[] =
+                    cache && cache.bucket === bucket && cache.symbol === symbol ? cache.candles : [];
+                if (!cache || cache.bucket !== bucket || cache.symbol !== symbol) {
+                    try {
+                        const response: any = await api_base.api.send({
+                            ticks_history: symbol,
+                            end: 'latest',
+                            style: 'candles',
+                            count: Math.max(2, entry.candleCount + 1),
+                            granularity,
+                            adjust_start_time: 1,
+                        });
+                        closedCandles = ((Array.isArray(response?.candles) ? response.candles : []) as any[])
+                            .filter((candle: any) => Number(candle.epoch) + granularity <= now)
+                            .map((candle: any) => ({
+                                epoch: Number(candle.epoch),
+                                open: Number(candle.open),
+                                close: Number(candle.close),
+                            }));
+                        fixedEntrySniperCandleCacheRef.current[ct] = { bucket, symbol, candles: closedCandles };
+                    } catch {
+                        return false;
+                    }
+                }
+                const verdict = evaluateSniperClosed(
+                    closedCandles,
+                    entry.candleDirection,
+                    entry.candleCount,
+                    bucket * granularity,
+                    granularity,
+                    fixedEntrySniperClosedEpochRef.current[ct] ?? null
+                );
+                if (verdict.decision === 'stale') {
+                    // The completion happened during an outage — report it,
+                    // consume it, never purchase it on reconnect.
+                    fixedEntrySniperClosedEpochRef.current[ct] = verdict.lastClosedEpoch ?? undefined;
+                    safeEmit('ui.log.notify', {
+                        message: `Candle Sniper (${intervalLabel} candles, Closed Candle): a completion from a disconnected period was skipped — no late trades after reconnects.`,
+                        replace_key: sniperEventKey,
+                    });
+                    return false;
+                }
+                if (verdict.decision !== 'eligible') return false;
+                fixedEntrySniperClosedEpochRef.current[ct] = verdict.lastClosedEpoch ?? undefined;
+                safeEmit('ui.log.notify', {
+                    message: `Candle Sniper (${intervalLabel} candles, Closed Candle): ${verdict.qualifyingCount} of ${Math.max(1, entry.candleCount)} latest candles ${entry.candleDirection === 'any' ? 'completed' : `${entry.candleDirection}`} — qualification met, executing the configured purchase.`,
+                    replace_key: sniperEventKey,
+                });
                 return true;
             }
-            state.lastRevision = revision;
 
-            const priorDigits = liveDigits.slice(0, -1);
-            const priorQuotes = numericQuotes.slice(0, -1);
-            const precedingContext = contextFor(priorDigits, priorQuotes);
-            if (precedingContext && latestDigit !== null && numericQuotes.length >= 2) {
-                const transition = state.transitions[precedingContext] || { favourable: 0, total: 0 };
-                transition.total += 1;
-                if (isFavourable(latestDigit, numericQuotes[numericQuotes.length - 2], latestQuote)) {
-                    transition.favourable += 1;
-                }
-                state.transitions[precedingContext] = transition;
-            }
-            state.previousContext = currentContext;
-
-            if (now - state.startedAt >= Math.max(5, entry.analysisWindowSeconds)) {
-                const candidates = Object.entries(state.transitions)
-                    .filter(([, sample]) => sample.total >= 2 && sample.favourable > 0)
-                    .sort((left, right) => {
-                        const leftScore = (left[1].favourable + 1) / (left[1].total + 2);
-                        const rightScore = (right[1].favourable + 1) / (right[1].total + 2);
-                        return rightScore - leftScore || right[1].total - left[1].total;
-                    });
-                state.armedContext = candidates[0]?.[0] || null;
-                state.startedAt = now;
-                state.transitions = {};
-            }
-            fixedEntrySmartStateRef.current[ct] = state;
             return false;
+        },
+        [common]
+    );
+
+    // ─── Candle Sniper Entry: live countdown ───
+    // While a sniper-configured run waits for its next candle event, a
+    // one-second interval keeps ONE journal line updated in place (the
+    // same replace_key pattern as the Purchase Timing countdown): Opening
+    // Candle mode shows the time to the next opening; Closed Candle mode
+    // shows qualification progress and the time to the current candle's
+    // close. The interval reads the live config each tick, so a timeframe
+    // or mode change is reflected immediately and countdowns never go
+    // negative or drift; it stops itself when the run ends, the view
+    // changes, or the Entry Point is switched off.
+    const ensureSniperCountdown = useCallback(
+        (ct: DigitContractType, generation: number, runId: string) => {
+            if (fixedEntrySniperCountdownRef.current[ct]) return;
+            const countdown = setInterval(() => {
+                const entry = configsRef.current[ct]?.entryPoint;
+                if (
+                    !entry?.enabled ||
+                    entry.mode !== 'sniper' ||
+                    !isRunActive(ct, generation, runId) ||
+                    contractTypeRef.current !== ct
+                ) {
+                    clearInterval(countdown);
+                    delete fixedEntrySniperCountdownRef.current[ct];
+                    return;
+                }
+                const granularity = resolveSniperGranularity(entry.candleTimeframe, entry.candleTimeframeUnit);
+                const intervalLabel = formatSniperInterval(granularity);
+                const now = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
+                const secondsToBoundary = Math.max(0, granularity - (now % granularity));
+                if (entry.sniperMode === 'opening') {
+                    safeEmit('ui.log.notify', {
+                        message: `Candle Sniper (${intervalLabel} candles, Opening Candle): next opening in ${secondsToBoundary}s — session active.`,
+                        replace_key: `sniper-countdown:${ct}`,
+                    });
+                    return;
+                }
+                const cache = fixedEntrySniperCandleCacheRef.current[ct];
+                const closed = cache ? cache.candles.filter(candle => candle.epoch + granularity <= now) : [];
+                const qualifying = getSniperQualifyingCount(
+                    closed,
+                    entry.candleDirection,
+                    Math.max(1, entry.candleCount)
+                );
+                safeEmit('ui.log.notify', {
+                    message: `Candle Sniper (${intervalLabel} candles, Closed Candle): ${qualifying}/${Math.max(1, entry.candleCount)} candles qualified — current candle closes in ${secondsToBoundary}s.`,
+                    replace_key: `sniper-countdown:${ct}`,
+                });
+            }, 1000);
+            fixedEntrySniperCountdownRef.current[ct] = countdown;
+            runIntervalsRef.current[ct].add(countdown);
         },
         [common]
     );
@@ -7862,6 +7912,7 @@ const DigitTradingLabInner = () => {
                 }
             }
 
+            let sniperEventQualifiedThisCycle = false;
             if (
                 ct !== 'strategy_builder' &&
                 config.entryPoint.enabled &&
@@ -7874,8 +7925,12 @@ const DigitTradingLabInner = () => {
                 }
                 if (!entryPointMatched) {
                     if (!isFast) scheduleTrade(ct, generation, 250);
+                    // Candle Sniper Entry keeps a live countdown in the
+                    // journal while it waits for the next candle event.
+                    if (config.entryPoint.mode === 'sniper') ensureSniperCountdown(ct, generation, runId);
                     return;
                 }
+                sniperEventQualifiedThisCycle = config.entryPoint.mode === 'sniper';
             }
 
             // Speed-mode pacing gate: Normal and Medium are result-serial
@@ -7892,6 +7947,16 @@ const DigitTradingLabInner = () => {
                     )) ||
                 (!canOverlapContracts && session.isWaitingForSettlement)
             ) {
+                // Candle Sniper Entry: the candle event qualified THIS cycle
+                // but purchasing was not permitted — report the reason
+                // instead of silently submitting a delayed trade (the event
+                // is consumed; the next candle event is a fresh chance).
+                if (sniperEventQualifiedThisCycle) {
+                    safeEmit('ui.log.notify', {
+                        message: 'Candle Sniper: the qualified candle event was skipped — a purchase is already in flight or settlement is pending. No late trade was submitted.',
+                        replace_key: `sniper-event:${ct}`,
+                    });
+                }
                 if (strategyResolutionReserved) releaseStrategyReservation();
                 return;
             }
@@ -10877,7 +10942,12 @@ const DigitTradingLabInner = () => {
                         continuousRecoveryAnalysisPendingRef.current[ct] = true;
                         continuousRecoveryAnalysisRevisionRef.current[ct] = quoteRevisionRef.current;
                         conditionSnapshotRef.current[ct] = null;
-                        delete fixedEntrySmartStateRef.current[ct];
+                        // The Candle Sniper epochs are intentionally NOT
+                        // reset here — consumed candle events stay consumed
+                        // so the same candle can never fire twice across
+                        // cycle resets (the next candle event is a fresh
+                        // epoch anyway); the Manual Trigger revision
+                        // re-arms per cycle exactly as before.
                         delete fixedEntryManualRevisionRef.current[ct];
                         stayOnWinnerMarketRef.current = null;
                         continuousStrategyExecutionRef.current = null;
@@ -11921,7 +11991,10 @@ const DigitTradingLabInner = () => {
                 cleanup: null,
             };
             conditionSnapshotRef.current[ct] = null;
-            delete fixedEntrySmartStateRef.current[ct];
+            // Candle Sniper epochs are intentionally kept across start/reset:
+            // a consumed candle event can never re-fire (no duplicate purchase
+            // on rapid Stop→Start), and the next candle event is a fresh
+            // epoch anyway.
             delete fixedEntryManualRevisionRef.current[ct];
             if (ct === 'matches_differs') autoConditionResultRef.current = null;
             if (ct === 'matches_tool') {
@@ -12176,7 +12249,11 @@ const DigitTradingLabInner = () => {
             runIntervalsRef.current[ct].forEach(interval => clearInterval(interval));
             runIntervalsRef.current[ct].clear();
             conditionSnapshotRef.current[ct] = null;
-            delete fixedEntrySmartStateRef.current[ct];
+            // Candle Sniper epochs are intentionally kept across stop: a
+            // consumed candle event can never re-fire (no duplicate purchase
+            // on rapid Stop→Start), and the next candle event is a fresh
+            // epoch anyway. The sniper countdown interval was cleared above
+            // with the run intervals.
             delete fixedEntryManualRevisionRef.current[ct];
             if (ct === 'matches_differs') autoConditionResultRef.current = null;
             if (ct === 'matches_tool') {
@@ -14537,26 +14614,29 @@ const DigitTradingLabInner = () => {
                                         persistenceKey='digit_trading_lab_histogram_open.matches_differs'
                                     />
                                 </SortableCard>
-                                <SortableCard id='trading' title='Matches/Differs Trading'>
-                                    <TradingPanel
-                                        contractType='matches_differs'
-                                        config={configs.matches_differs}
-                                        session={sessions.matches_differs}
-                                        updateConfig={updateConfig}
-                                        startTrading={startTrading}
-                                        stopTrading={stopTrading}
-                                        resetSession={resetSession}
-                                        predictionOptions={[
-                                            { value: 'matches' as PredictionSide, label: 'Matches' },
-                                            { value: 'differs' as PredictionSide, label: 'Differs' },
-                                        ]}
-                                        panelLabel='Matches/Differs'
-                                        panelColor='#22c55e'
-                                        digitMarkets={digitMarkets}
-                                        contractInfo={activeContractRef.current.matches_differs}
-                                        serverTimeEpoch={serverTimeEpoch}
-                                    />
-                                </SortableCard>
+                                {/* The TradingPanel cards (trading + Trade Settings)
+                                    are each their own movable card via wrapCard —
+                                    no outer grouping wrapper, matching the other
+                                    tool workspaces. */}
+                                <TradingPanel
+                                    contractType='matches_differs'
+                                    config={configs.matches_differs}
+                                    session={sessions.matches_differs}
+                                    updateConfig={updateConfig}
+                                    startTrading={startTrading}
+                                    stopTrading={stopTrading}
+                                    resetSession={resetSession}
+                                    predictionOptions={[
+                                        { value: 'matches' as PredictionSide, label: 'Matches' },
+                                        { value: 'differs' as PredictionSide, label: 'Differs' },
+                                    ]}
+                                    panelLabel='Matches/Differs'
+                                    panelColor='#22c55e'
+                                    digitMarkets={digitMarkets}
+                                    contractInfo={activeContractRef.current.matches_differs}
+                                    serverTimeEpoch={serverTimeEpoch}
+                                    wrapCard={tradingPanelCardWrapper}
+                                />
                             </>
                         )}
                         {contractType === 'matches_tool' && (
@@ -24914,255 +24994,6 @@ interface TradingPanelProps {
     ) => React.ReactNode;
 }
 
-const FixedEntryPointEditor: React.FC<{
-    contractType: DigitContractType;
-    config: ContractTypeConfig;
-    onChange: (entryPoint: ContractTypeConfig['entryPoint']) => void;
-}> = ({ contractType, config, onChange }) => {
-    const entry = config.entryPoint;
-    const directionalContract =
-        isRiseFallFamily(contractType) || contractType === 'rise_fall_tool' || contractType === 'only_ups_downs';
-    const digitBarrierContract = contractType === 'over_under' || contractType === 'matches_differs';
-    const parityContract = contractType === 'even_odd';
-    const compatibleSource: FixedEntryPointSource =
-        directionalContract && (entry.source === 'digits' || entry.source === 'percentage')
-            ? 'movements'
-            : digitBarrierContract || parityContract
-              ? 'digits'
-              : entry.source;
-    const rankedTriggerOptions = PERCENTAGE_RANK_OPTIONS.filter(
-        option => option.value.startsWith('most_') || option.value.startsWith('least_')
-    );
-    const supportsBarrierCountTrigger = contractType === 'over_under';
-    const update = (patch: Partial<ContractTypeConfig['entryPoint']>) => onChange({ ...entry, ...patch });
-
-    return (
-        <section className='dtl__fixed-entry'>
-            <div className='dtl__fixed-entry-heading'>
-                <div>
-                    <Text size='s' weight='bold' color='prominent'>
-                        Entry Point
-                    </Text>
-                    <Text size='xxs' color='less-prominent'>
-                        Optional
-                    </Text>
-                </div>
-                <ToggleSwitch
-                    id={`dtl-entry-point-${contractType}`}
-                    name='Entry Point'
-                    is_enabled={entry.enabled}
-                    handleToggle={() => update({ enabled: !entry.enabled, source: compatibleSource })}
-                />
-            </div>
-            {entry.enabled && (
-                <div className='dtl__fixed-entry-controls'>
-                    <DropdownField
-                        label='Trigger mode'
-                        value={entry.mode}
-                        options={[
-                            { value: 'manual', label: 'Manual Trigger' },
-                            { value: 'smart', label: 'Smart Trigger' },
-                        ]}
-                        onChange={value => update({ mode: value as FixedEntryPointMode, source: compatibleSource })}
-                    />
-                    {entry.mode === 'smart' && (
-                        <NumberField
-                            label='Analysis Window'
-                            value={entry.analysisWindowSeconds}
-                            onChange={value => update({ analysisWindowSeconds: Math.max(5, Math.round(value)) })}
-                            min={5}
-                            max={3600}
-                            step={1}
-                            suffix='seconds'
-                        />
-                    )}
-                    {entry.mode === 'manual' && digitBarrierContract && (
-                        <>
-                            <DropdownField
-                                label='Digit trigger'
-                                value={entry.digitTrigger}
-                                options={[
-                                    { value: 'exact', label: 'Exact Digit' },
-                                    ...(supportsBarrierCountTrigger
-                                        ? [{ value: 'barrier_count', label: 'Digit Barrier Count' }]
-                                        : []),
-                                    ...rankedTriggerOptions,
-                                ]}
-                                onChange={value =>
-                                    update({ digitTrigger: value as ContractTypeConfig['entryPoint']['digitTrigger'] })
-                                }
-                            />
-                            {entry.digitTrigger === 'exact' && (
-                                <NumberField
-                                    label='Trigger Digit'
-                                    value={entry.digitValue}
-                                    onChange={value => update({ digitValue: Math.round(value) })}
-                                    min={0}
-                                    max={9}
-                                    step={1}
-                                />
-                            )}
-                            {entry.digitTrigger.includes('_') && entry.digitTrigger !== 'barrier_count' && (
-                                <NumberField
-                                    label='Distribution Ticks'
-                                    value={entry.lookback}
-                                    onChange={value =>
-                                        update({ lookback: Math.max(10, Math.min(20000, Math.round(value))) })
-                                    }
-                                    min={10}
-                                    max={20000}
-                                    step={1}
-                                />
-                            )}
-                            {entry.digitTrigger === 'barrier_count' && (
-                                <>
-                                    <NumberField
-                                        label='Required Count'
-                                        value={entry.barrierCountRequired}
-                                        onChange={value =>
-                                            update({
-                                                barrierCountRequired: Math.max(1, Math.min(100, Math.round(value))),
-                                            })
-                                        }
-                                        min={1}
-                                        max={100}
-                                        step={1}
-                                    />
-                                    <DropdownField
-                                        label='Count Matching'
-                                        value={entry.barrierCountMatch}
-                                        options={[
-                                            { value: 'exact', label: 'Exact' },
-                                            { value: 'or_more', label: 'Or More' },
-                                        ]}
-                                        onChange={value =>
-                                            update({ barrierCountMatch: value as BarrierCountMatchMode })
-                                        }
-                                    />
-                                    <DropdownField
-                                        label='Barrier Direction'
-                                        value={entry.barrierCountDirection}
-                                        options={[
-                                            { value: 'below', label: 'Below' },
-                                            { value: 'above', label: 'Above' },
-                                        ]}
-                                        onChange={value =>
-                                            update({ barrierCountDirection: value as BarrierCountDirection })
-                                        }
-                                    />
-                                    <NumberField
-                                        label='Digit Barrier'
-                                        value={entry.barrierDigit}
-                                        onChange={value => update({ barrierDigit: Math.round(value) })}
-                                        min={0}
-                                        max={9}
-                                        step={1}
-                                    />
-                                </>
-                            )}
-                        </>
-                    )}
-                    {entry.mode === 'manual' && parityContract && (
-                        <>
-                            <DropdownField
-                                label='Observed digit condition'
-                                value={resolveParityEntryTrigger(entry, config.prediction)}
-                                options={[
-                                    { value: 'even', label: 'Consecutive Even Digits' },
-                                    { value: 'odd', label: 'Consecutive Odd Digits' },
-                                ]}
-                                onChange={value => update({ digitTrigger: value as 'even' | 'odd' })}
-                            />
-                            <NumberField
-                                label='Consecutive Digits'
-                                value={entry.digitCount || 1}
-                                onChange={value =>
-                                    update({ digitCount: Math.max(1, Math.min(100, Math.round(value))) })
-                                }
-                                min={1}
-                                max={100}
-                                step={1}
-                            />
-                        </>
-                    )}
-                    {entry.mode === 'manual' && directionalContract && (
-                        <DropdownField
-                            label='Trigger source'
-                            value={compatibleSource}
-                            options={[
-                                { value: 'movements', label: 'Ticks / Movements' },
-                                { value: 'candles', label: 'Closed Candles' },
-                            ]}
-                            onChange={value => update({ source: value as FixedEntryPointSource })}
-                        />
-                    )}
-                    {entry.mode === 'manual' && directionalContract && compatibleSource === 'movements' && (
-                        <>
-                            <NumberField
-                                label='Movement Count'
-                                value={entry.movementCount}
-                                onChange={value => update({ movementCount: Math.max(1, Math.round(value)) })}
-                                min={1}
-                                max={100}
-                                step={1}
-                            />
-                            <DropdownField
-                                label='Movement Direction'
-                                value={entry.movementDirection}
-                                options={[
-                                    { value: 'rise', label: 'Rise' },
-                                    { value: 'fall', label: 'Fall' },
-                                ]}
-                                onChange={value => update({ movementDirection: value as 'rise' | 'fall' })}
-                            />
-                        </>
-                    )}
-                    {entry.mode === 'manual' && directionalContract && compatibleSource === 'candles' && (
-                        <>
-                            <NumberField
-                                label='Closed Candles'
-                                value={entry.candleCount}
-                                onChange={value => update({ candleCount: Math.max(1, Math.round(value)) })}
-                                min={1}
-                                max={100}
-                                step={1}
-                            />
-                            <NumberField
-                                label='Candle Timeframe'
-                                value={entry.candleTimeframe}
-                                onChange={value => update({ candleTimeframe: Math.max(1, Math.round(value)) })}
-                                min={1}
-                                max={1440}
-                                step={1}
-                            />
-                            <DropdownField
-                                label='Timeframe Unit'
-                                value={entry.candleTimeframeUnit}
-                                options={[
-                                    { value: 's', label: 'Seconds' },
-                                    { value: 'm', label: 'Minutes' },
-                                    { value: 'h', label: 'Hours' },
-                                    { value: 'd', label: 'Days' },
-                                ]}
-                                onChange={value => update({ candleTimeframeUnit: value as 's' | 'm' | 'h' | 'd' })}
-                            />
-                            <DropdownField
-                                label='Candle Direction'
-                                value={entry.candleDirection}
-                                options={[
-                                    { value: 'bullish', label: 'Bullish' },
-                                    { value: 'bearish', label: 'Bearish' },
-                                ]}
-                                onChange={value => update({ candleDirection: value as 'bullish' | 'bearish' })}
-                            />
-                        </>
-                    )}
-                </div>
-            )}
-        </section>
-    );
-};
-
 const TradingPanel: React.FC<TradingPanelProps> = ({
     boomCrashDurationRanges,
     contractType,
@@ -25192,10 +25023,6 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDesc = getMmDescription(config.mmType);
     const startEnabled = canStart ?? Boolean(config.prediction);
-    const [matchesSettingsOpen, setMatchesSettingsOpen] = useState(false);
-    useEffect(() => {
-        if (contractType === 'matches_tool') setMatchesSettingsOpen(false);
-    }, [contractType]);
 
     // The three basic contracts — Over/Under, Even/Odd and Rise/Fall —
     // use the split card layout: their trading card keeps only its
@@ -25227,7 +25054,14 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         // other automation tools (blueprint §2: Trade Settings and
         // Start/Stop Control as their own cards).
         contractType === 'hybrid_automation';
-    const separateTradeSettings = isBasicContract || contractType === 'accumulators';
+    // Trade Settings card independence — a GLOBAL requirement: EVERY
+    // contract and tool renders Trade Settings as its own independent
+    // card (own container, header, fold state and drag identity through
+    // the card registry's 'trade_settings' slot) — never embedded inside
+    // another draggable card and never grouped with it as one movable
+    // unit. Controls, bindings, state, persistence and execution are
+    // untouched: the card stays functionally connected to its engine.
+    const separateTradeSettings = true;
     const separateStartControl = isBasicContract;
 
     // Hint cleanliness: every contract/tool keeps its field and section
@@ -26302,53 +26136,15 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 every contract except the three basic contracts, whose
                 stats live in the Start/Stop Control card. ── */}
             {!separateStartControl && statsBar}
-
-            {/* ── Row 3: Trading Config — kept inline inside the trading card
-                for every contract and tool except the three basic contracts,
-                which render Trade Settings as the separate card below. ── */}
-            {!separateTradeSettings && (
-                <div
-                    className={classNames('dtl__mm', {
-                        'dtl__matches-trade-settings': contractType === 'matches_tool',
-                    })}
-                >
-                    {contractType === 'matches_tool' ? (
-                        <button
-                            type='button'
-                            className='dtl__matches-fold-toggle dtl__matches-trade-settings-toggle'
-                            aria-expanded={matchesSettingsOpen}
-                            onClick={() => setMatchesSettingsOpen(open => !open)}
-                        >
-                            <span>
-                                <span className='dtl__matches-fold-title'>Trade Settings</span>
-                                <span className='dtl__matches-fold-subtitle'>
-                                    Stake, limits, duration, speed and money management
-                                </span>
-                            </span>
-                            <Icon
-                                icon='IcChevronDown'
-                                className={classNames('dtl__matches-fold-chevron', {
-                                    'dtl__matches-fold-chevron--open': matchesSettingsOpen,
-                                })}
-                            />
-                        </button>
-                    ) : (
-                        <div className='dtl__mm-header'>
-                            <Text size='xs' weight='bold' color='less-prominent'>
-                                TRADE SETTINGS
-                            </Text>
-                        </div>
-                    )}
-                    {(contractType !== 'matches_tool' || matchesSettingsOpen) && (
-                        <div className='dtl__mm-body'>{tradeSettingsBody}</div>
-                    )}
-                </div>
-            )}
         </CollapsibleCard>
     );
 
-    // Separate Trade Settings card for the three basic contracts —
-    // identical controls, bindings and state, rendered in their own card.
+    // Separate Trade Settings card — with the global Trade Settings card
+    // independence this is the ONLY Trade Settings surface: every contract
+    // and tool renders it as its own independent, individually draggable
+    // card (identical controls, bindings and state, identical subtitle
+    // rules — Accumulators carry no money management, so their subtitle
+    // says exactly what the card holds).
     // Accumulators carry no money management (and no duration), so their
     // subtitle says exactly what the card holds.
     const tradeSettingsCard = separateTradeSettings ? (
