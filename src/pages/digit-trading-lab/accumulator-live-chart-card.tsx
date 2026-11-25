@@ -44,6 +44,11 @@
 //     ChartTitle goes through the lab's shared symbol store, so the
 //     lab's own Market Selection, tick streams and engines all follow
 //     the same switch (nothing can drift out of sync).
+//   • SHARED TRADING VIEW ESCAPE — the header carries the same
+//     "Open Trading View" action as every other Live Chart card: the
+//     lab's one shared full-view Trading View (the app's own
+//     charts.deriv.com embed) opens over the lab, and the escape route
+//     ("Back to Trading Lab") lives in the app header while it is open.
 //
 // The card owns nothing else — no market read-out, no tick counter
 // strip: the standalone app's chart area is exactly the chart. The
@@ -69,6 +74,7 @@ import {
 import { useDevice } from '@deriv-com/ui';
 import { useStore } from '@/hooks/useStore';
 import CollapsibleCard from './collapsible-card';
+import OpenTradingViewAction from './open-trading-view-action';
 import UnderDevelopmentBadge from './under-development-badge';
 import {
     getAccumulatorChartFeed,
@@ -315,6 +321,7 @@ const AccumulatorLiveChartCard: React.FC<AccumulatorLiveChartCardProps> = ({
     return (
         <CollapsibleCard
             title='Accumulators Chart'
+            headerActions={<OpenTradingViewAction />}
             subtitle={
                 <>
                     <span>{contractLabel}</span>{' '}

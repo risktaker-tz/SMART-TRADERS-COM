@@ -42,7 +42,7 @@ import { SmartChart } from '@deriv-com/derivatives-charts';
 import { useDevice } from '@deriv-com/ui';
 import CollapsibleCard from './collapsible-card';
 import { NewContractFamily } from './deriv-contract-catalog';
-import { setTradingViewFullViewOpen } from '@/components/trading-view-chart/full-view-bus';
+import OpenTradingViewAction from './open-trading-view-action';
 import UnderDevelopmentBadge from './under-development-badge';
 import '@deriv-com/derivatives-charts/dist/smartcharts.css';
 
@@ -152,15 +152,7 @@ const NewContractLiveChartCard: React.FC<NewContractLiveChartCardProps> = ({
         <>
             <CollapsibleCard
                 title='Live Chart'
-                headerActions={
-                    <button
-                        type='button'
-                        className='dtl__tv-open'
-                        onClick={() => setTradingViewFullViewOpen(true)}
-                    >
-                        Open Trading View
-                    </button>
-                }
+                headerActions={<OpenTradingViewAction />}
                 subtitle={
                     <>
                         <span>{contractLabel}</span>{' '}
