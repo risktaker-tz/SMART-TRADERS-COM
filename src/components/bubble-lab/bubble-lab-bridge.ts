@@ -114,6 +114,19 @@ let context: TBubbleLabContext | null = null;
 let events: TBubbleLabEvent[] = [];
 let eventSequence = 0;
 
+/**
+ * Whether the Trading Lab page is currently mounted (its engine + commands
+ * are live). The CONTEXT survives unmount — it is the last valid trading
+ * context (MASTER_REPAIR §7.1: outside Trading Lab, keep the existing valid
+ * trading context available rather than deriving an unrelated market from a
+ * non-trading page) — but execution availability does not: the engine lives
+ * with the lab page (the established policy), so the overlay blocks Start
+ * while this flag is false instead of pretending a run is possible.
+ */
+let labMounted = false;
+
+export const isBubbleLabMounted = (): boolean => labMounted;
+
 const subscribers = new Set<() => void>();
 
 const notifySubscribers = () => {
@@ -153,12 +166,25 @@ export const getBubbleLabActions = (): TBubbleLabActions | null =>
  */
 export const registerBubbleLabSource = (registered: TBubbleLabSource) => {
     source = registered;
+    labMounted = true;
     publishBubbleLabContext(registered.getContext());
 };
 
 export const unregisterBubbleLabSource = () => {
     source = null;
-    context = null;
+    labMounted = false;
+    // Retain the last valid context for display (§7.1), but freeze its run
+    // flags: the lab's engine and its run loops stop with the lab page (the
+    // established execution policy — see MASTER_REPAIR §7). Nothing is
+    // running outside the lab, so a retained isRunning=true would be false.
+    // In-flight contracts already dispatched keep settling through the
+    // existing transaction pipeline; their accounting stays canonical there.
+    if (context && (context.session.isRunning || context.session.isWaitingForSettlement)) {
+        context = {
+            ...context,
+            session: { ...context.session, isRunning: false, isWaitingForSettlement: false },
+        };
+    }
     notifySubscribers();
 };
 
@@ -218,8 +244,20 @@ export const clearBubbleLabEvents = () => {
     notifySubscribers();
 };
 
-/** Account switch / logout: drop stale account-scoped UI data. */
+/**
+ * Drop the retained trading context (account switch while the lab is not
+ * mounted — §P02: no cross-account leakage). The next lab mount republishes
+ * the new account's context.
+ */
+export const clearRetainedBubbleLabContext = () => {
+    if (!context) return;
+    context = null;
+    notifySubscribers();
+};
+
+/** Account switch / logout: drop stale account-scoped UI data + retained context. */
 export const resetBubbleLabAccountScope = () => {
     events = [];
+    context = null;
     notifySubscribers();
 };

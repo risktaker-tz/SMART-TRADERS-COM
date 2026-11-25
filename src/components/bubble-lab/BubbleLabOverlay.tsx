@@ -13,6 +13,7 @@ import { createPortal } from 'react-dom';
 import { useStore } from '@/hooks/useStore';
 import {
     clearBubbleLabEvents,
+    clearRetainedBubbleLabContext,
     getBubbleLabActions,
     getBubbleLabContext,
     getBubbleLabEvents,
@@ -22,6 +23,14 @@ import {
     TBubbleLabEvent,
 } from './bubble-lab-bridge';
 import {
+    clearInvalidFields,
+    getInvalidFieldMessages,
+    getInvalidFieldsVersion,
+    setFieldInvalid,
+    subscribeInvalidFields,
+} from './bubble-lab-draft-validation';
+import {
+    dispatchBubbleLabToggle,
     getBubbleLabPrefs,
     isBubbleLabEnabled,
     isBubbleLabReducedMotion,
@@ -80,10 +89,14 @@ type TExpression = 'idle' | 'thinking' | 'trading' | 'win' | 'loss';
 type TTab = 'trade' | 'settings' | 'stats' | 'alerts';
 type TAlertFilter = 'all' | 'trades' | 'warnings';
 
-/** Shared tap-vs-drag suppression flag (set by the drag handlers). */
-const suppressTapClickRef = { value: false };
+/** Tap-vs-drag suppression (tap ≠ drag) — scoped to the dragged surface so a
+ * finished PANEL drag can never swallow a ROBOT click (or vice versa). */
+const suppressTapClickRef = { value: false, target: 'mascot' as 'mascot' | 'panel' };
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+/** Invalid-draft blocker version — Start re-renders when any field fails commit. */
+const useInvalidFieldBlocker = () => useSyncExternalStore(subscribeInvalidFields, getInvalidFieldsVersion, () => 0);
 
 const formatMoney = (value: number, currency: string) => {
     const sign = value > 0 ? '+' : '';
@@ -139,8 +152,9 @@ const BubbleMascot: React.FC<{
         aria-label={`Bubble Lab, ${unread > 0 ? `${unread} unread alerts, ` : ''}click to expand`}
         onPointerDown={onDragStart}
         onClick={() => {
-            // A drag that moved suppresses the trailing click (tap ≠ drag).
-            if (suppressTapClickRef.value) return;
+            // A drag that moved suppresses the trailing click (tap ≠ drag),
+            // scoped to THIS surface.
+            if (suppressTapClickRef.value && suppressTapClickRef.target === 'mascot') return;
             onToggle();
         }}
     >
@@ -160,35 +174,128 @@ const FieldLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
     <span className='bl-field__label'>{children}</span>
 );
 
-const NumberInput: React.FC<{
+/**
+ * Editable numeric field with a REAL text draft (master repair §8).
+ *
+ * The committed value lives in the canonical config; the visible text lives
+ * here as a draft. Deleting the draft leaves it EMPTY — zero is never
+ * injected (`Number('')`, `parseFloat(x) || 0` and per-keystroke
+ * normalization are exactly the defects being repaired). The draft is parsed
+ * and validated ONLY on the commit boundary (blur / Enter); an invalid or
+ * blank draft registers a field error (bubble-lab-draft-validation) which
+ * blocks Start, and the previously committed value stays canonical until a
+ * valid value is committed. Live context updates never overwrite an actively
+ * edited draft, and the input element is never recreated while typing.
+ */
+const EditableNumberInput: React.FC<{
+    /** Stable registry id — also the React key anchor for this field. */
+    id: string;
     label: string;
     value: number;
     min?: number;
     max?: number;
     step?: number;
+    integer?: boolean;
     disabled?: boolean;
     hint?: string;
     onChange: (value: number) => void;
-}> = ({ label, value, min, max, step = 1, disabled, hint, onChange }) => (
-    <label className='bl-field'>
-        <FieldLabel>{label}</FieldLabel>
-        <input
-            className='bl-field__input'
-            type='number'
-            value={Number.isFinite(value) ? value : 0}
-            min={min}
-            max={max}
-            step={step}
-            disabled={disabled}
-            aria-label={label}
-            onChange={event => {
-                const next = Number(event.target.value);
-                if (Number.isFinite(next)) onChange(next);
-            }}
-        />
-        {hint && <span className='bl-field__hint'>{hint}</span>}
-    </label>
-);
+}> = ({ id, label, value, min, max, step = 1, integer, disabled, hint, onChange }) => {
+    const formatCommitted = (committed: number) => (Number.isFinite(committed) ? String(committed) : '');
+    const [draft, setDraft] = useState<string>(() => formatCommitted(value));
+    const [error, setError] = useState<string | null>(null);
+    const focusedRef = useRef(false);
+
+    // Resync the visible draft ONLY while the field is not being edited, so
+    // incoming ticks, stats and hydration never clobber the user's typing.
+    useEffect(() => {
+        if (focusedRef.current) return;
+        setDraft(formatCommitted(value));
+        setError(null);
+        setFieldInvalid(id, null);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [value, id]);
+
+    // Unmount (tab switch, feature OFF) must not leave a stale blocker behind.
+    useEffect(() => () => setFieldInvalid(id, null), [id]);
+
+    const commitDraft = () => {
+        const raw = draft.trim();
+        if (raw === '') {
+            setError('Required — enter a value.');
+            setFieldInvalid(id, `${label} is required.`);
+            return;
+        }
+        const parsed = Number(raw);
+        if (!Number.isFinite(parsed)) {
+            setError('Enter a valid number.');
+            setFieldInvalid(id, `${label} must be a valid number.`);
+            return;
+        }
+        if (integer && !Number.isInteger(parsed)) {
+            setError('Enter a whole number.');
+            setFieldInvalid(id, `${label} must be a whole number.`);
+            return;
+        }
+        if (min !== undefined && parsed < min) {
+            setError(`Minimum is ${min}.`);
+            setFieldInvalid(id, `${label} must be at least ${min}.`);
+            return;
+        }
+        if (max !== undefined && parsed > max) {
+            setError(`Maximum is ${max}.`);
+            setFieldInvalid(id, `${label} must be at most ${max}.`);
+            return;
+        }
+        // Valid commit: clear the error, normalize the draft, publish once.
+        setFieldInvalid(id, null);
+        setError(null);
+        setDraft(String(parsed));
+        if (parsed !== value) onChange(parsed);
+    };
+
+    return (
+        <label className={`bl-field ${error ? 'bl-field--invalid' : ''}`}>
+            <FieldLabel>{label}</FieldLabel>
+            <input
+                className='bl-field__input'
+                type='text'
+                inputMode='decimal'
+                value={draft}
+                min={min}
+                max={max}
+                step={step}
+                disabled={disabled}
+                aria-label={label}
+                aria-invalid={error ? true : undefined}
+                onFocus={() => {
+                    focusedRef.current = true;
+                }}
+                onChange={event => setDraft(event.target.value)}
+                onBlur={() => {
+                    focusedRef.current = false;
+                    commitDraft();
+                }}
+                onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault();
+                        commitDraft();
+                    } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        setDraft(formatCommitted(value));
+                        setError(null);
+                        setFieldInvalid(id, null);
+                    }
+                }}
+            />
+            {error && (
+                <span className='bl-field__error' role='alert'>
+                    {error}
+                </span>
+            )}
+            {hint && <span className='bl-field__hint'>{hint}</span>}
+        </label>
+    );
+};
 
 const SelectInput: React.FC<{
     label: string;
@@ -225,9 +332,22 @@ const TradeTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
     const usesBarrier = Boolean(contractOption?.uses_digit_barrier);
     const predictionValue = config.prediction || '';
     const durationUnit = DURATION_UNIT_LIMITS[config.durationUnit] || DURATION_UNIT_LIMITS.t;
-    const duration = clamp(config.purchaseDuration, durationUnit.min, durationUnit.max);
+    const invalidVersion = useInvalidFieldBlocker();
+    const invalidMessages = invalidVersion >= 0 ? getInvalidFieldMessages() : [];
 
-    if (!actions) return null;
+    // Outside the Trading Lab (engine not mounted) the retained context is
+    // displayed read-only; execution stays where the engine lives (§7.1).
+    if (!actions) {
+        return (
+            <div className='bl-tab-body'>
+                <p className='bl-note bl-note--warn' role='status'>
+                    The Bubble Lab trading engine lives in the Trading Lab. Open the Trading Lab tab to control its
+                    session — the last known context ({context.contractLabel} on {context.symbolName || context.symbol})
+                    is shown in Stats.
+                </p>
+            </div>
+        );
+    }
 
     return (
         <div className='bl-tab-body'>
@@ -240,7 +360,9 @@ const TradeTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
                         aria-label='Market'
                         onChange={event => actions.setSymbol(event.target.value)}
                     >
-                        {context.marketOptions.length === 0 && <option value={context.symbol}>{context.symbolName || context.symbol}</option>}
+                        {context.marketOptions.length === 0 && (
+                            <option value={context.symbol}>{context.symbolName || context.symbol}</option>
+                        )}
                         {context.marketOptions.map(option => (
                             <option key={option.symbol} value={option.symbol}>
                                 {option.name}
@@ -309,31 +431,25 @@ const TradeTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
             )}
 
             <div className='bl-grid bl-grid--two'>
-                <NumberInput
+                <EditableNumberInput
+                    id='bl-stake'
                     label={`Stake (${context.currency})`}
                     value={config.baseStake}
                     min={0.01}
                     step={0.01}
-                    onChange={value => actions.patchConfig({ baseStake: Math.max(0.01, value) })}
+                    onChange={value => actions.patchConfig({ baseStake: value })}
                 />
                 <label className='bl-field'>
                     <FieldLabel>Duration</FieldLabel>
                     <div className='bl-duration-row'>
-                        <input
-                            className='bl-field__input'
-                            type='number'
-                            value={duration}
+                        <EditableNumberInput
+                            id='bl-duration'
+                            label='Duration value'
+                            value={config.purchaseDuration}
                             min={durationUnit.min}
                             max={durationUnit.max}
-                            aria-label='Duration value'
-                            onChange={event => {
-                                const next = Number(event.target.value);
-                                if (Number.isFinite(next)) {
-                                    actions.patchConfig({
-                                        purchaseDuration: clamp(Math.round(next), durationUnit.min, durationUnit.max),
-                                    });
-                                }
-                            }}
+                            integer
+                            onChange={value => actions.patchConfig({ purchaseDuration: value })}
                         />
                         <select
                             className='bl-field__input bl-field__input--select'
@@ -368,8 +484,8 @@ const TradeTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
                     <button
                         type='button'
                         className='bl-btn bl-btn--start'
-                        disabled={Boolean(context.startBlockReason)}
-                        title={context.startBlockReason || 'Start trading'}
+                        disabled={Boolean(context.startBlockReason) || invalidMessages.length > 0}
+                        title={invalidMessages[0] || context.startBlockReason || 'Start trading'}
                         onClick={() => actions.start()}
                     >
                         Start
@@ -381,6 +497,11 @@ const TradeTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
                     </button>
                 )}
             </div>
+            {invalidMessages.length > 0 && !context.session.isRunning && (
+                <p className='bl-note bl-note--warn' role='alert'>
+                    Fix the highlighted fields — a trade cannot start with an invalid configuration.
+                </p>
+            )}
             {context.startBlockReason && !context.session.isRunning && (
                 <p className='bl-note bl-note--warn' role='status'>
                     {context.startBlockReason}
@@ -395,7 +516,18 @@ const TradeTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
 const SettingsTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
     const actions = getBubbleLabActions();
     const config = context.config;
-    if (!actions) return null;
+
+    // Outside the Trading Lab the retained config is display-only (§7.1).
+    if (!actions) {
+        return (
+            <div className='bl-tab-body'>
+                <p className='bl-note bl-note--warn' role='status'>
+                    The Bubble Lab trading engine lives in the Trading Lab. Its saved trade settings are shown in the
+                    Trading Lab card; open that tab to edit them.
+                </p>
+            </div>
+        );
+    }
 
     const isRunning = context.session.isRunning;
 
@@ -409,47 +541,53 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
                     onChange={value => actions.patchConfig({ stakeMode: value })}
                 />
                 {config.stakeMode === 'percentage' ? (
-                    <NumberInput
+                    <EditableNumberInput
+                        id='bl-stake-pct'
                         label='Stake %'
                         value={config.percentageStake}
                         min={0.01}
                         max={100}
                         step={0.01}
-                        onChange={value => actions.patchConfig({ percentageStake: clamp(value, 0.01, 100) })}
+                        onChange={value => actions.patchConfig({ percentageStake: value })}
                     />
                 ) : (
-                    <NumberInput
+                    <EditableNumberInput
+                        id='bl-base-stake'
                         label={`Base stake (${context.currency})`}
                         value={config.baseStake}
                         min={0.01}
                         step={0.01}
-                        onChange={value => actions.patchConfig({ baseStake: Math.max(0.01, value) })}
+                        onChange={value => actions.patchConfig({ baseStake: value })}
                     />
                 )}
             </div>
             <div className='bl-grid bl-grid--two'>
-                <NumberInput
+                <EditableNumberInput
+                    id='bl-take-profit'
                     label={`Take profit (${context.currency}, 0 = off)`}
                     value={config.takeProfit}
                     min={0}
                     step={0.01}
-                    onChange={value => actions.patchConfig({ takeProfit: Math.max(0, value) })}
+                    onChange={value => actions.patchConfig({ takeProfit: value })}
                 />
-                <NumberInput
+                <EditableNumberInput
+                    id='bl-stop-loss'
                     label={`Stop loss (${context.currency}, 0 = off)`}
                     value={config.stopLoss}
                     min={0}
                     step={0.01}
-                    onChange={value => actions.patchConfig({ stopLoss: Math.max(0, value) })}
+                    onChange={value => actions.patchConfig({ stopLoss: value })}
                 />
             </div>
             <div className='bl-grid bl-grid--two'>
-                <NumberInput
+                <EditableNumberInput
+                    id='bl-trade-limit'
                     label='Trade limit (0 = unlimited)'
                     value={config.tradeLimit}
                     min={0}
                     step={1}
-                    onChange={value => actions.patchConfig({ tradeLimit: Math.max(0, Math.round(value)) })}
+                    integer
+                    onChange={value => actions.patchConfig({ tradeLimit: value })}
                 />
                 <SelectInput
                     label='Execution mode'
@@ -466,12 +604,13 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
                     options={MM_OPTIONS}
                     onChange={value => actions.patchConfig({ mmType: value })}
                 />
-                <NumberInput
+                <EditableNumberInput
+                    id='bl-mm-param'
                     label='MM parameter'
                     value={config.mmParam}
                     min={0}
                     step={0.01}
-                    onChange={value => actions.patchConfig({ mmParam: Math.max(0, value) })}
+                    onChange={value => actions.patchConfig({ mmParam: value })}
                 />
             </div>
             <div className='bl-grid bl-grid--two'>
@@ -485,7 +624,8 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
                 <div className='bl-field bl-field--static'>
                     <FieldLabel>Duration</FieldLabel>
                     <span className='bl-field__value'>
-                        {config.purchaseDuration} {DURATION_UNIT_LIMITS[config.durationUnit]?.label || config.durationUnit}
+                        {config.purchaseDuration}{' '}
+                        {DURATION_UNIT_LIMITS[config.durationUnit]?.label || config.durationUnit}
                     </span>
                     <span className='bl-field__hint'>Editable on the Trade tab.</span>
                 </div>
@@ -511,8 +651,8 @@ const StatsTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
     return (
         <div className='bl-tab-body'>
             <p className='bl-scope'>
-                Live session — {context.contractLabel} on {context.symbolName || context.symbol}. Realized results
-                only; open contracts appear once settled.
+                Live session — {context.contractLabel} on {context.symbolName || context.symbol}. Realized results only;
+                open contracts appear once settled.
             </p>
             <div className='bl-stats-grid'>
                 <div className='bl-stat-card'>
@@ -527,7 +667,9 @@ const StatsTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
                 </div>
                 <div className='bl-stat-card'>
                     <span className='bl-stat-card__label'>Gross realized loss</span>
-                    <span className='bl-stat-card__value is-negative'>{grossLoss > 0 ? `-${formatMoney(grossLoss, currency)}` : formatMoney(0, currency)}</span>
+                    <span className='bl-stat-card__value is-negative'>
+                        {grossLoss > 0 ? `-${formatMoney(grossLoss, currency)}` : formatMoney(0, currency)}
+                    </span>
                 </div>
                 <div className='bl-stat-card'>
                     <span className='bl-stat-card__label'>Wins</span>
@@ -683,13 +825,25 @@ const STATUS_TEXT: Record<string, string> = {
 const TAB_ICONS: Record<TTab, React.ReactNode> = {
     trade: (
         <svg viewBox='0 0 24 24' aria-hidden='true'>
-            <path d='M4 20V10m6 10V4m6 16v-7m4 7H2' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' />
+            <path
+                d='M4 20V10m6 10V4m6 16v-7m4 7H2'
+                fill='none'
+                stroke='currentColor'
+                strokeWidth='1.8'
+                strokeLinecap='round'
+            />
         </svg>
     ),
     settings: (
         <svg viewBox='0 0 24 24' aria-hidden='true'>
             <circle cx='12' cy='12' r='3.2' fill='none' stroke='currentColor' strokeWidth='1.8' />
-            <path d='M12 2.8v3m0 12.4v3M2.8 12h3m12.4 0h3M5.5 5.5l2.1 2.1m8.8 8.8 2.1 2.1m0-13-2.1 2.1m-8.8 8.8-2.1 2.1' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' />
+            <path
+                d='M12 2.8v3m0 12.4v3M2.8 12h3m12.4 0h3M5.5 5.5l2.1 2.1m8.8 8.8 2.1 2.1m0-13-2.1 2.1m-8.8 8.8-2.1 2.1'
+                fill='none'
+                stroke='currentColor'
+                strokeWidth='1.8'
+                strokeLinecap='round'
+            />
         </svg>
     ),
     stats: (
@@ -699,14 +853,20 @@ const TAB_ICONS: Record<TTab, React.ReactNode> = {
     ),
     alerts: (
         <svg viewBox='0 0 24 24' aria-hidden='true'>
-            <path d='M6 16v-5a6 6 0 1 1 12 0v5l1.5 2.5H4.5L6 16z' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinejoin='round' />
+            <path
+                d='M6 16v-5a6 6 0 1 1 12 0v5l1.5 2.5H4.5L6 16z'
+                fill='none'
+                stroke='currentColor'
+                strokeWidth='1.8'
+                strokeLinejoin='round'
+            />
             <path d='M10 21a2 2 0 0 0 4 0' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' />
         </svg>
     ),
 };
 
 const BubblePanel: React.FC<{
-    context: TBubbleLabContext;
+    context: TBubbleLabContext | null;
     expression: TExpression;
     pinned: boolean;
     statusKey: string;
@@ -786,9 +946,17 @@ const BubblePanel: React.FC<{
                 </span>
                 <span className='bl-panel__title-wrap'>
                     <span className='bl-panel__title'>Bubble Lab</span>
-                    <span className={`bl-panel__status bl-panel__status--${statusKey}`}>{STATUS_TEXT[statusKey] || 'Ready'}</span>
+                    <span className={`bl-panel__status bl-panel__status--${statusKey}`}>
+                        {STATUS_TEXT[statusKey] || 'Ready'}
+                    </span>
                 </span>
-                <span className='bl-panel__controls'>
+                <span
+                    className='bl-panel__controls'
+                    // Window controls are independent of the drag gesture (§3):
+                    // a press here must never start a drag, and the header's
+                    // pointer capture must never swallow the controls' click.
+                    onPointerDown={event => event.stopPropagation()}
+                >
                     <button
                         type='button'
                         className={`bl-panel__control ${pinned ? 'bl-panel__control--active' : ''}`}
@@ -798,7 +966,14 @@ const BubblePanel: React.FC<{
                         onClick={onPinToggle}
                     >
                         <svg viewBox='0 0 24 24' aria-hidden='true'>
-                            <path d='M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' strokeLinejoin='round' />
+                            <path
+                                d='M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7'
+                                fill='none'
+                                stroke='currentColor'
+                                strokeWidth='1.8'
+                                strokeLinecap='round'
+                                strokeLinejoin='round'
+                            />
                         </svg>
                     </button>
                     <button
@@ -812,11 +987,26 @@ const BubblePanel: React.FC<{
                         {maximized ? (
                             <svg viewBox='0 0 24 24' aria-hidden='true'>
                                 <path d='M8 8h8v8H8z' fill='none' stroke='currentColor' strokeWidth='1.8' />
-                                <path d='M5 5h6M5 5v6M19 19h-6m6 0v-6' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' />
+                                <path
+                                    d='M5 5h6M5 5v6M19 19h-6m6 0v-6'
+                                    fill='none'
+                                    stroke='currentColor'
+                                    strokeWidth='1.8'
+                                    strokeLinecap='round'
+                                />
                             </svg>
                         ) : (
                             <svg viewBox='0 0 24 24' aria-hidden='true'>
-                                <rect x='5' y='6' width='14' height='12' rx='1.5' fill='none' stroke='currentColor' strokeWidth='1.8' />
+                                <rect
+                                    x='5'
+                                    y='6'
+                                    width='14'
+                                    height='12'
+                                    rx='1.5'
+                                    fill='none'
+                                    stroke='currentColor'
+                                    strokeWidth='1.8'
+                                />
                             </svg>
                         )}
                     </button>
@@ -828,7 +1018,13 @@ const BubblePanel: React.FC<{
                         onClick={onMinimize}
                     >
                         <svg viewBox='0 0 24 24' aria-hidden='true'>
-                            <path d='M5 12h14' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' />
+                            <path
+                                d='M5 12h14'
+                                fill='none'
+                                stroke='currentColor'
+                                strokeWidth='1.8'
+                                strokeLinecap='round'
+                            />
                         </svg>
                     </button>
                     <button
@@ -839,94 +1035,122 @@ const BubblePanel: React.FC<{
                         onClick={onClose}
                     >
                         <svg viewBox='0 0 24 24' aria-hidden='true'>
-                            <path d='M6 6l12 12M18 6L6 18' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' />
+                            <path
+                                d='M6 6l12 12M18 6L6 18'
+                                fill='none'
+                                stroke='currentColor'
+                                strokeWidth='1.8'
+                                strokeLinecap='round'
+                            />
                         </svg>
                     </button>
                 </span>
             </div>
 
-            <div className='bl-panel__tabs' role='tablist' aria-label='Bubble Lab sections'>
-                {tabs.map(item => (
-                    <button
-                        key={item.id}
-                        type='button'
-                        role='tab'
-                        aria-selected={tab === item.id}
-                        className={`bl-panel__tab ${tab === item.id ? 'bl-panel__tab--active' : ''}`}
-                        onClick={() => onTabChange(item.id)}
-                    >
-                        <span className='bl-panel__tab-icon'>{TAB_ICONS[item.id]}</span>
-                        {item.label}
-                    </button>
-                ))}
-            </div>
+            {context && (
+                <div className='bl-panel__tabs' role='tablist' aria-label='Bubble Lab sections'>
+                    {tabs.map(item => (
+                        <button
+                            key={item.id}
+                            type='button'
+                            role='tab'
+                            aria-selected={tab === item.id}
+                            className={`bl-panel__tab ${tab === item.id ? 'bl-panel__tab--active' : ''}`}
+                            onClick={() => onTabChange(item.id)}
+                        >
+                            <span className='bl-panel__tab-icon'>{TAB_ICONS[item.id]}</span>
+                            {item.label}
+                        </button>
+                    ))}
+                </div>
+            )}
 
             <div className='bl-panel__body'>
                 <div className='bl-panel__main'>
-                    {tab === 'trade' && <TradeTab context={context} />}
-                    {tab === 'settings' && <SettingsTab context={context} />}
-                    {tab === 'stats' && <StatsTab context={context} />}
-                    {tab === 'alerts' && (
-                        <AlertsTab
-                            context={context}
-                            events={events}
-                            journalMessages={journalMessages}
-                            filter={filter}
-                            onFilterChange={onFilterChange}
-                            onClear={onClearEvents}
-                        />
+                    {!context ? (
+                        <p className='bl-note bl-note--warn' role='status'>
+                            Bubble Lab is enabled, but its trading engine lives in the Trading Lab and that tab is not
+                            open right now. Open the Trading Lab tab to load its live context and controls — the robot,
+                            placement and your saved preferences stay available here.
+                        </p>
+                    ) : (
+                        <>
+                            {tab === 'trade' && <TradeTab context={context} />}
+                            {tab === 'settings' && <SettingsTab context={context} />}
+                            {tab === 'stats' && <StatsTab context={context} />}
+                            {tab === 'alerts' && (
+                                <AlertsTab
+                                    context={context}
+                                    events={events}
+                                    journalMessages={journalMessages}
+                                    filter={filter}
+                                    onFilterChange={onFilterChange}
+                                    onClear={onClearEvents}
+                                />
+                            )}
+                        </>
                     )}
                 </div>
-                <aside className='bl-panel__rail' aria-label='Live performance and recent events'>
-                    <div className='bl-card'>
-                        <h3 className='bl-card__title'>Live performance</h3>
-                        <div className='bl-card__row'>
-                            <span>Net P/L</span>
-                            <strong className={context.session.sessionPnl > 0 ? 'is-positive' : context.session.sessionPnl < 0 ? 'is-negative' : ''}>
-                                {formatMoney(context.session.sessionPnl, context.currency)}
-                            </strong>
+                {context && (
+                    <aside className='bl-panel__rail' aria-label='Live performance and recent events'>
+                        <div className='bl-card'>
+                            <h3 className='bl-card__title'>Live performance</h3>
+                            <div className='bl-card__row'>
+                                <span>Net P/L</span>
+                                <strong
+                                    className={
+                                        context.session.sessionPnl > 0
+                                            ? 'is-positive'
+                                            : context.session.sessionPnl < 0
+                                              ? 'is-negative'
+                                              : ''
+                                    }
+                                >
+                                    {formatMoney(context.session.sessionPnl, context.currency)}
+                                </strong>
+                            </div>
+                            <div className='bl-card__row'>
+                                <span>Wins</span>
+                                <strong className='is-positive'>{context.session.wins}</strong>
+                            </div>
+                            <div className='bl-card__row'>
+                                <span>Losses</span>
+                                <strong className='is-negative'>{context.session.losses}</strong>
+                            </div>
+                            <div className='bl-card__row'>
+                                <span>Trades</span>
+                                <strong>{context.session.totalTrades}</strong>
+                            </div>
+                            <div className='bl-card__row'>
+                                <span>Contract</span>
+                                <strong>{context.contractLabel}</strong>
+                            </div>
+                            <div className='bl-card__row'>
+                                <span>Market</span>
+                                <strong>{context.symbolName || context.symbol}</strong>
+                            </div>
                         </div>
-                        <div className='bl-card__row'>
-                            <span>Wins</span>
-                            <strong className='is-positive'>{context.session.wins}</strong>
+                        <div className='bl-card'>
+                            <h3 className='bl-card__title'>Recent events</h3>
+                            {events.length === 0 ? (
+                                <p className='bl-card__empty'>No events yet.</p>
+                            ) : (
+                                <ul className='bl-event-list bl-event-list--compact'>
+                                    {events.slice(0, 6).map(event => (
+                                        <li key={event.id} className={`bl-event ${getEventSeverityClass(event)}`}>
+                                            <span className='bl-event__time'>{formatClockTime(event.time)}</span>
+                                            <span className='bl-event__detail'>
+                                                {event.kind === 'settlement' && event.profit !== null
+                                                    ? `${event.profit > 0 ? '+' : ''}${event.profit.toFixed(2)} ${context.currency}`
+                                                    : event.message || event.kind}
+                                            </span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
                         </div>
-                        <div className='bl-card__row'>
-                            <span>Losses</span>
-                            <strong className='is-negative'>{context.session.losses}</strong>
-                        </div>
-                        <div className='bl-card__row'>
-                            <span>Trades</span>
-                            <strong>{context.session.totalTrades}</strong>
-                        </div>
-                        <div className='bl-card__row'>
-                            <span>Contract</span>
-                            <strong>{context.contractLabel}</strong>
-                        </div>
-                        <div className='bl-card__row'>
-                            <span>Market</span>
-                            <strong>{context.symbolName || context.symbol}</strong>
-                        </div>
-                    </div>
-                    <div className='bl-card'>
-                        <h3 className='bl-card__title'>Recent events</h3>
-                        {events.length === 0 ? (
-                            <p className='bl-card__empty'>No events yet.</p>
-                        ) : (
-                            <ul className='bl-event-list bl-event-list--compact'>
-                                {events.slice(0, 6).map(event => (
-                                    <li key={event.id} className={`bl-event ${getEventSeverityClass(event)}`}>
-                                        <span className='bl-event__time'>{formatClockTime(event.time)}</span>
-                                        <span className='bl-event__detail'>
-                                            {event.kind === 'settlement' && event.profit !== null
-                                                ? `${event.profit > 0 ? '+' : ''}${event.profit.toFixed(2)} ${context.currency}`
-                                                : event.message || event.kind}
-                                        </span>
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
-                    </div>
-                </aside>
+                    </aside>
+                )}
             </div>
         </section>
     );
@@ -937,6 +1161,8 @@ const BubblePanel: React.FC<{
 const MASCOT_SIZE_DEFAULT = 76;
 const PANEL_WIDTH_DEFAULT = 720;
 const PANEL_HEIGHT_DEFAULT = 530;
+const PANEL_WIDTH_MIN = 420;
+const PANEL_HEIGHT_MIN = 360;
 const PANEL_MARGIN = 12;
 
 const BubbleLabOverlay: React.FC = observer(() => {
@@ -948,6 +1174,8 @@ const BubbleLabOverlay: React.FC = observer(() => {
         mascotY: null,
         panelX: null,
         panelY: null,
+        panelWidth: null,
+        panelHeight: null,
         maximized: false,
         pinned: false,
         lastTab: 'trade',
@@ -969,6 +1197,12 @@ const BubbleLabOverlay: React.FC = observer(() => {
     });
     const [reducedMotion, setReducedMotion] = useState(isBubbleLabReducedMotion);
 
+    // Ref mirrors for handlers that must read the latest committed geometry
+    // without re-subscribing listeners on every frame (and without side
+    // effects inside state updaters).
+    const panelSizeRef = useRef(panelSize);
+    panelSizeRef.current = panelSize;
+
     const dragRef = useRef<{
         pointerId: number;
         startX: number;
@@ -978,34 +1212,68 @@ const BubbleLabOverlay: React.FC = observer(() => {
         moved: boolean;
         target: 'mascot' | 'panel';
     } | null>(null);
-    const resizeRef = useRef<{ pointerId: number; startX: number; startY: number; startW: number; startH: number } | null>(null);
+    const resizeRef = useRef<{
+        pointerId: number;
+        startX: number;
+        startY: number;
+        startW: number;
+        startH: number;
+        anchorX: number;
+        anchorY: number;
+        direction: 'e' | 's' | 'se';
+    } | null>(null);
     const settlementTimerRef = useRef<number | null>(null);
     const lastLoginidRef = useRef<string>('');
     const headerRef = useRef<HTMLDivElement | null>(null);
 
     const clampToViewport = useViewportClamp();
 
-    // ── Supported context gating ──
-    // The overlay only exists while the Trading Lab is mounted (the bridge
-    // snapshot is non-null). Supported scope = the lab's own view, including
-    // its app-owned Trading View full layer (the lab stays mounted beneath it).
-    const isSupported = Boolean(context);
-    const shouldRender = enabled && isSupported && Boolean(context && context.loginid);
+    // ── Global availability (master repair §7) ──
+    // Once enabled, Bubble Lab stays available in EVERY app view — Trading
+    // Lab, its app-owned Trading View full layer, and all other tabs. The
+    // shared tab host unmounts inactive pages (the lab among them), so the
+    // bridge now RETAINS the last valid context outside the lab; the overlay
+    // renders from it and blocks execution while the engine is unmounted.
+    // One logical instance, one authoritative enabled state — the portal in
+    // the app Layout never remounts on navigation.
+    const hasContext = Boolean(context && context.loginid);
+    const shouldRender = enabled;
 
-    // ── Full disable (menu OFF) stops a Bubble Lab-owned running session first. ──
+    // ── OFF (menu switch or the X button's authoritative toggle): stop a
+    // Bubble Lab-owned running session through the lab's own safe stop, and
+    // reopen COMPACT + IDLE on the next enable (§3/§9). The stopped event is
+    // emitted once by the canonical session-transition watcher below — this
+    // effect never pushes its own copy. A stop already performed synchronously
+    // by the X path is not repeated (idempotent, no duplicate dispatches). ──
+    const stoppedForDisableRef = useRef(false);
     useEffect(() => {
-        if (!enabled && context?.session.isRunning) {
-            getBubbleLabActions()?.stop();
-            pushBubbleLabEvent({
-                kind: 'stopped',
-                profit: null,
-                message: 'Session stopped — Bubble Lab switched off',
-                contractLabel: context.contractLabel,
-            });
+        if (enabled) {
+            stoppedForDisableRef.current = false;
+            return;
         }
-    }, [enabled, context?.session.isRunning, context?.contractLabel]);
+        if (context?.session.isRunning && !stoppedForDisableRef.current) {
+            stoppedForDisableRef.current = true;
+            getBubbleLabActions()?.stop();
+        }
+        setSurface('collapsed');
+        setExpression(current => (current === 'win' || current === 'loss' ? current : 'idle'));
+        clearInvalidFields();
+    }, [enabled, context?.session.isRunning]);
 
-    // ── Account switch: clear scoped UI data (settlements keep their canonical home). ──
+    // ── Account scope (§P02): a retained context from a PREVIOUS account must
+    // never surface after an account switch done outside the lab. The live
+    // account is observed from the client store; a mismatched retained context
+    // is dropped (the next lab mount republishes the new account's context).
+    // Canonical journal/ledger records keep their own home — nothing is reset
+    // there. With no live account identity (pre-login), nothing is dropped. ──
+    const liveLoginid = store?.client?.loginid || '';
+    useEffect(() => {
+        if (!liveLoginid || !context?.loginid) return;
+        if (context.loginid !== liveLoginid) clearRetainedBubbleLabContext();
+    }, [liveLoginid, context?.loginid]);
+
+    // ── Account switch while a NEW context publishes (lab remount): clear
+    // scoped UI data and collapse the surface (canonical records keep theirs). ──
     useEffect(() => {
         if (!context?.loginid) return;
         if (lastLoginidRef.current && lastLoginidRef.current !== context.loginid) {
@@ -1026,10 +1294,28 @@ const BubbleLabOverlay: React.FC = observer(() => {
     const prefsRef = useRef(prefs);
     prefsRef.current = prefs;
 
-    // ── Default positions on first show ──
+    // ── Default positions + preferred size on first show ──
+    const panelSizeInitRef = useRef(false);
     useEffect(() => {
         if (!shouldRender) return;
         const storedPrefs = prefsRef.current;
+        if (!panelSizeInitRef.current) {
+            panelSizeInitRef.current = true;
+            const storedWidth = storedPrefs.panelWidth;
+            const storedHeight = storedPrefs.panelHeight;
+            setPanelSize({
+                width: clamp(
+                    storedWidth || PANEL_WIDTH_DEFAULT,
+                    PANEL_WIDTH_MIN,
+                    Math.max(PANEL_WIDTH_MIN, window.innerWidth - PANEL_MARGIN * 2)
+                ),
+                height: clamp(
+                    storedHeight || PANEL_HEIGHT_DEFAULT,
+                    PANEL_HEIGHT_MIN,
+                    Math.max(PANEL_HEIGHT_MIN, window.innerHeight - PANEL_MARGIN * 2)
+                ),
+            });
+        }
         setMascotPos(previous => {
             if (previous) return previous;
             const size = MASCOT_SIZE_DEFAULT;
@@ -1041,17 +1327,24 @@ const BubbleLabOverlay: React.FC = observer(() => {
         });
         setPanelPos(previous => {
             if (previous) return previous;
-            const width = storedPrefs.maximized
-                ? Math.min(window.innerWidth - PANEL_MARGIN * 2, window.innerWidth)
-                : PANEL_WIDTH_DEFAULT;
-            const height = storedPrefs.maximized
-                ? Math.min(window.innerHeight - PANEL_MARGIN * 2, window.innerHeight)
-                : PANEL_HEIGHT_DEFAULT;
+            const width = clamp(
+                storedPrefs.panelWidth || PANEL_WIDTH_DEFAULT,
+                PANEL_WIDTH_MIN,
+                window.innerWidth - PANEL_MARGIN * 2
+            );
+            const height = clamp(
+                storedPrefs.panelHeight || PANEL_HEIGHT_DEFAULT,
+                PANEL_HEIGHT_MIN,
+                window.innerHeight - PANEL_MARGIN * 2
+            );
             const stored =
                 storedPrefs.panelX !== null && storedPrefs.panelY !== null
                     ? clampToViewport(storedPrefs.panelX, storedPrefs.panelY, width, height)
                     : null;
-            return stored || clampToViewport(window.innerWidth - width - 40, Math.round(window.innerHeight * 0.2), width, height);
+            return (
+                stored ||
+                clampToViewport(window.innerWidth - width - 40, Math.round(window.innerHeight * 0.2), width, height)
+            );
         });
     }, [shouldRender, clampToViewport]);
 
@@ -1177,8 +1470,15 @@ const BubbleLabOverlay: React.FC = observer(() => {
 
     // ── Drag logic (pointer capture + movement threshold distinguishes tap from drag) ──
     const beginDrag = (target: 'mascot' | 'panel') => (event: React.PointerEvent) => {
+        // Any new pointer gesture invalidates a stale tap-suppression window —
+        // suppression only ever applies to the trailing click of ITS OWN drag.
+        suppressTapClickRef.value = false;
         if (event.button !== 0 && event.pointerType === 'mouse') return;
         if (prefs.pinned) return; // pin = position lock (never blocks Stop/Close)
+        // A maximized panel is a window-mode transition, not a drag target (§5).
+        if (target === 'panel' && prefs.maximized) return;
+        // Drag and resize are exclusive operations (§6): never overlap.
+        if (resizeRef.current) return;
         const origin = target === 'mascot' ? mascotPos : panelPos;
         if (!origin) return;
         event.preventDefault();
@@ -1205,11 +1505,11 @@ const BubbleLabOverlay: React.FC = observer(() => {
             drag.moved = true;
             setIsDragging(true);
             if (drag.target === 'mascot') {
-                setMascotPos(clampToViewport(drag.originX + dx, drag.originY + dy, MASCOT_SIZE_DEFAULT, MASCOT_SIZE_DEFAULT));
-            } else {
-                setPanelPos(
-                    clampToViewport(drag.originX + dx, drag.originY + dy, panelSize.width, panelSize.height)
+                setMascotPos(
+                    clampToViewport(drag.originX + dx, drag.originY + dy, MASCOT_SIZE_DEFAULT, MASCOT_SIZE_DEFAULT)
                 );
+            } else {
+                setPanelPos(clampToViewport(drag.originX + dx, drag.originY + dy, panelSize.width, panelSize.height));
             }
         };
         const endDrag = (event: PointerEvent) => {
@@ -1218,8 +1518,9 @@ const BubbleLabOverlay: React.FC = observer(() => {
             dragRef.current = null;
             setIsDragging(false);
             if (drag.moved) {
-                // Suppress the trailing click on the mascot (tap ≠ drag).
+                // Suppress the trailing click on THIS surface only (tap ≠ drag).
                 suppressTapClickRef.value = true;
+                suppressTapClickRef.target = drag.target;
                 window.setTimeout(() => {
                     suppressTapClickRef.value = false;
                 }, 120);
@@ -1240,9 +1541,17 @@ const BubbleLabOverlay: React.FC = observer(() => {
         };
     }, [shouldRender, mascotPos, panelPos, panelSize.width, panelSize.height, clampToViewport]);
 
-    // ── Resize handles (desktop, edges + corner) ──
-    const beginResize = (event: React.PointerEvent) => {
+    // ── Resize handles (desktop, edges + corner) — independent of drag (§6.2) ──
+    // Resizing updates DIMENSIONS ONLY, anchored at the panel's top-left
+    // origin: the anchor never moves during a resize, which keeps the pinned
+    // placement stable (G04) and makes growth stop at the viewport edge
+    // instead of pushing the window. Pinning never disables resizing (§6.3);
+    // a maximized panel is restored first (window mode ≠ resize).
+    const beginResize = (direction: 'e' | 's' | 'se') => (event: React.PointerEvent) => {
         if (event.button !== 0) return;
+        if (prefs.maximized) return;
+        if (dragRef.current || resizeRef.current) return;
+        if (!panelPos) return;
         event.preventDefault();
         event.stopPropagation();
         (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
@@ -1252,6 +1561,9 @@ const BubbleLabOverlay: React.FC = observer(() => {
             startY: event.clientY,
             startW: panelSize.width,
             startH: panelSize.height,
+            anchorX: panelPos.x,
+            anchorY: panelPos.y,
+            direction,
         };
     };
 
@@ -1260,41 +1572,69 @@ const BubbleLabOverlay: React.FC = observer(() => {
         const onPointerMove = (event: PointerEvent) => {
             const resize = resizeRef.current;
             if (!resize || resize.pointerId !== event.pointerId) return;
-            const width = clamp(resize.startW + (event.clientX - resize.startX), 420, window.innerWidth - PANEL_MARGIN * 2);
-            const height = clamp(resize.startH + (event.clientY - resize.startY), 360, window.innerHeight - PANEL_MARGIN * 2);
+            const maxWidth = Math.max(PANEL_WIDTH_MIN, window.innerWidth - resize.anchorX - PANEL_MARGIN);
+            const maxHeight = Math.max(PANEL_HEIGHT_MIN, window.innerHeight - resize.anchorY - PANEL_MARGIN);
+            const width =
+                resize.direction === 's'
+                    ? resize.startW
+                    : clamp(resize.startW + (event.clientX - resize.startX), PANEL_WIDTH_MIN, maxWidth);
+            const height =
+                resize.direction === 'e'
+                    ? resize.startH
+                    : clamp(resize.startH + (event.clientY - resize.startY), PANEL_HEIGHT_MIN, maxHeight);
             setPanelSize({ width, height });
-            setPanelPos(previous => (previous ? clampToViewport(previous.x, previous.y, width, height) : previous));
+            // The anchor stays fixed by construction — no position change here.
         };
         const endResize = (event: PointerEvent) => {
             if (!resizeRef.current || resizeRef.current.pointerId !== event.pointerId) return;
             resizeRef.current = null;
-            setPanelPos(previous => {
-                if (previous && panelPos) updateBubbleLabPrefs({ panelX: panelPos.x, panelY: panelPos.y });
-                return previous;
-            });
+            // Persist the preferred normal size (§9); position never changed.
+            const size = panelSizeRef.current;
+            updateBubbleLabPrefs({ panelWidth: size.width, panelHeight: size.height });
         };
         window.addEventListener('pointermove', onPointerMove);
         window.addEventListener('pointerup', endResize);
+        window.addEventListener('pointercancel', endResize);
         return () => {
             window.removeEventListener('pointermove', onPointerMove);
             window.removeEventListener('pointerup', endResize);
+            window.removeEventListener('pointercancel', endResize);
         };
-    }, [shouldRender, panelPos, clampToViewport]);
+    }, [shouldRender]);
 
     // ── Surface transitions ──
+    // Expand always returns to the prior valid NORMAL panel (§5): the saved
+    // normal geometry, pin state, configuration and live session survive the
+    // collapsed period untouched — maximize is a separate window mode.
     const expand = () => {
-        if (!context) return;
         setSurface('expanded');
-        setPanelPos(previous => (previous ? clampToViewport(previous.x, previous.y, panelSize.width, panelSize.height) : previous));
+        if (prefsRef.current.maximized) updateBubbleLabPrefs({ maximized: false });
+        setPanelPos(previous =>
+            previous ? clampToViewport(previous.x, previous.y, panelSize.width, panelSize.height) : previous
+        );
     };
-    const minimize = () => setSurface('collapsed');
+    // Minimize (from normal OR maximized) collapses to the circular robot;
+    // the run, configuration and statistics continue uninterrupted.
+    const minimize = () => {
+        if (prefsRef.current.maximized) updateBubbleLabPrefs({ maximized: false });
+        setSurface('collapsed');
+    };
 
-    // Full disable: same stop path as the menu switch — stop owned session, hide surface.
-    // The stopped event itself is emitted by the session-transition watcher above
-    // (it observes the canonical snapshot, whichever interface initiated the stop).
+    // ── Full disable (the X button): the SAME authoritative deactivation as
+    // the menu switch (§4). Synchronous order matters: revoke purchase
+    // authorization first (the lab's own stop invalidates the run generation,
+    // aborts pending entry work and clears timers), then flip the shared
+    // enabled state (persists + notifies the menu), then drop transient UI.
+    // The stopped event is emitted once by the canonical watcher. ──
     const fullDisable = () => {
         const live = getBubbleLabContext();
-        if (live?.session.isRunning) getBubbleLabActions()?.stop();
+        if (live?.session.isRunning) {
+            stoppedForDisableRef.current = true;
+            getBubbleLabActions()?.stop();
+        }
+        dispatchBubbleLabToggle(false);
+        clearInvalidFields();
+        if (prefsRef.current.maximized) updateBubbleLabPrefs({ maximized: false });
         setSurface('collapsed');
     };
 
@@ -1314,6 +1654,7 @@ const BubbleLabOverlay: React.FC = observer(() => {
     };
 
     const panelKeyboardMove = (dx: number, dy: number) => {
+        if (prefs.maximized) return; // maximized is not movable (§5)
         setPanelPos(previous => {
             if (!previous) return previous;
             const next = clampToViewport(previous.x + dx, previous.y + dy, panelSize.width, panelSize.height);
@@ -1322,13 +1663,29 @@ const BubbleLabOverlay: React.FC = observer(() => {
         });
     };
 
-    if (!shouldRender || !context || !mascotPos) return null;
+    if (!shouldRender || !mascotPos) return null;
 
-    const statusKey = context.session.isRunning
+    const statusKey = context?.session.isRunning
         ? 'running'
-        : context.session.isWaitingForSettlement
+        : context?.session.isWaitingForSettlement
           ? 'waiting'
           : 'ready';
+
+    // Expanded geometry: maximized fits the usable viewport (normal geometry
+    // is preserved separately); normal uses the saved anchor + size.
+    const expandedStyle = prefs.maximized
+        ? {
+              left: PANEL_MARGIN,
+              top: PANEL_MARGIN,
+              width: Math.max(PANEL_WIDTH_MIN, window.innerWidth - PANEL_MARGIN * 2),
+              height: Math.max(PANEL_HEIGHT_MIN, window.innerHeight - PANEL_MARGIN * 2),
+          }
+        : {
+              left: panelPos?.x || 0,
+              top: panelPos?.y || 0,
+              width: panelSize.width,
+              height: panelSize.height,
+          };
 
     return createPortal(
         <div className='bl-root' data-testid='dt_bubble_lab_overlay'>
@@ -1356,12 +1713,28 @@ const BubbleLabOverlay: React.FC = observer(() => {
                     />
                 </div>
             ) : (
-                <div className='bl-expanded' style={{ left: panelPos?.x || 0, top: panelPos?.y || 0 }}>
-                    <div className='bl-resize-handle bl-resize-handle--right' onPointerDown={beginResize} aria-hidden='true' />
-                    <div className='bl-resize-handle bl-resize-handle--bottom' onPointerDown={beginResize} aria-hidden='true' />
-                    <div className='bl-resize-handle bl-resize-handle--corner' onPointerDown={beginResize} aria-hidden='true' />
+                <div className='bl-expanded' style={expandedStyle}>
+                    {!prefs.maximized && (
+                        <>
+                            <div
+                                className='bl-resize-handle bl-resize-handle--right'
+                                onPointerDown={beginResize('e')}
+                                aria-hidden='true'
+                            />
+                            <div
+                                className='bl-resize-handle bl-resize-handle--bottom'
+                                onPointerDown={beginResize('s')}
+                                aria-hidden='true'
+                            />
+                            <div
+                                className='bl-resize-handle bl-resize-handle--corner'
+                                onPointerDown={beginResize('se')}
+                                aria-hidden='true'
+                            />
+                        </>
+                    )}
                     <BubblePanel
-                        context={context}
+                        context={hasContext ? context : null}
                         expression={expression}
                         pinned={prefs.pinned}
                         statusKey={statusKey}

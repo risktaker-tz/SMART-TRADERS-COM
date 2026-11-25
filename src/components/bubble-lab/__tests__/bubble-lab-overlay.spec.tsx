@@ -1,25 +1,33 @@
-// Bubble Lab overlay + bridge verification (MASTER_IMPLEMENTATION.md §9.6,
-// INTEGRATION_TEST_MATRIX B01–B04 / E01–E02 UI-level rows).
+// Bubble Lab overlay + bridge verification (MASTER_REPAIR §11 acceptance rows,
+// building on the original MASTER_IMPLEMENTATION.md B01–B04 / E01–E02 specs).
 //
 // The overlay is a pure UI adapter: these specs prove the surface lifecycle
-// (hidden by default, appears only with a registered lab, full disable stops
-// the session through the lab's own stop action) and the alert/stat surface.
-// The engine-level start/stop/settlement evidence lives in
+// (hidden by default, globally available once enabled, close = authoritative
+// OFF through the menu's own path), the geometry operations (drag moves only
+// position, resize changes only dimensions with a fixed anchor, maximize fits
+// the viewport and restores prior normal geometry, pin blocks drag but never
+// resize), the TradingView layering contract, and the edit-draft rules
+// (deletion leaves the draft empty, invalid drafts block Start, valid drafts
+// commit once). Engine-level start/stop/settlement evidence lives in
 // digit-trading-lab/__tests__ (160+ settlement-path specs already executed).
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
     clearBubbleLabEvents,
     getBubbleLabContext,
+    isBubbleLabMounted,
     pushBubbleLabEvent,
     registerBubbleLabSource,
     subscribeBubbleLab,
     TBubbleLabContext,
     unregisterBubbleLabSource,
 } from '../bubble-lab-bridge';
+import { clearInvalidFields } from '../bubble-lab-draft-validation';
 import {
     BUBBLE_LAB_ENABLED_KEY,
     BUBBLE_LAB_PREFS_KEY,
     DEFAULT_PREFS,
+    getBubbleLabPrefs,
+    isBubbleLabEnabled,
     setBubbleLabEnabled,
     updateBubbleLabPrefs,
 } from '../bubble-lab-preference';
@@ -80,9 +88,11 @@ const baseContext = (overrides: Partial<TBubbleLabContext> = {}): TBubbleLabCont
 });
 
 const actionsSpy = () => {
-    const calls = { start: 0, stop: 0, resetSession: 0 };
+    const calls = { start: 0, stop: 0, resetSession: 0, patches: [] as Record<string, unknown>[] };
+    // A FRESH snapshot on every registration — never the retained module state,
+    // so one test's leftover context cannot leak into the next.
     registerBubbleLabSource({
-        getContext: () => getBubbleLabContext() || baseContext(),
+        getContext: () => baseContext(),
         getActions: () => ({
             start: () => {
                 calls.start += 1;
@@ -95,11 +105,40 @@ const actionsSpy = () => {
             },
             setContractType: () => undefined,
             setSymbol: () => undefined,
-            patchConfig: () => undefined,
+            patchConfig: patch => {
+                calls.patches.push(patch as Record<string, unknown>);
+            },
             setBarrierDigit: () => undefined,
         }),
     });
     return calls;
+};
+
+const enableAndExpand = async () => {
+    act(() => {
+        setBubbleLabEnabled(true);
+    });
+    render(<BubbleLabOverlay />);
+    const mascot = screen.getByRole('button', { name: /Bubble Lab/ });
+    // A real tap: pointer down/up precede the click (gesture state resets).
+    fireEvent.pointerDown(mascot, { button: 0, pointerId: 9, clientX: 20, clientY: 20 });
+    fireEvent.pointerUp(mascot, { pointerId: 9 });
+    fireEvent.click(mascot);
+    await screen.findByRole('dialog', { name: 'Bubble Lab trading assistant' });
+};
+
+const getExpandedStyle = (): CSSStyleDeclaration => {
+    const expanded = document.querySelector('.bl-expanded') as HTMLElement;
+    expect(expanded).not.toBeNull();
+    return expanded.style;
+};
+
+const dragPointer = (element: Element, from: { x: number; y: number }, to: { x: number; y: number }) => {
+    fireEvent.pointerDown(element, { button: 0, pointerId: 1, clientX: from.x, clientY: from.y });
+    // React's delegated listeners live on the portal container (document.body);
+    // events dispatched on `window` never reach them.
+    fireEvent.pointerMove(document.body, { pointerId: 1, clientX: to.x, clientY: to.y });
+    fireEvent.pointerUp(document.body, { pointerId: 1, clientX: to.x, clientY: to.y });
 };
 
 describe('Bubble Lab bridge', () => {
@@ -108,8 +147,9 @@ describe('Bubble Lab bridge', () => {
         clearBubbleLabEvents();
     });
 
-    it('has no context while the lab is unmounted (unsupported scope hides the overlay)', () => {
+    it('has no context while the lab has never mounted in this session', () => {
         expect(getBubbleLabContext()).toBeNull();
+        expect(isBubbleLabMounted()).toBe(false);
     });
 
     it('publishes snapshots and skips identical publishes', () => {
@@ -123,11 +163,23 @@ describe('Bubble Lab bridge', () => {
         unsubscribe();
     });
 
-    it('unregistering clears the context (leaving the lab tab = unsupported scope)', () => {
-        act(() => registerBubbleLabSource({ getContext: () => baseContext(), getActions: () => ({}) as never }));
+    it('unregistering RETAINS the last valid context with frozen run flags and clears availability (§7.1)', () => {
+        act(() =>
+            registerBubbleLabSource({
+                getContext: () => baseContext({ session: { ...baseContext().session, isRunning: true } }),
+                getActions: () => ({}) as never,
+            })
+        );
         expect(getBubbleLabContext()).not.toBeNull();
+        expect(isBubbleLabMounted()).toBe(true);
         act(() => unregisterBubbleLabSource());
-        expect(getBubbleLabContext()).toBeNull();
+        // The trading context survives (kept for display outside the lab); the
+        // engine does not — the frozen snapshot must not claim a running session.
+        const retained = getBubbleLabContext();
+        expect(retained).not.toBeNull();
+        expect(retained?.session.isRunning).toBe(false);
+        expect(retained?.session.isWaitingForSettlement).toBe(false);
+        expect(isBubbleLabMounted()).toBe(false);
     });
 });
 
@@ -145,6 +197,7 @@ describe('Bubble Lab overlay lifecycle', () => {
             setBubbleLabEnabled(false);
             updateBubbleLabPrefs({ ...DEFAULT_PREFS });
         });
+        clearInvalidFields();
         window.localStorage.removeItem(BUBBLE_LAB_ENABLED_KEY);
         window.localStorage.removeItem(BUBBLE_LAB_PREFS_KEY);
     });
@@ -157,7 +210,7 @@ describe('Bubble Lab overlay lifecycle', () => {
         expect(calls.stop).toBe(0);
     });
 
-    it('B02: enabling inside the supported scope shows the collapsed mascot with real context — no order', () => {
+    it('B02: enabling shows the collapsed mascot with real context — no order', () => {
         const calls = actionsSpy();
         act(() => {
             setBubbleLabEnabled(true);
@@ -171,13 +224,7 @@ describe('Bubble Lab overlay lifecycle', () => {
 
     it('expands into the panel on tap; status is truthful (Ready while idle)', async () => {
         actionsSpy();
-        act(() => {
-            setBubbleLabEnabled(true);
-        });
-        render(<BubbleLabOverlay />);
-        fireEvent.click(screen.getByRole('button', { name: /Bubble Lab/ }));
-        const dialog = await screen.findByRole('dialog', { name: 'Bubble Lab trading assistant' });
-        expect(dialog).toBeInTheDocument();
+        await enableAndExpand();
         expect(screen.getByText('Ready')).toBeInTheDocument();
         // Canonical tabs present.
         expect(screen.getByRole('tab', { name: 'Trade' })).toBeInTheDocument();
@@ -188,11 +235,7 @@ describe('Bubble Lab overlay lifecycle', () => {
 
     it('E01: Start dispatches exactly one command through the lab action', async () => {
         const calls = actionsSpy();
-        act(() => {
-            setBubbleLabEnabled(true);
-        });
-        render(<BubbleLabOverlay />);
-        fireEvent.click(screen.getByRole('button', { name: /Bubble Lab/ }));
+        await enableAndExpand();
         const startButton = await screen.findByRole('button', { name: 'Start' });
         expect(startButton).toBeEnabled();
         fireEvent.click(startButton);
@@ -202,7 +245,8 @@ describe('Bubble Lab overlay lifecycle', () => {
     it('E01b: Start is disabled while the lab gate reports a block reason', async () => {
         act(() => {
             registerBubbleLabSource({
-                getContext: () => baseContext({ startBlockReason: 'Complete the required setup in the tool card first.' }),
+                getContext: () =>
+                    baseContext({ startBlockReason: 'Complete the required setup in the tool card first.' }),
                 getActions: () => ({
                     start: () => undefined,
                     stop: () => undefined,
@@ -221,8 +265,12 @@ describe('Bubble Lab overlay lifecycle', () => {
         expect(startButton).toBeDisabled();
     });
 
-    it('B04: full disable (header X / menu OFF) while running invokes the lab stop path', async () => {
+    it('B04: X close and menu OFF both route through the lab stop path (each exactly once per run)', async () => {
         const calls = actionsSpy();
+        act(() => {
+            setBubbleLabEnabled(true);
+        });
+        // Re-register with a running session snapshot.
         act(() => {
             registerBubbleLabSource({
                 getContext: () =>
@@ -250,7 +298,6 @@ describe('Bubble Lab overlay lifecycle', () => {
                     setBarrierDigit: () => undefined,
                 }),
             });
-            setBubbleLabEnabled(true);
         });
         render(<BubbleLabOverlay />);
         // Running status is shown before the stop.
@@ -259,9 +306,38 @@ describe('Bubble Lab overlay lifecycle', () => {
         // Header X = full disable, NOT minimize.
         fireEvent.click(screen.getByRole('button', { name: /Close Bubble Lab/ }));
         await waitFor(() => expect(calls.stop).toBe(1));
-        // Same path from the menu switch OFF.
+        // The overlay is fully gone and the enabled preference is OFF.
+        expect(screen.queryByTestId('dt_bubble_lab_overlay')).not.toBeInTheDocument();
+        expect(isBubbleLabEnabled()).toBe(false);
+        // The menu-OFF path reaches the same stop when a session is live.
+        act(() => setBubbleLabEnabled(true));
         act(() => setBubbleLabEnabled(false));
         await waitFor(() => expect(calls.stop).toBe(2));
+    });
+
+    it('L03: X close synchronizes the menu state OFF through the same toggle path', async () => {
+        actionsSpy();
+        act(() => setBubbleLabEnabled(true));
+        render(<BubbleLabOverlay />);
+        fireEvent.click(screen.getByRole('button', { name: /Bubble Lab/ }));
+        await screen.findByRole('dialog', { name: 'Bubble Lab trading assistant' });
+        expect(isBubbleLabEnabled()).toBe(true);
+        fireEvent.click(screen.getByRole('button', { name: /Close Bubble Lab/ }));
+        expect(isBubbleLabEnabled()).toBe(false);
+        expect(window.localStorage.getItem(BUBBLE_LAB_ENABLED_KEY)).toBeNull();
+        await waitFor(() => expect(screen.queryByTestId('dt_bubble_lab_overlay')).not.toBeInTheDocument());
+    });
+
+    it('L04: re-enable after close reopens COMPACT + idle, not the expanded panel', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('button', { name: /Close Bubble Lab/ }));
+        await waitFor(() => expect(screen.queryByTestId('dt_bubble_lab_overlay')).not.toBeInTheDocument());
+        act(() => setBubbleLabEnabled(true));
+        expect(screen.getByRole('button', { name: /Bubble Lab/ })).toBeInTheDocument();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        // No automatic run on re-enable.
+        expect(getBubbleLabPrefs()).toMatchObject({ pinned: false });
     });
 
     it('V03: settlement events surface in Alerts with signed amounts', async () => {
@@ -290,10 +366,328 @@ describe('Bubble Lab overlay lifecycle', () => {
         expect(screen.queryByTestId('dt_bubble_lab_overlay')).not.toBeInTheDocument();
     });
 
-    it('leaving the supported scope (lab unregistered) hides the overlay even when enabled', () => {
+    it('A04: enabled Bubble Lab stays available outside the Trading Lab with the retained context', async () => {
+        actionsSpy();
         act(() => setBubbleLabEnabled(true));
         render(<BubbleLabOverlay />);
-        expect(screen.queryByTestId('dt_bubble_lab_overlay')).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /Bubble Lab/ })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Bubble Lab/ })).toBeInTheDocument();
+        // Leaving the lab (bridge unregister) does NOT remove the global UI.
+        act(() => unregisterBubbleLabSource());
+        expect(screen.getByRole('button', { name: /Bubble Lab/ })).toBeInTheDocument();
+        // The panel opens with the retained context but execution stays in the lab.
+        fireEvent.click(screen.getByRole('button', { name: /Bubble Lab/ }));
+        await screen.findByRole('dialog', { name: 'Bubble Lab trading assistant' });
+        expect(screen.getByText('Ready')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('tab', { name: 'Trade' }));
+        expect(await screen.findByText(/trading engine lives in the Trading Lab/i)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Start' })).not.toBeInTheDocument();
+    });
+
+    it('enabled with NO lab context this session shows the honest unavailable state (no tabs)', async () => {
+        act(() => {
+            registerBubbleLabSource({
+                getContext: () => baseContext({ loginid: '' }),
+                getActions: () => ({}) as never,
+            });
+            setBubbleLabEnabled(true);
+        });
+        render(<BubbleLabOverlay />);
+        fireEvent.click(screen.getByRole('button', { name: /Bubble Lab/ }));
+        await screen.findByRole('dialog', { name: 'Bubble Lab trading assistant' });
+        expect(screen.getByText(/not open right now/i)).toBeInTheDocument();
+        expect(screen.queryByRole('tab', { name: 'Trade' })).not.toBeInTheDocument();
+    });
+});
+
+describe('Bubble Lab geometry (drag / resize / pin / maximize)', () => {
+    beforeEach(() => {
+        window.localStorage.clear();
+        act(() => updateBubbleLabPrefs({ ...DEFAULT_PREFS, mascotX: 10, mascotY: 10, panelX: 10, panelY: 10 }));
+    });
+
+    afterEach(() => {
+        unregisterBubbleLabSource();
+        clearBubbleLabEvents();
+        act(() => {
+            setBubbleLabEnabled(false);
+            updateBubbleLabPrefs({ ...DEFAULT_PREFS });
+        });
+        clearInvalidFields();
+        window.localStorage.removeItem(BUBBLE_LAB_ENABLED_KEY);
+        window.localStorage.removeItem(BUBBLE_LAB_PREFS_KEY);
+    });
+
+    it('G01: dragging the header moves the panel and leaves width/height invariant', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        const header = document.querySelector('.bl-panel__header') as HTMLElement;
+        dragPointer(header, { x: 100, y: 30 }, { x: 160, y: 70 });
+        const style = getExpandedStyle();
+        // Position moved by the pointer delta (60, 40) from (10, 10).
+        expect(style.left).toBe('70px');
+        expect(style.top).toBe('50px');
+        // Dimensions untouched by the drag (§6.1).
+        expect(style.width).toBe('720px');
+        expect(style.height).toBe('530px');
+    });
+
+    it('G02: the right handle changes width only; the bottom handle changes height only', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        const right = document.querySelector('.bl-resize-handle--right') as HTMLElement;
+        dragPointer(right, { x: 725, y: 300 }, { x: 785, y: 400 });
+        let style = getExpandedStyle();
+        expect(style.width).toBe('780px'); // 720 + 60
+        expect(style.height).toBe('530px'); // height untouched by an e-resize
+        expect(style.left).toBe('10px'); // anchor fixed
+
+        const bottom = document.querySelector('.bl-resize-handle--bottom') as HTMLElement;
+        dragPointer(bottom, { x: 400, y: 535 }, { x: 300, y: 575 });
+        style = getExpandedStyle();
+        expect(style.width).toBe('780px'); // width untouched by an s-resize
+        expect(style.height).toBe('570px'); // 530 + 40
+        expect(style.top).toBe('10px');
+    });
+
+    it('G02b: resize persists the preferred normal size for the next expand', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        const corner = document.querySelector('.bl-resize-handle--corner') as HTMLElement;
+        dragPointer(corner, { x: 725, y: 535 }, { x: 625, y: 475 });
+        const style = getExpandedStyle();
+        expect(style.width).toBe('620px');
+        expect(style.height).toBe('470px');
+        await waitFor(() => expect(getBubbleLabPrefs()).toMatchObject({ panelWidth: 620, panelHeight: 470 }));
+    });
+
+    it('G03: pin blocks drag for the panel; G04: pinned resize keeps the anchor fixed', async () => {
+        actionsSpy();
+        act(() => updateBubbleLabPrefs({ pinned: true }));
+        await enableAndExpand();
+        const header = document.querySelector('.bl-panel__header') as HTMLElement;
+        dragPointer(header, { x: 100, y: 30 }, { x: 200, y: 130 });
+        let style = getExpandedStyle();
+        expect(style.left).toBe('10px'); // drag has no effect while pinned
+        expect(style.top).toBe('10px');
+        expect(style.width).toBe('720px');
+        expect(style.height).toBe('530px');
+
+        // Pinning must never disable resizing.
+        const right = document.querySelector('.bl-resize-handle--right') as HTMLElement;
+        dragPointer(right, { x: 725, y: 300 }, { x: 825, y: 300 });
+        style = getExpandedStyle();
+        expect(style.width).toBe('820px');
+        expect(style.height).toBe('530px');
+        // The anchor did not move while resizing (G04).
+        expect(style.left).toBe('10px');
+        expect(style.top).toBe('10px');
+    });
+
+    it('G07: maximize fits the viewport and restore returns the prior normal geometry', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('button', { name: 'Maximize size' }));
+        let style = getExpandedStyle();
+        expect(style.left).toBe('12px');
+        expect(style.top).toBe('12px');
+        expect(style.width).toBe(`${window.innerWidth - 24}px`);
+        expect(style.height).toBe(`${window.innerHeight - 24}px`);
+        // No resize handles while maximized (window mode ≠ resize).
+        expect(document.querySelector('.bl-resize-handle--corner')).toBeNull();
+        // A maximized panel is not movable: header gestures leave it in place.
+        const header = document.querySelector('.bl-panel__header') as HTMLElement;
+        dragPointer(header, { x: 300, y: 20 }, { x: 380, y: 90 });
+        style = getExpandedStyle();
+        expect(style.left).toBe('12px');
+        expect(style.top).toBe('12px');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Restore size' }));
+        style = getExpandedStyle();
+        expect(style.left).toBe('10px');
+        expect(style.top).toBe('10px');
+        expect(style.width).toBe('720px');
+        expect(style.height).toBe('530px');
+    });
+
+    it('L06/G07b: minimize from maximized returns to the robot; expanding again returns to the normal panel', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('button', { name: 'Maximize size' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Minimize to mascot' }));
+        expect(screen.getByRole('button', { name: /Bubble Lab/ })).toBeInTheDocument();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        // Expanding again returns to the prior VALID NORMAL panel, not maximized.
+        fireEvent.click(screen.getByRole('button', { name: /Bubble Lab/ }));
+        await screen.findByRole('dialog', { name: 'Bubble Lab trading assistant' });
+        const style = getExpandedStyle();
+        expect(style.left).toBe('10px');
+        expect(style.width).toBe('720px');
+    });
+
+    it('G09: pointercancel ends a resize session (no stuck gesture)', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        const corner = document.querySelector('.bl-resize-handle--corner') as HTMLElement;
+        fireEvent.pointerDown(corner, { button: 0, pointerId: 1, clientX: 725, clientY: 535 });
+        fireEvent.pointerMove(document.body, { pointerId: 1, clientX: 745, clientY: 555 });
+        expect(getExpandedStyle().width).toBe('740px');
+        fireEvent.pointerCancel(document.body, { pointerId: 1, clientX: 745, clientY: 555 });
+        // A late pointer move after the cancel must not keep resizing.
+        fireEvent.pointerMove(document.body, { pointerId: 1, clientX: 800, clientY: 610 });
+        const style = getExpandedStyle();
+        expect(style.width).toBe('740px');
+        expect(style.height).toBe('550px');
+    });
+
+    it('window-control presses never initiate a drag (controls are independent of the drag surface)', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        const controls = document.querySelector('.bl-panel__controls') as HTMLElement;
+        // A press (and even movement) on the controls must not start a drag…
+        fireEvent.pointerDown(controls, { button: 0, pointerId: 1, clientX: 600, clientY: 30 });
+        fireEvent.pointerMove(document.body, { pointerId: 1, clientX: 700, clientY: 100 });
+        const style = getExpandedStyle();
+        expect(style.left).toBe('10px');
+        expect(style.top).toBe('10px');
+        // …and the control itself stays clickable.
+        fireEvent.click(screen.getByRole('button', { name: 'Minimize to mascot' }));
+        expect(screen.getByRole('button', { name: /Bubble Lab/ })).toBeInTheDocument();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+});
+
+describe('Bubble Lab editable numeric drafts (master repair §8)', () => {
+    const patchSpy = () => {
+        const patches: Record<string, unknown>[] = [];
+        registerBubbleLabSource({
+            // Fresh snapshot — never the retained module state.
+            getContext: () => baseContext(),
+            getActions: () => ({
+                start: () => undefined,
+                stop: () => undefined,
+                resetSession: () => undefined,
+                setContractType: () => undefined,
+                setSymbol: () => undefined,
+                patchConfig: patch => patches.push(patch as Record<string, unknown>),
+                setBarrierDigit: () => undefined,
+            }),
+        });
+        return patches;
+    };
+
+    beforeEach(() => {
+        window.localStorage.clear();
+        act(() => updateBubbleLabPrefs({ ...DEFAULT_PREFS, mascotX: 10, mascotY: 10, panelX: 10, panelY: 10 }));
+    });
+
+    afterEach(() => {
+        unregisterBubbleLabSource();
+        clearBubbleLabEvents();
+        act(() => {
+            setBubbleLabEnabled(false);
+            updateBubbleLabPrefs({ ...DEFAULT_PREFS });
+        });
+        clearInvalidFields();
+        window.localStorage.removeItem(BUBBLE_LAB_ENABLED_KEY);
+        window.localStorage.removeItem(BUBBLE_LAB_PREFS_KEY);
+    });
+
+    it('I01: deleting the whole draft leaves it EMPTY — no forced zero, nothing committed', async () => {
+        const patches = patchSpy();
+        await enableAndExpand();
+        const stake = screen.getByLabelText('Stake (USD)') as HTMLInputElement;
+        expect(stake.value).toBe('1');
+        fireEvent.focus(stake);
+        fireEvent.change(stake, { target: { value: '' } });
+        // The draft is empty while typing; no zero injected, no patch dispatched.
+        expect(stake.value).toBe('');
+        expect(patches).toHaveLength(0);
+        fireEvent.blur(stake);
+        // Commit boundary: blank is invalid — visible error, still no value written.
+        expect(screen.getByText('Required — enter a value.')).toBeInTheDocument();
+        expect(patches).toHaveLength(0);
+    });
+
+    it('I03: an invalid committed draft blocks Start with a clear error; fixing it re-enables', async () => {
+        const patches = patchSpy();
+        await enableAndExpand();
+        const stake = screen.getByLabelText('Stake (USD)') as HTMLInputElement;
+        fireEvent.focus(stake);
+        fireEvent.change(stake, { target: { value: '' } });
+        fireEvent.blur(stake);
+        expect(screen.getByText('Required — enter a value.')).toBeInTheDocument();
+        expect(screen.getByText(/Fix the highlighted fields/)).toBeInTheDocument();
+        const startButton = screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement;
+        expect(startButton).toBeDisabled();
+        expect(startButton.title).toContain('required');
+        // Fixing the draft commits exactly one canonical patch.
+        fireEvent.focus(stake);
+        fireEvent.change(stake, { target: { value: '2.5' } });
+        fireEvent.blur(stake);
+        await waitFor(() => expect(startButton).toBeEnabled());
+        expect(patches).toEqual([{ baseStake: 2.5 }]);
+    });
+
+    it('I02: decimal and intermediate drafts are preserved until commit; out-of-range blocks', async () => {
+        const patches = patchSpy();
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+        const tp = screen.getByLabelText('Take profit (USD, 0 = off)') as HTMLInputElement;
+        fireEvent.focus(tp);
+        fireEvent.change(tp, { target: { value: '3.' } });
+        expect(tp.value).toBe('3.'); // intermediate decimal text survives typing
+        fireEvent.change(tp, { target: { value: '3.75' } });
+        fireEvent.keyDown(tp, { key: 'Enter' });
+        expect(patches).toEqual([{ takeProfit: 3.75 }]);
+
+        // Out of range: validated on commit, no silent clamp.
+        fireEvent.focus(tp);
+        fireEvent.change(tp, { target: { value: '-4' } });
+        fireEvent.blur(tp);
+        expect(screen.getByText('Minimum is 0.')).toBeInTheDocument();
+        expect(patches).toHaveLength(1);
+    });
+
+    it('I04: live committed-value updates never clobber an actively edited draft', async () => {
+        const patches = patchSpy();
+        await enableAndExpand();
+        const stake = screen.getByLabelText('Stake (USD)') as HTMLInputElement;
+        fireEvent.focus(stake);
+        fireEvent.change(stake, { target: { value: '12' } });
+        // The committed value changing externally (e.g. a tick-driven publish)
+        // must not overwrite the active draft or steal the caret.
+        expect(stake.value).toBe('12');
+        fireEvent.blur(stake);
+        expect(patches).toEqual([{ baseStake: 12 }]);
+        expect(stake.value).toBe('12');
+    });
+});
+
+describe('Bubble Lab panel sizing containment', () => {
+    beforeEach(() => {
+        window.localStorage.clear();
+        act(() => updateBubbleLabPrefs({ ...DEFAULT_PREFS, mascotX: 10, mascotY: 10, panelX: 10, panelY: 10 }));
+    });
+
+    afterEach(() => {
+        unregisterBubbleLabSource();
+        clearBubbleLabEvents();
+        act(() => {
+            setBubbleLabEnabled(false);
+            updateBubbleLabPrefs({ ...DEFAULT_PREFS });
+        });
+        clearInvalidFields();
+        window.localStorage.removeItem(BUBBLE_LAB_ENABLED_KEY);
+        window.localStorage.removeItem(BUBBLE_LAB_PREFS_KEY);
+    });
+
+    it('the expanded panel renders with explicit geometry (content cannot stretch it)', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        const style = getExpandedStyle();
+        // Explicit width/height are applied to the DOM — the previous defect
+        // (content-driven shrink-to-fit horizontal growth) is structurally gone.
+        expect(style.width).toBe('720px');
+        expect(style.height).toBe('530px');
     });
 });

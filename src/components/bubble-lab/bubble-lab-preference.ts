@@ -15,6 +15,10 @@ export type TBubbleLabPrefs = {
     /** Expanded panel top-left position, viewport px. */
     panelX: number | null;
     panelY: number | null;
+    /** Expanded panel preferred NORMAL size, viewport px (master repair §9:
+     *  preferred normal size persists; maximize bounds are never stored). */
+    panelWidth: number | null;
+    panelHeight: number | null;
     /** Expanded panel size (maximize/restore toggle target). */
     maximized: boolean;
     pinned: boolean;
@@ -28,6 +32,8 @@ export const DEFAULT_PREFS: TBubbleLabPrefs = {
     mascotY: null,
     panelX: null,
     panelY: null,
+    panelWidth: null,
+    panelHeight: null,
     maximized: false,
     pinned: false,
     lastTab: 'trade',
