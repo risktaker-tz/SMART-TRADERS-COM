@@ -27,61 +27,65 @@ describe('Trading Lab Matches Tool', () => {
     it('keeps the exact Trading Lab tool order', () => {
         expect(TRADING_LAB_CONTRACT_TYPE_OPTIONS.map(option => option.value)).toEqual([
             'over_under',
-            // Over & Under Automation — directly below the original
-            // Over/Under entry (a lab-side automation over the existing
-            // DIGITOVER / DIGITUNDER purchase paths).
+            // Advanced Over & Under Pro — directly below the original
+            // Over/Under entry.
+            'advanced_over_under_pro',
+            // Over & Under Automation (a lab-side automation over the
+            // existing DIGITOVER / DIGITUNDER purchase paths).
             'over_under_automation',
+            // Signal Seeker — the lab-side rotation + four-state
+            // sequencer over the existing DIGITOVER / DIGITUNDER
+            // purchase paths.
+            'signal_seeker',
             'even_odd',
             'matches_differs',
             'matches_tool',
             'differs_tool',
-            // Hybrid Automation — IMMEDIATELY below the Differs Tool
-            // (blueprint §2): a lab-side least-digit DIGITDIFF scanner
-            // with DIGITOVER / DIGITUNDER streak-breakout recovery.
-            'hybrid_automation',
-            // Signal Seeker — the lab-side rotation + four-state
-            // sequencer over the existing DIGITOVER / DIGITUNDER
-            // purchase paths (now one position below Hybrid Automation).
-            'signal_seeker',
-            // Accumulators — exactly between the Signal Seeker and Rise/Fall.
-            'accumulators',
             'rise_fall',
+            // Rise/Fall Boom and Crash Indices — directly below Rise/Fall,
+            // above the Rise and Fall Tool.
             'rise_fall_boom_crash',
             'rise_fall_tool',
             'only_ups_downs',
-            'strategy_builder',
-            'advanced_over_under_pro',
             'high_low_tick',
-            // New contract families — appended after the existing tools,
-            // each an independent card (see deriv-contract-catalog.ts).
-            'multipliers',
-            'touch_no_touch',
-            'vanilla_options',
-            'turbo_options',
-            'between_contracts',
+            // New contract families — independent cards (see
+            // deriv-contract-catalog.ts).
             'in_out_contracts',
-            'asian_options',
+            'between_contracts',
+            'touch_no_touch',
             'reset_call_put',
+            'accumulators',
+            'multipliers',
+            'turbo_options',
+            'asian_options',
+            'vanilla_options',
+            // Hybrid Automation and Strategy Builder close the list.
+            'hybrid_automation',
+            'strategy_builder',
         ]);
     });
 
-    it('places Hybrid Automation immediately below the Differs Tool, then Signal Seeker, Accumulators, Rise/Fall', () => {
-        const values = TRADING_LAB_CONTRACT_TYPE_OPTIONS.map(option => option.value);
-        const differsIndex = values.indexOf('differs_tool');
-        const hybridIndex = values.indexOf('hybrid_automation');
-        const signalSeekerIndex = values.indexOf('signal_seeker');
-        const accumulatorsIndex = values.indexOf('accumulators');
-        const riseFallIndex = values.indexOf('rise_fall');
-        expect(differsIndex).toBeGreaterThanOrEqual(0);
-        // Hybrid Automation is the tool DIRECTLY below the Differs Tool
-        // (blueprint §2); Signal Seeker follows it, then the rest as before.
-        expect(hybridIndex).toBe(differsIndex + 1);
-        expect(signalSeekerIndex).toBe(hybridIndex + 1);
-        expect(accumulatorsIndex).toBe(signalSeekerIndex + 1);
-        expect(riseFallIndex).toBe(accumulatorsIndex + 1);
-        // Rise/Fall Boom and Crash Indices sits directly between Rise/Fall and the Rise and Fall Tool.
-        expect(values.indexOf('rise_fall_boom_crash')).toBe(riseFallIndex + 1);
-        expect(values.indexOf('rise_fall_tool')).toBe(riseFallIndex + 2);
+    it('anchors the exact 24-tool order with stable identifiers and no duplicates', () => {
+        const values: string[] = TRADING_LAB_CONTRACT_TYPE_OPTIONS.map(option => option.value);
+        // Every tool appears exactly once.
+        expect(new Set(values).size).toBe(values.length);
+        expect(values.length).toBe(24);
+        const indexOf = (value: string) => values.indexOf(value);
+        // Advanced Over & Under Pro sits directly below Over/Under;
+        // Signal Seeker follows the Over and Under Automation.
+        expect(indexOf('advanced_over_under_pro')).toBe(indexOf('over_under') + 1);
+        expect(indexOf('signal_seeker')).toBe(indexOf('over_under_automation') + 1);
+        // Rise/Fall Boom and Crash Indices sits directly between Rise/Fall
+        // and the Rise and Fall Tool; Only Ups/Downs follows it.
+        expect(indexOf('rise_fall_boom_crash')).toBe(indexOf('rise_fall') + 1);
+        expect(indexOf('rise_fall_tool')).toBe(indexOf('rise_fall_boom_crash') + 1);
+        expect(indexOf('only_ups_downs')).toBe(indexOf('rise_fall_tool') + 1);
+        // In/Out precedes Ends Between/Stays Between inside the new
+        // contract families block.
+        expect(indexOf('between_contracts')).toBe(indexOf('in_out_contracts') + 1);
+        // Hybrid Automation and Strategy Builder close the selector.
+        expect(indexOf('hybrid_automation')).toBe(values.length - 2);
+        expect(indexOf('strategy_builder')).toBe(values.length - 1);
     });
 
     it('resolves deterministic most and least ranks from one distribution snapshot', () => {

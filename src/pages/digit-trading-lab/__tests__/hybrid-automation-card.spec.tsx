@@ -29,15 +29,17 @@ afterEach(() => {
 });
 
 describe('Hybrid Automation registration (blueprint §10.1)', () => {
-    it('appears IMMEDIATELY below Differs Tool in the tool list; every other entry keeps its position', () => {
+    it('keeps its exact position in the 24-tool order: second to last, before Strategy Builder', () => {
         const labels = TRADING_LAB_CONTRACT_TYPE_OPTIONS.map(option => option.value);
-        const differsIndex = labels.indexOf('differs_tool');
-        expect(labels[differsIndex + 1]).toBe('hybrid_automation');
-        // The neighbours are exactly where they were.
-        expect(labels[differsIndex - 1]).toBe('matches_tool');
-        expect(labels[differsIndex + 2]).toBe('signal_seeker');
+        // The exact 24-tool order places Hybrid Automation at position 23
+        // and Strategy Builder at 24; every entry keeps its identity.
+        expect(labels.length).toBe(24);
+        expect(labels[labels.length - 2]).toBe('hybrid_automation');
+        expect(labels[labels.length - 1]).toBe('strategy_builder');
+        // The anchors of the new order are exactly where they belong.
         expect(labels[0]).toBe('over_under');
-        expect(labels[1]).toBe('over_under_automation');
+        expect(labels[1]).toBe('advanced_over_under_pro');
+        expect(labels[11]).toBe('only_ups_downs');
     });
 
     it('registers the five-card layout with the Live Monitor directly below Market Category', () => {
