@@ -46,6 +46,7 @@ describe('Trading Lab Matches Tool', () => {
             // Accumulators — exactly between the Signal Seeker and Rise/Fall.
             'accumulators',
             'rise_fall',
+            'rise_fall_boom_crash',
             'rise_fall_tool',
             'only_ups_downs',
             'strategy_builder',
@@ -78,6 +79,9 @@ describe('Trading Lab Matches Tool', () => {
         expect(signalSeekerIndex).toBe(hybridIndex + 1);
         expect(accumulatorsIndex).toBe(signalSeekerIndex + 1);
         expect(riseFallIndex).toBe(accumulatorsIndex + 1);
+        // Rise/Fall Boom and Crash Indices sits directly between Rise/Fall and the Rise and Fall Tool.
+        expect(values.indexOf('rise_fall_boom_crash')).toBe(riseFallIndex + 1);
+        expect(values.indexOf('rise_fall_tool')).toBe(riseFallIndex + 2);
     });
 
     it('resolves deterministic most and least ranks from one distribution snapshot', () => {

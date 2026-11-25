@@ -270,6 +270,31 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             trade_settings: 'Trade Settings',
         },
     },
+    rise_fall_boom_crash: {
+        // Same cards, labels and order as Rise/Fall — WITHOUT the Step Index
+        // Hedging Automation card (Step Index execution stays exclusive to the
+        // original Rise/Fall interface).
+        defaults: [
+            'trading',
+            'analysis',
+            'chart',
+            'trend_identifier',
+            'histogram',
+            'start_stop',
+            'hedging',
+            'trade_settings',
+        ],
+        titles: {
+            trading: 'Rise/Fall Trading',
+            analysis: 'Rise/Fall Analysis',
+            chart: 'Rise/Fall Chart',
+            trend_identifier: 'Trend Identifier',
+            histogram: 'Rise/Fall Histogram',
+            start_stop: 'Start/Stop Control',
+            hedging: 'Hedging (Rise + Fall)',
+            trade_settings: 'Trade Settings',
+        },
+    },
     rise_fall_tool: {
         defaults: ['analysis', 'histogram', 'trading', 'purchase_timing'],
         titles: {

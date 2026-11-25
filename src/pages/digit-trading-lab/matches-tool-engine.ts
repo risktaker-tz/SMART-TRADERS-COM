@@ -78,6 +78,8 @@ export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     // family (see deriv-contract-catalog.ts for the verified ACCU rules).
     { value: 'accumulators', label: 'Accumulators' },
     { value: 'rise_fall', label: 'Rise/Fall' },
+    // Rise/Fall Boom and Crash Indices — directly below Rise/Fall, above the Rise and Fall Tool.
+    { value: 'rise_fall_boom_crash', label: 'Rise/Fall Boom and Crash Indices' },
     { value: 'rise_fall_tool', label: 'Rise and Fall Tool' },
     { value: 'only_ups_downs', label: 'Only Ups/Downs' },
     { value: 'strategy_builder', label: 'Strategy Builder' },

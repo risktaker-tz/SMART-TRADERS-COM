@@ -64,6 +64,8 @@ import {
     type TStepIndexHedgingSettings,
 } from './step-index-hedging-engine';
 
+import { normalizeBoomCrashConfig } from './rise-fall-boom-crash-engine';
+
 // ───────────── Types ─────────────
 export type DigitContractType =
     | 'over_under'
@@ -87,6 +89,11 @@ export type DigitContractType =
     // / Over 2) through the shared engine — never a new broker code.
     | 'signal_seeker'
     | 'rise_fall'
+    // Rise/Fall Boom and Crash Indices — an application-level interface for
+    // the EXISTING standard Rise/Fall option (CALL / PUT) on the Boom / Crash
+    // indices Deriv offers it on. Same proposal → buy path as Rise/Fall;
+    // never a new broker code.
+    | 'rise_fall_boom_crash'
     | 'rise_fall_tool'
     | 'only_ups_downs'
     | 'strategy_builder'
@@ -592,6 +599,10 @@ export interface ContractTypeConfig {
      * See processRiseFallHedgeResult — the decision matrix lives there.
      */
     riseFallHedging: boolean;
+    // Rise/Fall Boom and Crash Indices only — the market this interface
+    // remembers, and the market its duration was set for.
+    boomCrashMarketSymbol?: string;
+    boomCrashDurationMarketSymbol?: string;
     /**
      * Rise + Fall Hedge Countdown — same alignment mechanism as the
      * High/Low Tick hedge countdown. OFF by default (users can turn it
@@ -1052,6 +1063,10 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     riseFallTrendIdentifierBbDeviation: 2,
 };
 
+// Rise/Fall and its Boom and Crash Indices sibling share the CALL / PUT execution paths.
+export const isRiseFallFamily = (contractType: DigitContractType): boolean =>
+    contractType === 'rise_fall' || contractType === 'rise_fall_boom_crash';
+
 export const hasExecutionPrediction = (
     contractType: DigitContractType,
     config: Pick<ContractTypeConfig, 'prediction' | 'oupScannerAutoExecute'> & {
@@ -1068,7 +1083,7 @@ export const hasExecutionPrediction = (
     (contractType === 'high_low_tick' && config.highLowTickHedging === true) ||
     // Rise + Fall hedging likewise takes BOTH sides (CALL + PUT), so no
     // Rise/Fall prediction is required to start the hedge.
-    (contractType === 'rise_fall' && config.riseFallHedging === true) ||
+    (isRiseFallFamily(contractType) && config.riseFallHedging === true) ||
     // Over + Under hedging likewise takes BOTH sides (DIGITOVER +
     // DIGITUNDER) with its own two barriers, so no single Over/Under
     // prediction is required to start the hedge.
@@ -4928,6 +4943,9 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                     executionMode: 'continuous',
                 }),
                 rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' }),
+                rise_fall_boom_crash: normalizeBoomCrashConfig(
+                    mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' })
+                ),
                 rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
                 only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
                 high_low_tick: mergeStoredConfig(undefined, {
@@ -4975,6 +4993,9 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 executionMode: 'continuous',
             }),
             rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 1, executionMode: 'continuous' }),
+            rise_fall_boom_crash: normalizeBoomCrashConfig(
+                mergeStoredConfig(parsed.rise_fall_boom_crash, { purchaseDuration: 1, executionMode: 'continuous' })
+            ),
             rise_fall_tool: {
                 ...mergeStoredConfig(parsed.rise_fall_tool, { purchaseDuration: 1, durationUnit: 'm' }),
                 purchaseDuration: 1,
@@ -5015,6 +5036,9 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             }),
             advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' }),
+            rise_fall_boom_crash: normalizeBoomCrashConfig(
+                mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' })
+            ),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
             high_low_tick: mergeStoredConfig(undefined, {

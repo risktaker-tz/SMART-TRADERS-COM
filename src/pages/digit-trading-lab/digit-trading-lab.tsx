@@ -39,6 +39,15 @@ import {
 import CollapsibleCard from './collapsible-card';
 import { createHedgeContractPublisher } from './hedge-contract-events';
 import {
+    BoomCrashDiscoverySnapshot,
+    BoomCrashUnitRanges,
+    evaluateBoomCrashTradeGate,
+    getBoomCrashRangesForConfig,
+    reconcileBoomCrashDuration,
+    RISE_FALL_BOOM_CRASH,
+} from './rise-fall-boom-crash-engine';
+import { BoomCrashDurationFields, BoomCrashMarketSelector, useBoomCrashDiscovery } from './rise-fall-boom-crash';
+import {
     ACTIVATION_OPTIONS,
     ActivationTrigger,
     applyTradingLabDefaultsV2,
@@ -81,6 +90,7 @@ import {
     getOverUnderHedgeLegStake,
     getRiseFallHedgeLegStake,
     hasExecutionPrediction,
+    isRiseFallFamily,
     getDigitMarkets,
     getDurationLimits,
     getLastDigitForSymbol,
@@ -914,6 +924,7 @@ const DigitTradingLabInner = () => {
         hybrid_automation: { expiryEpoch: null, isTicks: true },
         signal_seeker: { expiryEpoch: null, isTicks: true },
         rise_fall: { expiryEpoch: null, isTicks: true },
+        rise_fall_boom_crash: { expiryEpoch: null, isTicks: true },
         rise_fall_tool: { expiryEpoch: null, isTicks: true },
         only_ups_downs: { expiryEpoch: null, isTicks: true },
         strategy_builder: { expiryEpoch: null, isTicks: true },
@@ -1028,6 +1039,7 @@ const DigitTradingLabInner = () => {
         differs_tool: { ...DEFAULT_SESSION },
         signal_seeker: { ...DEFAULT_SESSION },
         rise_fall: { ...DEFAULT_SESSION },
+        rise_fall_boom_crash: { ...DEFAULT_SESSION },
         rise_fall_tool: { ...DEFAULT_SESSION },
         only_ups_downs: { ...DEFAULT_SESSION },
         strategy_builder: { ...DEFAULT_SESSION },
@@ -1134,6 +1146,7 @@ const DigitTradingLabInner = () => {
         differs_tool: -1,
         signal_seeker: -1,
         rise_fall: -1,
+        rise_fall_boom_crash: -1,
         rise_fall_tool: -1,
         only_ups_downs: -1,
         strategy_builder: -1,
@@ -1159,6 +1172,7 @@ const DigitTradingLabInner = () => {
         differs_tool: 0,
         signal_seeker: 0,
         rise_fall: 0,
+        rise_fall_boom_crash: 0,
         rise_fall_tool: 0,
         only_ups_downs: 0,
         strategy_builder: 0,
@@ -1200,6 +1214,7 @@ const DigitTradingLabInner = () => {
         differs_tool: false,
         signal_seeker: false,
         rise_fall: false,
+        rise_fall_boom_crash: false,
         rise_fall_tool: false,
         only_ups_downs: false,
         strategy_builder: false,
@@ -1225,6 +1240,7 @@ const DigitTradingLabInner = () => {
         differs_tool: false,
         signal_seeker: false,
         rise_fall: false,
+        rise_fall_boom_crash: false,
         rise_fall_tool: false,
         only_ups_downs: false,
         strategy_builder: false,
@@ -1250,6 +1266,7 @@ const DigitTradingLabInner = () => {
         differs_tool: -1,
         signal_seeker: -1,
         rise_fall: -1,
+        rise_fall_boom_crash: -1,
         rise_fall_tool: -1,
         only_ups_downs: -1,
         strategy_builder: -1,
@@ -1289,6 +1306,7 @@ const DigitTradingLabInner = () => {
         differs_tool: 0,
         signal_seeker: 0,
         rise_fall: 0,
+        rise_fall_boom_crash: 0,
         rise_fall_tool: 0,
         only_ups_downs: 0,
         strategy_builder: 0,
@@ -1319,6 +1337,14 @@ const DigitTradingLabInner = () => {
     // after BOTH legs settle (see processRiseFallHedgeResult). Created on
     // start / first hedge purchase, cleared on stop.
     const riseFallHedgeLegSessionsRef = useRef<RiseFallHedgeLegSessions | null>(null);
+    // Rise/Fall Boom and Crash Indices keeps its own per-leg hedge state, so a
+    // hedge cycle on one interface can never touch the other's legs.
+    const boomCrashHedgeLegSessionsRef = useRef<RiseFallHedgeLegSessions | null>(null);
+    const riseFallLegSessionsRefFor = useCallback(
+        (ct: DigitContractType) =>
+            ct === RISE_FALL_BOOM_CRASH ? boomCrashHedgeLegSessionsRef : riseFallHedgeLegSessionsRef,
+        []
+    );
     // Over + Under Hedging — per-leg money-management state for the
     // DIGITOVER + DIGITUNDER hedge cycle (Over/Under contract only).
     // Same lifecycle as the Rise + Fall hedge leg sessions: created on
@@ -1422,6 +1448,7 @@ const DigitTradingLabInner = () => {
         differs_tool: null,
         signal_seeker: null,
         rise_fall: null,
+        rise_fall_boom_crash: null,
         rise_fall_tool: null,
         only_ups_downs: null,
         strategy_builder: null,
@@ -1449,6 +1476,7 @@ const DigitTradingLabInner = () => {
         differs_tool: false,
         signal_seeker: false,
         rise_fall: false,
+        rise_fall_boom_crash: false,
         rise_fall_tool: false,
         only_ups_downs: false,
         strategy_builder: false,
@@ -1475,6 +1503,7 @@ const DigitTradingLabInner = () => {
         differs_tool: 0,
         signal_seeker: 0,
         rise_fall: 0,
+        rise_fall_boom_crash: 0,
         rise_fall_tool: 0,
         only_ups_downs: 0,
         strategy_builder: 0,
@@ -1501,6 +1530,7 @@ const DigitTradingLabInner = () => {
         differs_tool: null,
         signal_seeker: null,
         rise_fall: null,
+        rise_fall_boom_crash: null,
         rise_fall_tool: null,
         only_ups_downs: null,
         strategy_builder: null,
@@ -1539,6 +1569,7 @@ const DigitTradingLabInner = () => {
         differs_tool: null,
         signal_seeker: null,
         rise_fall: null,
+        rise_fall_boom_crash: null,
         rise_fall_tool: null,
         only_ups_downs: null,
         strategy_builder: null,
@@ -1564,6 +1595,7 @@ const DigitTradingLabInner = () => {
         differs_tool: null,
         signal_seeker: null,
         rise_fall: null,
+        rise_fall_boom_crash: null,
         rise_fall_tool: null,
         only_ups_downs: null,
         strategy_builder: null,
@@ -1589,6 +1621,7 @@ const DigitTradingLabInner = () => {
         differs_tool: new Set(),
         signal_seeker: new Set(),
         rise_fall: new Set(),
+        rise_fall_boom_crash: new Set(),
         rise_fall_tool: new Set(),
         only_ups_downs: new Set(),
         strategy_builder: new Set(),
@@ -1648,6 +1681,7 @@ const DigitTradingLabInner = () => {
         differs_tool: false,
         signal_seeker: false,
         rise_fall: false,
+        rise_fall_boom_crash: false,
         rise_fall_tool: false,
         only_ups_downs: false,
         strategy_builder: false,
@@ -1673,6 +1707,7 @@ const DigitTradingLabInner = () => {
         differs_tool: null,
         signal_seeker: null,
         rise_fall: null,
+        rise_fall_boom_crash: null,
         rise_fall_tool: null,
         only_ups_downs: null,
         strategy_builder: null,
@@ -1829,6 +1864,7 @@ const DigitTradingLabInner = () => {
         differs_tool: null,
         signal_seeker: null,
         rise_fall: null,
+        rise_fall_boom_crash: null,
         rise_fall_tool: null,
         only_ups_downs: null,
         strategy_builder: null,
@@ -5260,6 +5296,116 @@ const DigitTradingLabInner = () => {
         [chart_store]
     );
 
+    // ── Rise/Fall Boom and Crash Indices ──────────────────────────────────
+    // A surgical sibling of Rise/Fall: its own contract key, config, session
+    // and hedge-leg state. The one thing it shares with every other contract
+    // is the lab's active market (all contracts read the same quote stream),
+    // so it keeps its own remembered Boom/Crash market, applies it to that
+    // stream on entry and restores the previous market on leave. It never
+    // changes the active market while any strategy is running.
+    const boomCrashConfig = configs[RISE_FALL_BOOM_CRASH];
+    const boomCrashDiscoveryState = useBoomCrashDiscovery(
+        contractType === RISE_FALL_BOOM_CRASH || sessions[RISE_FALL_BOOM_CRASH].isRunning,
+        client.loginid
+    );
+    const boomCrashDiscoveryRef = useRef(boomCrashDiscoveryState);
+    boomCrashDiscoveryRef.current = boomCrashDiscoveryState;
+    // The run that already got the "waiting for verification" note.
+    const boomCrashWaitNotedRunRef = useRef<string | null>(null);
+    // The lab market that was active before this interface switched it.
+    const boomCrashRestoreMarketRef = useRef<string | null>(null);
+    const boomCrashSwitchLocked = (Object.keys(sessions) as DigitContractType[]).some(
+        key => sessions[key].isRunning || runningLoopRef.current[key]
+    );
+
+    const applyBoomCrashMarket = useCallback(
+        (symbol: string) => {
+            if (!symbol) return;
+            manualSymbolRef.current = symbol;
+            selectedMarketSymbolRef.current = symbol;
+            setSelectedMarketSymbol(symbol);
+            chart_store?.onSymbolChange(symbol);
+        },
+        [chart_store]
+    );
+
+    // The user's choice: remembered for this interface, then applied.
+    const selectBoomCrashMarket = useCallback(
+        (symbol: string) => {
+            if (!symbol) return;
+            updateConfig(RISE_FALL_BOOM_CRASH, { boomCrashMarketSymbol: symbol });
+            applyBoomCrashMarket(symbol);
+        },
+        [applyBoomCrashMarket, updateConfig]
+    );
+
+    // Enter: apply the remembered (else the first eligible) Boom/Crash market
+    // to the shared stream — never while any strategy is running.
+    useEffect(() => {
+        if (contractType !== RISE_FALL_BOOM_CRASH || boomCrashSwitchLocked) return;
+        const eligible = boomCrashDiscoveryRef.current.markets;
+        if (!eligible.length) return;
+        const central = selectedMarketSymbolRef.current || chart_store?.symbol || '';
+        const remembered = configsRef.current[RISE_FALL_BOOM_CRASH].boomCrashMarketSymbol;
+        const target =
+            eligible.find(market => market.symbol === remembered) ||
+            eligible.find(market => market.symbol === central) ||
+            eligible[0];
+        if (target.symbol !== central) {
+            if (boomCrashRestoreMarketRef.current === null && central) {
+                boomCrashRestoreMarketRef.current = central;
+            }
+            applyBoomCrashMarket(target.symbol);
+        }
+        if (remembered !== target.symbol) updateConfig(RISE_FALL_BOOM_CRASH, { boomCrashMarketSymbol: target.symbol });
+    }, [contractType, boomCrashSwitchLocked, boomCrashDiscoveryState, applyBoomCrashMarket, updateConfig]);
+
+    // Leave: put the previous market back — only if nothing runs and nothing
+    // else changed the shared market in the meantime.
+    useEffect(() => {
+        if (contractType === RISE_FALL_BOOM_CRASH) return;
+        const restore = boomCrashRestoreMarketRef.current;
+        boomCrashRestoreMarketRef.current = null;
+        if (!restore || boomCrashSwitchLocked) return;
+        const central = selectedMarketSymbolRef.current || chart_store?.symbol || '';
+        if (central !== configsRef.current[RISE_FALL_BOOM_CRASH].boomCrashMarketSymbol) return;
+        applyBoomCrashMarket(restore);
+    }, [contractType, boomCrashSwitchLocked, applyBoomCrashMarket]);
+
+    // Duration: the market's advertised minimum on first selection and on
+    // market change; kept while valid; re-aligned with a notice when the
+    // provider's metadata no longer allows it. Never clamped silently.
+    useEffect(() => {
+        if (contractType !== RISE_FALL_BOOM_CRASH) return;
+        const market =
+            boomCrashDiscoveryRef.current.markets.find(entry => entry.symbol === selectedMarketSymbol) || null;
+        if (!market) return;
+        const result = reconcileBoomCrashDuration(market, configsRef.current[RISE_FALL_BOOM_CRASH]);
+        if (result.kind === 'update') {
+            updateConfig(RISE_FALL_BOOM_CRASH, result.patch);
+            if (result.notice) safeEmit('ui.log.notify', { message: result.notice });
+        }
+    }, [
+        contractType,
+        selectedMarketSymbol,
+        boomCrashDiscoveryState,
+        boomCrashConfig.prediction,
+        boomCrashConfig.riseFallHedging,
+        updateConfig,
+    ]);
+
+    const boomCrashGate =
+        contractType === RISE_FALL_BOOM_CRASH
+            ? evaluateBoomCrashTradeGate(boomCrashDiscoveryState, selectedMarketSymbol, boomCrashConfig)
+            : null;
+    const boomCrashDurationRanges =
+        contractType === RISE_FALL_BOOM_CRASH
+            ? getBoomCrashRangesForConfig(
+                  boomCrashDiscoveryState.markets.find(entry => entry.symbol === selectedMarketSymbol) || null,
+                  boomCrashConfig
+              )
+            : null;
+
     // Auto Market Monitor (Over/Under contract) — SELECTION ONLY. Clicking
     // a ranked monitor market routes through the lab's existing
     // market-selection mechanism so the user can continue with their own
@@ -6807,6 +6953,33 @@ const DigitTradingLabInner = () => {
             // window. Invalid selections never reach the Deriv proposal API;
             // they surface through the existing error notification path so no
             // malformed request is sent.
+            // Rise/Fall Boom and Crash Indices — the single purchase gate of
+            // that interface: the market must be one Deriv currently offers
+            // for standard Rise/Fall, re-verified recently, with the chosen
+            // direction(s) and a duration inside the provider's bounds.
+            // Nothing is bought, clamped or moved to another market here.
+            if (ct === RISE_FALL_BOOM_CRASH) {
+                const verdict = evaluateBoomCrashTradeGate(boomCrashDiscoveryRef.current, tradeSymbol, config);
+                if (!verdict.ok) {
+                    if (verdict.fatal) {
+                        emitError(
+                            `Rise/Fall Boom and Crash Indices stopped: ${verdict.reason} Open contracts keep settling.`
+                        );
+                        stopTradingRef.current(ct);
+                    } else {
+                        // Nothing is confirmed yet: wait (one note per run) and
+                        // resume by itself once the list is re-verified.
+                        if (boomCrashWaitNotedRunRef.current !== runId) {
+                            boomCrashWaitNotedRunRef.current = runId;
+                            emitError(`Rise/Fall Boom and Crash Indices is waiting: ${verdict.reason}`);
+                        }
+                        if (!isFast) scheduleTrade(ct, generation, 1000);
+                    }
+                    return;
+                }
+                boomCrashWaitNotedRunRef.current = null;
+            }
+
             if (ct === 'high_low_tick') {
                 tradeDurationUnit = 't';
                 if (!isHighLowTickSelectionValid(config.highLowTickSelectedTick, tradeDuration)) {
@@ -7731,7 +7904,7 @@ const DigitTradingLabInner = () => {
             if (
                 !prediction &&
                 !(ct === 'high_low_tick' && config.highLowTickHedging) &&
-                !(ct === 'rise_fall' && config.riseFallHedging) &&
+                !(isRiseFallFamily(ct) && config.riseFallHedging) &&
                 !(ct === 'over_under' && config.overUnderHedging) &&
                 !(ct === 'even_odd' && config.evenOddHedging)
             ) {
@@ -8510,7 +8683,7 @@ const DigitTradingLabInner = () => {
             //     through the user-configured money-management system; the
             //     winning leg stays at base.
             //   - combined PnL exactly 0 → break-even policy (no progression).
-            if (ct === 'rise_fall' && config.riseFallHedging) {
+            if (isRiseFallFamily(ct) && config.riseFallHedging) {
                 // ── Hedge Countdown: wait for the configured time boundary
                 // before purchasing the hedge — the same alignment mechanism
                 // the High/Low Tick hedge uses, so both legs share one entry
@@ -8590,10 +8763,11 @@ const DigitTradingLabInner = () => {
                 // state. After a negative hedge only the losing leg(s) carry a
                 // progressed stake; the winning leg is back at base.
                 const rfLiveBalance = parseFloat(client.balance) || 0;
-                if (!riseFallHedgeLegSessionsRef.current) {
-                    riseFallHedgeLegSessionsRef.current = createRiseFallHedgeLegSessions(config, rfLiveBalance);
+                if (!riseFallLegSessionsRefFor(ct).current) {
+                    riseFallLegSessionsRefFor(ct).current = createRiseFallHedgeLegSessions(config, rfLiveBalance);
                 }
-                const rfLegSessions = riseFallHedgeLegSessionsRef.current;
+                // Non-null: the branch above rebuilds the leg sessions before any hedge purchase.
+                const rfLegSessions = riseFallLegSessionsRefFor(ct).current!;
                 const rfLegTypes: ('CALL' | 'PUT')[] = ['CALL', 'PUT'];
                 const rfHedgeParams: DigitContractPurchaseParams[] = [
                     {
@@ -8792,7 +8966,7 @@ const DigitTradingLabInner = () => {
                     const latestConfig = configsRef.current[ct];
                     const settlementBalance = parseFloat(client.balance) || 0;
                     const latestLegs =
-                        riseFallHedgeLegSessionsRef.current ||
+                        riseFallLegSessionsRefFor(ct).current ||
                         createRiseFallHedgeLegSessions(latestConfig, settlementBalance);
                     const rfDecision: RiseFallHedgeDecision = processRiseFallHedgeResult(
                         riseProfit,
@@ -8810,7 +8984,7 @@ const DigitTradingLabInner = () => {
                     // on the next Start — existing stop semantics preserved).
                     safeEmit('ui.log.notify', { message: formatRiseFallHedgeLog(riseProfit, fallProfit, rfDecision) });
                     if (!isRunActive(ct, generation, runId)) return;
-                    riseFallHedgeLegSessionsRef.current = {
+                    riseFallLegSessionsRefFor(ct).current = {
                         rise: rfDecision.riseSession,
                         fall: rfDecision.fallSession,
                     };
@@ -8937,7 +9111,7 @@ const DigitTradingLabInner = () => {
                     // stored legs (identical to rfDecision's legs on every
                     // manual path; on an automation recovery-limit reset they
                     // are the fresh base-stake legs).
-                    const rfDisplayLegs = riseFallHedgeLegSessionsRef.current;
+                    const rfDisplayLegs = riseFallLegSessionsRefFor(ct).current;
                     rfAggregate.currentStake = rfDisplayLegs
                         ? rfDisplayLegs.rise.currentStake + rfDisplayLegs.fall.currentStake
                         : rfDecision.riseSession.currentStake + rfDecision.fallSession.currentStake;
@@ -11671,6 +11845,17 @@ const DigitTradingLabInner = () => {
         (ct: DigitContractType) => {
             const config = configsRef.current[ct];
             if (!hasExecutionPrediction(ct, config) || runningLoopRef.current[ct]) return;
+            if (ct === RISE_FALL_BOOM_CRASH) {
+                const verdict = evaluateBoomCrashTradeGate(
+                    boomCrashDiscoveryRef.current,
+                    manualSymbolRef.current || selectedMarketSymbolRef.current || chart_store?.symbol,
+                    config
+                );
+                if (!verdict.ok) {
+                    emitError(`Rise/Fall Boom and Crash Indices not started: ${verdict.reason}`);
+                    return;
+                }
+            }
             if (ct === 'over_under_automation' && (ouaOutstandingOrdersRef.current || ouaUncertainOrderRef.current)) {
                 emitError(
                     ouaUncertainOrderRef.current
@@ -11829,10 +12014,10 @@ const DigitTradingLabInner = () => {
             // Rise + Fall Hedging: fresh per-leg money-management state for the
             // new run — each leg starts at the base stake computed by the
             // existing MM engine. Cleared again on stop / when hedging is off.
-            if (ct === 'rise_fall' && config.riseFallHedging) {
-                riseFallHedgeLegSessionsRef.current = createRiseFallHedgeLegSessions(config, startingBalance);
-            } else if (ct === 'rise_fall') {
-                riseFallHedgeLegSessionsRef.current = null;
+            if (isRiseFallFamily(ct) && config.riseFallHedging) {
+                riseFallLegSessionsRefFor(ct).current = createRiseFallHedgeLegSessions(config, startingBalance);
+            } else if (isRiseFallFamily(ct)) {
+                riseFallLegSessionsRefFor(ct).current = null;
             }
             // Over + Under Hedging: same fresh per-leg money-management state
             // for the DIGITOVER + DIGITUNDER hedge cycle. Cleared again on
@@ -11853,9 +12038,9 @@ const DigitTradingLabInner = () => {
             const groupedStake =
                 ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode !== 'disabled'
                     ? Object.values(strategyLegSessionsRef.current).reduce((total, leg) => total + leg.currentStake, 0)
-                    : ct === 'rise_fall' && config.riseFallHedging && riseFallHedgeLegSessionsRef.current
-                      ? riseFallHedgeLegSessionsRef.current.rise.currentStake +
-                        riseFallHedgeLegSessionsRef.current.fall.currentStake
+                    : isRiseFallFamily(ct) && config.riseFallHedging && riseFallLegSessionsRefFor(ct).current
+                      ? riseFallLegSessionsRefFor(ct).current!.rise.currentStake +
+                        riseFallLegSessionsRefFor(ct).current!.fall.currentStake
                       : ct === 'over_under' && config.overUnderHedging && overUnderHedgeLegSessionsRef.current
                         ? overUnderHedgeLegSessionsRef.current.over.currentStake +
                           overUnderHedgeLegSessionsRef.current.under.currentStake
@@ -12107,6 +12292,11 @@ const DigitTradingLabInner = () => {
                 stepIndexSkipNoteShownRef.current = false;
                 stepIndexHedgingArmedRef.current = null;
                 stepIndexExecutionSymbolRef.current = null;
+            }
+            if (ct === RISE_FALL_BOOM_CRASH) {
+                // Its own hedge-leg state only — the Step Index cleanup above
+                // belongs to the original Rise/Fall interface.
+                boomCrashHedgeLegSessionsRef.current = null;
             }
             if (ct === 'over_under') {
                 // Over + Under Hedging: same cleanup — drop the per-leg
@@ -13789,6 +13979,10 @@ const DigitTradingLabInner = () => {
                             <ConfigSection
                                 contractType={contractType}
                                 setContractType={setContractType}
+                                boomCrashDiscovery={boomCrashDiscoveryState}
+                                boomCrashSwitchLocked={boomCrashSwitchLocked}
+                                selectedMarketSymbol={selectedMarketSymbol}
+                                selectBoomCrashMarket={selectBoomCrashMarket}
                                 tickCount={tickCount}
                                 setTickCount={setTickCount}
                                 barrier={barrier}
@@ -15126,6 +15320,110 @@ const DigitTradingLabInner = () => {
                                 </SortableCard>
                             </>
                         )}
+                        {contractType === RISE_FALL_BOOM_CRASH && (
+                            <>
+                                {/* Rise/Fall Boom and Crash Indices — the sibling of the Rise/Fall block
+                                above: same cards, labels and order. The Step Index Hedging Automation
+                                card is deliberately absent (Step Index execution stays exclusive to
+                                the original Rise/Fall interface). The market is the Boom/Crash index
+                                chosen in the Trading Lab card above. */}
+                                <SortableCard id='trading' title='Rise/Fall Trading'>
+                                    <TradingPanel
+                                        contractType={RISE_FALL_BOOM_CRASH}
+                                        config={configs.rise_fall_boom_crash}
+                                        session={sessions.rise_fall_boom_crash}
+                                        updateConfig={updateConfig}
+                                        startTrading={startTrading}
+                                        stopTrading={stopTrading}
+                                        resetSession={resetSession}
+                                        predictionOptions={[
+                                            { value: 'rise' as PredictionSide, label: 'Rise' },
+                                            { value: 'fall' as PredictionSide, label: 'Fall' },
+                                        ]}
+                                        panelLabel='Rise/Fall Boom and Crash'
+                                        panelColor='#3b82f6'
+                                        contractInfo={activeContractRef.current.rise_fall_boom_crash}
+                                        serverTimeEpoch={serverTimeEpoch}
+                                        canStart={
+                                            (configs.rise_fall_boom_crash.riseFallHedging ||
+                                                Boolean(configs.rise_fall_boom_crash.prediction)) &&
+                                            boomCrashGate?.ok === true
+                                        }
+                                        startHint={
+                                            boomCrashGate && !boomCrashGate.ok
+                                                ? `Rise/Fall Boom and Crash Indices: ${boomCrashGate.reason}`
+                                                : configs.rise_fall_boom_crash.riseFallHedging
+                                                  ? 'Rise + Fall Hedging buys both sides together — no prediction needed'
+                                                  : 'Choose Rise or Fall first'
+                                        }
+                                        boomCrashDurationRanges={boomCrashDurationRanges}
+                                        renderSection='trading-card'
+                                    />
+                                </SortableCard>
+                                <SortableCard id='analysis' title='Rise/Fall Analysis'>
+                                    <RiseFallPanel quotes={quotes} tickCount={tickCount} />
+                                </SortableCard>
+                                <SortableCard id='chart' title='Rise/Fall Chart'>
+                                    <NewContractLiveChartCard
+                                        family='rise_fall'
+                                        contractLabel='Rise/Fall'
+                                        showDevBadge={false}
+                                        symbol={selectedMarketSymbol}
+                                        symbolDisplayName={
+                                            (api_base?.active_symbols as any[])?.find(
+                                                (market: any) => market.symbol === selectedMarketSymbol
+                                            )?.display_name || selectedMarketSymbol
+                                        }
+                                    />
+                                </SortableCard>
+                                <SortableCard id='trend_identifier' title='Trend Identifier'>
+                                    <RiseFallTrendIdentifier
+                                        config={configs.rise_fall_boom_crash}
+                                        onConfigChange={patch => updateConfig('rise_fall_boom_crash', patch)}
+                                        selectedMarketSymbol={selectedMarketSymbol}
+                                    />
+                                </SortableCard>
+                                <SortableCard id='histogram' title='Rise/Fall Histogram'>
+                                    <RiseFallHistogramCard
+                                        quotes={quotes}
+                                        tickCount={tickCount}
+                                        persistenceKey='digit_trading_lab_histogram_open.rise_fall_boom_crash'
+                                    />
+                                </SortableCard>
+                                <TradingPanel
+                                    contractType={RISE_FALL_BOOM_CRASH}
+                                    config={configs.rise_fall_boom_crash}
+                                    session={sessions.rise_fall_boom_crash}
+                                    updateConfig={updateConfig}
+                                    startTrading={startTrading}
+                                    stopTrading={stopTrading}
+                                    resetSession={resetSession}
+                                    predictionOptions={[
+                                        { value: 'rise' as PredictionSide, label: 'Rise' },
+                                        { value: 'fall' as PredictionSide, label: 'Fall' },
+                                    ]}
+                                    panelLabel='Rise/Fall Boom and Crash'
+                                    panelColor='#3b82f6'
+                                    contractInfo={activeContractRef.current.rise_fall_boom_crash}
+                                    serverTimeEpoch={serverTimeEpoch}
+                                    canStart={
+                                        (configs.rise_fall_boom_crash.riseFallHedging ||
+                                            Boolean(configs.rise_fall_boom_crash.prediction)) &&
+                                        boomCrashGate?.ok === true
+                                    }
+                                    startHint={
+                                        boomCrashGate && !boomCrashGate.ok
+                                            ? `Rise/Fall Boom and Crash Indices: ${boomCrashGate.reason}`
+                                            : configs.rise_fall_boom_crash.riseFallHedging
+                                              ? 'Rise + Fall Hedging buys both sides together — no prediction needed'
+                                              : 'Choose Rise or Fall first'
+                                    }
+                                    boomCrashDurationRanges={boomCrashDurationRanges}
+                                    renderSection='start-control'
+                                    wrapCard={tradingPanelCardWrapper}
+                                />
+                            </>
+                        )}
                         {contractType === 'rise_fall_tool' && (
                             <>
                                 <SortableCard id='analysis' title='Rise/Fall Analysis'>
@@ -15727,6 +16025,10 @@ type ConfigProps = {
     foldPersistenceKey?: string;
     foldLegacyKeys?: string[];
     foldDefaultOpen?: boolean;
+    boomCrashDiscovery: BoomCrashDiscoverySnapshot;
+    boomCrashSwitchLocked: boolean;
+    selectedMarketSymbol: string;
+    selectBoomCrashMarket: (symbol: string) => void;
 };
 
 const BARRIER_MODE_OPTIONS: { value: BarrierMode; label: string }[] = [
@@ -15751,6 +16053,10 @@ const ConfigSection = ({
     foldPersistenceKey,
     foldLegacyKeys,
     foldDefaultOpen,
+    boomCrashDiscovery,
+    boomCrashSwitchLocked,
+    selectedMarketSymbol,
+    selectBoomCrashMarket,
 }: ConfigProps) => {
     const [open, setOpen] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
@@ -15787,7 +16093,16 @@ const ConfigSection = ({
                     <Text size='xs' color='less-prominent'>
                         Market
                     </Text>
-                    <MarketSelector />
+                    {contractType === RISE_FALL_BOOM_CRASH ? (
+                        <BoomCrashMarketSelector
+                            snapshot={boomCrashDiscovery}
+                            value={selectedMarketSymbol}
+                            disabled={boomCrashSwitchLocked}
+                            onSelect={selectBoomCrashMarket}
+                        />
+                    ) : (
+                        <MarketSelector />
+                    )}
                 </div>
                 <div className='dtl__config-field'>
                     <Text size='xs' color='less-prominent'>
@@ -24541,6 +24856,8 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
 };
 
 interface TradingPanelProps {
+    /** Rise/Fall Boom and Crash Indices: provider-derived duration ranges (null until a market is known). */
+    boomCrashDurationRanges?: BoomCrashUnitRanges | null;
     contractType: DigitContractType;
     config: ContractTypeConfig;
     session: SessionState;
@@ -24603,7 +24920,7 @@ const FixedEntryPointEditor: React.FC<{
 }> = ({ contractType, config, onChange }) => {
     const entry = config.entryPoint;
     const directionalContract =
-        contractType === 'rise_fall' || contractType === 'rise_fall_tool' || contractType === 'only_ups_downs';
+        isRiseFallFamily(contractType) || contractType === 'rise_fall_tool' || contractType === 'only_ups_downs';
     const digitBarrierContract = contractType === 'over_under' || contractType === 'matches_differs';
     const parityContract = contractType === 'even_odd';
     const compatibleSource: FixedEntryPointSource =
@@ -24846,6 +25163,7 @@ const FixedEntryPointEditor: React.FC<{
 };
 
 const TradingPanel: React.FC<TradingPanelProps> = ({
+    boomCrashDurationRanges,
     contractType,
     config,
     session,
@@ -24901,6 +25219,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         contractType === 'over_under' ||
         contractType === 'even_odd' ||
         contractType === 'rise_fall' ||
+        contractType === RISE_FALL_BOOM_CRASH ||
         contractType === 'over_under_automation' ||
         contractType === 'signal_seeker' ||
         // Hybrid Automation splits BOTH shared cards out exactly like the
@@ -25012,7 +25331,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     )}
                 </div>
             </CollapsibleCard>
-        ) : contractType === 'rise_fall' ? (
+        ) : isRiseFallFamily(contractType) ? (
             <CollapsibleCard title='Hedging (Rise + Fall)' defaultOpen={false}>
                 <div className='dtl__mm-body'>
                     <div className='dtl__mm-reset-heading'>
@@ -25245,6 +25564,17 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     min={0}
                     step={1}
                 />
+                {contractType === RISE_FALL_BOOM_CRASH ? (
+                    <BoomCrashDurationFields
+                        ranges={boomCrashDurationRanges ?? null}
+                        duration={config.purchaseDuration}
+                        unit={config.durationUnit}
+                        onChange={(duration, durationUnit) =>
+                            updateConfig(contractType, { purchaseDuration: duration, durationUnit })
+                        }
+                    />
+                ) : (
+                    <>
                 {!hideDuration && (
                     <NumberField
                         label={
@@ -25313,6 +25643,8 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             }}
                         />
                     )}
+                    </>
+                )}
                 {contractType === 'high_low_tick' && (
                     <NumberField
                         label='Selected Tick'
@@ -25876,7 +26208,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     // row and no predictionOptions reach this component).
     const hedgingLocked =
         (contractType === 'over_under' && config.overUnderHedging) ||
-        (contractType === 'rise_fall' && config.riseFallHedging) ||
+        (isRiseFallFamily(contractType) && config.riseFallHedging) ||
         (contractType === 'high_low_tick' && config.highLowTickHedging) ||
         (contractType === 'even_odd' && config.evenOddHedging);
 
