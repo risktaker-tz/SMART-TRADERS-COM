@@ -1199,6 +1199,14 @@ const DigitTradingLabInner = () => {
     const fixedEntrySniperCandleCacheRef = useRef<
         Partial<Record<DigitContractType, { bucket: number; symbol: string; candles: SniperCandle[] }>>
     >({});
+    // The candle event staged by the evaluator for the current fire cycle
+    // and consumed AT purchase submission (fireTrade) — this gives the
+    // retry-until-executed semantics: a blocked purchase does not lose the
+    // event, it simply retries on the next tick while the entry window or
+    // the qualification persists.
+    const fixedEntrySniperCandidateRef = useRef<
+        Partial<Record<DigitContractType, { kind: 'opening' | 'closed'; epoch: number }>>
+    >({});
     const lastStrategySignalRef = useRef<Record<string, string>>({});
     const pendingStrategySignalsRef = useRef<StrategySignalCandidate[]>([]);
     const strategyRuntimeRef = useRef<Record<string, StrategyChainRuntimeState>>({});
@@ -6623,7 +6631,11 @@ const DigitTradingLabInner = () => {
                         granularity,
                         adjust_start_time: 1,
                     });
-                    const now = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
+                    // LIVE local epoch — common.server_time stays frozen
+                    // until/if the boot time response lands, which made this
+                    // closure filter drop every recent candle and silently
+                    // disable the whole Closed Candles trigger.
+                    const now = Math.floor(Date.now() / 1000);
                     const closed = (Array.isArray(response?.candles) ? response.candles : [])
                         .filter((candle: any) => Number(candle.epoch) + granularity <= now)
                         .slice(-Math.max(1, entry.candleCount));
@@ -6657,14 +6669,22 @@ const DigitTradingLabInner = () => {
             // once per newly formed candle of the selected timeframe;
             // Closed Candle mode fires once per qualifying completion of
             // the latest N fully closed candles (Bullish, Bearish or Any).
-            // Both still run INSIDE fireTrade's existing gates, so the
-            // configured contract direction, trade limits, stake, money
-            // management and concurrency rules all apply unchanged.
+            // Eligibility only GATES the purchase: the event is consumed
+            // when the purchase is actually SUBMITTED (see fireTrade), so a
+            // purchase that is temporarily not permitted (in-flight or
+            // settlement wait) retries at every fresh tick while the entry
+            // window stays open — the same take-the-trade behaviour as the
+            // default bot's synchronized entry. An opening whose window
+            // expired never trades late; the engine simply waits for the
+            // next opening (a past epoch can never re-qualify).
+            // The clock is the LIVE local epoch: the core store's
+            // common.server_time stays frozen until the boot time response
+            // lands (and freezes again if that call errors), which silently
+            // froze both the countdown and the boundary detection — every
+            // opening looked "missed" and nothing ever traded.
             if (entry.mode === 'sniper' && api_base?.api) {
                 const granularity = resolveSniperGranularity(entry.candleTimeframe, entry.candleTimeframeUnit);
-                const intervalLabel = formatSniperInterval(granularity);
-                const now = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
-                const sniperEventKey = `sniper-event:${ct}`;
+                const now = Math.floor(Date.now() / 1000);
 
                 if (entry.sniperMode === 'opening') {
                     const verdict = evaluateSniperOpening(
@@ -6672,22 +6692,9 @@ const DigitTradingLabInner = () => {
                         granularity,
                         fixedEntrySniperOpenEpochRef.current[ct] ?? null
                     );
-                    if (verdict.decision === 'waiting') return false;
-                    // Consume the opening epoch on ANY verdict — an eligible
-                    // opening is attempted now; a missed one is reported and
-                    // never replayed later.
-                    fixedEntrySniperOpenEpochRef.current[ct] = verdict.openEpoch;
-                    if (verdict.decision === 'missed') {
-                        safeEmit('ui.log.notify', {
-                            message: `Candle Sniper (${intervalLabel} candles, Opening Candle): the ${intervalLabel} opening was missed — purchasing was not permitted within the entry window. Waiting for the next opening.`,
-                            replace_key: sniperEventKey,
-                        });
-                        return false;
-                    }
-                    safeEmit('ui.log.notify', {
-                        message: `Candle Sniper (${intervalLabel} candles, Opening Candle): opening reached — executing the configured purchase.`,
-                        replace_key: sniperEventKey,
-                    });
+                    if (verdict.decision !== 'eligible') return false;
+                    // Stage the event for consumption AT submission.
+                    fixedEntrySniperCandidateRef.current[ct] = { kind: 'opening', epoch: verdict.openEpoch };
                     return true;
                 }
 
@@ -6729,21 +6736,20 @@ const DigitTradingLabInner = () => {
                     fixedEntrySniperClosedEpochRef.current[ct] ?? null
                 );
                 if (verdict.decision === 'stale') {
-                    // The completion happened during an outage — report it,
-                    // consume it, never purchase it on reconnect.
+                    // The completion happened during an outage — skip it
+                    // silently (consume it); never a late trade after
+                    // reconnects.
                     fixedEntrySniperClosedEpochRef.current[ct] = verdict.lastClosedEpoch ?? undefined;
-                    safeEmit('ui.log.notify', {
-                        message: `Candle Sniper (${intervalLabel} candles, Closed Candle): a completion from a disconnected period was skipped — no late trades after reconnects.`,
-                        replace_key: sniperEventKey,
-                    });
                     return false;
                 }
                 if (verdict.decision !== 'eligible') return false;
-                fixedEntrySniperClosedEpochRef.current[ct] = verdict.lastClosedEpoch ?? undefined;
-                safeEmit('ui.log.notify', {
-                    message: `Candle Sniper (${intervalLabel} candles, Closed Candle): ${verdict.qualifyingCount} of ${Math.max(1, entry.candleCount)} latest candles ${entry.candleDirection === 'any' ? 'completed' : `${entry.candleDirection}`} — qualification met, executing the configured purchase.`,
-                    replace_key: sniperEventKey,
-                });
+                // Stage the event for consumption AT submission — a blocked
+                // purchase retries on the next tick (the qualification
+                // persists for the whole candle period).
+                fixedEntrySniperCandidateRef.current[ct] = {
+                    kind: 'closed',
+                    epoch: verdict.lastClosedEpoch ?? 0,
+                };
                 return true;
             }
 
@@ -6779,7 +6785,10 @@ const DigitTradingLabInner = () => {
                 }
                 const granularity = resolveSniperGranularity(entry.candleTimeframe, entry.candleTimeframeUnit);
                 const intervalLabel = formatSniperInterval(granularity);
-                const now = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
+                // Live local epoch — common.server_time can stay frozen
+                // until/if the boot time response lands (same reason the
+                // Purchase Timing countdown uses Date.now).
+                const now = Math.floor(Date.now() / 1000);
                 const secondsToBoundary = Math.max(0, granularity - (now % granularity));
                 if (entry.sniperMode === 'opening') {
                     safeEmit('ui.log.notify', {
@@ -7947,16 +7956,10 @@ const DigitTradingLabInner = () => {
                     )) ||
                 (!canOverlapContracts && session.isWaitingForSettlement)
             ) {
-                // Candle Sniper Entry: the candle event qualified THIS cycle
-                // but purchasing was not permitted — report the reason
-                // instead of silently submitting a delayed trade (the event
-                // is consumed; the next candle event is a fresh chance).
-                if (sniperEventQualifiedThisCycle) {
-                    safeEmit('ui.log.notify', {
-                        message: 'Candle Sniper: the qualified candle event was skipped — a purchase is already in flight or settlement is pending. No late trade was submitted.',
-                        replace_key: `sniper-event:${ct}`,
-                    });
-                }
+                // Candle Sniper Entry: a qualified event that cannot execute
+                // right now is NOT lost — the staged candidate stays armed
+                // and fireTrade re-runs on the next tick (retry-until-
+                // executed while the entry window / qualification persists).
                 if (strategyResolutionReserved) releaseStrategyReservation();
                 return;
             }
@@ -7976,6 +7979,26 @@ const DigitTradingLabInner = () => {
             ) {
                 if (strategyResolutionReserved) releaseStrategyReservation();
                 return;
+            }
+
+            // ─── Candle Sniper Entry: consume the qualified event at
+            // submission ─── Execution is now permitted past every gate, so
+            // the staged candle event is consumed exactly once and the
+            // purchase goes out through the unchanged pipeline (the journal
+            // line reports a REAL submission, never a local signal alone).
+            if (sniperEventQualifiedThisCycle) {
+                const candidate = fixedEntrySniperCandidateRef.current[ct];
+                if (candidate?.kind === 'opening') fixedEntrySniperOpenEpochRef.current[ct] = candidate.epoch;
+                else if (candidate?.kind === 'closed') fixedEntrySniperClosedEpochRef.current[ct] = candidate.epoch;
+                fixedEntrySniperCandidateRef.current[ct] = undefined;
+                const sniperGranularity = resolveSniperGranularity(
+                    config.entryPoint.candleTimeframe,
+                    config.entryPoint.candleTimeframeUnit
+                );
+                safeEmit('ui.log.notify', {
+                    message: `Candle Sniper (${formatSniperInterval(sniperGranularity)} candles, ${config.entryPoint.sniperMode === 'opening' ? 'Opening Candle' : 'Closed Candle'}): entry window met — submitting the configured purchase.`,
+                    replace_key: `sniper-event:${ct}`,
+                });
             }
 
             // ─── Rise and Fall Tool: Purchase Timing gate ───
@@ -11994,7 +12017,9 @@ const DigitTradingLabInner = () => {
             // Candle Sniper epochs are intentionally kept across start/reset:
             // a consumed candle event can never re-fire (no duplicate purchase
             // on rapid Stop→Start), and the next candle event is a fresh
-            // epoch anyway.
+            // epoch anyway. A stale staged candidate from a previous run is
+            // dropped here.
+            delete fixedEntrySniperCandidateRef.current[ct];
             delete fixedEntryManualRevisionRef.current[ct];
             if (ct === 'matches_differs') autoConditionResultRef.current = null;
             if (ct === 'matches_tool') {
@@ -12253,7 +12278,9 @@ const DigitTradingLabInner = () => {
             // consumed candle event can never re-fire (no duplicate purchase
             // on rapid Stop→Start), and the next candle event is a fresh
             // epoch anyway. The sniper countdown interval was cleared above
-            // with the run intervals.
+            // with the run intervals; a staged-but-unexecuted candidate
+            // from the stopped run is dropped.
+            delete fixedEntrySniperCandidateRef.current[ct];
             delete fixedEntryManualRevisionRef.current[ct];
             if (ct === 'matches_differs') autoConditionResultRef.current = null;
             if (ct === 'matches_tool') {
