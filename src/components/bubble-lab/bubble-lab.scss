@@ -925,3 +925,280 @@
         transition: none !important;
     }
 }
+
+/* ── Stats drawer-parity subviews (Improvement A) ── */
+
+.bl-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+.bl-section__title {
+    margin: 0;
+    color: #f4f7ff;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+}
+
+/* Toolbar stays FIXED above the scrolling subview body — scrolling can never
+   hide the only accessible Stop action. */
+
+.bl-stats-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+}
+
+.bl-stats-body {
+    min-height: 0;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-right: 2px;
+}
+
+.bl-open-contracts {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.bl-open-contracts__row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 12px;
+    background: #142036;
+    border: 1px solid #2a3d5c;
+    border-radius: 10px;
+    font-size: 12px;
+}
+
+.bl-open-contracts__type {
+    color: #f4f7ff;
+    font-weight: 700;
+}
+
+.bl-open-contracts__meta {
+    color: #aabbd2;
+}
+
+.bl-open-contracts__status {
+    color: #13dfff;
+    font-weight: 600;
+}
+
+/* Transactions subview */
+
+.bl-transactions {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.bl-transactions__head {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+    padding: 0 10px;
+    color: #aabbd2;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+}
+
+.bl-transactions__list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.bl-transaction {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+    padding: 9px 10px;
+    background: #142036;
+    border: 1px solid #2a3d5c;
+    border-radius: 10px;
+    font-size: 12px;
+
+    &--win .bl-transaction__pl {
+        color: #06ce78;
+    }
+
+    &--loss .bl-transaction__pl {
+        color: #ff4165;
+    }
+
+    &--open {
+        border-color: rgba(19, 223, 255, 0.45);
+    }
+}
+
+.bl-transaction__type {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+}
+
+.bl-transaction__name {
+    color: #f4f7ff;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bl-transaction__meta {
+    color: #7d8fa8;
+    font-size: 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bl-transaction__spots {
+    color: #aabbd2;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bl-transaction__stake,
+.bl-transaction__pl {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
+}
+
+.bl-transaction__pending {
+    color: #13dfff;
+    font-weight: 600;
+}
+
+/* Journal subview reuses .bl-event-list rows. */
+
+.bl-journal {
+    min-width: 0;
+}
+
+/* Settings — audio sections */
+
+.bl-switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+}
+
+.bl-switch {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    width: 40px;
+    height: 22px;
+    padding: 2px;
+    background: #344765;
+    border: none;
+    border-radius: 11px;
+    cursor: pointer;
+    transition: background 0.16s ease-out;
+
+    &:focus-visible {
+        outline: 2px solid #13dfff;
+        outline-offset: 2px;
+    }
+
+    &__thumb {
+        width: 18px;
+        height: 18px;
+        background: #f4f7ff;
+        border-radius: 50%;
+        transition: transform 0.16s ease-out;
+    }
+
+    &--on {
+        background: #06ce78;
+
+        .bl-switch__thumb {
+            transform: translateX(18px);
+        }
+    }
+}
+
+.bl-volume-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+
+    &__input {
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 6px;
+        appearance: none;
+        background: #344765;
+        border-radius: 3px;
+        cursor: pointer;
+
+        &::-webkit-slider-thumb {
+            width: 16px;
+            height: 16px;
+            appearance: none;
+            background: #13dfff;
+            border: none;
+            border-radius: 50%;
+        }
+    }
+
+    &__value {
+        flex-shrink: 0;
+        min-width: 38px;
+        text-align: right;
+        color: #aabbd2;
+        font-size: 12px;
+        font-weight: 600;
+    }
+}
+
+/* Grouped market selector (Improvement C): optgroups inherit the existing
+   select styling; group headers read slightly dimmer, like the drawer's
+   group titles. */
+
+.bl-field__input--select optgroup {
+    color: #aabbd2;
+    font-weight: 600;
+    font-style: normal;
+}
+
+.bl-field__input--select optgroup option {
+    color: #f4f7ff;
+    font-weight: 400;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .bl-switch,
+    .bl-switch__thumb {
+        transition: none !important;
+    }
+}

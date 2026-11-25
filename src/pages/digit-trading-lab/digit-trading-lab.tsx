@@ -3,6 +3,10 @@ import classNames from 'classnames';
 import { reaction } from 'mobx';
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import {
+    playBubbleLabSettlementCue,
+    isBubbleLabSettlementAudioEnabled,
+} from '@/components/bubble-lab/bubble-lab-audio';
+import {
     publishBubbleLabContext,
     pushBubbleLabEvent,
     registerBubbleLabSource,
@@ -19,6 +23,12 @@ import {
 } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import Icon from '@/components/shared_ui/icon/icon';
 import MarketSelector from '@/components/shared_ui/market-selector';
+import {
+    buildMarketCatalogGroups,
+    ensureVolatilitySymbols,
+    flattenMarketCatalog,
+    TActiveSymbol,
+} from '@/components/shared_ui/market-selector/market-catalog';
 import Text from '@/components/shared_ui/text';
 import ToggleSwitch from '@/components/shared_ui/toggle-switch/toggle-switch';
 import { contract_stages } from '@/constants/contract-stage';
@@ -860,7 +870,11 @@ const emitContractStatus = (data: number | Record<string, unknown>) => {
     safeEmit('contract.status', data);
 };
 
-const playSettlementSound = (profit: number, enabled: boolean) => {
+const playSettlementSound = (
+    profit: number,
+    enabled: boolean,
+    options?: { bubbleOwned?: boolean; dedupeKey?: string }
+) => {
     // Bubble Lab settlement feed — the shared settlement moment is the ONE
     // canonical hook for every tool (manual, hedges, automations). UI-only;
     // it never touches accounting or the existing sound path.
@@ -870,6 +884,18 @@ const playSettlementSound = (profit: number, enabled: boolean) => {
         message: '',
         contractLabel: '',
     });
+    // Premium settlement audio (Bubble Lab audio follow-up §6): a Bubble
+    // Lab-owned settlement plays the user-selected cue INSTEAD of the
+    // ordinary alert — never both. Ownership is the run lane recorded at
+    // start ('bubble_lab' origin vs the lab's own controls); the ordinary
+    // Trading Lab sound path is untouched for every unrelated trade, and a
+    // Bubble Lab-owned settlement with the toggle OFF keeps the ordinary
+    // behavior (default OFF must not change today's UX). Neutral/void
+    // outcomes (profit === 0) never play a win/loss cue.
+    if (options?.bubbleOwned && isBubbleLabSettlementAudioEnabled() && profit !== 0) {
+        playBubbleLabSettlementCue(profit > 0 ? 'win' : 'loss', options.dedupeKey);
+        return;
+    }
     const soundId = getSettlementSoundId(profit, enabled);
     const sound = soundId ? document.getElementById(soundId) : null;
     if (!(sound instanceof HTMLAudioElement)) return;
@@ -1213,9 +1239,7 @@ const DigitTradingLabInner = () => {
     // countdown handle prevents interval stacking.
     const fixedEntrySniperOpenEpochRef = useRef<Partial<Record<DigitContractType, number>>>({});
     const fixedEntrySniperClosedEpochRef = useRef<Partial<Record<DigitContractType, number>>>({});
-    const fixedEntrySniperCountdownRef = useRef<
-        Partial<Record<DigitContractType, ReturnType<typeof setInterval>>>
-    >({});
+    const fixedEntrySniperCountdownRef = useRef<Partial<Record<DigitContractType, ReturnType<typeof setInterval>>>>({});
     const fixedEntrySniperCandleCacheRef = useRef<
         Partial<Record<DigitContractType, { bucket: number; symbol: string; candles: SniperCandle[] }>>
     >({});
@@ -1582,6 +1606,36 @@ const DigitTradingLabInner = () => {
         asian_options: null,
         reset_call_put: null,
         accumulators: null,
+    });
+    // ── Bubble Lab run-ownership lane (audio follow-up §6): which surface
+    // started the CURRENT run per tool. 'bubble_lab' origins record true;
+    // the lab's own controls record false. Settlement routing reads this at
+    // the canonical settlement moment; execution is IDENTICAL either way.
+    const bubbleOwnedRunRef = useRef<Record<DigitContractType, boolean>>({
+        hybrid_automation: false,
+        over_under: false,
+        over_under_automation: false,
+        even_odd: false,
+        matches_differs: false,
+        matches_tool: false,
+        differs_tool: false,
+        signal_seeker: false,
+        rise_fall: false,
+        rise_fall_boom_crash: false,
+        rise_fall_tool: false,
+        only_ups_downs: false,
+        strategy_builder: false,
+        advanced_over_under_pro: false,
+        high_low_tick: false,
+        multipliers: false,
+        touch_no_touch: false,
+        vanilla_options: false,
+        turbo_options: false,
+        between_contracts: false,
+        in_out_contracts: false,
+        asian_options: false,
+        reset_call_put: false,
+        accumulators: false,
     });
     const isRunActive = useCallback((ct: DigitContractType, generation: number, runId?: string) => {
         const context = runContextRef.current[ct];
@@ -6434,7 +6488,14 @@ const DigitTradingLabInner = () => {
                         settledProfits[strategy.id] = profit;
                         settledContracts[strategy.id] = settledContract;
                         const isWin = profit > 0;
-                        playSettlementSound(profit, settlementSoundsEnabledRef.current);
+                        playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                            bubbleOwned: Boolean(bubbleOwnedRunRef.current[ct]),
+                            dedupeKey: String(
+                                (settledContract as { contract_id?: unknown } | null)?.contract_id ??
+                                    result?.contract_id ??
+                                    ''
+                            ),
+                        });
                         if (settledContract) {
                             publishHedgeContract({
                                 ...settledContract,
@@ -8737,7 +8798,14 @@ const DigitTradingLabInner = () => {
                             }
                             settledLegProfits[legType] = profit;
                             settledLegContracts[legType] = settledContract;
-                            playSettlementSound(profit, settlementSoundsEnabledRef.current);
+                            playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                                bubbleOwned: Boolean(bubbleOwnedRunRef.current[ct]),
+                                dedupeKey: String(
+                                    (settledContract as { contract_id?: unknown } | null)?.contract_id ??
+                                        hedgeResult.contract_id ??
+                                        ''
+                                ),
+                            });
 
                             // Feed the settled leg to the Summary drawer.
                             if (settledContract) {
@@ -9323,7 +9391,14 @@ const DigitTradingLabInner = () => {
                             }
                             rfSettledProfits[legType] = profit;
                             rfSettledContracts[legType] = settledContract;
-                            playSettlementSound(profit, settlementSoundsEnabledRef.current);
+                            playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                                bubbleOwned: Boolean(bubbleOwnedRunRef.current[ct]),
+                                dedupeKey: String(
+                                    (settledContract as { contract_id?: unknown } | null)?.contract_id ??
+                                        rfResult.contract_id ??
+                                        ''
+                                ),
+                            });
 
                             // Feed the settled leg to the Summary drawer.
                             if (settledContract) {
@@ -9754,7 +9829,14 @@ const DigitTradingLabInner = () => {
                             }
                             ouSettledProfits[legType] = profit;
                             ouSettledContracts[legType] = settledContract;
-                            playSettlementSound(profit, settlementSoundsEnabledRef.current);
+                            playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                                bubbleOwned: Boolean(bubbleOwnedRunRef.current[ct]),
+                                dedupeKey: String(
+                                    (settledContract as { contract_id?: unknown } | null)?.contract_id ??
+                                        ouResult.contract_id ??
+                                        ''
+                                ),
+                            });
 
                             // Feed the settled leg to the Summary drawer.
                             if (settledContract) {
@@ -10163,7 +10245,14 @@ const DigitTradingLabInner = () => {
                             }
                             eoSettledProfits[legType] = profit;
                             eoSettledContracts[legType] = settledContract;
-                            playSettlementSound(profit, settlementSoundsEnabledRef.current);
+                            playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                                bubbleOwned: Boolean(bubbleOwnedRunRef.current[ct]),
+                                dedupeKey: String(
+                                    (settledContract as { contract_id?: unknown } | null)?.contract_id ??
+                                        eoResult.contract_id ??
+                                        ''
+                                ),
+                            });
 
                             // Feed the settled leg to the Summary drawer.
                             if (settledContract) {
@@ -10892,7 +10981,14 @@ const DigitTradingLabInner = () => {
                     const latestConfig = configsRef.current[ct];
                     const latestSession = sessionsRef.current[ct];
                     const isWin = profit > 0;
-                    playSettlementSound(profit, settlementSoundsEnabledRef.current);
+                    playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                        bubbleOwned: Boolean(bubbleOwnedRunRef.current[ct]),
+                        dedupeKey: String(
+                            (settledContract as { contract_id?: unknown } | null)?.contract_id ??
+                                result?.contract_id ??
+                                ''
+                        ),
+                    });
 
                     // Process the settled result before changing continuous state or scheduling.
                     const settlementBalance = parseFloat(client.balance) || 0;
@@ -11977,7 +12073,7 @@ const DigitTradingLabInner = () => {
 
     // Start trading
     const startTrading = useCallback(
-        (ct: DigitContractType) => {
+        (ct: DigitContractType, options?: { origin?: 'bubble_lab' }) => {
             const config = configsRef.current[ct];
             if (!hasExecutionPrediction(ct, config) || runningLoopRef.current[ct]) return;
             if (ct === RISE_FALL_BOOM_CRASH) {
@@ -12023,6 +12119,10 @@ const DigitTradingLabInner = () => {
             const generation = runGenerationRef.current[ct] + 1;
             runContextRef.current[ct]?.controller.abort();
             runGenerationRef.current[ct] = generation;
+            // Record which surface started this run — Bubble Lab settlements
+            // route their (optional, default-OFF) premium cue through this
+            // ownership flag; execution is byte-for-byte identical either way.
+            bubbleOwnedRunRef.current[ct] = options?.origin === 'bubble_lab';
             const controller = new AbortController();
             runContextRef.current[ct] = {
                 id: `${ct}:${Date.now()}:${++runSequenceRef.current}`,
@@ -12875,7 +12975,10 @@ const DigitTradingLabInner = () => {
                         currency: client.currency || 'USD',
                         profit,
                     }),
-                playSettlementSound: profit => playSettlementSound(profit, settlementSoundsEnabledRef.current),
+                playSettlementSound: profit =>
+                    playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                        bubbleOwned: Boolean(bubbleOwnedRunRef.current.signal_seeker),
+                    }),
                 reportError: message => emitError(message),
                 notify: (message, replaceKey) =>
                     safeEmit('ui.log.notify', replaceKey ? { message, replace_key: replaceKey } : { message }),
@@ -13004,7 +13107,10 @@ const DigitTradingLabInner = () => {
                         currency: client.currency || 'USD',
                         profit,
                     }),
-                playSettlementSound: profit => playSettlementSound(profit, settlementSoundsEnabledRef.current),
+                playSettlementSound: profit =>
+                    playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                        bubbleOwned: Boolean(bubbleOwnedRunRef.current.hybrid_automation),
+                    }),
                 reportError: message => emitError(message),
                 notify: (message, replaceKey) =>
                     safeEmit('ui.log.notify', replaceKey ? { message, replace_key: replaceKey } : { message }),
@@ -14079,18 +14185,70 @@ const DigitTradingLabInner = () => {
         []
     );
 
-    const bubbleLabMarketOptions = useMemo<TBubbleLabMarketOption[]>(() => {
-        const symbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
-        return symbols
-            .filter(symbol => symbol.exchange_is_open !== false && symbol.is_trading_suspended !== true)
-            .map(symbol => ({
-                symbol: String(symbol.symbol || ''),
-                name: String(symbol.display_name || symbol.original_display_name || symbol.symbol || ''),
-            }))
-            .filter(option => option.symbol)
-            .sort((a, b) => a.name.localeCompare(b.name))
-            .slice(0, 200);
+    // ── Authoritative market availability tick (Bubble Lab follow-up §5 C3/C5):
+    // the catalog must react to provider updates (refresh, reconnect, new
+    // symbols) without waiting for an unrelated rerender. The 1s cadence
+    // mirrors the Trading Lab MarketSelector's own polling; the tick only
+    // advances when the provider answer actually changes, so idle sessions
+    // cost nothing.
+    const [bubbleLabSymbolsTick, setBubbleLabSymbolsTick] = useState(0);
+    const bubbleLabSymbolsSnapshotRef = useRef<{ reference: unknown; length: number }>({ reference: null, length: 0 });
+    useEffect(() => {
+        const timer = setInterval(() => {
+            const symbols = api_base.active_symbols as unknown[] | undefined;
+            const reference = symbols as unknown;
+            const length = Array.isArray(symbols) ? symbols.length : 0;
+            const snapshot = bubbleLabSymbolsSnapshotRef.current;
+            if (reference !== snapshot.reference || length !== snapshot.length) {
+                bubbleLabSymbolsSnapshotRef.current = { reference, length };
+                setBubbleLabSymbolsTick(tick => tick + 1);
+            }
+        }, 1000);
+        return () => clearInterval(timer);
     }, []);
+
+    // ── Bubble Lab market catalog (follow-up §5): the SAME authoritative
+    // catalog the Trading Lab MarketSelector renders — one shared builder,
+    // identical grouping/ordering/labels, deduplicated by canonical symbol
+    // (one entry per distinct market no matter how many surfaces expose it).
+    // When the selected tool trades the Boom/Crash Rise/Fall list, the same
+    // discovery snapshot the BoomCrashMarketSelector renders is published
+    // instead (existing compatibility rules), with identical labels/order.
+    const bubbleLabMarketOptions = useMemo<TBubbleLabMarketOption[]>(() => {
+        if (contractType === RISE_FALL_BOOM_CRASH) {
+            const seenSymbols = new Set<string>();
+            const options: TBubbleLabMarketOption[] = [];
+            boomCrashDiscoveryState.markets.forEach(market => {
+                const identity = String(market.symbol || '');
+                if (!identity || seenSymbols.has(identity)) return;
+                seenSymbols.add(identity);
+                const directions = market.rise && market.fall ? '' : market.rise ? ' (Rise only)' : ' (Fall only)';
+                const availability = market.isTradingSuspended || !market.exchangeIsOpen ? ' — unavailable' : '';
+                options.push({
+                    symbol: identity,
+                    name: `${market.displayName}${directions}${availability}`,
+                    groupLabel: null,
+                    status: market.isTradingSuspended ? 'suspended' : market.exchangeIsOpen ? 'open' : 'closed',
+                });
+            });
+            return options;
+        }
+        const symbols = ensureVolatilitySymbols((api_base.active_symbols as unknown as TActiveSymbol[]) || []);
+        const marketsOrder = chart_store?.getMarketsOrder(symbols) || [];
+        return flattenMarketCatalog(buildMarketCatalogGroups(symbols, marketsOrder)).map(entry => ({
+            symbol: entry.symbol,
+            name: entry.name,
+            groupLabel: entry.groupLabel,
+            status: entry.status,
+            statusLabel: entry.statusLabel,
+        }));
+    }, [
+        bubbleLabSymbolsTick, // cache-buster — advances when the provider answer changes
+        contractType,
+        boomCrashDiscoveryState,
+        chart_store,
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- tick is intentionally the catalog refresh signal
+    ]);
 
     const bubbleLabPredictionOptions = useMemo<TBubbleLabPredictionOption[]>(() => {
         switch (contractType) {
@@ -14148,10 +14306,7 @@ const DigitTradingLabInner = () => {
         );
         const canStart =
             contractType === 'strategy_builder'
-                ? getSelectedExecutionStrategies(
-                      strategiesRef.current,
-                      strategyExecutionSettingsRef.current
-                  ).length > 0
+                ? getSelectedExecutionStrategies(strategiesRef.current, strategyExecutionSettingsRef.current).length > 0
                 : hasExecutionPrediction(contractType, config);
         return {
             loginid: client.loginid || '',
@@ -14194,7 +14349,9 @@ const DigitTradingLabInner = () => {
                 lastProfit: session.lastProfit,
                 currentStake: session.currentStake,
             },
-            startBlockReason: canStart ? null : 'Complete the required setup in the tool card first (direction or strategy selection).',
+            startBlockReason: canStart
+                ? null
+                : 'Complete the required setup in the tool card first (direction or strategy selection).',
         };
     }, [
         barrier,
@@ -14217,7 +14374,7 @@ const DigitTradingLabInner = () => {
     bubbleLabSourceRef.current = {
         getContext: () => bubbleLabContext,
         getActions: () => ({
-            start: () => startTrading(contractTypeRef.current),
+            start: origin => startTrading(contractTypeRef.current, origin ? { origin } : undefined),
             stop: () => stopTrading(contractTypeRef.current),
             resetSession: () => resetSession(contractTypeRef.current),
             setContractType: nextType => {
@@ -25701,74 +25858,74 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     />
                 ) : (
                     <>
-                {!hideDuration && (
-                    <NumberField
-                        label={
-                            contractType === 'rise_fall' ||
-                            contractType === 'rise_fall_tool' ||
-                            isNewContractFamily(contractType)
-                                ? 'Duration'
-                                : 'Duration (ticks)'
-                        }
-                        hint={
-                            isNewContractFamily(contractType)
-                                ? `Duration per contract (${getDurationLimits(contractType, config.durationUnit).min}-${getDurationLimits(contractType, config.durationUnit).max} ${config.durationUnit} — verified limits)`
-                                : contractType === 'rise_fall' || contractType === 'rise_fall_tool'
-                                  ? `Duration per contract (1-${getDurationLimits(contractType, config.durationUnit).max})`
-                                  : 'Ticks per contract (1-10)'
-                        }
-                        value={config.purchaseDuration}
-                        onChange={v => {
-                            const limits = getDurationLimits(contractType, config.durationUnit);
-                            updateConfig(contractType, {
-                                purchaseDuration: Math.min(limits.max, Math.max(limits.min, Math.round(v))),
-                            });
-                        }}
-                        min={getDurationLimits(contractType, config.durationUnit).min}
-                        max={getDurationLimits(contractType, config.durationUnit).max}
-                        step={1}
-                    />
-                )}
-                {!hideDuration &&
-                    (contractType === 'rise_fall' ||
-                        contractType === 'rise_fall_tool' ||
-                        isNewContractFamily(contractType)) && (
-                        <DropdownField
-                            label='Duration Unit'
-                            hint='Time unit for contract duration'
-                            value={config.durationUnit}
-                            options={
-                                isNewContractFamily(contractType)
-                                    ? getNewContractDurationUnitOptions(contractType)
-                                    : DURATION_UNIT_OPTIONS.map(o => ({ value: o.value, label: o.label }))
-                            }
-                            onChange={v => {
-                                // Switching to a unit the family does not
-                                // support falls back to its first verified
-                                // unit (e.g. Asian → ticks only).
-                                if (isNewContractFamily(contractType)) {
-                                    const supported = getNewContractFamilyDurationUnits(contractType);
-                                    updateConfig(contractType, {
-                                        durationUnit: (supported.includes(v as DurationUnit)
-                                            ? (v as DurationUnit)
-                                            : supported[0]) as DurationUnit,
-                                        purchaseDuration: (() => {
-                                            const nextUnit = supported.includes(v as DurationUnit)
-                                                ? (v as DurationUnit)
-                                                : supported[0];
-                                            const limits = getDurationLimits(contractType, nextUnit);
-                                            return Math.min(
-                                                limits.max,
-                                                Math.max(limits.min, Math.round(config.purchaseDuration))
-                                            );
-                                        })(),
-                                    });
-                                } else {
-                                    updateConfig(contractType, { durationUnit: v as DurationUnit });
+                        {!hideDuration && (
+                            <NumberField
+                                label={
+                                    contractType === 'rise_fall' ||
+                                    contractType === 'rise_fall_tool' ||
+                                    isNewContractFamily(contractType)
+                                        ? 'Duration'
+                                        : 'Duration (ticks)'
                                 }
-                            }}
-                        />
-                    )}
+                                hint={
+                                    isNewContractFamily(contractType)
+                                        ? `Duration per contract (${getDurationLimits(contractType, config.durationUnit).min}-${getDurationLimits(contractType, config.durationUnit).max} ${config.durationUnit} — verified limits)`
+                                        : contractType === 'rise_fall' || contractType === 'rise_fall_tool'
+                                          ? `Duration per contract (1-${getDurationLimits(contractType, config.durationUnit).max})`
+                                          : 'Ticks per contract (1-10)'
+                                }
+                                value={config.purchaseDuration}
+                                onChange={v => {
+                                    const limits = getDurationLimits(contractType, config.durationUnit);
+                                    updateConfig(contractType, {
+                                        purchaseDuration: Math.min(limits.max, Math.max(limits.min, Math.round(v))),
+                                    });
+                                }}
+                                min={getDurationLimits(contractType, config.durationUnit).min}
+                                max={getDurationLimits(contractType, config.durationUnit).max}
+                                step={1}
+                            />
+                        )}
+                        {!hideDuration &&
+                            (contractType === 'rise_fall' ||
+                                contractType === 'rise_fall_tool' ||
+                                isNewContractFamily(contractType)) && (
+                                <DropdownField
+                                    label='Duration Unit'
+                                    hint='Time unit for contract duration'
+                                    value={config.durationUnit}
+                                    options={
+                                        isNewContractFamily(contractType)
+                                            ? getNewContractDurationUnitOptions(contractType)
+                                            : DURATION_UNIT_OPTIONS.map(o => ({ value: o.value, label: o.label }))
+                                    }
+                                    onChange={v => {
+                                        // Switching to a unit the family does not
+                                        // support falls back to its first verified
+                                        // unit (e.g. Asian → ticks only).
+                                        if (isNewContractFamily(contractType)) {
+                                            const supported = getNewContractFamilyDurationUnits(contractType);
+                                            updateConfig(contractType, {
+                                                durationUnit: (supported.includes(v as DurationUnit)
+                                                    ? (v as DurationUnit)
+                                                    : supported[0]) as DurationUnit,
+                                                purchaseDuration: (() => {
+                                                    const nextUnit = supported.includes(v as DurationUnit)
+                                                        ? (v as DurationUnit)
+                                                        : supported[0];
+                                                    const limits = getDurationLimits(contractType, nextUnit);
+                                                    return Math.min(
+                                                        limits.max,
+                                                        Math.max(limits.min, Math.round(config.purchaseDuration))
+                                                    );
+                                                })(),
+                                            });
+                                        } else {
+                                            updateConfig(contractType, { durationUnit: v as DurationUnit });
+                                        }
+                                    }}
+                                />
+                            )}
                     </>
                 )}
                 {contractType === 'high_low_tick' && (

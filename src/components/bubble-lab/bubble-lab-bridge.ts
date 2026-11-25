@@ -30,6 +30,13 @@ export type TBubbleLabContractOption = {
 export type TBubbleLabMarketOption = {
     symbol: string;
     name: string;
+    /** Canonical Trading Lab category path (`market › submarket`). Null for
+     *  flat contract-specific lists (e.g. Boom/Crash Rise/Fall discovery). */
+    groupLabel?: string | null;
+    /** Availability copied from the authoritative Trading Lab catalog. */
+    status?: 'open' | 'closed' | 'suspended';
+    /** Localized status label shown alongside closed/suspended markets. */
+    statusLabel?: string;
 };
 
 export type TBubbleLabConfigSnapshot = {
@@ -93,7 +100,10 @@ export type TBubbleLabEvent = {
 };
 
 export type TBubbleLabActions = {
-    start: () => void;
+    /** Starts the lab's own run. `origin: 'bubble_lab'` lets the lab record
+     *  which surface initiated the run (audio routing — Bubble Lab premium
+     *  audio follow-up §6); the execution path is IDENTICAL either way. */
+    start: (origin?: 'bubble_lab') => void;
     stop: () => void;
     resetSession: () => void;
     setContractType: (contract_type: string) => void;
@@ -148,7 +158,7 @@ export const getBubbleLabEvents = (): TBubbleLabEvent[] => events;
 export const getBubbleLabActions = (): TBubbleLabActions | null =>
     source
         ? {
-              start: () => source?.getActions().start(),
+              start: origin => source?.getActions().start(origin),
               stop: () => source?.getActions().stop(),
               resetSession: () => source?.getActions().resetSession(),
               setContractType: contract_type => source?.getActions().setContractType(contract_type),

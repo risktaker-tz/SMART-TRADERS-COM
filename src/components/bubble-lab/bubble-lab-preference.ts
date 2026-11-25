@@ -25,7 +25,22 @@ export type TBubbleLabPrefs = {
     lastTab: string;
     /** Last read event timestamp for the unread badge. */
     lastReadEventTime: number;
+    /** ── Premium settlement & reactive audio (follow-up §4/§5). ──
+     *  Both toggles default OFF for NEW preferences and persist
+     *  independently. Bubble Lab preferences stay separate from the normal
+     *  Trading Lab sound preferences. */
+    settlementAudioEnabled: boolean;
+    /** Selected settlement cue ids (catalog: bubble-lab-audio.ts). */
+    winSoundId: string;
+    lossSoundId: string;
+    /** Reactive / ambient character audio (separate from the 20 alerts). */
+    reactiveAudioEnabled: boolean;
+    /** Independent reactive volume, 0–1. */
+    reactiveVolume: number;
 };
+
+export const DEFAULT_WIN_SOUND_ID = 'bl-win-01';
+export const DEFAULT_LOSS_SOUND_ID = 'bl-loss-01';
 
 export const DEFAULT_PREFS: TBubbleLabPrefs = {
     mascotX: null,
@@ -38,6 +53,11 @@ export const DEFAULT_PREFS: TBubbleLabPrefs = {
     pinned: false,
     lastTab: 'trade',
     lastReadEventTime: 0,
+    settlementAudioEnabled: false,
+    winSoundId: DEFAULT_WIN_SOUND_ID,
+    lossSoundId: DEFAULT_LOSS_SOUND_ID,
+    reactiveAudioEnabled: false,
+    reactiveVolume: 0.5,
 };
 
 export const isBubbleLabEnabled = (): boolean => {

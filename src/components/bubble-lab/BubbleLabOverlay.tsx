@@ -10,7 +10,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { observer } from 'mobx-react-lite';
 import { createPortal } from 'react-dom';
+import { formatMoney as formatCurrencyAmount, getCurrencyDisplayCode } from '@/components/shared';
+import Money from '@/components/shared_ui/money/money';
+import { TContractInfo } from '@/components/summary/summary-card.types';
+import { transaction_elements } from '@/constants/transactions';
+import { LogTypes, MessageTypes } from '@/external/bot-skeleton/constants/messages';
+import { getContractTypeName } from '@/external/bot-skeleton/utils/contract';
 import { useStore } from '@/hooks/useStore';
+import { getTransactionIdentity } from '@/stores/transaction-identity';
+import {
+    playBubbleLabPreview,
+    playBubbleLabReactiveCue,
+    REACTIVE_SOUNDS,
+    SETTLEMENT_LOSS_SOUNDS,
+    SETTLEMENT_WIN_SOUNDS,
+    stopAllBubbleLabAudio,
+} from './bubble-lab-audio';
 import {
     clearBubbleLabEvents,
     clearRetainedBubbleLabContext,
@@ -21,6 +36,7 @@ import {
     subscribeBubbleLab,
     TBubbleLabContext,
     TBubbleLabEvent,
+    TBubbleLabMarketOption,
 } from './bubble-lab-bridge';
 import {
     clearInvalidFields,
@@ -36,6 +52,7 @@ import {
     isBubbleLabReducedMotion,
     subscribeBubbleLabEnabled,
     subscribeBubbleLabPrefs,
+    TBubbleLabPrefs,
     updateBubbleLabPrefs,
 } from './bubble-lab-preference';
 import './bubble-lab.scss';
@@ -88,6 +105,30 @@ type TSurface = 'collapsed' | 'expanded';
 type TExpression = 'idle' | 'thinking' | 'trading' | 'win' | 'loss';
 type TTab = 'trade' | 'settings' | 'stats' | 'alerts';
 type TAlertFilter = 'all' | 'trades' | 'warnings';
+type TStatsSubview = 'summary' | 'transactions' | 'journal';
+
+/** Compact transaction row drawn from the authoritative transactions store. */
+type TStatsTransactionRow = {
+    key: string;
+    reference: string;
+    typeName: string;
+    market: string;
+    entrySpot: string;
+    exitSpot: string;
+    stake: number;
+    payout: number;
+    profit: number;
+    isCompleted: boolean;
+    isWin: boolean;
+};
+
+type TJournalMessage = {
+    id: string;
+    message: string;
+    messageType: string;
+    time: string;
+    extra?: Record<string, unknown>;
+};
 
 /** Tap-vs-drag suppression (tap ≠ drag) — scoped to the dragged surface so a
  * finished PANEL drag can never swallow a ROBOT click (or vice versa). */
@@ -126,6 +167,137 @@ const getJournalSeverityClass = (messageType: string) => {
     if (messageType === 'notify') return 'bl-event--warning';
     return 'bl-event--info';
 };
+
+// ─── Market catalog presentation (Improvement C) ────────────────────────
+// The marketOptions snapshot IS the authoritative Trading Lab catalog (built
+// by digit-trading-lab from the same shared market-catalog module the Trading
+// Lab selector uses — same identities, labels, grouping and ordering, one
+// entry per distinct market). The select renders it through consecutive
+// optgroups so the canonical category/subcategory ordering survives native
+// dropdown rendering without redesigning Bubble Lab's own dropdown styling.
+
+type TMarketGroup = { label: string | null; options: TBubbleLabMarketOption[] };
+
+const groupMarketOptions = (options: TBubbleLabMarketOption[]): TMarketGroup[] => {
+    const groups: TMarketGroup[] = [];
+    (options || []).forEach(option => {
+        const label = option.groupLabel || null;
+        const last = groups[groups.length - 1];
+        if (last && last.label === label) last.options.push(option);
+        else groups.push({ label, options: [option] });
+    });
+    return groups;
+};
+
+const marketOptionLabel = (option: TBubbleLabMarketOption) => {
+    if (option.status === 'suspended' || option.status === 'closed') {
+        return `${option.name} — ${option.statusLabel || (option.status === 'suspended' ? 'Suspended' : 'Market closed')}`;
+    }
+    return option.name;
+};
+
+// ─── Stats drawer-parity helpers (Improvement A) ────────────────────────
+// Rows are derived READ-ONLY from the authoritative transactions store — the
+// SAME records and identity the drawer's Transactions tab renders. No second
+// accounting model exists: totals come from the store's own `statistics`
+// getter, open contracts from the store's lifecycle, settlement updates land
+// in-place by contract identity.
+
+const buildStatsTransactionRows = (
+    transactions: Array<{ type: string; data?: unknown }> | undefined
+): TStatsTransactionRow[] => {
+    const rows: TStatsTransactionRow[] = [];
+    (transactions || []).forEach(entry => {
+        if (!entry || entry.type !== transaction_elements.CONTRACT || typeof entry.data !== 'object' || !entry.data) {
+            return;
+        }
+        const contract = entry.data as TContractInfo;
+        const identity = getTransactionIdentity(contract);
+        const profit = Number(contract.profit) || 0;
+        const isCompleted = Boolean(contract.is_completed);
+        rows.push({
+            key: String(identity ?? contract.contract_id ?? contract.id ?? rows.length),
+            reference: String(identity ?? contract.contract_id ?? contract.id ?? '—'),
+            typeName: String(getContractTypeName(contract)),
+            market: String(contract.underlying_symbol || contract.display_name || ''),
+            entrySpot: String(contract.entry_spot ?? contract.entry_tick ?? '—'),
+            exitSpot: String(contract.exit_spot ?? contract.exit_tick ?? '—'),
+            stake: Number(contract.buy_price) || 0,
+            payout: Number(contract.payout) || Number(contract.bid_price) || 0,
+            profit,
+            isCompleted,
+            isWin: isCompleted && profit > 0,
+        });
+    });
+    return rows;
+};
+
+/** Drawer FormatMessage-equivalent text for SUCCESS journal rows. */
+const getJournalRowText = (
+    message: string,
+    messageType: string,
+    extra: Record<string, unknown> | undefined,
+    currency: string
+) => {
+    const data = extra || {};
+    if (messageType === MessageTypes.SUCCESS) {
+        switch (message) {
+            case LogTypes.PURCHASE:
+                return `Bought: ${String(data.longcode ?? '')} (ID: ${String(data.transaction_id ?? '')})`;
+            case LogTypes.SELL:
+                return `Sold for: ${String(data.sold_for ?? '')}`;
+            case LogTypes.PROFIT:
+            case LogTypes.LOST: {
+                const profit = Number(data.profit) || 0;
+                const rowCurrency = String(data.currency || currency);
+                const amount = `${formatCurrencyAmount(rowCurrency, profit, true)} ${getCurrencyDisplayCode(rowCurrency)}`;
+                return message === LogTypes.PROFIT ? `Profit amount: ${amount}` : `Loss amount: ${amount}`;
+            }
+            case LogTypes.WELCOME: {
+                const current = String(data.current_currency || '');
+                return current ? `You are using your ${current} account.` : '';
+            }
+            case LogTypes.WELCOME_BACK: {
+                const current = String(data.current_currency || '');
+                return current
+                    ? `Welcome back! Your messages have been restored. You are using your ${current} account.`
+                    : 'Welcome back! Your messages have been restored.';
+            }
+            case LogTypes.LOAD_BLOCK:
+                return 'Blocks are loaded successfully';
+            case LogTypes.NOT_OFFERED:
+                return 'Resale of this contract is not offered.';
+            default:
+                return message;
+        }
+    }
+    return message;
+};
+
+/** Accessible switch row reusing the approved Bubble Lab switch styling. */
+const SwitchRow: React.FC<{ label: string; checked: boolean; hint?: string; onChange: (checked: boolean) => void }> = ({
+    label,
+    checked,
+    hint,
+    onChange,
+}) => (
+    <div className='bl-field'>
+        <div className='bl-switch-row'>
+            <FieldLabel>{label}</FieldLabel>
+            <button
+                type='button'
+                role='switch'
+                aria-checked={checked}
+                aria-label={label}
+                className={`bl-switch ${checked ? 'bl-switch--on' : ''}`}
+                onClick={() => onChange(!checked)}
+            >
+                <span className='bl-switch__thumb' />
+            </button>
+        </div>
+        {hint && <span className='bl-field__hint'>{hint}</span>}
+    </div>
+);
 
 const useViewportClamp = () => {
     return useCallback((x: number, y: number, width: number, height: number) => {
@@ -324,7 +496,7 @@ const SelectInput: React.FC<{
 
 // ─── Trade tab ──────────────────────────────────────────────────────────
 
-const TradeTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
+const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void }> = ({ context, onStartIntent }) => {
     const actions = getBubbleLabActions();
     const config = context.config;
     const contractOption = context.contractOptions.find(option => option.value === context.contractType);
@@ -334,6 +506,7 @@ const TradeTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
     const durationUnit = DURATION_UNIT_LIMITS[config.durationUnit] || DURATION_UNIT_LIMITS.t;
     const invalidVersion = useInvalidFieldBlocker();
     const invalidMessages = invalidVersion >= 0 ? getInvalidFieldMessages() : [];
+    const marketGroups = useMemo(() => groupMarketOptions(context.marketOptions), [context.marketOptions]);
 
     // Outside the Trading Lab (engine not mounted) the retained context is
     // displayed read-only; execution stays where the engine lives (§7.1).
@@ -341,9 +514,7 @@ const TradeTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
         return (
             <div className='bl-tab-body'>
                 <p className='bl-note bl-note--warn' role='status'>
-                    The Bubble Lab trading engine lives in the Trading Lab. Open the Trading Lab tab to control its
-                    session — the last known context ({context.contractLabel} on {context.symbolName || context.symbol})
-                    is shown in Stats.
+                    Open Trading Lab to access Bubble Lab.
                 </p>
             </div>
         );
@@ -363,11 +534,20 @@ const TradeTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
                         {context.marketOptions.length === 0 && (
                             <option value={context.symbol}>{context.symbolName || context.symbol}</option>
                         )}
-                        {context.marketOptions.map(option => (
-                            <option key={option.symbol} value={option.symbol}>
-                                {option.name}
-                            </option>
-                        ))}
+                        {marketGroups.map((group, groupIndex) => {
+                            const items = group.options.map(option => (
+                                <option key={option.symbol} value={option.symbol}>
+                                    {marketOptionLabel(option)}
+                                </option>
+                            ));
+                            return group.label ? (
+                                <optgroup key={`${group.label}-${groupIndex}`} label={group.label}>
+                                    {items}
+                                </optgroup>
+                            ) : (
+                                items
+                            );
+                        })}
                         {!context.marketOptions.some(option => option.symbol === context.symbol) && context.symbol && (
                             <option value={context.symbol}>{context.symbolName || context.symbol}</option>
                         )}
@@ -486,7 +666,13 @@ const TradeTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
                         className='bl-btn bl-btn--start'
                         disabled={Boolean(context.startBlockReason) || invalidMessages.length > 0}
                         title={invalidMessages[0] || context.startBlockReason || 'Start trading'}
-                        onClick={() => actions.start()}
+                        onClick={() => {
+                            // Improvement A: record the explicit start intent so an
+                            // ACCEPTED start opens Stats inside Bubble Lab (never on
+                            // rejected starts, purchases or ticks).
+                            onStartIntent();
+                            actions.start('bubble_lab');
+                        }}
                     >
                         Start
                     </button>
@@ -513,7 +699,7 @@ const TradeTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
 
 // ─── Settings tab ───────────────────────────────────────────────────────
 
-const SettingsTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
+const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs }> = ({ context, prefs }) => {
     const actions = getBubbleLabActions();
     const config = context.config;
 
@@ -522,8 +708,7 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
         return (
             <div className='bl-tab-body'>
                 <p className='bl-note bl-note--warn' role='status'>
-                    The Bubble Lab trading engine lives in the Trading Lab. Its saved trade settings are shown in the
-                    Trading Lab card; open that tab to edit them.
+                    Open Trading Lab to access Bubble Lab.
                 </p>
             </div>
         );
@@ -635,13 +820,125 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
                 the Trading Lab card applies, with its existing validation and persistence. Entry-point, scanner and
                 tool-specific options stay in their Trading Lab cards.
             </p>
+
+            {/* ── Premium settlement & reactive audio (follow-up §4/§5). ──
+                Selections never auto-play; previews are explicit user
+                auditions that work while automatic audio is OFF; preferences
+                persist with Bubble Lab's own storage, separate from the
+                normal Trading Lab sound preferences. */}
+            <div className='bl-section'>
+                <h3 className='bl-section__title'>Settlement Sounds</h3>
+                <SwitchRow
+                    label='Settlement audio'
+                    checked={prefs.settlementAudioEnabled}
+                    onChange={checked => updateBubbleLabPrefs({ settlementAudioEnabled: checked })}
+                    hint='Play the selected cue once per settled Bubble Lab-owned trade. Off by default.'
+                />
+                <div className='bl-grid bl-grid--two'>
+                    <SelectInput
+                        label='Win sound'
+                        value={prefs.winSoundId}
+                        options={SETTLEMENT_WIN_SOUNDS.map(sound => ({ value: sound.id, label: sound.label }))}
+                        onChange={value => updateBubbleLabPrefs({ winSoundId: value })}
+                    />
+                    <SelectInput
+                        label='Loss sound'
+                        value={prefs.lossSoundId}
+                        options={SETTLEMENT_LOSS_SOUNDS.map(sound => ({ value: sound.id, label: sound.label }))}
+                        onChange={value => updateBubbleLabPrefs({ lossSoundId: value })}
+                    />
+                </div>
+                <div className='bl-actions'>
+                    <button
+                        type='button'
+                        className='bl-btn bl-btn--ghost bl-btn--small'
+                        onClick={() => playBubbleLabPreview(prefs.winSoundId)}
+                    >
+                        Preview win sound
+                    </button>
+                    <button
+                        type='button'
+                        className='bl-btn bl-btn--ghost bl-btn--small'
+                        onClick={() => playBubbleLabPreview(prefs.lossSoundId)}
+                    >
+                        Preview loss sound
+                    </button>
+                </div>
+            </div>
+            <div className='bl-section'>
+                <h3 className='bl-section__title'>Reactive / Ambient Sounds</h3>
+                <SwitchRow
+                    label='Reactive audio'
+                    checked={prefs.reactiveAudioEnabled}
+                    onChange={checked => {
+                        if (!checked) stopAllBubbleLabAudio();
+                        updateBubbleLabPrefs({ reactiveAudioEnabled: checked });
+                    }}
+                    hint='Subtle robot character cues (thinking, floating, movement) with natural quiet gaps. Off by default.'
+                />
+                <div className='bl-field'>
+                    <FieldLabel>Reactive volume</FieldLabel>
+                    <div className='bl-volume-row'>
+                        <input
+                            className='bl-volume-row__input'
+                            type='range'
+                            min={0}
+                            max={100}
+                            step={1}
+                            value={Math.round(Math.min(1, Math.max(0, prefs.reactiveVolume)) * 100)}
+                            aria-label='Reactive volume'
+                            onChange={event =>
+                                updateBubbleLabPrefs({ reactiveVolume: Number(event.target.value) / 100 })
+                            }
+                        />
+                        <span className='bl-volume-row__value'>
+                            {Math.round(Math.min(1, Math.max(0, prefs.reactiveVolume)) * 100)}%
+                        </span>
+                    </div>
+                </div>
+                <div className='bl-actions'>
+                    <button
+                        type='button'
+                        className='bl-btn bl-btn--ghost bl-btn--small'
+                        onClick={() => {
+                            // Cycle one curated cue per press — an explicit user
+                            // audition, never an automatic settlement event.
+                            const cue = REACTIVE_SOUNDS[Date.now() % REACTIVE_SOUNDS.length];
+                            playBubbleLabPreview(cue.id);
+                        }}
+                    >
+                        Preview reactive sound
+                    </button>
+                </div>
+            </div>
         </div>
     );
 };
 
-// ─── Stats tab ──────────────────────────────────────────────────────────
+// ─── Stats tab (Improvement A: drawer-equivalent live monitoring) ───────
+// Three dedicated subviews — Summary, Transactions, Journal — fed by the SAME
+// authoritative stores the Trading Lab drawer reads (transactions, journal,
+// summary_card). No second accounting model: totals are the store's own
+// `statistics` getter, rows are the store's own records, and Stop dispatches
+// the exact existing authoritative stop action. The toolbar (and with it the
+// Stop button) stays FIXED above the scrollable subview content so scrolling
+// can never hide the only accessible Stop.
 
-const StatsTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
+const STATS_TRANSACTION_LIMIT = 120;
+const STATS_JOURNAL_LIMIT = 80;
+
+const StatsSummarySubview: React.FC<{
+    context: TBubbleLabContext;
+    statistics: {
+        total_stake: number;
+        total_payout: number;
+        number_of_runs: number;
+        lost_contracts: number;
+        won_contracts: number;
+        total_profit: number;
+    };
+    openContracts: TContractInfo[];
+}> = ({ context, statistics, openContracts }) => {
     const session = context.session;
     const net = session.sessionPnl;
     const grossWin = session.grossWin;
@@ -649,66 +946,348 @@ const StatsTab: React.FC<{ context: TBubbleLabContext }> = ({ context }) => {
     const currency = context.currency;
 
     return (
-        <div className='bl-tab-body'>
+        <>
             <p className='bl-scope'>
-                Live session — {context.contractLabel} on {context.symbolName || context.symbol}. Realized results only;
-                open contracts appear once settled.
+                Live session — {context.contractLabel} on {context.symbolName || context.symbol}. Counters agree with
+                the Trading Lab drawer at every purchase and settlement.
             </p>
-            <div className='bl-stats-grid'>
-                <div className='bl-stat-card'>
-                    <span className='bl-stat-card__label'>Net realized P/L</span>
-                    <span className={`bl-stat-card__value ${net > 0 ? 'is-positive' : net < 0 ? 'is-negative' : ''}`}>
-                        {formatMoney(net, currency)}
-                    </span>
-                </div>
-                <div className='bl-stat-card'>
-                    <span className='bl-stat-card__label'>Gross realized profit</span>
-                    <span className='bl-stat-card__value is-positive'>{formatMoney(grossWin, currency)}</span>
-                </div>
-                <div className='bl-stat-card'>
-                    <span className='bl-stat-card__label'>Gross realized loss</span>
-                    <span className='bl-stat-card__value is-negative'>
-                        {grossLoss > 0 ? `-${formatMoney(grossLoss, currency)}` : formatMoney(0, currency)}
-                    </span>
-                </div>
-                <div className='bl-stat-card'>
-                    <span className='bl-stat-card__label'>Wins</span>
-                    <span className='bl-stat-card__value'>{session.wins}</span>
-                </div>
-                <div className='bl-stat-card'>
-                    <span className='bl-stat-card__label'>Losses</span>
-                    <span className='bl-stat-card__value'>{session.losses}</span>
-                </div>
-                <div className='bl-stat-card'>
-                    <span className='bl-stat-card__label'>Total trades</span>
-                    <span className='bl-stat-card__value'>{session.totalTrades}</span>
-                </div>
-                <div className='bl-stat-card'>
-                    <span className='bl-stat-card__label'>Current stake</span>
-                    <span className='bl-stat-card__value'>{formatMoney(session.currentStake, currency)}</span>
-                </div>
-                <div className='bl-stat-card'>
-                    <span className='bl-stat-card__label'>Last settlement</span>
-                    <span
-                        className={`bl-stat-card__value ${session.lastProfit > 0 ? 'is-positive' : session.lastProfit < 0 ? 'is-negative' : ''}`}
-                    >
-                        {session.totalTrades > 0 ? formatMoney(session.lastProfit, currency) : '—'}
-                    </span>
+            <div className='bl-section'>
+                <h3 className='bl-section__title'>Trading summary</h3>
+                <div className='bl-stats-grid'>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>Total stake</span>
+                        <span className='bl-stat-card__value'>
+                            <Money amount={statistics.total_stake} currency={currency} show_currency />
+                        </span>
+                    </div>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>Total payout</span>
+                        <span className='bl-stat-card__value'>
+                            <Money amount={statistics.total_payout} currency={currency} show_currency />
+                        </span>
+                    </div>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>No. of runs</span>
+                        <span className='bl-stat-card__value'>{statistics.number_of_runs}</span>
+                    </div>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>Contracts lost</span>
+                        <span className='bl-stat-card__value'>{statistics.lost_contracts}</span>
+                    </div>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>Contracts won</span>
+                        <span className='bl-stat-card__value'>{statistics.won_contracts}</span>
+                    </div>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>Total profit/loss</span>
+                        <span
+                            className={`bl-stat-card__value ${statistics.total_profit > 0 ? 'is-positive' : statistics.total_profit < 0 ? 'is-negative' : ''}`}
+                        >
+                            <Money amount={statistics.total_profit} currency={currency} has_sign show_currency />
+                        </span>
+                    </div>
                 </div>
             </div>
-            {session.isRunning && (
-                <p className='bl-note' role='status'>
-                    Session is running. Counters update on each confirmed settlement.
+            <div className='bl-section'>
+                <h3 className='bl-section__title'>Live session</h3>
+                <div className='bl-stats-grid'>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>Net realized P/L</span>
+                        <span
+                            className={`bl-stat-card__value ${net > 0 ? 'is-positive' : net < 0 ? 'is-negative' : ''}`}
+                        >
+                            {formatMoney(net, currency)}
+                        </span>
+                    </div>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>Gross realized profit</span>
+                        <span className='bl-stat-card__value is-positive'>{formatMoney(grossWin, currency)}</span>
+                    </div>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>Gross realized loss</span>
+                        <span className='bl-stat-card__value is-negative'>
+                            {grossLoss > 0 ? `-${formatMoney(grossLoss, currency)}` : formatMoney(0, currency)}
+                        </span>
+                    </div>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>Wins</span>
+                        <span className='bl-stat-card__value'>{session.wins}</span>
+                    </div>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>Losses</span>
+                        <span className='bl-stat-card__value'>{session.losses}</span>
+                    </div>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>Total trades</span>
+                        <span className='bl-stat-card__value'>{session.totalTrades}</span>
+                    </div>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>Current stake</span>
+                        <span className='bl-stat-card__value'>{formatMoney(session.currentStake, currency)}</span>
+                    </div>
+                    <div className='bl-stat-card'>
+                        <span className='bl-stat-card__label'>Last settlement</span>
+                        <span
+                            className={`bl-stat-card__value ${session.lastProfit > 0 ? 'is-positive' : session.lastProfit < 0 ? 'is-negative' : ''}`}
+                        >
+                            {session.totalTrades > 0 ? formatMoney(session.lastProfit, currency) : '—'}
+                        </span>
+                    </div>
+                </div>
+                {session.isRunning && (
+                    <p className='bl-note' role='status'>
+                        Session is running. Counters update on each confirmed settlement.
+                    </p>
+                )}
+                {!session.isRunning && session.totalTrades > 0 && (
+                    <p className='bl-note' role='note'>
+                        Session stopped. Settled results are kept until you press Reset session or start again.
+                    </p>
+                )}
+            </div>
+            <div className='bl-section'>
+                <h3 className='bl-section__title'>Open contracts</h3>
+                {openContracts.length === 0 ? (
+                    <p className='bl-card__empty'>
+                        No open contracts. Purchased contracts appear here immediately on confirmation, before
+                        settlement.
+                    </p>
+                ) : (
+                    <ul className='bl-open-contracts'>
+                        {openContracts.map((contract, index) => {
+                            const id = String(contract.contract_id ?? contract.id ?? index);
+                            return (
+                                <li key={id} className='bl-open-contracts__row'>
+                                    <span className='bl-open-contracts__type'>
+                                        {String(getContractTypeName(contract))}
+                                    </span>
+                                    <span className='bl-open-contracts__meta'>
+                                        <span>{`#${id}`}</span>
+                                        <span>
+                                            stake{' '}
+                                            <Money
+                                                amount={Number(contract.buy_price) || 0}
+                                                currency={contract.currency || currency}
+                                                show_currency
+                                            />
+                                        </span>
+                                    </span>
+                                    <span className='bl-open-contracts__status'>Open — live updates on settlement</span>
+                                </li>
+                            );
+                        })}
+                    </ul>
+                )}
+            </div>
+        </>
+    );
+};
+
+const StatsTransactionsSubview: React.FC<{ rows: TStatsTransactionRow[]; currency: string }> = ({ rows, currency }) => {
+    const visible = rows.slice(0, STATS_TRANSACTION_LIMIT);
+    return (
+        <div className='bl-transactions'>
+            {rows.length === 0 ? (
+                <p className='bl-card__empty'>
+                    No transactions yet. Every purchased contract is listed here — open contracts first, then final
+                    results.
                 </p>
-            )}
-            {!session.isRunning && session.totalTrades > 0 && (
-                <p className='bl-note' role='note'>
-                    Session stopped. Settled results are kept until you press Reset session or start again.
-                </p>
+            ) : (
+                <>
+                    <div className='bl-transactions__head' aria-hidden='true'>
+                        <span>Type</span>
+                        <span>Entry / Exit</span>
+                        <span>Stake</span>
+                        <span>P/L</span>
+                    </div>
+                    <ul className='bl-transactions__list'>
+                        {visible.map(row => (
+                            <li
+                                key={row.key}
+                                className={`bl-transaction ${row.isCompleted ? (row.isWin ? 'bl-transaction--win' : 'bl-transaction--loss') : 'bl-transaction--open'}`}
+                            >
+                                <span className='bl-transaction__type'>
+                                    <span className='bl-transaction__name'>{row.typeName}</span>
+                                    <span className='bl-transaction__meta'>
+                                        #{row.reference}
+                                        {row.market ? ` · ${row.market}` : ''}
+                                    </span>
+                                </span>
+                                <span className='bl-transaction__spots'>
+                                    {row.entrySpot}
+                                    {' → '}
+                                    {row.isCompleted ? row.exitSpot : '—'}
+                                </span>
+                                <span className='bl-transaction__stake'>
+                                    <Money amount={row.stake} currency={currency} show_currency />
+                                </span>
+                                <span className='bl-transaction__pl'>
+                                    {row.isCompleted ? (
+                                        <Money
+                                            amount={Math.abs(row.profit)}
+                                            currency={currency}
+                                            has_sign={row.profit !== 0}
+                                            show_currency
+                                        />
+                                    ) : (
+                                        <span className='bl-transaction__pending'>Open…</span>
+                                    )}
+                                </span>
+                            </li>
+                        ))}
+                    </ul>
+                    {rows.length > visible.length && (
+                        <p className='bl-scope'>
+                            Showing the {visible.length} most recent of {rows.length} contracts.
+                        </p>
+                    )}
+                </>
             )}
         </div>
     );
 };
+
+const StatsJournalSubview: React.FC<{ messages: TJournalMessage[]; currency: string }> = ({ messages, currency }) => {
+    const visible = messages.slice(0, STATS_JOURNAL_LIMIT);
+    return (
+        <div className='bl-journal'>
+            {visible.length === 0 ? (
+                <p className='bl-card__empty'>
+                    No journal events yet. Purchases, settlements, stop events and notifications appear here in order.
+                </p>
+            ) : (
+                <ul className='bl-event-list'>
+                    {visible.map(row => {
+                        const severity = getJournalSeverityClass(row.messageType);
+                        const text = getJournalRowText(row.message, row.messageType, row.extra, currency);
+                        if (!text) return null;
+                        return (
+                            <li key={row.id} className={`bl-event ${severity}`}>
+                                <span className='bl-event__time'>{row.time}</span>
+                                <span className='bl-event__detail'>{text}</span>
+                            </li>
+                        );
+                    })}
+                </ul>
+            )}
+        </div>
+    );
+};
+
+const StatsStopButton: React.FC<{ isRunning: boolean; isWaiting: boolean }> = ({ isRunning, isWaiting }) => {
+    const actions = getBubbleLabActions();
+    const [stopRequested, setStopRequested] = useState(false);
+
+    // The run state is the authority: once the lab reports the session as no
+    // longer running, the button re-arms (idempotent — repeated clicks can
+    // never produce duplicate stop operations).
+    useEffect(() => {
+        if (!isRunning) setStopRequested(false);
+    }, [isRunning]);
+
+    if (!actions || (!isRunning && !isWaiting)) return null;
+
+    return (
+        <button
+            type='button'
+            className='bl-btn bl-btn--stop bl-btn--small'
+            disabled={stopRequested}
+            title='Stop the running session'
+            onClick={() => {
+                setStopRequested(true);
+                actions.stop();
+            }}
+        >
+            Stop
+        </button>
+    );
+};
+
+// observer: live monitoring means store-driven re-renders — settlements and
+// open-contract updates flow in through the authoritative stores themselves.
+const StatsTab: React.FC<{
+    context: TBubbleLabContext;
+    subview: TStatsSubview;
+    onSubviewChange: (subview: TStatsSubview) => void;
+}> = observer(({ context, subview, onSubviewChange }) => {
+    const store = useStore();
+    const transactions = store?.transactions;
+    const journal = store?.journal;
+    const summaryCard = store?.summary_card;
+    // The drawer's own six mandatory metrics — the SAME getter the drawer's
+    // StatisticsSummary renders. Open contracts count only once settled,
+    // wins add payout (never net profit as payout), stakes sum buy price.
+    const statistics = transactions?.statistics;
+    const six = {
+        total_stake: statistics?.total_stake ?? 0,
+        total_payout: statistics?.total_payout ?? 0,
+        number_of_runs: statistics?.number_of_runs ?? 0,
+        lost_contracts: statistics?.lost_contracts ?? 0,
+        won_contracts: statistics?.won_contracts ?? 0,
+        total_profit: statistics?.total_profit ?? 0,
+    };
+    const transactionRows = buildStatsTransactionRows(transactions?.transactions as never);
+    const journalMessages: TJournalMessage[] = ((journal?.unfiltered_messages || []) as Array<Record<string, unknown>>)
+        .slice(0, STATS_JOURNAL_LIMIT)
+        .map(item => ({
+            id: String(item.unique_id || `${item.time}-${item.message}`),
+            message:
+                typeof item.message === 'string'
+                    ? item.message
+                    : item.message instanceof Error
+                      ? item.message.message
+                      : String(item.message ?? ''),
+            messageType: String(item.message_type || 'success'),
+            time: String(item.time || ''),
+            extra: (item.extra as Record<string, unknown>) || undefined,
+        }));
+    // The drawer's own multi-contract registry — `active_contracts` is the
+    // SAME computed the drawer's Summary tab renders (content-tracked, so
+    // live purchases and settlements re-render Stats like they do the drawer).
+    const openContracts: TContractInfo[] = summaryCard?.active_contracts || [];
+
+    return (
+        <div className='bl-tab-body'>
+            <div className='bl-stats-toolbar'>
+                <div className='bl-chip-row' role='radiogroup' aria-label='Stats sections'>
+                    {(
+                        [
+                            { value: 'summary', label: 'Summary' },
+                            { value: 'transactions', label: 'Transactions' },
+                            { value: 'journal', label: 'Journal' },
+                        ] as { value: TStatsSubview; label: string }[]
+                    ).map(option => (
+                        <button
+                            key={option.value}
+                            type='button'
+                            role='radio'
+                            aria-checked={subview === option.value}
+                            className={`bl-chip ${subview === option.value ? 'bl-chip--active' : ''}`}
+                            onClick={() => onSubviewChange(option.value)}
+                        >
+                            {option.label}
+                        </button>
+                    ))}
+                </div>
+                <StatsStopButton
+                    isRunning={context.session.isRunning}
+                    isWaiting={context.session.isWaitingForSettlement}
+                />
+            </div>
+            <div className='bl-tab-body bl-tab-body--scroll bl-stats-body'>
+                {subview === 'summary' && (
+                    <StatsSummarySubview context={context} statistics={six} openContracts={openContracts} />
+                )}
+                {subview === 'transactions' && (
+                    <StatsTransactionsSubview rows={transactionRows} currency={context.currency} />
+                )}
+                {subview === 'journal' && (
+                    <StatsJournalSubview messages={journalMessages} currency={context.currency} />
+                )}
+            </div>
+        </div>
+    );
+});
 
 // ─── Alerts tab (journal-observing) ─────────────────────────────────────
 
@@ -872,6 +1451,10 @@ const BubblePanel: React.FC<{
     statusKey: string;
     tab: TTab;
     onTabChange: (tab: TTab) => void;
+    onStartIntent: () => void;
+    statsSubview: TStatsSubview;
+    onStatsSubviewChange: (subview: TStatsSubview) => void;
+    prefs: TBubbleLabPrefs;
     unread: number;
     filter: TAlertFilter;
     journalMessages: {
@@ -900,6 +1483,10 @@ const BubblePanel: React.FC<{
     statusKey,
     tab,
     onTabChange,
+    onStartIntent,
+    statsSubview,
+    onStatsSubviewChange,
+    prefs,
     unread,
     filter,
     journalMessages,
@@ -1069,15 +1656,19 @@ const BubblePanel: React.FC<{
                 <div className='bl-panel__main'>
                     {!context ? (
                         <p className='bl-note bl-note--warn' role='status'>
-                            Bubble Lab is enabled, but its trading engine lives in the Trading Lab and that tab is not
-                            open right now. Open the Trading Lab tab to load its live context and controls — the robot,
-                            placement and your saved preferences stay available here.
+                            Open Trading Lab to access Bubble Lab.
                         </p>
                     ) : (
                         <>
-                            {tab === 'trade' && <TradeTab context={context} />}
-                            {tab === 'settings' && <SettingsTab context={context} />}
-                            {tab === 'stats' && <StatsTab context={context} />}
+                            {tab === 'trade' && <TradeTab context={context} onStartIntent={onStartIntent} />}
+                            {tab === 'settings' && <SettingsTab context={context} prefs={prefs} />}
+                            {tab === 'stats' && (
+                                <StatsTab
+                                    context={context}
+                                    subview={statsSubview}
+                                    onSubviewChange={onStatsSubviewChange}
+                                />
+                            )}
                             {tab === 'alerts' && (
                                 <AlertsTab
                                     context={context}
@@ -1180,12 +1771,18 @@ const BubbleLabOverlay: React.FC = observer(() => {
         pinned: false,
         lastTab: 'trade',
         lastReadEventTime: 0,
+        settlementAudioEnabled: false,
+        winSoundId: 'bl-win-01',
+        lossSoundId: 'bl-loss-01',
+        reactiveAudioEnabled: false,
+        reactiveVolume: 0.5,
     }));
     const context = useSyncExternalStore(subscribeBubbleLab, getBubbleLabContext, () => null);
     const events = useSyncExternalStore(subscribeBubbleLab, getBubbleLabEvents, () => []);
 
     const [surface, setSurface] = useState<TSurface>('collapsed');
     const [tab, setTab] = useState<TTab>((prefs.lastTab as TTab) || 'trade');
+    const [statsSubview, setStatsSubview] = useState<TStatsSubview>('summary');
     const [filter, setFilter] = useState<TAlertFilter>('all');
     const [expression, setExpression] = useState<TExpression>('idle');
     const [isDragging, setIsDragging] = useState(false);
@@ -1255,6 +1852,10 @@ const BubbleLabOverlay: React.FC = observer(() => {
             stoppedForDisableRef.current = true;
             getBubbleLabActions()?.stop();
         }
+        // OFF (menu switch or X): stop reactive timers and all Bubble Lab
+        // playback immediately; settlement tracking of already purchased
+        // contracts keeps running through the canonical pipeline.
+        stopAllBubbleLabAudio();
         setSurface('collapsed');
         setExpression(current => (current === 'win' || current === 'loss' ? current : 'idle'));
         clearInvalidFields();
@@ -1429,6 +2030,60 @@ const BubbleLabOverlay: React.FC = observer(() => {
             }
         };
     }, [events]);
+
+    // ── Improvement A: an ACCEPTED start opens Stats inside Bubble Lab. ──
+    // The intent is recorded ONLY by the explicit Start action; if validation
+    // rejects the run the intent is dropped (existing error feedback stays
+    // authoritative, no false running state, no navigation), and a consumed
+    // intent can never fire again on purchases, ticks or other surfaces'
+    // starts.
+    const startIntentRef = useRef(0);
+    const handleBubbleStartIntent = useCallback(() => {
+        startIntentRef.current = Date.now();
+    }, []);
+
+    useEffect(() => {
+        const intentAt = startIntentRef.current;
+        if (!context || !intentAt) return;
+        if (context.session.isRunning) {
+            startIntentRef.current = 0;
+            if (tab !== 'stats') {
+                setTab('stats');
+                updateBubbleLabPrefs({ lastTab: 'stats' });
+            }
+            return;
+        }
+        if (context.startBlockReason || Date.now() - intentAt > 8000) {
+            startIntentRef.current = 0;
+        }
+    }, [context, tab]);
+
+    // ── Reactive character cues (follow-up §5): subtle, state-driven, gated ──
+    // One cue per meaningful mascot state change (thinking / trading / idle);
+    // cooldowns, the global gap, the volume control and the visibility guard
+    // all live in the bounded audio manager; settlement alerts interrupt
+    // reactive playback; the win/loss flash never doubles up (the settlement
+    // cue owns that moment).
+    const reactiveCueRotationRef = useRef(0);
+    const reactiveExpressionRef = useRef<TExpression>('idle');
+    useEffect(() => {
+        if (!enabled || !prefs.reactiveAudioEnabled) return undefined;
+        if (expression === reactiveExpressionRef.current) return undefined;
+        reactiveExpressionRef.current = expression;
+        if (expression === 'win' || expression === 'loss') return undefined;
+        const candidates = REACTIVE_SOUNDS.filter(cue =>
+            expression === 'thinking'
+                ? cue.category === 'thinking'
+                : expression === 'trading'
+                  ? cue.category === 'movement' || cue.category === 'thinking'
+                  : cue.category === 'float' || cue.category === 'idle'
+        );
+        if (!candidates.length) return undefined;
+        const cue = candidates[reactiveCueRotationRef.current % candidates.length];
+        reactiveCueRotationRef.current += 1;
+        const timer = window.setTimeout(() => playBubbleLabReactiveCue(cue.id), 900);
+        return () => window.clearTimeout(timer);
+    }, [enabled, prefs.reactiveAudioEnabled, expression]);
 
     // ── Unread badge: events arriving while collapsed or on other tabs ──
     const unread = useMemo(() => {
@@ -1632,6 +2287,8 @@ const BubbleLabOverlay: React.FC = observer(() => {
             stoppedForDisableRef.current = true;
             getBubbleLabActions()?.stop();
         }
+        // Synchronous audio shutdown — no reactive cue can outlive Close.
+        stopAllBubbleLabAudio();
         dispatchBubbleLabToggle(false);
         clearInvalidFields();
         if (prefsRef.current.maximized) updateBubbleLabPrefs({ maximized: false });
@@ -1743,6 +2400,10 @@ const BubbleLabOverlay: React.FC = observer(() => {
                             setTab(nextTab);
                             updateBubbleLabPrefs({ lastTab: nextTab });
                         }}
+                        onStartIntent={handleBubbleStartIntent}
+                        statsSubview={statsSubview}
+                        onStatsSubviewChange={setStatsSubview}
+                        prefs={prefs}
                         unread={unread}
                         filter={filter}
                         journalMessages={journalMessages}

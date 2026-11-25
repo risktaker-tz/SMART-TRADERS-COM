@@ -379,7 +379,9 @@ describe('Bubble Lab overlay lifecycle', () => {
         await screen.findByRole('dialog', { name: 'Bubble Lab trading assistant' });
         expect(screen.getByText('Ready')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('tab', { name: 'Trade' }));
-        expect(await screen.findByText(/trading engine lives in the Trading Lab/i)).toBeInTheDocument();
+        // Bubble Lab follow-up Improvement B: the ONLY out-of-context message.
+        expect(await screen.findByText('Open Trading Lab to access Bubble Lab.')).toBeInTheDocument();
+        expect(screen.queryByText(/trading engine lives/i)).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Start' })).not.toBeInTheDocument();
     });
 
@@ -394,7 +396,8 @@ describe('Bubble Lab overlay lifecycle', () => {
         render(<BubbleLabOverlay />);
         fireEvent.click(screen.getByRole('button', { name: /Bubble Lab/ }));
         await screen.findByRole('dialog', { name: 'Bubble Lab trading assistant' });
-        expect(screen.getByText(/not open right now/i)).toBeInTheDocument();
+        // Bubble Lab follow-up Improvement B: the exact message, no disclosures.
+        expect(screen.getByText('Open Trading Lab to access Bubble Lab.')).toBeInTheDocument();
         expect(screen.queryByRole('tab', { name: 'Trade' })).not.toBeInTheDocument();
     });
 });
