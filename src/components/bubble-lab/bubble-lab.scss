@@ -163,6 +163,7 @@
 .bl-resize-handle {
     position: absolute;
     z-index: 5;
+    touch-action: none;
 
     &--right {
         top: 40px;
@@ -473,6 +474,10 @@
 .bl-field__hint {
     font-size: 11px;
     color: #7c8db0;
+
+    &--warn {
+        color: #ffc861;
+    }
 }
 
 .bl-duration-row {
@@ -637,6 +642,12 @@
         background: rgba(255, 200, 97, 0.08);
         border-color: rgba(255, 200, 97, 0.4);
         color: #ffc861;
+    }
+
+    &--ok {
+        background: rgba(6, 206, 120, 0.08);
+        border-color: rgba(6, 206, 120, 0.4);
+        color: #3ddc97;
     }
 }
 
@@ -858,25 +869,36 @@
     }
 }
 
-/* Small screens: the panel fills the usable viewport (safe areas included).
-   !important overrides the overlay's inline normal/maximized geometry — on
-   phones the expanded panel is always the viewport-fitted sheet. */
+/* Small screens: NO viewport takeover. Correction 4 — the expanded panel is
+   a compact FLOATING window on phones too: the user's chosen geometry is
+   respected, resizing handles stay available (touch), and Maximize happens
+   ONLY through the user's explicit control. Only non-geometry refinements
+   (radii, header height, paddings) adapt here. */
 
 @media (max-width: 759px) {
-    .bl-expanded {
-        left: 8px !important;
-        top: 8px !important;
-        width: calc(100vw - 16px) !important;
-        height: calc(100vh - 16px) !important;
-        height: calc(100dvh - 16px) !important;
-    }
-
     .bl-panel {
         border-radius: 18px;
     }
 
+    /* Touch-appropriate hit areas for the same resize controls. */
+
     .bl-resize-handle {
-        display: none;
+        &--right {
+            width: 16px;
+            right: -8px;
+        }
+
+        &--bottom {
+            height: 16px;
+            bottom: -8px;
+        }
+
+        &--corner {
+            width: 30px;
+            height: 30px;
+            right: -10px;
+            bottom: -10px;
+        }
     }
 
     .bl-panel__header {
@@ -886,6 +908,20 @@
     .bl-panel__main {
         padding: 12px;
     }
+}
+
+/* Maximized mode fits the usable viewport INCLUDING device safe areas and
+   cutouts (correction 4 §6.5). The overlay's inline maximized geometry is the
+   same margin-box; this rule refines it with env(safe-area-inset-*) so the
+   panel never sits under a notch or gesture bar. Restore (user action)
+   removes the class and returns the saved normal geometry. */
+
+.bl-expanded--max {
+    left: calc(12px + env(safe-area-inset-left, 0px)) !important;
+    top: calc(12px + env(safe-area-inset-top, 0px)) !important;
+    width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)) !important;
+    height: calc(100vh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+    height: calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
 }
 
 /* Menu row switch (below Color Modes & Themes) */
@@ -944,7 +980,7 @@
 }
 
 /* Toolbar stays FIXED above the scrolling subview body — scrolling can never
-   hide the only accessible Stop action. */
+   hide the persistent execution control (correction 5). */
 
 .bl-stats-toolbar {
     display: flex;
@@ -952,6 +988,14 @@
     justify-content: space-between;
     gap: 10px;
     min-width: 0;
+
+    /* Narrow floating layouts (320–390 px): the section chips wrap and the
+       execution control NEVER leaves the toolbar (correction 5 §6.2). */
+    flex-wrap: wrap;
+
+    .bl-chip-row {
+        flex-wrap: wrap;
+    }
 }
 
 .bl-stats-body {
@@ -961,40 +1005,6 @@
     flex-direction: column;
     gap: 12px;
     padding-right: 2px;
-}
-
-.bl-open-contracts {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
-.bl-open-contracts__row {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 10px 12px;
-    background: #142036;
-    border: 1px solid #2a3d5c;
-    border-radius: 10px;
-    font-size: 12px;
-}
-
-.bl-open-contracts__type {
-    color: #f4f7ff;
-    font-weight: 700;
-}
-
-.bl-open-contracts__meta {
-    color: #aabbd2;
-}
-
-.bl-open-contracts__status {
-    color: #13dfff;
-    font-weight: 600;
 }
 
 /* Transactions subview */
@@ -1143,41 +1153,6 @@
         .bl-switch__thumb {
             transform: translateX(18px);
         }
-    }
-}
-
-.bl-volume-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
-
-    &__input {
-        flex: 1 1 auto;
-        min-width: 0;
-        height: 6px;
-        appearance: none;
-        background: #344765;
-        border-radius: 3px;
-        cursor: pointer;
-
-        &::-webkit-slider-thumb {
-            width: 16px;
-            height: 16px;
-            appearance: none;
-            background: #13dfff;
-            border: none;
-            border-radius: 50%;
-        }
-    }
-
-    &__value {
-        flex-shrink: 0;
-        min-width: 38px;
-        text-align: right;
-        color: #aabbd2;
-        font-size: 12px;
-        font-weight: 600;
     }
 }
 

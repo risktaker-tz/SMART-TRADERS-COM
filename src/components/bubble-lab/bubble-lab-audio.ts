@@ -1,6 +1,9 @@
-// Bubble Lab — premium settlement & reactive audio manager.
+// Bubble Lab — premium settlement audio manager.
 //
-// Follow-up "Premium Settlement & Reactive Audio" §2–§7:
+// Follow-up "Premium Settlement & Reactive Audio" §2–§4 (correction 6
+// revision: the reactive/ambient character-audio feature was REMOVED in full —
+// catalog, manager internals, timers, settings and assets — while the
+// dedicated settlement-sound feature is preserved exactly):
 //  - Exactly 10 distinct win + 10 distinct loss settlement cues, bundled
 //    locally (no third-party streaming, no runtime dependency on source
 //    sites). All assets are original works synthesized for this project and
@@ -10,8 +13,7 @@
 //    awaited in the purchase/settlement/recovery/Stop path, playback errors
 //    are swallowed, and a missing element never affects trading.
 //  - Bounded manager: cached elements, a serialized settlement queue with a
-//    hard cap, dedupe by stable contract identity + terminal event, and a
-//    cooldown/volume policy for reactive character audio.
+//    hard cap, and dedupe by stable contract identity + terminal event.
 //  - Routing: the selected win/loss cue plays ONLY for an authoritative,
 //    Bubble Lab-owned settlement and ONLY when the user enabled settlement
 //    audio (default OFF). Neutral/void outcomes never play a win/loss cue.
@@ -27,12 +29,6 @@ export type TBubbleLabSoundOption = {
     file: string;
     /** Rounded duration in ms — surfaced for the settings preview hints. */
     durationMs: number;
-};
-
-export type TBubbleLabReactiveCategory = 'thinking' | 'float' | 'movement' | 'idle';
-
-export type TBubbleLabReactiveSound = TBubbleLabSoundOption & {
-    category: TBubbleLabReactiveCategory;
 };
 
 // ─── Catalog: exactly 10 win + 10 loss settlement alerts ────────────────
@@ -63,63 +59,8 @@ export const SETTLEMENT_LOSS_SOUNDS: TBubbleLabSoundOption[] = [
     { id: 'bl-loss-10', label: 'Quiet Close', file: 'loss-10.mp3', durationMs: 900 },
 ];
 
-export const REACTIVE_SOUNDS: TBubbleLabReactiveSound[] = [
-    {
-        id: 'bl-reactive-think-01',
-        label: 'Curious Chirp',
-        file: 'reactive-think-01.mp3',
-        durationMs: 500,
-        category: 'thinking',
-    },
-    {
-        id: 'bl-reactive-think-02',
-        label: 'Scan Trill',
-        file: 'reactive-think-02.mp3',
-        durationMs: 800,
-        category: 'thinking',
-    },
-    {
-        id: 'bl-reactive-think-03',
-        label: 'Query Warble',
-        file: 'reactive-think-03.mp3',
-        durationMs: 600,
-        category: 'thinking',
-    },
-    {
-        id: 'bl-reactive-float-01',
-        label: 'Breeze Swell',
-        file: 'reactive-float-01.mp3',
-        durationMs: 1800,
-        category: 'float',
-    },
-    {
-        id: 'bl-reactive-float-02',
-        label: 'Air Drift',
-        file: 'reactive-float-02.mp3',
-        durationMs: 2200,
-        category: 'float',
-    },
-    {
-        id: 'bl-reactive-move-01',
-        label: 'Soft Servo',
-        file: 'reactive-move-01.mp3',
-        durationMs: 400,
-        category: 'movement',
-    },
-    {
-        id: 'bl-reactive-move-02',
-        label: 'Data Tick',
-        file: 'reactive-move-02.mp3',
-        durationMs: 320,
-        category: 'movement',
-    },
-    { id: 'bl-reactive-idle-01', label: 'Gentle Pop', file: 'reactive-idle-01.mp3', durationMs: 360, category: 'idle' },
-];
-
 export const getSettlementSoundById = (id: string, kind: 'win' | 'loss') =>
     (kind === 'win' ? SETTLEMENT_WIN_SOUNDS : SETTLEMENT_LOSS_SOUNDS).find(sound => sound.id === id) || null;
-
-export const getReactiveSoundById = (id: string) => REACTIVE_SOUNDS.find(sound => sound.id === id) || null;
 
 export const getSettlementSoundLabel = (id: string) =>
     [...SETTLEMENT_WIN_SOUNDS, ...SETTLEMENT_LOSS_SOUNDS].find(sound => sound.id === id)?.label || id;
@@ -134,14 +75,6 @@ const SETTLEMENT_QUEUE_MAX = 2;
 /** Same contract settling twice within this window replays nothing. */
 const SETTLEMENT_DEDUPE_TTL_MS = 10_000;
 const SETTLEMENT_DEDUPE_MAX = 128;
-/** Reactive global gap + per-cue cooldowns (natural quiet gaps, §5). */
-const REACTIVE_GLOBAL_GAP_MS = 6_000;
-const REACTIVE_CATEGORY_COOLDOWN_MS: Record<TBubbleLabReactiveCategory, number> = {
-    thinking: 20_000,
-    float: 35_000,
-    movement: 18_000,
-    idle: 25_000,
-};
 
 type TAudioCtor = new (url?: string) => HTMLAudioElement;
 
@@ -260,8 +193,7 @@ export const isBubbleLabSettlementAudioEnabled = (): boolean =>
  * Play the selected win/loss settlement cue ONCE. Called from the lab's
  * canonical settlement hook only when the settlement is Bubble Lab-owned and
  * the settlement-audio toggle is ON. Neutral/void outcomes never reach this
- * path with a misclassified kind. Reactive playback is interrupted first —
- * settlement alerts take priority (follow-up §6).
+ * path with a misclassified kind.
  */
 export const playBubbleLabSettlementCue = (kind: 'win' | 'loss', dedupeKey?: string) => {
     // Gates live here too (defense in depth): the lab's routing hook checks
@@ -273,63 +205,12 @@ export const playBubbleLabSettlementCue = (kind: 'win' | 'loss', dedupeKey?: str
     const prefs = getBubbleLabPrefs();
     const selectedId = kind === 'win' ? prefs.winSoundId : prefs.lossSoundId;
     const sound = getSettlementSoundById(selectedId, kind);
-    stopBubbleLabReactive();
     if (!sound) return;
     if (settlementPlaying) {
         if (settlementQueue.length < SETTLEMENT_QUEUE_MAX) settlementQueue.push(sound);
         return;
     }
     playSettlementElement(sound);
-};
-
-// Reactive character audio — cooldowns, visibility guard, bounded scheduling.
-let reactiveElement: HTMLAudioElement | null = null;
-let reactiveGapTimer: number | null = null;
-let lastReactiveAnyAt = 0;
-const reactiveLastPlayedAt = new Map<string, number>();
-
-export const stopBubbleLabReactive = () => {
-    if (reactiveGapTimer !== null) {
-        window.clearTimeout(reactiveGapTimer);
-        reactiveGapTimer = null;
-    }
-    stopElement(reactiveElement);
-    reactiveElement = null;
-};
-
-/**
- * Play one reactive character cue. Natural quiet gaps: per-category cooldowns
- * plus a global gap; background tabs stay silent; the toggle gates playback;
- * a settlement alert always interrupts/reacts first via
- * `playBubbleLabSettlementCue`.
- */
-export const playBubbleLabReactiveCue = (cueId: string) => {
-    const prefs = getBubbleLabPrefs();
-    if (prefs.reactiveAudioEnabled !== true) return;
-    if (typeof document !== 'undefined' && document.hidden) return;
-    const now = Date.now();
-    if (now - lastReactiveAnyAt < REACTIVE_GLOBAL_GAP_MS) return;
-    const sound = getReactiveSoundById(cueId);
-    if (!sound) return;
-    const lastForCue = reactiveLastPlayedAt.get(cueId);
-    const cooldown = REACTIVE_CATEGORY_COOLDOWN_MS[sound.category];
-    if (lastForCue !== undefined && now - lastForCue < cooldown) return;
-    reactiveLastPlayedAt.set(cueId, now);
-    if (reactiveLastPlayedAt.size > 32) {
-        const oldest = reactiveLastPlayedAt.keys().next().value;
-        if (oldest !== undefined) reactiveLastPlayedAt.delete(oldest);
-    }
-    lastReactiveAnyAt = now;
-    stopElement(reactiveElement);
-    const element = getElement(sound.file);
-    if (!element) return;
-    reactiveElement = element;
-    element.onended = () => {
-        if (reactiveElement === element) reactiveElement = null;
-    };
-    const volume = Math.min(1, Math.max(0, Number(prefs.reactiveVolume) || 0));
-    // Bounded scheduling: quiet by design, slightly below settlement volume.
-    startElement(element, volume * 0.85);
 };
 
 // Previews — explicit user-initiated auditions in Settings. They may play
@@ -343,10 +224,7 @@ export const stopBubbleLabPreview = () => {
 };
 
 export const playBubbleLabPreview = (soundId: string) => {
-    const sound =
-        getSettlementSoundById(soundId, 'win') ||
-        getSettlementSoundById(soundId, 'loss') ||
-        getReactiveSoundById(soundId);
+    const sound = getSettlementSoundById(soundId, 'win') || getSettlementSoundById(soundId, 'loss');
     if (!sound) return;
     stopBubbleLabPreview();
     const element = getElement(sound.file);
@@ -361,7 +239,6 @@ export const playBubbleLabPreview = (soundId: string) => {
 /** Stop everything (menu OFF, Close) — timers and elements, immediately. */
 export const stopAllBubbleLabAudio = () => {
     stopBubbleLabPreview();
-    stopBubbleLabReactive();
     settlementQueue.length = 0;
     if (settlementPlaying) {
         stopElement(settlementPlaying);
@@ -374,6 +251,4 @@ export const resetBubbleLabAudioManagerForTests = () => {
     stopAllBubbleLabAudio();
     elementCache.clear();
     settlementDedupe.clear();
-    reactiveLastPlayedAt.clear();
-    lastReactiveAnyAt = 0;
 };

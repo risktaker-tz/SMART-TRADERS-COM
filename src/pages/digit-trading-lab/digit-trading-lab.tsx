@@ -12,6 +12,7 @@ import {
     registerBubbleLabSource,
     TBubbleLabContractOption,
     TBubbleLabContext,
+    TBubbleLabDurationSupport,
     TBubbleLabMarketOption,
     TBubbleLabPredictionOption,
     TBubbleLabSource,
@@ -60,6 +61,7 @@ import {
 import CollapsibleCard from './collapsible-card';
 import { createHedgeContractPublisher } from './hedge-contract-events';
 import {
+    BOOM_CRASH_UNIT_ORDER,
     BoomCrashDiscoverySnapshot,
     BoomCrashUnitRanges,
     evaluateBoomCrashTradeGate,
@@ -801,6 +803,110 @@ const emitError = (message: string) => {
 
 const emitContract = (contractData: Record<string, unknown>) => {
     safeEmit('bot.contract', contractData);
+};
+
+const BUBBLE_LAB_UNIT_LABELS: Record<string, string> = {
+    t: 'Ticks',
+    s: 'Seconds',
+    m: 'Minutes',
+    h: 'Hours',
+    d: 'Days',
+};
+
+// Contracts whose shared card renders NO duration control at all.
+const BUBBLE_LAB_DURATION_HIDDEN_CONTRACTS = ['strategy_builder', 'multipliers', 'accumulators'];
+
+/**
+ * Addendum — the authoritative duration capability of the selected contract
+ * and market, published to Bubble Lab through the bridge. Built from the
+ * EXACT same helpers the Trading Lab's own card renders:
+ *   • getDurationLimits(ct, unit)            → verified continuous bounds
+ *   • getNewContractFamilyDurationUnits      → family-supported units
+ *   • DURATION_UNIT_OPTIONS                  → Rise/Fall units + bounds
+ *   • Boom/Crash provider ranges             → discrete advertised values
+ * Bubble Lab therefore offers every duration control the contract supports —
+ * value, unit and validity — and every change lands in the SAME stored
+ * configuration (updateConfig) the lab card uses: one source, zero drift.
+ */
+const buildBubbleLabDurationSupport = (
+    contractType: DigitContractType,
+    boomCrashRanges: BoomCrashUnitRanges | null
+): TBubbleLabDurationSupport => {
+    if (BUBBLE_LAB_DURATION_HIDDEN_CONTRACTS.includes(contractType)) {
+        return { hidden: true, units: [], limits: {}, allowed: null };
+    }
+    if (contractType === RISE_FALL_BOOM_CRASH) {
+        const units = boomCrashRanges
+            ? BOOM_CRASH_UNIT_ORDER.filter(unit => (boomCrashRanges[unit]?.length ?? 0) > 0)
+            : [];
+        const limits: TBubbleLabDurationSupport['limits'] = {};
+        if (boomCrashRanges) {
+            units.forEach(unit => {
+                const ranges = boomCrashRanges[unit] || [];
+                if (!ranges.length) return;
+                limits[unit] = {
+                    min: Math.min(...ranges.map(range => range.min)),
+                    max: Math.max(...ranges.map(range => range.max)),
+                };
+            });
+        }
+        return {
+            hidden: false,
+            // Provider ranges not discovered yet → empty units render the
+            // controls disabled ("Select the market first"), matching the
+            // lab card's own disabled state.
+            units: units.map(unit => ({ value: unit, label: BUBBLE_LAB_UNIT_LABELS[unit] || unit })),
+            limits,
+            allowed: boomCrashRanges ? (JSON.parse(JSON.stringify(boomCrashRanges)) as typeof boomCrashRanges) : null,
+        };
+    }
+    if (isNewContractFamily(contractType)) {
+        const familyUnits = getNewContractFamilyDurationUnits(contractType as NewContractFamily);
+        const limits: TBubbleLabDurationSupport['limits'] = {};
+        familyUnits.forEach(unit => {
+            limits[unit] = getDurationLimits(contractType, unit);
+        });
+        return {
+            hidden: false,
+            units: familyUnits.map(unit => ({ value: unit, label: BUBBLE_LAB_UNIT_LABELS[unit] || unit })),
+            limits,
+            allowed: null,
+        };
+    }
+    if (contractType === 'rise_fall_tool') {
+        const limits: TBubbleLabDurationSupport['limits'] = {};
+        (['t', 's', 'm', 'h', 'd'] as DurationUnit[]).forEach(unit => {
+            limits[unit] = getDurationLimits(contractType, unit);
+        });
+        return {
+            hidden: false,
+            units: (['t', 's', 'm', 'h', 'd'] as DurationUnit[]).map(unit => ({
+                value: unit,
+                label: BUBBLE_LAB_UNIT_LABELS[unit] || unit,
+            })),
+            limits,
+            allowed: null,
+        };
+    }
+    if (contractType === 'rise_fall') {
+        const limits: TBubbleLabDurationSupport['limits'] = {};
+        DURATION_UNIT_OPTIONS.forEach(option => {
+            limits[option.value] = { min: option.min, max: option.max };
+        });
+        return {
+            hidden: false,
+            units: DURATION_UNIT_OPTIONS.map(option => ({ value: option.value, label: option.label })),
+            limits,
+            allowed: null,
+        };
+    }
+    // Ticks-only tools (the shared card renders "Duration (ticks)" 1-10).
+    return {
+        hidden: false,
+        units: [{ value: 't', label: BUBBLE_LAB_UNIT_LABELS.t }],
+        limits: { t: getDurationLimits(contractType, 't') },
+        allowed: null,
+    };
 };
 
 // Forward ONE leg's live proposal_open_contract stream to the Summary
@@ -14352,6 +14458,17 @@ const DigitTradingLabInner = () => {
             startBlockReason: canStart
                 ? null
                 : 'Complete the required setup in the tool card first (direction or strategy selection).',
+            // Addendum: the authoritative duration capability of THIS contract
+            // and market — the same helpers the lab's own card renders.
+            durationSupport: buildBubbleLabDurationSupport(
+                contractType,
+                contractType === RISE_FALL_BOOM_CRASH
+                    ? getBoomCrashRangesForConfig(
+                          boomCrashDiscoveryState.markets.find(entry => entry.symbol === selectedMarketSymbol) || null,
+                          config
+                      )
+                    : null
+            ),
         };
     }, [
         barrier,
@@ -14366,6 +14483,7 @@ const DigitTradingLabInner = () => {
         chart_store?.symbol,
         client.loginid,
         client.is_virtual,
+        boomCrashDiscoveryState,
     ]);
 
     // Stable action wrappers: the overlay always reaches the LATEST closures

@@ -25,18 +25,22 @@ export type TBubbleLabPrefs = {
     lastTab: string;
     /** Last read event timestamp for the unread badge. */
     lastReadEventTime: number;
-    /** ── Premium settlement & reactive audio (follow-up §4/§5). ──
-     *  Both toggles default OFF for NEW preferences and persist
-     *  independently. Bubble Lab preferences stay separate from the normal
-     *  Trading Lab sound preferences. */
+    /** ── Bubble Lab presentation-history boundary (correction 3). ──
+     *  Epoch ms set by "Clear Bubble Lab history". Bubble Lab's Stats
+     *  (Summary, Transactions, Journal) render only records inside this
+     *  presentation scope; the canonical transaction/journal stores and the
+     *  original Trading Lab drawer are NEVER touched. Persisted so the
+     *  cleared state survives navigation and reload. */
+    historyResetAt: number;
+    /** ── Premium settlement audio (follow-up §4). ──
+     *  Toggle defaults OFF for NEW preferences and persists independently.
+     *  Bubble Lab preferences stay separate from the normal Trading Lab
+     *  sound preferences. (Reactive/ambient character audio was removed —
+     *  correction 6; the keys are scrubbed from stored preferences.) */
     settlementAudioEnabled: boolean;
     /** Selected settlement cue ids (catalog: bubble-lab-audio.ts). */
     winSoundId: string;
     lossSoundId: string;
-    /** Reactive / ambient character audio (separate from the 20 alerts). */
-    reactiveAudioEnabled: boolean;
-    /** Independent reactive volume, 0–1. */
-    reactiveVolume: number;
 };
 
 export const DEFAULT_WIN_SOUND_ID = 'bl-win-01';
@@ -53,11 +57,10 @@ export const DEFAULT_PREFS: TBubbleLabPrefs = {
     pinned: false,
     lastTab: 'trade',
     lastReadEventTime: 0,
+    historyResetAt: 0,
     settlementAudioEnabled: false,
     winSoundId: DEFAULT_WIN_SOUND_ID,
     lossSoundId: DEFAULT_LOSS_SOUND_ID,
-    reactiveAudioEnabled: false,
-    reactiveVolume: 0.5,
 };
 
 export const isBubbleLabEnabled = (): boolean => {
@@ -106,6 +109,11 @@ const loadPrefs = (): TBubbleLabPrefs => {
         const raw = window.localStorage.getItem(BUBBLE_LAB_PREFS_KEY);
         if (!raw) return { ...DEFAULT_PREFS };
         const parsed = JSON.parse(raw) as Partial<TBubbleLabPrefs>;
+        // Removed-feature keys (reactive/ambient audio) must not survive in
+        // the cached snapshot — they are scrubbed here and dropped from the
+        // stored JSON on the next preference write.
+        delete (parsed as Partial<TBubbleLabPrefs> & { reactiveAudioEnabled?: unknown }).reactiveAudioEnabled;
+        delete (parsed as Partial<TBubbleLabPrefs> & { reactiveVolume?: unknown }).reactiveVolume;
         return { ...DEFAULT_PREFS, ...parsed };
     } catch {
         return { ...DEFAULT_PREFS };

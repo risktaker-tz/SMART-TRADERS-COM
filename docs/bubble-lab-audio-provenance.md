@@ -1,7 +1,15 @@
-# Bubble Lab — Premium Settlement & Reactive Audio: Provenance Manifest
+# Bubble Lab — Premium Settlement Audio: Provenance Manifest
 
 This directory documents the licensing and provenance of every bundled Bubble
 Lab audio asset (`public/assets/bubble-lab/audio/*.mp3`).
+
+> **Revision (correction 6):** the reactive/ambient character-audio feature
+> was REMOVED from Bubble Lab. The eight former reactive assets
+> (`reactive-think-01/02/03`, `reactive-float-01/02`, `reactive-move-01/02`,
+> `reactive-idle-01.mp3`) were deleted from this directory and from the
+> runtime catalog; the twenty settlement cues (10 win + 10 loss) are
+> untouched and remain fully operational. The manifest below covers the
+> current, bundled assets.
 
 ## Licensing decision (with online research evidence)
 
@@ -15,7 +23,7 @@ Candidate sources evaluated (research evidence, retrieved 2026-11):
 | OpenGameArt (opengameart.org)                                         | Mixed per-asset licensing; CC0 collections exist (e.g. "CC0 Sound Effects", "8-Bit Sound Effect Pack"). Reselling CC0 allowed. Each file's license must be checked.                                                                                                 | Same per-file verification burden as Freesound.                                                                                                                                                       |
 | jsfxr / ChipTone (browser generators)                                 | Output owned outright by the user (CC0 per generator docs).                                                                                                                                                                                                         | Retro 8-bit aesthetic — does not match the premium futuristic UI target.                                                                                                                              |
 
-**Decision:** all 28 bundled assets are **original works synthesized
+**Decision:** all 20 bundled assets are **original works synthesized
 programmatically for this project** (see `scripts/make_bubble_lab_audio.py` at
 the repository root of the build environment; additive/FM synthesis, envelope
 shaping, soft-knee limiting and loudness normalization implemented in NumPy,
@@ -44,49 +52,43 @@ this repository; license CC0 1.0; license URL
 https://creativecommons.org/publicdomain/zero/1.0/; required attribution: none;
 modifications: n/a (original works).
 
-| File                  | Stable ID            | Category                 | Title          | Duration | Size (approx) |
-| --------------------- | -------------------- | ------------------------ | -------------- | -------- | ------------- |
-| win-01.mp3            | bl-win-01            | Settlement win           | Aurora Chime   | 0.62 s   | 8 KB          |
-| win-02.mp3            | bl-win-02            | Settlement win           | Twin Spark     | 0.64 s   | 9 KB          |
-| win-03.mp3            | bl-win-03            | Settlement win           | Soft Confirm   | 0.50 s   | 6 KB          |
-| win-04.mp3            | bl-win-04            | Settlement win           | Rise Pulse     | 0.46 s   | 6 KB          |
-| win-05.mp3            | bl-win-05            | Settlement win           | Glass Arpeggio | 0.84 s   | 10 KB         |
-| win-06.mp3            | bl-win-06            | Settlement win           | Robot Nod      | 0.52 s   | 7 KB          |
-| win-07.mp3            | bl-win-07            | Settlement win           | Coin Light     | 0.52 s   | 7 KB          |
-| win-08.mp3            | bl-win-08            | Settlement win           | Prism Bell     | 0.94 s   | 11 KB         |
-| win-09.mp3            | bl-win-09            | Settlement win           | Neon Uplink    | 0.74 s   | 9 KB          |
-| win-10.mp3            | bl-win-10            | Settlement win           | Warm Crest     | 0.62 s   | 8 KB          |
-| loss-01.mp3           | bl-loss-01           | Settlement loss          | Soft Descend   | 0.60 s   | 8 KB          |
-| loss-02.mp3           | bl-loss-02           | Settlement loss          | Low Breath     | 0.84 s   | 11 KB         |
-| loss-03.mp3           | bl-loss-03           | Settlement loss          | Muted Thud     | 0.42 s   | 6 KB          |
-| loss-04.mp3           | bl-loss-04           | Settlement loss          | Downlink Blurp | 0.52 s   | 7 KB          |
-| loss-05.mp3           | bl-loss-05           | Settlement loss          | Fade Step      | 0.66 s   | 8 KB          |
-| loss-06.mp3           | bl-loss-06           | Settlement loss          | Sub Drop       | 0.74 s   | 9 KB          |
-| loss-07.mp3           | bl-loss-07           | Settlement loss          | Dim Pulse      | 0.52 s   | 7 KB          |
-| loss-08.mp3           | bl-loss-08           | Settlement loss          | Cold Pluck     | 0.56 s   | 7 KB          |
-| loss-09.mp3           | bl-loss-09           | Settlement loss          | Gentle Wobble  | 0.74 s   | 9 KB          |
-| loss-10.mp3           | bl-loss-10           | Settlement loss          | Quiet Close    | 0.94 s   | 11 KB         |
-| reactive-think-01.mp3 | bl-reactive-think-01 | Reactive (thinking)      | Curious Chirp  | 0.52 s   | 7 KB          |
-| reactive-think-02.mp3 | bl-reactive-think-02 | Reactive (thinking)      | Scan Trill     | 0.84 s   | 10 KB         |
-| reactive-think-03.mp3 | bl-reactive-think-03 | Reactive (thinking)      | Query Warble   | 0.62 s   | 8 KB          |
-| reactive-float-01.mp3 | bl-reactive-float-01 | Reactive (float/ambient) | Breeze Swell   | 1.80 s   | 17 KB         |
-| reactive-float-02.mp3 | bl-reactive-float-02 | Reactive (float/ambient) | Air Drift      | 2.20 s   | 21 KB         |
-| reactive-move-01.mp3  | bl-reactive-move-01  | Reactive (movement)      | Soft Servo     | 0.42 s   | 6 KB          |
-| reactive-move-02.mp3  | bl-reactive-move-02  | Reactive (movement)      | Data Tick      | 0.34 s   | 5 KB          |
-| reactive-idle-01.mp3  | bl-reactive-idle-01  | Reactive (idle)          | Gentle Pop     | 0.38 s   | 6 KB          |
+| File        | Stable ID  | Category        | Title          | Duration | Size (approx) |
+| ----------- | ---------- | --------------- | -------------- | -------- | ------------- |
+| win-01.mp3  | bl-win-01  | Settlement win  | Aurora Chime   | 0.62 s   | 8 KB          |
+| win-02.mp3  | bl-win-02  | Settlement win  | Twin Spark     | 0.64 s   | 9 KB          |
+| win-03.mp3  | bl-win-03  | Settlement win  | Soft Confirm   | 0.50 s   | 6 KB          |
+| win-04.mp3  | bl-win-04  | Settlement win  | Rise Pulse     | 0.46 s   | 6 KB          |
+| win-05.mp3  | bl-win-05  | Settlement win  | Glass Arpeggio | 0.84 s   | 10 KB         |
+| win-06.mp3  | bl-win-06  | Settlement win  | Robot Nod      | 0.52 s   | 7 KB          |
+| win-07.mp3  | bl-win-07  | Settlement win  | Coin Light     | 0.52 s   | 7 KB          |
+| win-08.mp3  | bl-win-08  | Settlement win  | Prism Bell     | 0.94 s   | 11 KB         |
+| win-09.mp3  | bl-win-09  | Settlement win  | Neon Uplink    | 0.74 s   | 9 KB          |
+| win-10.mp3  | bl-win-10  | Settlement win  | Warm Crest     | 0.62 s   | 8 KB          |
+| loss-01.mp3 | bl-loss-01 | Settlement loss | Soft Descend   | 0.60 s   | 8 KB          |
+| loss-02.mp3 | bl-loss-02 | Settlement loss | Low Breath     | 0.84 s   | 11 KB         |
+| loss-03.mp3 | bl-loss-03 | Settlement loss | Muted Thud     | 0.42 s   | 6 KB          |
+| loss-04.mp3 | bl-loss-04 | Settlement loss | Downlink Blurp | 0.52 s   | 7 KB          |
+| loss-05.mp3 | bl-loss-05 | Settlement loss | Fade Step      | 0.66 s   | 8 KB          |
+| loss-06.mp3 | bl-loss-06 | Settlement loss | Sub Drop       | 0.74 s   | 9 KB          |
+| loss-07.mp3 | bl-loss-07 | Settlement loss | Dim Pulse      | 0.52 s   | 7 KB          |
+| loss-08.mp3 | bl-loss-08 | Settlement loss | Cold Pluck     | 0.56 s   | 7 KB          |
+| loss-09.mp3 | bl-loss-09 | Settlement loss | Gentle Wobble  | 0.74 s   | 9 KB          |
+| loss-10.mp3 | bl-loss-10 | Settlement loss | Quiet Close    | 0.94 s   | 11 KB         |
+
+> The former `reactive-*.mp3` assets (8 files) were removed with the
+> reactive/ambient feature (correction 6) and are listed here only for
+> provenance history of the removed files: reactive-think-01/02/03,
+> reactive-float-01/02, reactive-move-01/02, reactive-idle-01 — also original
+> CC0 works synthesized for this project.
 
 ## Quality notes
 
 - Settlement alerts: 0.42–0.94 s — inside the 0.2–1.5 s target (max 2 s).
-- Reactive/ambient cues: 0.34–2.20 s (ambient may be longer per §5) — all
-  restrained, non-looping, with natural quiet gaps enforced by cooldowns in
-  `bubble-lab-audio.ts`.
-- Perceived loudness normalized (settlement ≈ RMS 0.12, reactive ≈ RMS 0.10,
-  peak −3 dBFS, tanh soft limiter); fade-in/out prevents clicks and abrupt
-  tails; no clipping.
 - Win and loss sets are readily distinguishable: wins ascend with bell/sparkle
   timbres; losses descend with muted, dark or sub-heavy timbres. Neither set
   implies guaranteed trading success; no speech, alarms or long passages.
+- Perceived loudness normalized (settlement ≈ RMS 0.12, peak −3 dBFS, tanh
+  soft limiter); fade-in/out prevents clicks and abrupt tails; no clipping.
 - Desktop and mobile playback use the standard HTMLAudioElement path
   (`bubble-lab-audio.ts`); playback errors and autoplay denial are swallowed
   and never retried; trading never awaits audio.

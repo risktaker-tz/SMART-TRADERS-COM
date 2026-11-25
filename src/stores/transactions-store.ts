@@ -18,6 +18,61 @@ type TElement = {
     [key: string]: TTransaction[];
 };
 
+export type TTransactionStatistics = {
+    total_stake: number;
+    total_payout: number;
+    number_of_runs: number;
+    won_contracts: number;
+    lost_contracts: number;
+    total_profit: number;
+};
+
+/**
+ * THE authoritative drawer statistics reduction — the ONE implementation the
+ * drawer's `statistics` getter renders. Pure function of the given records so
+ * the exact same semantics can be applied to an explicitly scoped subset
+ * (e.g. Bubble Lab's presentation-history boundary) without ever forking the
+ * counting rules. Every consumer derives its totals through this function.
+ */
+export const computeTransactionStatistics = (transactions: TTransaction[]): TTransactionStatistics => {
+    let total_runs = 0;
+    // Filter out only contract transactions and remove dividers
+    const trxs = transactions.filter(trx => trx.type === transaction_elements.CONTRACT && typeof trx.data === 'object');
+    const statistics = trxs.reduce(
+        (stats, { data }) => {
+            const contract = data as TContractInfo;
+            const profit = Number(contract.profit) || 0;
+            const is_completed = contract.is_completed || false;
+            const buy_price = Number(contract.buy_price) || 0;
+            const payout = Number(contract.payout) || Number(contract.bid_price) || 0;
+            const bid_price = Number(contract.bid_price) || 0;
+
+            if (is_completed) {
+                if (profit > 0) {
+                    stats.won_contracts += 1;
+                    stats.total_payout += payout ?? bid_price ?? 0;
+                } else {
+                    stats.lost_contracts += 1;
+                }
+                stats.total_profit += profit;
+                stats.total_stake += buy_price;
+                total_runs += 1;
+            }
+            return stats;
+        },
+        {
+            lost_contracts: 0,
+            number_of_runs: 0,
+            total_profit: 0,
+            total_payout: 0,
+            total_stake: 0,
+            won_contracts: 0,
+        }
+    );
+    statistics.number_of_runs = total_runs;
+    return statistics;
+};
+
 export default class TransactionsStore {
     root_store: RootStore;
     core: TStores;
@@ -67,45 +122,8 @@ export default class TransactionsStore {
         return [];
     }
 
-    get statistics() {
-        let total_runs = 0;
-        // Filter out only contract transactions and remove dividers
-        const trxs = this.transactions.filter(
-            trx => trx.type === transaction_elements.CONTRACT && typeof trx.data === 'object'
-        );
-        const statistics = trxs.reduce(
-            (stats, { data }) => {
-                const contract = data as TContractInfo;
-                const profit = Number(contract.profit) || 0;
-                const is_completed = contract.is_completed || false;
-                const buy_price = Number(contract.buy_price) || 0;
-                const payout = Number(contract.payout) || Number(contract.bid_price) || 0;
-                const bid_price = Number(contract.bid_price) || 0;
-
-                if (is_completed) {
-                    if (profit > 0) {
-                        stats.won_contracts += 1;
-                        stats.total_payout += payout ?? bid_price ?? 0;
-                    } else {
-                        stats.lost_contracts += 1;
-                    }
-                    stats.total_profit += profit;
-                    stats.total_stake += buy_price;
-                    total_runs += 1;
-                }
-                return stats;
-            },
-            {
-                lost_contracts: 0,
-                number_of_runs: 0,
-                total_profit: 0,
-                total_payout: 0,
-                total_stake: 0,
-                won_contracts: 0,
-            }
-        );
-        statistics.number_of_runs = total_runs;
-        return statistics;
+    get statistics(): TTransactionStatistics {
+        return computeTransactionStatistics(this.transactions);
     }
 
     toggleTransactionDetailsModal = (is_open: boolean) => {
@@ -119,7 +137,7 @@ export default class TransactionsStore {
     pushTransaction(data: TContractInfo) {
         const is_completed = isEnded(data as ProposalOpenContract);
         const { run_id } = this.root_store.run_panel;
-        
+
         // Use accountID from contract data (set by broadcastContract with api_base.account_info.loginid)
         // With single source of truth, this WILL match client.loginid (no comparison needed)
         const current_account = (data.accountID || this.core?.client?.loginid) as string;

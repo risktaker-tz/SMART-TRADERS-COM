@@ -195,13 +195,15 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
         window.localStorage.removeItem(BUBBLE_LAB_PREFS_KEY);
     });
 
-    it('A01: an accepted Start opens Stats inside Bubble Lab exactly once', async () => {
+    it('A01: an accepted Start opens Stats → Transactions inside Bubble Lab exactly once (BL-05/06/07)', async () => {
         await enableAndExpand();
         fireEvent.click(screen.getByRole('tab', { name: 'Trade' }));
         fireEvent.click(screen.getByRole('button', { name: 'Start' }));
-        // Stats tab is selected as part of the accepted start transition.
+        // Stats tab is selected as part of the accepted start transition, and
+        // the TRANSACTIONS subview (not Summary) is active.
         expect(screen.getByRole('tab', { name: 'Stats' })).toHaveAttribute('aria-selected', 'true');
-        expect(await screen.findByText('Trading summary')).toBeInTheDocument();
+        expect(await screen.findByRole('radio', { name: 'Transactions' })).toHaveAttribute('aria-checked', 'true');
+        expect(screen.queryByRole('heading', { name: 'Summary' })).not.toBeInTheDocument();
         expect(actionsCalls.start).toBe(1);
     });
 
@@ -217,7 +219,8 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
         const startButton = screen.getByRole('button', { name: 'Start' });
         expect(startButton).toBeDisabled();
         expect(screen.getByRole('tab', { name: 'Trade' })).toHaveAttribute('aria-selected', 'true');
-        expect(screen.queryByText('Trading summary')).not.toBeInTheDocument();
+        // A rejected start NEVER navigates to Stats (no false running state).
+        expect(screen.getByRole('tab', { name: 'Stats' })).toHaveAttribute('aria-selected', 'false');
         expect(actionsCalls.start).toBe(0);
     });
 
@@ -252,7 +255,7 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
 
         await enableAndExpand();
         fireEvent.click(screen.getByRole('tab', { name: 'Stats' }));
-        expect(await screen.findByText('Trading summary')).toBeInTheDocument();
+        expect(await screen.findByRole('radio', { name: 'Summary' })).toHaveAttribute('aria-checked', 'true');
 
         const statistics = transactions.statistics;
         expect(statistics.total_stake).toBeCloseTo(3.75, 10);
@@ -282,7 +285,12 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
 
         await enableAndExpand();
         fireEvent.click(screen.getByRole('tab', { name: 'Stats' }));
-        expect(await screen.findByText('Trading summary')).toBeInTheDocument();
+        expect(await screen.findByRole('radio', { name: 'Summary' })).toHaveAttribute('aria-checked', 'true');
+        // A15 (cont.): the ONE clean Summary section — no duplicated session
+        // block, no repeated headings.
+        expect(screen.getAllByRole('heading', { name: 'Summary' })).toHaveLength(1);
+        expect(screen.queryByText('Live session')).not.toBeInTheDocument();
+        expect(screen.queryByText('Open contracts')).not.toBeInTheDocument();
 
         // Open contract appears in Transactions BEFORE settlement, without a
         // fabricated result.
@@ -315,12 +323,6 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
         expect(statistics.number_of_runs).toBe(1);
         expect(statistics.won_contracts).toBe(1);
         expect(statistics.total_profit).toBe(1.9);
-
-        // The live open-contract registry (drawer Summary equivalent).
-        act(() => {
-            mock_store.summary_card.onBotContractEvent(contractFixture('11', { buy_price: 2.5, payout: 4.7 }) as never);
-        });
-        expect(await screen.findByText('#11')).toBeInTheDocument();
     });
 
     it('A05/A16: Journal subview renders the canonical journal stream, newest first', async () => {
@@ -359,9 +361,91 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
         const stop = await screen.findByRole('button', { name: 'Stop' });
         fireEvent.click(stop);
         expect(actionsCalls.stop).toBe(1);
-        // Once the lab reports the session stopped, the Stats Stop control
-        // stands down — repeated clicks cannot duplicate the stop operation.
-        await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument());
+        // Once the lab reports the session stopped, the persistent control
+        // stands down to its IDLE action — Start (never a contradictory or
+        // vanished control); repeated Stop clicks cannot duplicate the stop.
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Start' })).toBeInTheDocument());
+        expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument();
+    });
+
+    it('Correction 5: the execution control is visible in EVERY Stats subview and Start dispatches from Stats (BL-23/24/25)', async () => {
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: 'Stats' }));
+        // Idle → the persistent control shows Start in Summary.
+        const startInSummary = await screen.findByRole('button', { name: 'Start' });
+        expect(startInSummary).toBeEnabled();
+
+        // Still present in Transactions…
+        fireEvent.click(screen.getByRole('radio', { name: 'Transactions' }));
+        expect(screen.getByRole('button', { name: 'Start' })).toBeInTheDocument();
+        // …and in Journal.
+        fireEvent.click(screen.getByRole('radio', { name: 'Journal' }));
+        expect(screen.getByRole('button', { name: 'Start' })).toBeInTheDocument();
+
+        // Starting from Stats dispatches the authoritative start exactly once;
+        // on acceptance the control maps to Stop (and no duplicate Start fires).
+        fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+        expect(actionsCalls.start).toBe(1);
+        expect(await screen.findByRole('button', { name: 'Stop' })).toBeInTheDocument();
+        expect(actionsCalls.start).toBe(1);
+    });
+
+    it('Correction 3: Clear Bubble Lab history resets the scoped presentation WITHOUT touching the drawer stores (BL-11/12/14/15)', async () => {
+        const transactions = mock_store.transactions;
+        const settledBeforeClear = Math.floor(Date.now() / 1000) - 120; // broker sell stamp, epoch seconds
+        act(() => {
+            transactions.onBotContractEvent(
+                contractFixture('1', {
+                    buy_price: 2.5,
+                    payout: 4.7,
+                    bid_price: 4.7,
+                    profit: 2.2,
+                    is_sold: 1,
+                    status: 'sold',
+                    sell_time: settledBeforeClear,
+                    purchase_time: settledBeforeClear - 30,
+                }) as never
+            );
+            transactions.onBotContractEvent(
+                contractFixture('2', {
+                    buy_price: 1.25,
+                    profit: -1.25,
+                    is_sold: 1,
+                    status: 'sold',
+                    sell_time: settledBeforeClear,
+                    purchase_time: settledBeforeClear - 30,
+                }) as never
+            );
+            // One OPEN contract — an outstanding obligation that must remain
+            // visible after the clear (BL-14).
+            transactions.onBotContractEvent(contractFixture('3', { buy_price: 2 }) as never);
+        });
+
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: 'Alerts' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Clear Bubble Lab history' }));
+        // Concise success indication after the operation succeeded.
+        expect(await screen.findByText(/Bubble Lab history cleared/i)).toBeInTheDocument();
+
+        // The authoritative store is untouched — the original drawer keeps
+        // every record and its totals (BL-15).
+        expect(transactions.statistics.number_of_runs).toBe(2);
+        expect(transactions.transactions.length).toBe(3);
+
+        // Bubble Lab's scoped presentation returns to the clean state: the
+        // open obligation stays visible, settled history is gone.
+        fireEvent.click(screen.getByRole('tab', { name: 'Stats' }));
+        fireEvent.click(screen.getByRole('radio', { name: 'Summary' }));
+        await waitFor(() => expect(screen.getAllByText('0.00 USD').length).toBeGreaterThanOrEqual(1));
+        expect(transactions.statistics.won_contracts).toBe(1); // drawer unchanged
+        fireEvent.click(screen.getByRole('radio', { name: 'Transactions' }));
+        expect(await screen.findByText('Open…')).toBeInTheDocument();
+        expect(screen.queryByText(/#1 ·/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/#2 ·/)).not.toBeInTheDocument();
+
+        // The boundary persists with Bubble Lab's preferences (BL-13 reload).
+        const prefs = JSON.parse(window.localStorage.getItem('bubble_lab_prefs') || '{}');
+        expect(prefs.historyResetAt).toBeGreaterThan(0);
     });
 
     it('C-parity: the market select preserves Trading Lab grouping with optgroups', async () => {

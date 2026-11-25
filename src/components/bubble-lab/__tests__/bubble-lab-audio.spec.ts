@@ -1,24 +1,24 @@
-// Bubble Lab premium settlement & reactive audio — manager + catalog specs
-// (follow-up acceptance tests 1, 3–7, 11, 12, 15, 16).
+// Bubble Lab premium settlement audio — manager + catalog specs
+// (correction 6 revision: the reactive/ambient feature is REMOVED; these
+// specs prove the 20 settlement cues survive intact and no reactive surface
+// remains in the audio module).
 //
 // A stub Audio element records play/pause/ended behavior so the bounded
-// manager's serialized queue, dedupe registry, cooldowns and stop paths can
-// be verified without real playback.
-import { existsSync, statSync } from 'fs';
+// manager's serialized queue and dedupe registry can be verified without
+// real playback.
+import { existsSync, readdirSync, statSync } from 'fs';
 import path from 'path';
 import {
-    getReactiveSoundById,
     getSettlementSoundById,
     playBubbleLabPreview,
-    playBubbleLabReactiveCue,
     playBubbleLabSettlementCue,
-    REACTIVE_SOUNDS,
     resetBubbleLabAudioManagerForTests,
     SETTLEMENT_LOSS_SOUNDS,
     SETTLEMENT_WIN_SOUNDS,
     stopAllBubbleLabAudio,
     stopBubbleLabPreview,
 } from '../bubble-lab-audio';
+import * as audioModule from '../bubble-lab-audio';
 import { DEFAULT_PREFS, setBubbleLabEnabled, updateBubbleLabPrefs } from '../bubble-lab-preference';
 
 class StubAudio {
@@ -52,7 +52,7 @@ const settlePlayback = () => {
     if (element?.onended) element.onended();
 };
 
-describe('Bubble Lab audio catalog (acceptance test 1)', () => {
+describe('Bubble Lab audio catalog (acceptance test 1 / BL-28)', () => {
     it('contains exactly 10 unique win and 10 unique loss settlement cues, all bundled locally', () => {
         expect(SETTLEMENT_WIN_SOUNDS).toHaveLength(10);
         expect(SETTLEMENT_LOSS_SOUNDS).toHaveLength(10);
@@ -70,22 +70,22 @@ describe('Bubble Lab audio catalog (acceptance test 1)', () => {
         expect(new Set(SETTLEMENT_LOSS_SOUNDS.map(sound => sound.label)).size).toBe(10);
     });
 
-    it('contains a curated reactive collection with every category represented', () => {
-        expect(REACTIVE_SOUNDS.length).toBeGreaterThanOrEqual(8);
-        const categories = new Set(REACTIVE_SOUNDS.map(cue => cue.category));
-        expect(categories.has('thinking')).toBe(true);
-        expect(categories.has('float')).toBe(true);
-        expect(categories.has('movement')).toBe(true);
-        REACTIVE_SOUNDS.forEach(cue => {
-            expect(existsSync(path.join(audioFilesDir, cue.file))).toBe(true);
-            expect(getReactiveSoundById(cue.id)).toBeTruthy();
-        });
-    });
-
     it('every catalog entry resolves through the getters', () => {
         expect(getSettlementSoundById('bl-win-01', 'win')?.file).toBe('win-01.mp3');
         expect(getSettlementSoundById('bl-loss-01', 'loss')?.file).toBe('loss-01.mp3');
         expect(getSettlementSoundById('bl-win-01', 'loss')).toBeNull();
+    });
+
+    it('the bundled audio directory holds EXACTLY the 20 settlement assets (BL-27/BL-28)', () => {
+        const files = readdirSync(audioFilesDir)
+            .filter(name => name.endsWith('.mp3'))
+            .sort();
+        expect(files).toHaveLength(20);
+        files.forEach(file => expect(file).toMatch(/^(win|loss)-\d{2}\.mp3$/));
+        // Correction 6: no reactive/ambient exports remain on the module.
+        expect(audioModule).not.toHaveProperty('REACTIVE_SOUNDS');
+        expect(audioModule).not.toHaveProperty('playBubbleLabReactiveCue');
+        expect(audioModule).not.toHaveProperty('getReactiveSoundById');
     });
 });
 
@@ -154,42 +154,8 @@ describe('Bubble Lab audio manager (acceptance tests 3–7, 11, 12, 16)', () => 
         expect(playedElements.length).toBeLessThanOrEqual(3); // current + queue cap
     });
 
-    it('a settlement alert interrupts reactive playback (priority)', () => {
-        updateBubbleLabPrefs({ settlementAudioEnabled: true, reactiveAudioEnabled: true });
-        playBubbleLabReactiveCue('bl-reactive-float-01');
-        const reactiveElement = StubAudio.lastPlayed;
-        expect(reactiveElement?.pause.mock.calls.length ?? 0).toBeGreaterThanOrEqual(0);
-        playBubbleLabSettlementCue('win', 'contract-9');
-        expect(StubAudio.lastPlayed?.src).toContain('win-01.mp3');
-    });
-
-    it('reactive cues respect the toggle, the global gap and per-cue cooldowns', () => {
-        updateBubbleLabPrefs({ settlementAudioEnabled: false, reactiveAudioEnabled: true });
-        playBubbleLabReactiveCue('bl-reactive-think-01');
-        expect(StubAudio.lastPlayed?.src).toContain('reactive-think-01.mp3');
-        // Same cue inside its cooldown: silent.
-        playBubbleLabReactiveCue('bl-reactive-think-01');
-        expect(StubAudio.instances.filter(instance => instance.play.mock.calls.length)).toHaveLength(1);
-    });
-
-    it('reactive cues are silent when disabled or the tab is hidden', () => {
-        updateBubbleLabPrefs({ reactiveAudioEnabled: false });
-        playBubbleLabReactiveCue('bl-reactive-think-01');
-        expect(StubAudio.instances.filter(instance => instance.play.mock.calls.length)).toHaveLength(0);
-
-        updateBubbleLabPrefs({ reactiveAudioEnabled: true });
-        const visibility = document.hidden;
-        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
-        try {
-            playBubbleLabReactiveCue('bl-reactive-float-01');
-            expect(StubAudio.instances.filter(instance => instance.play.mock.calls.length)).toHaveLength(0);
-        } finally {
-            Object.defineProperty(document, 'hidden', { value: visibility, configurable: true });
-        }
-    });
-
     it('previews are user-initiated auditions that work with toggles OFF and stop the previous preview', () => {
-        updateBubbleLabPrefs({ settlementAudioEnabled: false, reactiveAudioEnabled: false });
+        updateBubbleLabPrefs({ settlementAudioEnabled: false });
         playBubbleLabPreview('bl-win-03');
         expect(StubAudio.lastPlayed?.src).toContain('win-03.mp3');
         playBubbleLabPreview('bl-loss-03');
@@ -199,8 +165,20 @@ describe('Bubble Lab audio manager (acceptance tests 3–7, 11, 12, 16)', () => 
         stopBubbleLabPreview();
     });
 
+    it('all 10 win and all 10 loss cues remain selectable AND playable (BL-28)', () => {
+        updateBubbleLabPrefs({ settlementAudioEnabled: false }); // previews play regardless
+        SETTLEMENT_WIN_SOUNDS.forEach(sound => {
+            playBubbleLabPreview(sound.id);
+            expect(StubAudio.lastPlayed?.src).toContain(sound.file);
+        });
+        SETTLEMENT_LOSS_SOUNDS.forEach(sound => {
+            playBubbleLabPreview(sound.id);
+            expect(StubAudio.lastPlayed?.src).toContain(sound.file);
+        });
+    });
+
     it('stopAllBubbleLabAudio stops everything; menu OFF suppresses future Bubble Lab audio', () => {
-        updateBubbleLabPrefs({ settlementAudioEnabled: true, reactiveAudioEnabled: true });
+        updateBubbleLabPrefs({ settlementAudioEnabled: true });
         setBubbleLabEnabled(true);
         playBubbleLabSettlementCue('win', 'stop-all-1');
         const element = StubAudio.lastPlayed;
@@ -219,12 +197,20 @@ describe('Bubble Lab audio manager (acceptance tests 3–7, 11, 12, 16)', () => 
         expect(playedElements).toHaveLength(2);
     });
 
-    it('both toggles default OFF and persist independently', () => {
+    it('the settlement toggle defaults OFF and persists; removed reactive keys never persist', () => {
         expect(DEFAULT_PREFS.settlementAudioEnabled).toBe(false);
-        expect(DEFAULT_PREFS.reactiveAudioEnabled).toBe(false);
         updateBubbleLabPrefs({ settlementAudioEnabled: true });
+        // A stale reactive key left by an older build is scrubbed on load and
+        // never written back (correction 6 cleanup).
+        window.localStorage.setItem(
+            'bubble_lab_prefs',
+            JSON.stringify({ ...DEFAULT_PREFS, settlementAudioEnabled: true, reactiveAudioEnabled: true })
+        );
+        updateBubbleLabPrefs({ winSoundId: 'bl-win-05' });
         const prefs = JSON.parse(window.localStorage.getItem('bubble_lab_prefs') || '{}');
         expect(prefs.settlementAudioEnabled).toBe(true);
-        expect(prefs.reactiveAudioEnabled).toBe(false);
+        expect(prefs.winSoundId).toBe('bl-win-05');
+        expect('reactiveAudioEnabled' in prefs).toBe(false);
+        expect('reactiveVolume' in prefs).toBe(false);
     });
 });

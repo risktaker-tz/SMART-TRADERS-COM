@@ -18,10 +18,10 @@ import { LogTypes, MessageTypes } from '@/external/bot-skeleton/constants/messag
 import { getContractTypeName } from '@/external/bot-skeleton/utils/contract';
 import { useStore } from '@/hooks/useStore';
 import { getTransactionIdentity } from '@/stores/transaction-identity';
+import { computeTransactionStatistics } from '@/stores/transactions-store';
+import { getSymbolDisplayNameSync } from '@/utils/symbol-display-name';
 import {
     playBubbleLabPreview,
-    playBubbleLabReactiveCue,
-    REACTIVE_SOUNDS,
     SETTLEMENT_LOSS_SOUNDS,
     SETTLEMENT_WIN_SOUNDS,
     stopAllBubbleLabAudio,
@@ -35,6 +35,7 @@ import {
     pushBubbleLabEvent,
     subscribeBubbleLab,
     TBubbleLabContext,
+    TBubbleLabDurationSupport,
     TBubbleLabEvent,
     TBubbleLabMarketOption,
 } from './bubble-lab-bridge';
@@ -74,6 +75,87 @@ const DURATION_UNIT_LIMITS: Record<string, { min: number; max: number; label: st
     d: { min: 1, max: 365, label: 'Days' },
 };
 
+/**
+ * Resolve the duration controls for the CURRENT contract/market (addendum).
+ * The authoritative source is `context.durationSupport` — built by the
+ * Trading Lab from the same helpers its own card renders (per-contract unit
+ * options, verified limits, Boom/Crash provider ranges). The legacy static
+ * table applies only when a context without duration support is rendered
+ * (historical test fixtures), never in the live app.
+ */
+type TResolvedDurationSupport = {
+    /** False → the contract exposes no shared duration control at all. */
+    visible: boolean;
+    /** True while provider capability is not yet known (Boom/Crash before
+     *  discovery completes) — fields render but stay disabled, mirroring the
+     *  lab card's own behavior. */
+    disabled: boolean;
+    units: { value: string; label: string }[];
+    limitsFor: (unit: string) => { min: number; max: number };
+    allowed: TBubbleLabDurationSupport['allowed'];
+};
+
+const resolveDurationSupport = (context: TBubbleLabContext): TResolvedDurationSupport | null => {
+    const support: TBubbleLabDurationSupport | undefined = context.durationSupport;
+    if (support) {
+        if (support.hidden) return null;
+        return {
+            visible: true,
+            disabled: support.units.length === 0,
+            units: support.units,
+            limitsFor: (unit: string) => support.limits?.[unit] || { min: 1, max: 10 },
+            allowed: support.allowed,
+        };
+    }
+    // Legacy fixtures without published support — the historical static table.
+    const units = Object.entries(DURATION_UNIT_LIMITS).map(([value, meta]) => ({ value, label: meta.label }));
+    return {
+        visible: true,
+        disabled: false,
+        units,
+        limitsFor: (unit: string) => DURATION_UNIT_LIMITS[unit] || { min: 1, max: 10 },
+        allowed: null,
+    };
+};
+
+/**
+ * Whether a duration value is valid for the selected unit (addendum).
+ * Boom/Crash provider ranges are discrete — a value must fall inside one of
+ * the advertised ranges; plain contracts use the continuous min/max bounds.
+ * Reports the SAME verdict the lab's own purchase gate enforces (the gate
+ * remains authoritative — an out-of-range value is visible but can never
+ * reach a proposal).
+ */
+const describeDurationValidity = (
+    value: number,
+    unit: string,
+    limitsFor: (unit: string) => { min: number; max: number },
+    allowed: TBubbleLabDurationSupport['allowed']
+): { ok: boolean; reason: string } => {
+    const limits = limitsFor(unit);
+    if (!Number.isSafeInteger(value) || value < 1) {
+        return { ok: false, reason: 'the duration must be a whole number of at least 1' };
+    }
+    const ranges = allowed?.[unit];
+    if (ranges && ranges.length) {
+        const inside = ranges.some(range => value >= range.min && value <= range.max);
+        if (!inside) {
+            const bounds = ranges
+                .map(range => (range.min === range.max ? `${range.min}` : `${range.min}-${range.max}`))
+                .join(', ');
+            return {
+                ok: false,
+                reason: `the duration must be ${ranges.length === 1 ? `between ${ranges[0].min} and ${ranges[0].max}` : `one of: ${bounds}`}`,
+            };
+        }
+        return { ok: true, reason: '' };
+    }
+    if (value < limits.min || value > limits.max) {
+        return { ok: false, reason: `the duration must be between ${limits.min} and ${limits.max}` };
+    }
+    return { ok: true, reason: '' };
+};
+
 const MM_OPTIONS = [
     { value: 'none', label: 'None' },
     { value: 'martingale', label: 'Martingale' },
@@ -107,12 +189,16 @@ type TTab = 'trade' | 'settings' | 'stats' | 'alerts';
 type TAlertFilter = 'all' | 'trades' | 'warnings';
 type TStatsSubview = 'summary' | 'transactions' | 'journal';
 
-/** Compact transaction row drawn from the authoritative transactions store. */
+/** Compact transaction row drawn from the authoritative transactions store.
+    Columns mirror the real drawer's Transactions tab (Type · Entry/Exit spot
+    · Buy price · P/L) plus the row meta the drawer surfaces in its popover
+    (contract identity, market display name, purchase timestamp). */
 type TStatsTransactionRow = {
     key: string;
     reference: string;
     typeName: string;
     market: string;
+    purchaseTime: string;
     entrySpot: string;
     exitSpot: string;
     stake: number;
@@ -215,11 +301,23 @@ const buildStatsTransactionRows = (
         const identity = getTransactionIdentity(contract);
         const profit = Number(contract.profit) || 0;
         const isCompleted = Boolean(contract.is_completed);
+        // The drawer's popover shows display_name / the synced symbol name —
+        // the same presentation is used here.
+        const symbolText = String(contract.underlying_symbol || '');
+        const market =
+            String(contract.display_name || '') ||
+            (symbolText ? getSymbolDisplayNameSync(symbolText) : '') ||
+            symbolText;
+        // The store persists the broker's purchase stamp as a formatted GMT
+        // string — shown compactly, same information as the drawer's
+        // "Start time" popover row.
+        const purchaseTime = String(contract.date_start || '').replace(/\s*\[?GMT\]?\s*$/, '');
         rows.push({
             key: String(identity ?? contract.contract_id ?? contract.id ?? rows.length),
             reference: String(identity ?? contract.contract_id ?? contract.id ?? '—'),
             typeName: String(getContractTypeName(contract)),
-            market: String(contract.underlying_symbol || contract.display_name || ''),
+            market,
+            purchaseTime,
             entrySpot: String(contract.entry_spot ?? contract.entry_tick ?? '—'),
             exitSpot: String(contract.exit_spot ?? contract.exit_tick ?? '—'),
             stake: Number(contract.buy_price) || 0,
@@ -494,6 +592,95 @@ const SelectInput: React.FC<{
     </label>
 );
 
+// ─── Duration fields (addendum) ─────────────────────────────────────────
+// The EXACT duration controls the selected contract and market support:
+// value + unit rendered from the authoritative durationSupport (per-contract
+// units, verified limits, Boom/Crash provider ranges). Both Bubble Lab tabs
+// (Trade and Settings) render the same component and patch the SAME stored
+// configuration the Trading Lab card applies — every edit is synchronized
+// with the lab, and the former "Editable on the Trade tab" restriction is
+// gone. Units the contract does not support are never offered.
+
+const DurationFields: React.FC<{ context: TBubbleLabContext; idPrefix?: string }> = ({
+    context,
+    idPrefix = 'bl-duration',
+}) => {
+    const actions = getBubbleLabActions();
+    const config = context.config;
+    const support = resolveDurationSupport(context);
+    if (!support || !support.visible) return null; // contract exposes no shared duration control
+    const disabled = support.disabled || !actions;
+    const limits = support.limitsFor(config.durationUnit);
+    const validity = describeDurationValidity(
+        config.purchaseDuration,
+        config.durationUnit,
+        support.limitsFor,
+        support.allowed
+    );
+    // Unit switches keep the value when it is valid in the new unit, exactly
+    // like the lab's own unit dropdown; otherwise the new unit's own minimum.
+    const changeUnit = (nextUnit: string) => {
+        if (!actions || support.disabled) return;
+        const nextLimits = support.limitsFor(nextUnit);
+        const kept = describeDurationValidity(config.purchaseDuration, nextUnit, support.limitsFor, support.allowed);
+        actions.patchConfig(
+            kept.ok
+                ? { durationUnit: nextUnit }
+                : {
+                      durationUnit: nextUnit,
+                      purchaseDuration: Math.min(nextLimits.max, Math.max(nextLimits.min, config.purchaseDuration)),
+                  }
+        );
+    };
+
+    return (
+        <label className='bl-field'>
+            <FieldLabel>Duration</FieldLabel>
+            <div className='bl-duration-row'>
+                <EditableNumberInput
+                    id={`${idPrefix}-value`}
+                    label='Duration value'
+                    value={config.purchaseDuration}
+                    min={limits.min}
+                    max={limits.max}
+                    integer
+                    disabled={disabled}
+                    onChange={value => actions?.patchConfig({ purchaseDuration: value })}
+                />
+                <select
+                    className='bl-field__input bl-field__input--select'
+                    value={config.durationUnit}
+                    aria-label='Duration unit'
+                    disabled={disabled}
+                    onChange={event => changeUnit(event.target.value)}
+                >
+                    {support.units.map(option => (
+                        <option key={option.value} value={option.value}>
+                            {option.label}
+                        </option>
+                    ))}
+                </select>
+            </div>
+            {support.disabled ? (
+                <span className='bl-field__hint'>
+                    Select the market first — the provider sets the allowed duration for each market.
+                </span>
+            ) : !validity.ok ? (
+                <span className='bl-field__hint bl-field__hint--warn'>
+                    Not valid: {validity.reason}. The purchase gate keeps this duration from reaching a proposal until
+                    it is corrected.
+                </span>
+            ) : (
+                <span className='bl-field__hint'>
+                    {`Verified for ${context.contractLabel}: ${limits.min}–${limits.max} ${
+                        support.units.find(option => option.value === config.durationUnit)?.label || config.durationUnit
+                    }`}
+                </span>
+            )}
+        </label>
+    );
+};
+
 // ─── Trade tab ──────────────────────────────────────────────────────────
 
 const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void }> = ({ context, onStartIntent }) => {
@@ -503,7 +690,6 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
     const usesPrediction = Boolean(contractOption?.uses_prediction);
     const usesBarrier = Boolean(contractOption?.uses_digit_barrier);
     const predictionValue = config.prediction || '';
-    const durationUnit = DURATION_UNIT_LIMITS[config.durationUnit] || DURATION_UNIT_LIMITS.t;
     const invalidVersion = useInvalidFieldBlocker();
     const invalidMessages = invalidVersion >= 0 ? getInvalidFieldMessages() : [];
     const marketGroups = useMemo(() => groupMarketOptions(context.marketOptions), [context.marketOptions]);
@@ -619,32 +805,10 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
                     step={0.01}
                     onChange={value => actions.patchConfig({ baseStake: value })}
                 />
-                <label className='bl-field'>
-                    <FieldLabel>Duration</FieldLabel>
-                    <div className='bl-duration-row'>
-                        <EditableNumberInput
-                            id='bl-duration'
-                            label='Duration value'
-                            value={config.purchaseDuration}
-                            min={durationUnit.min}
-                            max={durationUnit.max}
-                            integer
-                            onChange={value => actions.patchConfig({ purchaseDuration: value })}
-                        />
-                        <select
-                            className='bl-field__input bl-field__input--select'
-                            value={config.durationUnit}
-                            aria-label='Duration unit'
-                            onChange={event => actions.patchConfig({ durationUnit: event.target.value })}
-                        >
-                            {Object.entries(DURATION_UNIT_LIMITS).map(([unit, limits]) => (
-                                <option key={unit} value={unit}>
-                                    {limits.label}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-                </label>
+                {/* Addendum: the authoritative duration controls for THIS
+                    contract and market — value, unit and provider ranges —
+                    synced with the Trading Lab's stored configuration. */}
+                <DurationFields context={context} idPrefix='bl-trade-duration' />
             </div>
 
             {contractOption?.has_dedicated_controls && (
@@ -806,14 +970,11 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                     disabled={isRunning}
                     onChange={value => actions.patchConfig({ tickSpeed: value })}
                 />
-                <div className='bl-field bl-field--static'>
-                    <FieldLabel>Duration</FieldLabel>
-                    <span className='bl-field__value'>
-                        {config.purchaseDuration}{' '}
-                        {DURATION_UNIT_LIMITS[config.durationUnit]?.label || config.durationUnit}
-                    </span>
-                    <span className='bl-field__hint'>Editable on the Trade tab.</span>
-                </div>
+                {/* Addendum: duration is editable HERE too — the same
+                    authoritative controls as the Trade tab, synced with the
+                    Trading Lab. The former read-only "Editable on the Trade
+                    tab" restriction is removed. */}
+                <DurationFields context={context} idPrefix='bl-settings-duration' />
             </div>
             <p className='bl-note' role='note'>
                 These are the Trade Settings the lab itself uses — every edit here updates the same stored configuration
@@ -821,11 +982,12 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                 tool-specific options stay in their Trading Lab cards.
             </p>
 
-            {/* ── Premium settlement & reactive audio (follow-up §4/§5). ──
-                Selections never auto-play; previews are explicit user
-                auditions that work while automatic audio is OFF; preferences
-                persist with Bubble Lab's own storage, separate from the
-                normal Trading Lab sound preferences. */}
+            {/* ── Premium settlement sounds (follow-up §4; correction 6
+                removed the reactive/ambient section entirely). Selections
+                never auto-play; previews are explicit user auditions that
+                work while automatic audio is OFF; preferences persist with
+                Bubble Lab's own storage, separate from the normal Trading
+                Lab sound preferences. */}
             <div className='bl-section'>
                 <h3 className='bl-section__title'>Settlement Sounds</h3>
                 <SwitchRow
@@ -865,52 +1027,6 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                     </button>
                 </div>
             </div>
-            <div className='bl-section'>
-                <h3 className='bl-section__title'>Reactive / Ambient Sounds</h3>
-                <SwitchRow
-                    label='Reactive audio'
-                    checked={prefs.reactiveAudioEnabled}
-                    onChange={checked => {
-                        if (!checked) stopAllBubbleLabAudio();
-                        updateBubbleLabPrefs({ reactiveAudioEnabled: checked });
-                    }}
-                    hint='Subtle robot character cues (thinking, floating, movement) with natural quiet gaps. Off by default.'
-                />
-                <div className='bl-field'>
-                    <FieldLabel>Reactive volume</FieldLabel>
-                    <div className='bl-volume-row'>
-                        <input
-                            className='bl-volume-row__input'
-                            type='range'
-                            min={0}
-                            max={100}
-                            step={1}
-                            value={Math.round(Math.min(1, Math.max(0, prefs.reactiveVolume)) * 100)}
-                            aria-label='Reactive volume'
-                            onChange={event =>
-                                updateBubbleLabPrefs({ reactiveVolume: Number(event.target.value) / 100 })
-                            }
-                        />
-                        <span className='bl-volume-row__value'>
-                            {Math.round(Math.min(1, Math.max(0, prefs.reactiveVolume)) * 100)}%
-                        </span>
-                    </div>
-                </div>
-                <div className='bl-actions'>
-                    <button
-                        type='button'
-                        className='bl-btn bl-btn--ghost bl-btn--small'
-                        onClick={() => {
-                            // Cycle one curated cue per press — an explicit user
-                            // audition, never an automatic settlement event.
-                            const cue = REACTIVE_SOUNDS[Date.now() % REACTIVE_SOUNDS.length];
-                            playBubbleLabPreview(cue.id);
-                        }}
-                    >
-                        Preview reactive sound
-                    </button>
-                </div>
-            </div>
         </div>
     );
 };
@@ -918,17 +1034,74 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
 // ─── Stats tab (Improvement A: drawer-equivalent live monitoring) ───────
 // Three dedicated subviews — Summary, Transactions, Journal — fed by the SAME
 // authoritative stores the Trading Lab drawer reads (transactions, journal,
-// summary_card). No second accounting model: totals are the store's own
-// `statistics` getter, rows are the store's own records, and Stop dispatches
-// the exact existing authoritative stop action. The toolbar (and with it the
-// Stop button) stays FIXED above the scrollable subview content so scrolling
-// can never hide the only accessible Stop.
+// summary_card). No second accounting model: totals come from the store's own
+// statistics reduction (computeTransactionStatistics — the ONE implementation
+// the drawer renders), rows are the store's own records, and execution
+// dispatches the exact existing authoritative actions. The toolbar (and with
+// it the persistent Start/Stop control) stays FIXED above the scrollable
+// subview content so scrolling can never hide the only accessible control.
+//
+// Correction 3 — Bubble Lab presentation-history boundary: "Clear Bubble Lab
+// history" sets a persisted epoch marker. Stats render only records inside
+// this presentation scope (open obligations ALWAYS remain visible). The
+// canonical transaction/journal stores, the broker ledger and the original
+// Trading Lab drawer are never touched.
 
 const STATS_TRANSACTION_LIMIT = 120;
 const STATS_JOURNAL_LIMIT = 80;
 
+/**
+ * Epoch ms of a contract's most recent lifecycle event, using the broker's
+ * own stamps (seconds): sell_time for a settled contract, purchase_time
+ * otherwise. 0 when the record carries no usable stamp (fail-open — the row
+ * stays visible rather than hiding a financial record).
+ */
+const getContractBoundaryEpoch = (contract: TContractInfo): number => {
+    const sellTime = Number((contract as unknown as Record<string, unknown>).sell_time);
+    if (Number.isFinite(sellTime) && sellTime > 0) return sellTime * 1000;
+    const purchaseTime = Number((contract as unknown as Record<string, unknown>).purchase_time);
+    if (Number.isFinite(purchaseTime) && purchaseTime > 0) return purchaseTime * 1000;
+    return 0;
+};
+
+/**
+ * Whether a transaction record is inside Bubble Lab's presentation scope.
+ * Unsettled contracts are active obligations — they are ALWAYS visible, even
+ * when purchased before the boundary, and their later settlement reconciles
+ * into the post-clear reporting scope (settled after the marker → included).
+ */
+const isContractInBubbleLabScope = (contract: TContractInfo, boundary: number): boolean => {
+    if (!boundary) return true;
+    if (!contract.is_completed) return true;
+    const epoch = getContractBoundaryEpoch(contract);
+    return !epoch || epoch >= boundary;
+};
+
+/**
+ * Epoch ms of a canonical journal message from its GMT date + time stamps.
+ * 0 when the stamps are missing/unparseable (fail-open — visible).
+ */
+const JOURNAL_TIME_RE = /((?:\d{4})-(?:\d{1,2})-(?:\d{1,2}))[ T]+(\d{1,2}):(\d{2}):(\d{2})/;
+const getJournalBoundaryEpoch = (item: { date?: unknown; time?: unknown }): number => {
+    const dateText = typeof item.date === 'string' ? item.date : '';
+    const timeText = typeof item.time === 'string' ? item.time : '';
+    const match = JOURNAL_TIME_RE.exec(`${dateText} ${timeText}`);
+    if (!match) return 0;
+    const [, datePart, hh, mm, ss] = match;
+    const [year, month, day] = datePart.split('-').map(Number);
+    if (!year || !month || !day) return 0;
+    // Journal stamps are GMT — build the epoch in UTC (deterministic across
+    // browsers; no locale-dependent Date.parse).
+    return Date.UTC(year, month - 1, day, Number(hh), Number(mm), Number(ss));
+};
+
+/**
+ * Correction 1 — the ONE Summary section: exactly the six drawer metrics,
+ * identical labels, ordering, Money formatting and sign coloring as the
+ * Trading Lab drawer's StatisticsSummary. No duplicated headings, no second
+ * session block, no repeated statistics.
+ */
 const StatsSummarySubview: React.FC<{
-    context: TBubbleLabContext;
     statistics: {
         total_stake: number;
         total_payout: number;
@@ -937,151 +1110,46 @@ const StatsSummarySubview: React.FC<{
         won_contracts: number;
         total_profit: number;
     };
-    openContracts: TContractInfo[];
-}> = ({ context, statistics, openContracts }) => {
-    const session = context.session;
-    const net = session.sessionPnl;
-    const grossWin = session.grossWin;
-    const grossLoss = session.grossLoss;
-    const currency = context.currency;
-
-    return (
-        <>
-            <p className='bl-scope'>
-                Live session — {context.contractLabel} on {context.symbolName || context.symbol}. Counters agree with
-                the Trading Lab drawer at every purchase and settlement.
-            </p>
-            <div className='bl-section'>
-                <h3 className='bl-section__title'>Trading summary</h3>
-                <div className='bl-stats-grid'>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>Total stake</span>
-                        <span className='bl-stat-card__value'>
-                            <Money amount={statistics.total_stake} currency={currency} show_currency />
-                        </span>
-                    </div>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>Total payout</span>
-                        <span className='bl-stat-card__value'>
-                            <Money amount={statistics.total_payout} currency={currency} show_currency />
-                        </span>
-                    </div>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>No. of runs</span>
-                        <span className='bl-stat-card__value'>{statistics.number_of_runs}</span>
-                    </div>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>Contracts lost</span>
-                        <span className='bl-stat-card__value'>{statistics.lost_contracts}</span>
-                    </div>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>Contracts won</span>
-                        <span className='bl-stat-card__value'>{statistics.won_contracts}</span>
-                    </div>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>Total profit/loss</span>
-                        <span
-                            className={`bl-stat-card__value ${statistics.total_profit > 0 ? 'is-positive' : statistics.total_profit < 0 ? 'is-negative' : ''}`}
-                        >
-                            <Money amount={statistics.total_profit} currency={currency} has_sign show_currency />
-                        </span>
-                    </div>
-                </div>
+    currency: string;
+}> = ({ statistics, currency }) => (
+    <div className='bl-section'>
+        <h3 className='bl-section__title'>Summary</h3>
+        <div className='bl-stats-grid'>
+            <div className='bl-stat-card'>
+                <span className='bl-stat-card__label'>Total stake</span>
+                <span className='bl-stat-card__value'>
+                    <Money amount={statistics.total_stake} currency={currency} show_currency />
+                </span>
             </div>
-            <div className='bl-section'>
-                <h3 className='bl-section__title'>Live session</h3>
-                <div className='bl-stats-grid'>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>Net realized P/L</span>
-                        <span
-                            className={`bl-stat-card__value ${net > 0 ? 'is-positive' : net < 0 ? 'is-negative' : ''}`}
-                        >
-                            {formatMoney(net, currency)}
-                        </span>
-                    </div>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>Gross realized profit</span>
-                        <span className='bl-stat-card__value is-positive'>{formatMoney(grossWin, currency)}</span>
-                    </div>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>Gross realized loss</span>
-                        <span className='bl-stat-card__value is-negative'>
-                            {grossLoss > 0 ? `-${formatMoney(grossLoss, currency)}` : formatMoney(0, currency)}
-                        </span>
-                    </div>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>Wins</span>
-                        <span className='bl-stat-card__value'>{session.wins}</span>
-                    </div>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>Losses</span>
-                        <span className='bl-stat-card__value'>{session.losses}</span>
-                    </div>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>Total trades</span>
-                        <span className='bl-stat-card__value'>{session.totalTrades}</span>
-                    </div>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>Current stake</span>
-                        <span className='bl-stat-card__value'>{formatMoney(session.currentStake, currency)}</span>
-                    </div>
-                    <div className='bl-stat-card'>
-                        <span className='bl-stat-card__label'>Last settlement</span>
-                        <span
-                            className={`bl-stat-card__value ${session.lastProfit > 0 ? 'is-positive' : session.lastProfit < 0 ? 'is-negative' : ''}`}
-                        >
-                            {session.totalTrades > 0 ? formatMoney(session.lastProfit, currency) : '—'}
-                        </span>
-                    </div>
-                </div>
-                {session.isRunning && (
-                    <p className='bl-note' role='status'>
-                        Session is running. Counters update on each confirmed settlement.
-                    </p>
-                )}
-                {!session.isRunning && session.totalTrades > 0 && (
-                    <p className='bl-note' role='note'>
-                        Session stopped. Settled results are kept until you press Reset session or start again.
-                    </p>
-                )}
+            <div className='bl-stat-card'>
+                <span className='bl-stat-card__label'>Total payout</span>
+                <span className='bl-stat-card__value'>
+                    <Money amount={statistics.total_payout} currency={currency} show_currency />
+                </span>
             </div>
-            <div className='bl-section'>
-                <h3 className='bl-section__title'>Open contracts</h3>
-                {openContracts.length === 0 ? (
-                    <p className='bl-card__empty'>
-                        No open contracts. Purchased contracts appear here immediately on confirmation, before
-                        settlement.
-                    </p>
-                ) : (
-                    <ul className='bl-open-contracts'>
-                        {openContracts.map((contract, index) => {
-                            const id = String(contract.contract_id ?? contract.id ?? index);
-                            return (
-                                <li key={id} className='bl-open-contracts__row'>
-                                    <span className='bl-open-contracts__type'>
-                                        {String(getContractTypeName(contract))}
-                                    </span>
-                                    <span className='bl-open-contracts__meta'>
-                                        <span>{`#${id}`}</span>
-                                        <span>
-                                            stake{' '}
-                                            <Money
-                                                amount={Number(contract.buy_price) || 0}
-                                                currency={contract.currency || currency}
-                                                show_currency
-                                            />
-                                        </span>
-                                    </span>
-                                    <span className='bl-open-contracts__status'>Open — live updates on settlement</span>
-                                </li>
-                            );
-                        })}
-                    </ul>
-                )}
+            <div className='bl-stat-card'>
+                <span className='bl-stat-card__label'>No. of runs</span>
+                <span className='bl-stat-card__value'>{statistics.number_of_runs}</span>
             </div>
-        </>
-    );
-};
+            <div className='bl-stat-card'>
+                <span className='bl-stat-card__label'>Contracts lost</span>
+                <span className='bl-stat-card__value'>{statistics.lost_contracts}</span>
+            </div>
+            <div className='bl-stat-card'>
+                <span className='bl-stat-card__label'>Contracts won</span>
+                <span className='bl-stat-card__value'>{statistics.won_contracts}</span>
+            </div>
+            <div className='bl-stat-card'>
+                <span className='bl-stat-card__label'>Total profit/loss</span>
+                <span
+                    className={`bl-stat-card__value ${statistics.total_profit > 0 ? 'is-positive' : statistics.total_profit < 0 ? 'is-negative' : ''}`}
+                >
+                    <Money amount={statistics.total_profit} currency={currency} has_sign show_currency />
+                </span>
+            </div>
+        </div>
+    </div>
+);
 
 const StatsTransactionsSubview: React.FC<{ rows: TStatsTransactionRow[]; currency: string }> = ({ rows, currency }) => {
     const visible = rows.slice(0, STATS_TRANSACTION_LIMIT);
@@ -1111,6 +1179,7 @@ const StatsTransactionsSubview: React.FC<{ rows: TStatsTransactionRow[]; currenc
                                     <span className='bl-transaction__meta'>
                                         #{row.reference}
                                         {row.market ? ` · ${row.market}` : ''}
+                                        {row.purchaseTime ? ` · ${row.purchaseTime}` : ''}
                                     </span>
                                 </span>
                                 <span className='bl-transaction__spots'>
@@ -1174,29 +1243,102 @@ const StatsJournalSubview: React.FC<{ messages: TJournalMessage[]; currency: str
     );
 };
 
-const StatsStopButton: React.FC<{ isRunning: boolean; isWaiting: boolean }> = ({ isRunning, isWaiting }) => {
+/**
+ * Correction 5 — the persistent, execution-state-aware control. ALWAYS
+ * rendered in the Stats toolbar (Summary · Transactions · Journal), fixed
+ * above the scrolling content. The displayed action comes from the
+ * authoritative session snapshot — never from the active tab, an animation
+ * or the existence of records. A dispatch shows an honest transient
+ * "Starting…"/"Stopping…" state until the controller CONFIRMS the
+ * transition (bounded by a safety timeout, so a silent rejection always
+ * returns the control to its real state).
+ */
+const PENDING_DISPATCH_TIMEOUT_MS = 4000;
+
+const StatsExecutionControl: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void }> = ({
+    context,
+    onStartIntent,
+}) => {
     const actions = getBubbleLabActions();
-    const [stopRequested, setStopRequested] = useState(false);
+    const invalidVersion = useInvalidFieldBlocker();
+    const invalidBlocked = invalidVersion >= 0 && getInvalidFieldMessages().length > 0;
+    const isRunning = context.session.isRunning;
+    const [pending, setPending] = useState<'start' | 'stop' | null>(null);
+    const pendingTimerRef = useRef<number | null>(null);
 
-    // The run state is the authority: once the lab reports the session as no
-    // longer running, the button re-arms (idempotent — repeated clicks can
-    // never produce duplicate stop operations).
+    const clearPendingTimer = () => {
+        if (pendingTimerRef.current) {
+            window.clearTimeout(pendingTimerRef.current);
+            pendingTimerRef.current = null;
+        }
+    };
+
+    // The authoritative state is the ONLY confirmation: once the controller
+    // reports the matching transition, the transient dispatch state stands
+    // down (idempotent — repeated clicks can never duplicate operations).
     useEffect(() => {
-        if (!isRunning) setStopRequested(false);
-    }, [isRunning]);
+        if (pending === 'stop' && !isRunning) setPending(null);
+        if (pending === 'start' && (isRunning || context.startBlockReason)) setPending(null);
+    }, [pending, isRunning, context.startBlockReason]);
 
-    if (!actions || (!isRunning && !isWaiting)) return null;
+    useEffect(() => () => clearPendingTimer(), []);
 
+    const dispatchStop = () => {
+        clearPendingTimer();
+        setPending('stop');
+        pendingTimerRef.current = window.setTimeout(() => setPending(null), PENDING_DISPATCH_TIMEOUT_MS);
+        actions?.stop();
+    };
+
+    const dispatchStart = () => {
+        if (!actions) return;
+        clearPendingTimer();
+        setPending('start');
+        pendingTimerRef.current = window.setTimeout(() => setPending(null), PENDING_DISPATCH_TIMEOUT_MS);
+        onStartIntent();
+        actions.start('bubble_lab');
+    };
+
+    if (!actions) return null;
+
+    if (pending === 'start') {
+        return (
+            <button type='button' className='bl-btn bl-btn--start bl-btn--small' disabled title='Starting…'>
+                Starting…
+            </button>
+        );
+    }
+    if (pending === 'stop') {
+        return (
+            <button type='button' className='bl-btn bl-btn--stop bl-btn--small' disabled title='Stopping…'>
+                Stopping…
+            </button>
+        );
+    }
+    // Idle / confirmed stopped → Start (per the execution-state mapping).
+    if (!isRunning) {
+        const blocked = invalidBlocked || Boolean(context.startBlockReason);
+        return (
+            <button
+                type='button'
+                className='bl-btn bl-btn--start bl-btn--small'
+                disabled={blocked}
+                title={
+                    invalidBlocked ? 'Fix the highlighted fields first.' : context.startBlockReason || 'Start trading'
+                }
+                onClick={dispatchStart}
+            >
+                Start
+            </button>
+        );
+    }
+    // Running or waiting (entry condition / settlement) → Stop.
     return (
         <button
             type='button'
             className='bl-btn bl-btn--stop bl-btn--small'
-            disabled={stopRequested}
             title='Stop the running session'
-            onClick={() => {
-                setStopRequested(true);
-                actions.stop();
-            }}
+            onClick={dispatchStop}
         >
             Stop
         </button>
@@ -1209,15 +1351,30 @@ const StatsTab: React.FC<{
     context: TBubbleLabContext;
     subview: TStatsSubview;
     onSubviewChange: (subview: TStatsSubview) => void;
-}> = observer(({ context, subview, onSubviewChange }) => {
+    onStartIntent: () => void;
+    historyBoundary: number;
+}> = observer(({ context, subview, onSubviewChange, onStartIntent, historyBoundary }) => {
     const store = useStore();
     const transactions = store?.transactions;
     const journal = store?.journal;
-    const summaryCard = store?.summary_card;
-    // The drawer's own six mandatory metrics — the SAME getter the drawer's
-    // StatisticsSummary renders. Open contracts count only once settled,
-    // wins add payout (never net profit as payout), stakes sum buy price.
-    const statistics = transactions?.statistics;
+    // Correction 3: Bubble Lab renders ONLY records inside its presentation
+    // scope (post-"Clear Bubble Lab history"). The scope filters the SAME
+    // authoritative records; unsettled obligations always stay visible.
+    const scopedTransactions = historyBoundary
+        ? ((transactions?.transactions || []) as Array<{ type: string; data?: unknown }>).filter(
+              entry =>
+                  entry.type === transaction_elements.CONTRACT &&
+                  typeof entry.data === 'object' &&
+                  Boolean(entry.data) &&
+                  isContractInBubbleLabScope(entry.data as TContractInfo, historyBoundary)
+          )
+        : ((transactions?.transactions || []) as Array<{ type: string; data?: unknown }>);
+    // The drawer's own six mandatory metrics — computed by THE SAME
+    // reduction the drawer's `statistics` getter renders (one shared
+    // implementation in the transactions store), applied to the scoped
+    // records. Open contracts count only once settled, wins add payout
+    // (never net profit as payout), stakes sum buy price.
+    const statistics = transactions ? computeTransactionStatistics(scopedTransactions as never) : null;
     const six = {
         total_stake: statistics?.total_stake ?? 0,
         total_payout: statistics?.total_payout ?? 0,
@@ -1226,8 +1383,12 @@ const StatsTab: React.FC<{
         won_contracts: statistics?.won_contracts ?? 0,
         total_profit: statistics?.total_profit ?? 0,
     };
-    const transactionRows = buildStatsTransactionRows(transactions?.transactions as never);
+    const transactionRows = buildStatsTransactionRows(scopedTransactions as never);
     const journalMessages: TJournalMessage[] = ((journal?.unfiltered_messages || []) as Array<Record<string, unknown>>)
+        .filter(
+            item =>
+                !historyBoundary || !getJournalBoundaryEpoch(item) || getJournalBoundaryEpoch(item) >= historyBoundary
+        )
         .slice(0, STATS_JOURNAL_LIMIT)
         .map(item => ({
             id: String(item.unique_id || `${item.time}-${item.message}`),
@@ -1241,10 +1402,6 @@ const StatsTab: React.FC<{
             time: String(item.time || ''),
             extra: (item.extra as Record<string, unknown>) || undefined,
         }));
-    // The drawer's own multi-contract registry — `active_contracts` is the
-    // SAME computed the drawer's Summary tab renders (content-tracked, so
-    // live purchases and settlements re-render Stats like they do the drawer).
-    const openContracts: TContractInfo[] = summaryCard?.active_contracts || [];
 
     return (
         <div className='bl-tab-body'>
@@ -1269,15 +1426,12 @@ const StatsTab: React.FC<{
                         </button>
                     ))}
                 </div>
-                <StatsStopButton
-                    isRunning={context.session.isRunning}
-                    isWaiting={context.session.isWaitingForSettlement}
-                />
+                {/* Correction 5: the persistent execution-state-aware control
+                    — visible in EVERY subview, fixed above the scroll body. */}
+                <StatsExecutionControl context={context} onStartIntent={onStartIntent} />
             </div>
             <div className='bl-tab-body bl-tab-body--scroll bl-stats-body'>
-                {subview === 'summary' && (
-                    <StatsSummarySubview context={context} statistics={six} openContracts={openContracts} />
-                )}
+                {subview === 'summary' && <StatsSummarySubview statistics={six} currency={context.currency} />}
                 {subview === 'transactions' && (
                     <StatsTransactionsSubview rows={transactionRows} currency={context.currency} />
                 )}
@@ -1303,7 +1457,8 @@ const AlertsTab: React.FC<{
     filter: TAlertFilter;
     onFilterChange: (filter: TAlertFilter) => void;
     onClear: () => void;
-}> = ({ context, events, journalMessages, filter, onFilterChange, onClear }) => {
+    clearNote: boolean;
+}> = ({ context, events, journalMessages, filter, onFilterChange, onClear, clearNote }) => {
     const rows = useMemo(() => {
         const eventRows = events.map(event => ({
             key: event.id,
@@ -1372,6 +1527,14 @@ const AlertsTab: React.FC<{
                     Clear Bubble Lab history
                 </button>
             </div>
+            {/* Correction 3 §5.6: a concise success indication — shown only
+                after the reset operation actually succeeded (the handler runs
+                synchronously; live trade monitoring is untouched). */}
+            {clearNote && (
+                <p className='bl-note bl-note--ok' role='status'>
+                    Bubble Lab history cleared. Live monitoring continues; your Trading Lab records are untouched.
+                </p>
+            )}
             {rows.length === 0 ? (
                 <p className='bl-note' role='status'>
                     No events yet. Alerts appear here as the session starts, settles and reports issues.
@@ -1454,6 +1617,7 @@ const BubblePanel: React.FC<{
     onStartIntent: () => void;
     statsSubview: TStatsSubview;
     onStatsSubviewChange: (subview: TStatsSubview) => void;
+    historyBoundary: number;
     prefs: TBubbleLabPrefs;
     unread: number;
     filter: TAlertFilter;
@@ -1473,6 +1637,7 @@ const BubblePanel: React.FC<{
     onClose: () => void;
     onFilterChange: (filter: TAlertFilter) => void;
     onClearEvents: () => void;
+    clearNote: boolean;
     isDragging: boolean;
     reducedMotion: boolean;
     keyboardMove: (dx: number, dy: number) => void;
@@ -1486,6 +1651,7 @@ const BubblePanel: React.FC<{
     onStartIntent,
     statsSubview,
     onStatsSubviewChange,
+    historyBoundary,
     prefs,
     unread,
     filter,
@@ -1500,6 +1666,7 @@ const BubblePanel: React.FC<{
     onClose,
     onFilterChange,
     onClearEvents,
+    clearNote,
     isDragging,
     reducedMotion,
     keyboardMove,
@@ -1667,6 +1834,8 @@ const BubblePanel: React.FC<{
                                     context={context}
                                     subview={statsSubview}
                                     onSubviewChange={onStatsSubviewChange}
+                                    onStartIntent={onStartIntent}
+                                    historyBoundary={historyBoundary}
                                 />
                             )}
                             {tab === 'alerts' && (
@@ -1677,6 +1846,7 @@ const BubblePanel: React.FC<{
                                     filter={filter}
                                     onFilterChange={onFilterChange}
                                     onClear={onClearEvents}
+                                    clearNote={clearNote}
                                 />
                             )}
                         </>
@@ -1755,6 +1925,22 @@ const PANEL_HEIGHT_DEFAULT = 530;
 const PANEL_WIDTH_MIN = 420;
 const PANEL_HEIGHT_MIN = 360;
 const PANEL_MARGIN = 12;
+/** Absolute floor for tiny viewports — the panel must stay usable and never
+ *  force itself beyond the window it lives in (correction 4: the physical
+ *  viewport constrains the panel; it never ACTIVATES Maximize). */
+const PANEL_WIDTH_FLOOR = 240;
+const PANEL_HEIGHT_FLOOR = 180;
+
+/** Viewport-aware effective minimum size: the configured minimums apply while
+ *  the window can hold them; below that the usable viewport is the limit. */
+const getEffectiveMinSize = () => {
+    const usableWidth = Math.max(0, window.innerWidth - PANEL_MARGIN * 2);
+    const usableHeight = Math.max(0, window.innerHeight - PANEL_MARGIN * 2);
+    return {
+        width: Math.max(PANEL_WIDTH_FLOOR, Math.min(PANEL_WIDTH_MIN, usableWidth)),
+        height: Math.max(PANEL_HEIGHT_FLOOR, Math.min(PANEL_HEIGHT_MIN, usableHeight)),
+    };
+};
 
 const BubbleLabOverlay: React.FC = observer(() => {
     const store = useStore();
@@ -1771,11 +1957,10 @@ const BubbleLabOverlay: React.FC = observer(() => {
         pinned: false,
         lastTab: 'trade',
         lastReadEventTime: 0,
+        historyResetAt: 0,
         settlementAudioEnabled: false,
         winSoundId: 'bl-win-01',
         lossSoundId: 'bl-loss-01',
-        reactiveAudioEnabled: false,
-        reactiveVolume: 0.5,
     }));
     const context = useSyncExternalStore(subscribeBubbleLab, getBubbleLabContext, () => null);
     const events = useSyncExternalStore(subscribeBubbleLab, getBubbleLabEvents, () => []);
@@ -1852,8 +2037,8 @@ const BubbleLabOverlay: React.FC = observer(() => {
             stoppedForDisableRef.current = true;
             getBubbleLabActions()?.stop();
         }
-        // OFF (menu switch or X): stop reactive timers and all Bubble Lab
-        // playback immediately; settlement tracking of already purchased
+        // OFF (menu switch or X): stop all Bubble Lab playback immediately;
+        // settlement tracking of already purchased
         // contracts keeps running through the canonical pipeline.
         stopAllBubbleLabAudio();
         setSurface('collapsed');
@@ -1896,24 +2081,26 @@ const BubbleLabOverlay: React.FC = observer(() => {
     prefsRef.current = prefs;
 
     // ── Default positions + preferred size on first show ──
+    // Correction 4: the panel opens COMPACT — the user's preferred (stored)
+    // size when it fits, otherwise the largest usable floating size for the
+    // CURRENT viewport. Never maximized automatically, on any device.
     const panelSizeInitRef = useRef(false);
     useEffect(() => {
         if (!shouldRender) return;
         const storedPrefs = prefsRef.current;
+        const effectiveMin = getEffectiveMinSize();
         if (!panelSizeInitRef.current) {
             panelSizeInitRef.current = true;
-            const storedWidth = storedPrefs.panelWidth;
-            const storedHeight = storedPrefs.panelHeight;
             setPanelSize({
                 width: clamp(
-                    storedWidth || PANEL_WIDTH_DEFAULT,
-                    PANEL_WIDTH_MIN,
-                    Math.max(PANEL_WIDTH_MIN, window.innerWidth - PANEL_MARGIN * 2)
+                    storedPrefs.panelWidth || PANEL_WIDTH_DEFAULT,
+                    effectiveMin.width,
+                    Math.max(effectiveMin.width, window.innerWidth - PANEL_MARGIN * 2)
                 ),
                 height: clamp(
-                    storedHeight || PANEL_HEIGHT_DEFAULT,
-                    PANEL_HEIGHT_MIN,
-                    Math.max(PANEL_HEIGHT_MIN, window.innerHeight - PANEL_MARGIN * 2)
+                    storedPrefs.panelHeight || PANEL_HEIGHT_DEFAULT,
+                    effectiveMin.height,
+                    Math.max(effectiveMin.height, window.innerHeight - PANEL_MARGIN * 2)
                 ),
             });
         }
@@ -1930,13 +2117,13 @@ const BubbleLabOverlay: React.FC = observer(() => {
             if (previous) return previous;
             const width = clamp(
                 storedPrefs.panelWidth || PANEL_WIDTH_DEFAULT,
-                PANEL_WIDTH_MIN,
-                window.innerWidth - PANEL_MARGIN * 2
+                effectiveMin.width,
+                Math.max(effectiveMin.width, window.innerWidth - PANEL_MARGIN * 2)
             );
             const height = clamp(
                 storedPrefs.panelHeight || PANEL_HEIGHT_DEFAULT,
-                PANEL_HEIGHT_MIN,
-                window.innerHeight - PANEL_MARGIN * 2
+                effectiveMin.height,
+                Math.max(effectiveMin.height, window.innerHeight - PANEL_MARGIN * 2)
             );
             const stored =
                 storedPrefs.panelX !== null && storedPrefs.panelY !== null
@@ -1950,16 +2137,26 @@ const BubbleLabOverlay: React.FC = observer(() => {
     }, [shouldRender, clampToViewport]);
 
     // ── Clamp on resize / orientation change ──
+    // Viewport changes only ever apply the MINIMUM correction needed to keep
+    // the panel inside the window (size floor + position clamp) — they never
+    // switch window modes and never override deliberate user geometry.
     useEffect(() => {
         if (!shouldRender) return undefined;
         const onResize = () => {
+            const effectiveMin = getEffectiveMinSize();
             setMascotPos(previous =>
                 previous ? clampToViewport(previous.x, previous.y, MASCOT_SIZE_DEFAULT, MASCOT_SIZE_DEFAULT) : previous
             );
             setPanelPos(previous => {
                 if (!previous) return previous;
-                const width = Math.min(panelSize.width, window.innerWidth - PANEL_MARGIN * 2);
-                const height = Math.min(panelSize.height, window.innerHeight - PANEL_MARGIN * 2);
+                const width = Math.max(
+                    effectiveMin.width,
+                    Math.min(panelSize.width, window.innerWidth - PANEL_MARGIN * 2)
+                );
+                const height = Math.max(
+                    effectiveMin.height,
+                    Math.min(panelSize.height, window.innerHeight - PANEL_MARGIN * 2)
+                );
                 setPanelSize({ width, height });
                 return clampToViewport(previous.x, previous.y, width, height);
             });
@@ -2031,12 +2228,14 @@ const BubbleLabOverlay: React.FC = observer(() => {
         };
     }, [events]);
 
-    // ── Improvement A: an ACCEPTED start opens Stats inside Bubble Lab. ──
+    // ── Correction 2: a VALID start opens Stats → Transactions. ──
     // The intent is recorded ONLY by the explicit Start action; if validation
     // rejects the run the intent is dropped (existing error feedback stays
     // authoritative, no false running state, no navigation), and a consumed
     // intent can never fire again on purchases, ticks or other surfaces'
-    // starts.
+    // starts. On acceptance BOTH the Stats tab and its Transactions subview
+    // activate (the required Start → Stats → Transactions sequence) — and the
+    // user remains free to pick any other section afterwards (no forcing).
     const startIntentRef = useRef(0);
     const handleBubbleStartIntent = useCallback(() => {
         startIntentRef.current = Date.now();
@@ -2051,6 +2250,7 @@ const BubbleLabOverlay: React.FC = observer(() => {
                 setTab('stats');
                 updateBubbleLabPrefs({ lastTab: 'stats' });
             }
+            setStatsSubview('transactions');
             return;
         }
         if (context.startBlockReason || Date.now() - intentAt > 8000) {
@@ -2058,32 +2258,31 @@ const BubbleLabOverlay: React.FC = observer(() => {
         }
     }, [context, tab]);
 
-    // ── Reactive character cues (follow-up §5): subtle, state-driven, gated ──
-    // One cue per meaningful mascot state change (thinking / trading / idle);
-    // cooldowns, the global gap, the volume control and the visibility guard
-    // all live in the bounded audio manager; settlement alerts interrupt
-    // reactive playback; the win/loss flash never doubles up (the settlement
-    // cue owns that moment).
-    const reactiveCueRotationRef = useRef(0);
-    const reactiveExpressionRef = useRef<TExpression>('idle');
-    useEffect(() => {
-        if (!enabled || !prefs.reactiveAudioEnabled) return undefined;
-        if (expression === reactiveExpressionRef.current) return undefined;
-        reactiveExpressionRef.current = expression;
-        if (expression === 'win' || expression === 'loss') return undefined;
-        const candidates = REACTIVE_SOUNDS.filter(cue =>
-            expression === 'thinking'
-                ? cue.category === 'thinking'
-                : expression === 'trading'
-                  ? cue.category === 'movement' || cue.category === 'thinking'
-                  : cue.category === 'float' || cue.category === 'idle'
-        );
-        if (!candidates.length) return undefined;
-        const cue = candidates[reactiveCueRotationRef.current % candidates.length];
-        reactiveCueRotationRef.current += 1;
-        const timer = window.setTimeout(() => playBubbleLabReactiveCue(cue.id), 900);
-        return () => window.clearTimeout(timer);
-    }, [enabled, prefs.reactiveAudioEnabled, expression]);
+    // ── Correction 3: clear Bubble Lab's PRESENTATION history. ──
+    // The boundary marker is persisted with Bubble Lab's own preferences, so
+    // the cleared state survives navigation AND reload. Canonical broker
+    // transactions, journal records, audit information and the original
+    // Trading Lab drawer are NEVER touched; unsettled contracts keep their
+    // live monitoring (they remain visible and reconcile into the new scope
+    // when they settle). Alerts, unread badge and the scoped metrics reset
+    // immediately.
+    const [clearNoteVisible, setClearNoteVisible] = useState(false);
+    const clearNoteTimerRef = useRef<number | null>(null);
+    const clearPresentationHistory = useCallback(() => {
+        clearBubbleLabEvents();
+        const now = Date.now();
+        updateBubbleLabPrefs({ historyResetAt: now, lastReadEventTime: now });
+        setClearNoteVisible(true);
+        if (clearNoteTimerRef.current) window.clearTimeout(clearNoteTimerRef.current);
+        clearNoteTimerRef.current = window.setTimeout(() => setClearNoteVisible(false), 4000);
+    }, []);
+    useEffect(
+        () => () => {
+            if (clearNoteTimerRef.current) window.clearTimeout(clearNoteTimerRef.current);
+        },
+        []
+    );
+    const historyBoundary = prefs.historyResetAt || 0;
 
     // ── Unread badge: events arriving while collapsed or on other tabs ──
     const unread = useMemo(() => {
@@ -2196,14 +2395,16 @@ const BubbleLabOverlay: React.FC = observer(() => {
         };
     }, [shouldRender, mascotPos, panelPos, panelSize.width, panelSize.height, clampToViewport]);
 
-    // ── Resize handles (desktop, edges + corner) — independent of drag (§6.2) ──
+    // ── Resize handles (touch + mouse, edges + corner) — independent of drag ──
     // Resizing updates DIMENSIONS ONLY, anchored at the panel's top-left
     // origin: the anchor never moves during a resize, which keeps the pinned
     // placement stable (G04) and makes growth stop at the viewport edge
     // instead of pushing the window. Pinning never disables resizing (§6.3);
-    // a maximized panel is restored first (window mode ≠ resize).
+    // a maximized panel is restored first (window mode ≠ resize). Touch and
+    // mouse share the same pointer handlers; the handles are available at
+    // every viewport width (correction 4 — no mobile exception).
     const beginResize = (direction: 'e' | 's' | 'se') => (event: React.PointerEvent) => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 && event.pointerType === 'mouse') return;
         if (prefs.maximized) return;
         if (dragRef.current || resizeRef.current) return;
         if (!panelPos) return;
@@ -2227,16 +2428,19 @@ const BubbleLabOverlay: React.FC = observer(() => {
         const onPointerMove = (event: PointerEvent) => {
             const resize = resizeRef.current;
             if (!resize || resize.pointerId !== event.pointerId) return;
-            const maxWidth = Math.max(PANEL_WIDTH_MIN, window.innerWidth - resize.anchorX - PANEL_MARGIN);
-            const maxHeight = Math.max(PANEL_HEIGHT_MIN, window.innerHeight - resize.anchorY - PANEL_MARGIN);
+            // Effective minimums keep the panel usable on small viewports
+            // without ever blocking shrink below the desktop minimums.
+            const effectiveMin = getEffectiveMinSize();
+            const maxWidth = Math.max(effectiveMin.width, window.innerWidth - resize.anchorX - PANEL_MARGIN);
+            const maxHeight = Math.max(effectiveMin.height, window.innerHeight - resize.anchorY - PANEL_MARGIN);
             const width =
                 resize.direction === 's'
                     ? resize.startW
-                    : clamp(resize.startW + (event.clientX - resize.startX), PANEL_WIDTH_MIN, maxWidth);
+                    : clamp(resize.startW + (event.clientX - resize.startX), effectiveMin.width, maxWidth);
             const height =
                 resize.direction === 'e'
                     ? resize.startH
-                    : clamp(resize.startH + (event.clientY - resize.startY), PANEL_HEIGHT_MIN, maxHeight);
+                    : clamp(resize.startH + (event.clientY - resize.startY), effectiveMin.height, maxHeight);
             setPanelSize({ width, height });
             // The anchor stays fixed by construction — no position change here.
         };
@@ -2287,7 +2491,7 @@ const BubbleLabOverlay: React.FC = observer(() => {
             stoppedForDisableRef.current = true;
             getBubbleLabActions()?.stop();
         }
-        // Synchronous audio shutdown — no reactive cue can outlive Close.
+        // Synchronous audio shutdown — no settlement cue can outlive Close.
         stopAllBubbleLabAudio();
         dispatchBubbleLabToggle(false);
         clearInvalidFields();
@@ -2329,13 +2533,16 @@ const BubbleLabOverlay: React.FC = observer(() => {
           : 'ready';
 
     // Expanded geometry: maximized fits the usable viewport (normal geometry
-    // is preserved separately); normal uses the saved anchor + size.
+    // is preserved separately; the safe-area refinements for maximized are
+    // applied in CSS); normal uses the saved anchor + size, floored at the
+    // viewport-aware minimum so the panel always stays fully usable.
+    const effectiveMin = getEffectiveMinSize();
     const expandedStyle = prefs.maximized
         ? {
               left: PANEL_MARGIN,
               top: PANEL_MARGIN,
-              width: Math.max(PANEL_WIDTH_MIN, window.innerWidth - PANEL_MARGIN * 2),
-              height: Math.max(PANEL_HEIGHT_MIN, window.innerHeight - PANEL_MARGIN * 2),
+              width: Math.max(effectiveMin.width, window.innerWidth - PANEL_MARGIN * 2),
+              height: Math.max(effectiveMin.height, window.innerHeight - PANEL_MARGIN * 2),
           }
         : {
               left: panelPos?.x || 0,
@@ -2370,7 +2577,7 @@ const BubbleLabOverlay: React.FC = observer(() => {
                     />
                 </div>
             ) : (
-                <div className='bl-expanded' style={expandedStyle}>
+                <div className={`bl-expanded ${prefs.maximized ? 'bl-expanded--max' : ''}`} style={expandedStyle}>
                     {!prefs.maximized && (
                         <>
                             <div
@@ -2403,6 +2610,7 @@ const BubbleLabOverlay: React.FC = observer(() => {
                         onStartIntent={handleBubbleStartIntent}
                         statsSubview={statsSubview}
                         onStatsSubviewChange={setStatsSubview}
+                        historyBoundary={historyBoundary}
                         prefs={prefs}
                         unread={unread}
                         filter={filter}
@@ -2416,7 +2624,8 @@ const BubbleLabOverlay: React.FC = observer(() => {
                         onMinimize={minimize}
                         onClose={fullDisable}
                         onFilterChange={setFilter}
-                        onClearEvents={() => clearBubbleLabEvents()}
+                        onClearEvents={clearPresentationHistory}
+                        clearNote={clearNoteVisible}
                         isDragging={isDragging}
                         reducedMotion={reducedMotion}
                         keyboardMove={panelKeyboardMove}

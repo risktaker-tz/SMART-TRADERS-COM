@@ -11,6 +11,7 @@
 // commit once). Engine-level start/stop/settlement evidence lives in
 // digit-trading-lab/__tests__ (160+ settlement-path specs already executed).
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { SETTLEMENT_LOSS_SOUNDS, SETTLEMENT_WIN_SOUNDS } from '../bubble-lab-audio';
 import {
     clearBubbleLabEvents,
     getBubbleLabContext,
@@ -692,5 +693,92 @@ describe('Bubble Lab panel sizing containment', () => {
         // (content-driven shrink-to-fit horizontal growth) is structurally gone.
         expect(style.width).toBe('720px');
         expect(style.height).toBe('530px');
+    });
+
+    it('Correction 4: the expanded panel is NEVER forced to full-screen on a small viewport', async () => {
+        actionsSpy();
+        // Simulate a phone viewport (jsdom has no layout engine — the overlay
+        // computes geometry from window.innerWidth/Height).
+        const originalWidth = window.innerWidth;
+        const originalHeight = window.innerHeight;
+        Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+        Object.defineProperty(window, 'innerHeight', { value: 780, configurable: true });
+        try {
+            await enableAndExpand();
+            const style = getExpandedStyle();
+            // The stored default (720×530) is clamped INTO the usable
+            // viewport as a compact floating panel — not a full-screen sheet.
+            expect(parseFloat(style.width)).toBeLessThanOrEqual(390);
+            expect(parseFloat(style.height)).toBeLessThanOrEqual(780);
+            expect(style.left).not.toBe('0px');
+            // Maximize was NOT activated merely by the small viewport.
+            expect(getBubbleLabPrefs().maximized).toBe(false);
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true });
+            Object.defineProperty(window, 'innerHeight', { value: originalHeight, configurable: true });
+        }
+    });
+
+    it('Correction 4: resize handles stay mounted on a small viewport (touch resizing)', async () => {
+        actionsSpy();
+        const originalWidth = window.innerWidth;
+        Object.defineProperty(window, 'innerWidth', { value: 360, configurable: true });
+        try {
+            await enableAndExpand();
+            expect(document.querySelectorAll('.bl-resize-handle')).toHaveLength(3);
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true });
+        }
+    });
+
+    it('Correction 6: Settings has NO Reactive/Ambient Sounds section; the 20 settlement sounds remain (BL-27/28)', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+        expect(screen.queryByText('Reactive / Ambient Sounds')).not.toBeInTheDocument();
+        expect(screen.queryByRole('switch', { name: 'Reactive audio' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('slider', { name: 'Reactive volume' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Preview reactive sound' })).not.toBeInTheDocument();
+        // The dedicated settlement feature survives in full.
+        expect(screen.getByText('Settlement Sounds')).toBeInTheDocument();
+        expect(screen.getByRole('switch', { name: 'Settlement audio' })).toBeInTheDocument();
+        const winOptions = screen.getByLabelText('Win sound').querySelectorAll('option');
+        const lossOptions = screen.getByLabelText('Loss sound').querySelectorAll('option');
+        expect(winOptions).toHaveLength(SETTLEMENT_WIN_SOUNDS.length);
+        expect(lossOptions).toHaveLength(SETTLEMENT_LOSS_SOUNDS.length);
+        expect(SETTLEMENT_WIN_SOUNDS).toHaveLength(10);
+        expect(SETTLEMENT_LOSS_SOUNDS).toHaveLength(10);
+        expect(screen.getByRole('button', { name: 'Preview win sound' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Preview loss sound' })).toBeInTheDocument();
+    });
+
+    it('Addendum: duration offers ONLY the units the contract supports, with the verified bounds', async () => {
+        const patches = actionsSpy();
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: 'Trade' }));
+        const unitSelect = screen.getByLabelText('Duration unit') as HTMLSelectElement;
+        const valueInput = screen.getByLabelText('Duration value') as HTMLInputElement;
+        // rise_fall publishes the DURATION_UNIT_OPTIONS bounds for ticks.
+        expect([...unitSelect.options].map(option => option.value)).toEqual(['t', 's', 'm', 'h', 'd']);
+        expect(valueInput.min).toBe('1');
+        expect(valueInput.max).toBe('10'); // getDurationLimits('rise_fall', 't') === DURATION_UNIT_OPTIONS t
+        expect(screen.queryByText('Editable on the Trade tab.')).not.toBeInTheDocument();
+
+        // Switching the unit patches BOTH the unit and a compliant value.
+        fireEvent.change(unitSelect, { target: { value: 's' } });
+        const unitPatch = patches.patches.find(patch => 'durationUnit' in patch) as Record<string, unknown>;
+        expect(unitPatch.durationUnit).toBe('s');
+    });
+
+    it('Addendum: duration is editable on Settings too (restriction removed)', async () => {
+        const patches = actionsSpy();
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+        const valueInput = screen.getByLabelText('Duration value') as HTMLInputElement;
+        expect(valueInput).toBeEnabled();
+        fireEvent.focus(valueInput);
+        fireEvent.change(valueInput, { target: { value: '5' } });
+        fireEvent.keyDown(valueInput, { key: 'Enter' });
+        expect(patches.patches).toEqual([{ purchaseDuration: 5 }]);
     });
 });

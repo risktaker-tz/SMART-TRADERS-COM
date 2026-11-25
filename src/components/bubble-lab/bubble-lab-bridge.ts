@@ -68,6 +68,27 @@ export type TBubbleLabSessionSnapshot = {
     currentStake: number;
 };
 
+export type TBubbleLabDurationRange = { min: number; max: number };
+
+/**
+ * The authoritative duration capability of the CURRENTLY selected contract
+ * and market — built by the Trading Lab from the SAME helpers its own card
+ * renders (getDurationLimits / family unit options / Boom-Crash provider
+ * ranges). Bubble Lab renders its duration controls FROM THIS, so value,
+ * unit and validity always match the lab.
+ */
+export type TBubbleLabDurationSupport = {
+    /** True when the contract exposes no shared duration control at all. */
+    hidden: boolean;
+    /** Supported duration units for the current contract/market, in order. */
+    units: { value: string; label: string }[];
+    /** Continuous clamp bounds per unit (the lab card's own min/max). */
+    limits: Record<string, TBubbleLabDurationRange>;
+    /** Discrete provider-verified ranges per unit (Boom/Crash). When present
+     *  a value must fall inside one of the ranges; null = continuous range. */
+    allowed: Record<string, TBubbleLabDurationRange[]> | null;
+};
+
 export type TBubbleLabContext = {
     /** Canonical identity of the account the context belongs to. */
     loginid: string;
@@ -86,6 +107,9 @@ export type TBubbleLabContext = {
     session: TBubbleLabSessionSnapshot;
     /** Same gating the lab's own Start button uses; null when start is allowed. */
     startBlockReason: string | null;
+    /** Duration capability of the selected contract/market (optional only for
+     *  backwards-compatible test fixtures; the lab always publishes it). */
+    durationSupport?: TBubbleLabDurationSupport;
 };
 
 export type TBubbleLabEventKind = 'settlement' | 'started' | 'stopped' | 'error' | 'info';
@@ -235,7 +259,8 @@ const isSameContext = (a: TBubbleLabContext, b: TBubbleLabContext) =>
     shallowEqual(a.session, b.session) &&
     jsonEqual(a.contractOptions, b.contractOptions) &&
     jsonEqual(a.predictionOptions, b.predictionOptions) &&
-    jsonEqual(a.marketOptions, b.marketOptions);
+    jsonEqual(a.marketOptions, b.marketOptions) &&
+    jsonEqual(a.durationSupport ?? null, b.durationSupport ?? null);
 
 /**
  * Push one real event into Bubble Lab's alert feed. Called by the lab at the
