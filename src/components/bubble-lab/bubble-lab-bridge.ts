@@ -1,0 +1,225 @@
+// Bubble Lab ⇄ Trading Lab bridge.
+//
+// The Trading Lab page registers itself as the single canonical source of
+// trading context (contract/tool selection, market, configuration, session
+// state, settlements) while it is mounted; the Bubble Lab overlay only
+// READS that state and DISPATCHES the lab's own existing commands. No trade
+// logic, validation, subscription or settlement handling lives here — see
+// MASTER_IMPLEMENTATION.md §8 ("one canonical source per concern").
+//
+// When the Trading Lab is not mounted (feature lives only inside the
+// Trading Lab tab), the bridge is unregistered and the overlay renders
+// nothing — "enabled" is never evidence of a runnable session.
+
+export type TBubbleLabPredictionOption = {
+    value: string;
+    label: string;
+};
+
+export type TBubbleLabContractOption = {
+    value: string;
+    label: string;
+    /** True when the tool reads its direction from config.prediction (shared control). */
+    uses_prediction: boolean;
+    /** True when the tool trades the shared digit barrier component state. */
+    uses_digit_barrier: boolean;
+    /** True when the tool has dedicated controls that live only in its Trading Lab card. */
+    has_dedicated_controls: boolean;
+};
+
+export type TBubbleLabMarketOption = {
+    symbol: string;
+    name: string;
+};
+
+export type TBubbleLabConfigSnapshot = {
+    baseStake: number;
+    stakeMode: string;
+    percentageStake: number;
+    takeProfit: number;
+    stopLoss: number;
+    tradeLimit: number;
+    purchaseDuration: number;
+    durationUnit: string;
+    mmType: string;
+    mmParam: number;
+    executionMode: string;
+    tickSpeed: string;
+    prediction: string | null;
+};
+
+export type TBubbleLabSessionSnapshot = {
+    isRunning: boolean;
+    isWaitingForSettlement: boolean;
+    totalTrades: number;
+    wins: number;
+    losses: number;
+    sessionPnl: number;
+    grossWin: number;
+    grossLoss: number;
+    lastProfit: number;
+    currentStake: number;
+};
+
+export type TBubbleLabContext = {
+    /** Canonical identity of the account the context belongs to. */
+    loginid: string;
+    isVirtual: boolean;
+    currency: string;
+    contractType: string;
+    contractLabel: string;
+    contractOptions: TBubbleLabContractOption[];
+    symbol: string;
+    symbolName: string;
+    marketOptions: TBubbleLabMarketOption[];
+    barrierDigit: number;
+    /** Direction choices for the CURRENT tool, built by the lab from its own option sets. */
+    predictionOptions: TBubbleLabPredictionOption[];
+    config: TBubbleLabConfigSnapshot;
+    session: TBubbleLabSessionSnapshot;
+    /** Same gating the lab's own Start button uses; null when start is allowed. */
+    startBlockReason: string | null;
+};
+
+export type TBubbleLabEventKind = 'settlement' | 'started' | 'stopped' | 'error' | 'info';
+
+export type TBubbleLabEvent = {
+    id: string;
+    kind: TBubbleLabEventKind;
+    profit: number | null;
+    message: string;
+    contractLabel: string;
+    time: number;
+};
+
+export type TBubbleLabActions = {
+    start: () => void;
+    stop: () => void;
+    resetSession: () => void;
+    setContractType: (contract_type: string) => void;
+    setSymbol: (symbol: string) => void;
+    patchConfig: (patch: Partial<TBubbleLabConfigSnapshot>) => void;
+    setBarrierDigit: (digit: number) => void;
+};
+
+export type TBubbleLabSource = {
+    getContext: () => TBubbleLabContext;
+    getActions: () => TBubbleLabActions;
+};
+
+const EVENT_HISTORY_LIMIT = 50;
+
+let source: TBubbleLabSource | null = null;
+let context: TBubbleLabContext | null = null;
+let events: TBubbleLabEvent[] = [];
+let eventSequence = 0;
+
+const subscribers = new Set<() => void>();
+
+const notifySubscribers = () => {
+    subscribers.forEach(callback => callback());
+};
+
+export const subscribeBubbleLab = (callback: () => void) => {
+    subscribers.add(callback);
+    return () => {
+        subscribers.delete(callback);
+    };
+};
+
+/** useSyncExternalStore-compatible snapshot: null while the lab is unmounted. */
+export const getBubbleLabContext = (): TBubbleLabContext | null => context;
+
+export const getBubbleLabEvents = (): TBubbleLabEvent[] => events;
+
+export const getBubbleLabActions = (): TBubbleLabActions | null =>
+    source
+        ? {
+              start: () => source?.getActions().start(),
+              stop: () => source?.getActions().stop(),
+              resetSession: () => source?.getActions().resetSession(),
+              setContractType: contract_type => source?.getActions().setContractType(contract_type),
+              setSymbol: symbol => source?.getActions().setSymbol(symbol),
+              patchConfig: patch => source?.getActions().patchConfig(patch),
+              setBarrierDigit: digit => source?.getActions().setBarrierDigit(digit),
+          }
+        : null;
+
+// ─── Trading Lab side ───────────────────────────────────────────────────
+
+/**
+ * Register the mounted Trading Lab as the live context source. A previously
+ * registered source (defensive — e.g. Strict Mode double effects) is replaced.
+ */
+export const registerBubbleLabSource = (registered: TBubbleLabSource) => {
+    source = registered;
+    publishBubbleLabContext(registered.getContext());
+};
+
+export const unregisterBubbleLabSource = () => {
+    source = null;
+    context = null;
+    notifySubscribers();
+};
+
+/**
+ * Publish a fresh context snapshot. Shallow-compares the previous snapshot so
+ * renders without observable changes stay cheap (the lab calls this on every
+ * render of its context effect).
+ */
+export const publishBubbleLabContext = (next: TBubbleLabContext) => {
+    if (context && isSameContext(context, next)) return;
+    context = next;
+    notifySubscribers();
+};
+
+const shallowEqual = (a: unknown, b: unknown) => {
+    if (a === b) return true;
+    if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
+    const keysA = Object.keys(a as Record<string, unknown>);
+    const keysB = Object.keys(b as Record<string, unknown>);
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every(key => (a as Record<string, unknown>)[key] === (b as Record<string, unknown>)[key]);
+};
+
+/** Stable value equality for the small nested option arrays (rebuilt each render). */
+const jsonEqual = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+const isSameContext = (a: TBubbleLabContext, b: TBubbleLabContext) =>
+    a.loginid === b.loginid &&
+    a.currency === b.currency &&
+    a.isVirtual === b.isVirtual &&
+    a.contractType === b.contractType &&
+    a.contractLabel === b.contractLabel &&
+    a.symbol === b.symbol &&
+    a.symbolName === b.symbolName &&
+    a.barrierDigit === b.barrierDigit &&
+    a.startBlockReason === b.startBlockReason &&
+    shallowEqual(a.config, b.config) &&
+    shallowEqual(a.session, b.session) &&
+    jsonEqual(a.contractOptions, b.contractOptions) &&
+    jsonEqual(a.predictionOptions, b.predictionOptions) &&
+    jsonEqual(a.marketOptions, b.marketOptions);
+
+/**
+ * Push one real event into Bubble Lab's alert feed. Called by the lab at the
+ * canonical settlement moment (the shared settlement-sound path) and by the
+ * Bubble Lab toggle/stop path for start/stop transitions. Bounded history.
+ */
+export const pushBubbleLabEvent = (event: Omit<TBubbleLabEvent, 'id' | 'time'>) => {
+    eventSequence += 1;
+    events = [{ ...event, id: `bl-${eventSequence}`, time: Date.now() }, ...events].slice(0, EVENT_HISTORY_LIMIT);
+    notifySubscribers();
+};
+
+/** Visual history only — canonical journal/ledger records are never cleared here. */
+export const clearBubbleLabEvents = () => {
+    events = [];
+    notifySubscribers();
+};
+
+/** Account switch / logout: drop stale account-scoped UI data. */
+export const resetBubbleLabAccountScope = () => {
+    events = [];
+    notifySubscribers();
+};

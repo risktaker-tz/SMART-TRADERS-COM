@@ -3,6 +3,17 @@ import classNames from 'classnames';
 import { reaction } from 'mobx';
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import {
+    publishBubbleLabContext,
+    pushBubbleLabEvent,
+    registerBubbleLabSource,
+    TBubbleLabContractOption,
+    TBubbleLabContext,
+    TBubbleLabMarketOption,
+    TBubbleLabPredictionOption,
+    TBubbleLabSource,
+    unregisterBubbleLabSource,
+} from '@/components/bubble-lab/bubble-lab-bridge';
+import {
     DigitAnalysisProvider,
     useDigitAnalysisContext,
 } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
@@ -850,6 +861,15 @@ const emitContractStatus = (data: number | Record<string, unknown>) => {
 };
 
 const playSettlementSound = (profit: number, enabled: boolean) => {
+    // Bubble Lab settlement feed — the shared settlement moment is the ONE
+    // canonical hook for every tool (manual, hedges, automations). UI-only;
+    // it never touches accounting or the existing sound path.
+    pushBubbleLabEvent({
+        kind: 'settlement',
+        profit,
+        message: '',
+        contractLabel: '',
+    });
     const soundId = getSettlementSoundId(profit, enabled);
     const sound = soundId ? document.getElementById(soundId) : null;
     if (!(sound instanceof HTMLAudioElement)) return;
@@ -13998,6 +14018,229 @@ const DigitTradingLabInner = () => {
         },
         [stopTrading, updateSession]
     );
+
+    // ── Bubble Lab bridge (additive; no behavior change when the feature is OFF) ──
+    // Publishes this page's canonical context (tool, market, config, session,
+    // settlements) to the Bubble Lab overlay and exposes the lab's OWN
+    // commands (startTrading / stopTrading / updateConfig / setContractType /
+    // chart_store.onSymbolChange / resetSession) as the overlay's only
+    // control path. The overlay owns no trade logic (MASTER_IMPLEMENTATION.md
+    // §8); when this page unmounts (user leaves the Trading Lab tab) the
+    // bridge unregisters and the overlay renders nothing.
+    const bubbleLabContractOptions = useMemo<TBubbleLabContractOption[]>(
+        () =>
+            CONTRACT_TYPES.map(({ value, label }) => ({
+                value,
+                label,
+                uses_prediction: [
+                    'over_under',
+                    'even_odd',
+                    'matches_differs',
+                    'rise_fall',
+                    'rise_fall_boom_crash',
+                    'rise_fall_tool',
+                    'only_ups_downs',
+                    'high_low_tick',
+                    'multipliers',
+                    'touch_no_touch',
+                    'vanilla_options',
+                    'turbo_options',
+                    'between_contracts',
+                    'in_out_contracts',
+                    'asian_options',
+                    'reset_call_put',
+                    'accumulators',
+                ].includes(value),
+                // Only the plain Over/Under view trades the shared digit-barrier
+                // state (barrierRef); every other tool derives its barrier from
+                // its own dedicated controls or strategy rules.
+                uses_digit_barrier: value === 'over_under',
+                // Tools with dedicated card controls beyond the shared settings.
+                has_dedicated_controls: [
+                    'advanced_over_under_pro',
+                    'over_under_automation',
+                    'signal_seeker',
+                    'matches_tool',
+                    'differs_tool',
+                    'matches_differs',
+                    'hybrid_automation',
+                    'strategy_builder',
+                    'multipliers',
+                    'touch_no_touch',
+                    'vanilla_options',
+                    'turbo_options',
+                    'between_contracts',
+                    'in_out_contracts',
+                    'asian_options',
+                    'reset_call_put',
+                    'accumulators',
+                ].includes(value),
+            })),
+        []
+    );
+
+    const bubbleLabMarketOptions = useMemo<TBubbleLabMarketOption[]>(() => {
+        const symbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        return symbols
+            .filter(symbol => symbol.exchange_is_open !== false && symbol.is_trading_suspended !== true)
+            .map(symbol => ({
+                symbol: String(symbol.symbol || ''),
+                name: String(symbol.display_name || symbol.original_display_name || symbol.symbol || ''),
+            }))
+            .filter(option => option.symbol)
+            .sort((a, b) => a.name.localeCompare(b.name))
+            .slice(0, 200);
+    }, []);
+
+    const bubbleLabPredictionOptions = useMemo<TBubbleLabPredictionOption[]>(() => {
+        switch (contractType) {
+            case 'over_under':
+                return [
+                    { value: 'over', label: `Over ${barrier}` },
+                    { value: 'under', label: `Under ${barrier}` },
+                ];
+            case 'even_odd':
+                return [
+                    { value: 'even', label: 'Even' },
+                    { value: 'odd', label: 'Odd' },
+                ];
+            case 'matches_differs':
+                return [
+                    { value: 'matches', label: 'Matches' },
+                    { value: 'differs', label: 'Differs' },
+                ];
+            case 'rise_fall':
+            case 'rise_fall_boom_crash':
+            case 'rise_fall_tool':
+                return [
+                    { value: 'rise', label: 'Rise' },
+                    { value: 'fall', label: 'Fall' },
+                ];
+            case 'only_ups_downs':
+                return [
+                    { value: 'only_ups', label: 'Only Ups' },
+                    { value: 'only_downs', label: 'Only Downs' },
+                ];
+            case 'high_low_tick':
+                return [
+                    { value: 'tick_high', label: 'High' },
+                    { value: 'tick_low', label: 'Low' },
+                ];
+            default: {
+                // New contract families — labels come from the shared catalog.
+                if (isNewContractFamily(contractType)) {
+                    return NEW_CONTRACT_FAMILY_SIDES[contractType].map(side => ({
+                        value: side,
+                        label: getNewContractSideSpec(side).label,
+                    }));
+                }
+                return [];
+            }
+        }
+    }, [contractType, barrier]);
+
+    const bubbleLabContext = useMemo<TBubbleLabContext>(() => {
+        const config = configs[contractType];
+        const session = sessions[contractType];
+        const contractOption = bubbleLabContractOptions.find(option => option.value === contractType);
+        const symbolInfo = ((api_base.active_symbols as Array<Record<string, unknown>> | undefined) || []).find(
+            candidate => candidate.symbol === selectedMarketSymbol
+        );
+        const canStart =
+            contractType === 'strategy_builder'
+                ? getSelectedExecutionStrategies(
+                      strategiesRef.current,
+                      strategyExecutionSettingsRef.current
+                  ).length > 0
+                : hasExecutionPrediction(contractType, config);
+        return {
+            loginid: client.loginid || '',
+            isVirtual: Boolean(client.is_virtual),
+            currency: currentCurrency,
+            contractType,
+            contractLabel: contractOption?.label || contractType,
+            contractOptions: bubbleLabContractOptions,
+            symbol: selectedMarketSymbol || chart_store?.symbol || '',
+            symbolName: symbolInfo
+                ? String(symbolInfo.display_name || symbolInfo.symbol)
+                : selectedMarketSymbol || chart_store?.symbol || '',
+            marketOptions: bubbleLabMarketOptions,
+            barrierDigit: barrier,
+            predictionOptions: bubbleLabPredictionOptions,
+            config: {
+                baseStake: config.baseStake,
+                stakeMode: config.stakeMode,
+                percentageStake: config.percentageStake,
+                takeProfit: config.takeProfit,
+                stopLoss: config.stopLoss,
+                tradeLimit: config.tradeLimit,
+                purchaseDuration: config.purchaseDuration,
+                durationUnit: config.durationUnit,
+                mmType: config.mmType,
+                mmParam: config.mmParam,
+                executionMode: config.executionMode,
+                tickSpeed: config.tickSpeed,
+                prediction: config.prediction,
+            },
+            session: {
+                isRunning: session.isRunning,
+                isWaitingForSettlement: session.isWaitingForSettlement,
+                totalTrades: session.totalTrades,
+                wins: session.wins,
+                losses: session.losses,
+                sessionPnl: session.sessionPnl,
+                grossWin: session.grossWin || 0,
+                grossLoss: session.grossLoss || 0,
+                lastProfit: session.lastProfit,
+                currentStake: session.currentStake,
+            },
+            startBlockReason: canStart ? null : 'Complete the required setup in the tool card first (direction or strategy selection).',
+        };
+    }, [
+        barrier,
+        bubbleLabContractOptions,
+        bubbleLabMarketOptions,
+        bubbleLabPredictionOptions,
+        configs,
+        contractType,
+        currentCurrency,
+        selectedMarketSymbol,
+        sessions,
+        chart_store?.symbol,
+        client.loginid,
+        client.is_virtual,
+    ]);
+
+    // Stable action wrappers: the overlay always reaches the LATEST closures
+    // (contractTypeRef reads the live tool; getContext re-closes each render).
+    const bubbleLabSourceRef = useRef<TBubbleLabSource | null>(null);
+    bubbleLabSourceRef.current = {
+        getContext: () => bubbleLabContext,
+        getActions: () => ({
+            start: () => startTrading(contractTypeRef.current),
+            stop: () => stopTrading(contractTypeRef.current),
+            resetSession: () => resetSession(contractTypeRef.current),
+            setContractType: nextType => {
+                if (TRADING_LAB_CONTRACT_TYPE_OPTIONS.some(option => option.value === nextType)) {
+                    setContractType(nextType as DigitContractType);
+                }
+            },
+            setSymbol: symbol => chart_store?.onSymbolChange(symbol),
+            patchConfig: patch => updateConfig(contractTypeRef.current, patch as Partial<ContractTypeConfig>),
+            setBarrierDigit: digit => setBarrier(Math.min(9, Math.max(0, Math.round(digit)))),
+        }),
+    };
+
+    // Register once on mount; publish on every render (the bridge shallow-
+    // compares snapshots, so unchanged renders cost one object build).
+    useEffect(() => {
+        registerBubbleLabSource(bubbleLabSourceRef.current!);
+        return () => unregisterBubbleLabSource();
+    }, []);
+
+    useEffect(() => {
+        publishBubbleLabContext(bubbleLabContext);
+    });
 
     // When isLoading (e.g., during a market auto-switch), we NO LONGER
     // return early with a loading screen. Returning early unmounts all

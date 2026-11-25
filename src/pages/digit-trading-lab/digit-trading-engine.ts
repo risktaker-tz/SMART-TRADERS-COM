@@ -754,6 +754,10 @@ export interface SessionState {
     totalTrades: number;
     wins: number;
     losses: number;
+    /** Gross realized profit — sum of positive settled amounts (Bubble Lab stats + audit). */
+    grossWin: number;
+    /** Gross realized loss magnitude — sum of |negative settled amounts| (Bubble Lab stats + audit). */
+    grossLoss: number;
     lastProfit: number;
     isWaitingForSettlement: boolean;
     mmActiveTrades: number; // trades executed while MM activation condition is continuously true
@@ -1149,6 +1153,8 @@ export const DEFAULT_SESSION: SessionState = {
     totalTrades: 0,
     wins: 0,
     losses: 0,
+    grossWin: 0,
+    grossLoss: 0,
     lastProfit: 0,
     isWaitingForSettlement: false,
     mmActiveTrades: 0,
@@ -1975,6 +1981,7 @@ function processCwrTradeResult(
 
     if (isWin) {
         newSession.wins += 1;
+        newSession.grossWin = Math.round((newSession.grossWin + profit) * 100) / 100;
         newSession.consecutiveWins += 1;
         newSession.consecutiveLosses = 0;
         newSession.consecutiveWinProfit = roundStake(newSession.consecutiveWinProfit + profit);
@@ -1982,6 +1989,7 @@ function processCwrTradeResult(
         if (wasRecoveryMode) newSession.recoveryWins += 1;
     } else {
         newSession.losses += 1;
+        newSession.grossLoss = Math.round((newSession.grossLoss + Math.abs(profit)) * 100) / 100;
         newSession.consecutiveLosses += 1;
         newSession.consecutiveWins = 0;
         newSession.consecutiveWinProfit = 0;
@@ -2093,6 +2101,7 @@ export function processTradeResult(
 
     if (isWin) {
         newSession.wins += 1;
+        newSession.grossWin = Math.round((newSession.grossWin + profit) * 100) / 100;
         newSession.consecutiveWins += 1;
         newSession.consecutiveWinProfit = roundStake(newSession.consecutiveWinProfit + profit);
         newSession.consecutiveLosses = 0;
@@ -2127,6 +2136,7 @@ export function processTradeResult(
         }
     } else {
         newSession.losses += 1;
+        newSession.grossLoss = Math.round((newSession.grossLoss + Math.abs(profit)) * 100) / 100;
         newSession.consecutiveLosses += 1;
         newSession.consecutiveWins = 0;
         newSession.consecutiveWinProfit = 0;
