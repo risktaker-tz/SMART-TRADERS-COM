@@ -6768,12 +6768,13 @@ const DigitTradingLabInner = () => {
     // same replace_key pattern as the Purchase Timing countdown): Opening
     // Candle mode counts down to the next opening; Closed Candle mode
     // counts down to the CURRENT candle's final second (the execution
-    // window) with qualification progress. The sniper re-arms after every
-    // settlement, so this line stays live for the whole run in both
-    // modes. The interval reads the live config each tick, so a timeframe
-    // or mode change is reflected immediately and countdowns never go
-    // negative or drift; it stops itself when the run ends, the view
-    // changes, or the Entry Point is switched off.
+    // window) with qualification progress. The line is pure information —
+    // purchases are gated solely by the execution mode (first signal only
+    // under Back to back, every trade under Check conditions each trade) —
+    // and once created it keeps ticking until the run ends, the view
+    // changes, or the Entry Point is switched off. The interval reads the
+    // live config each tick, so a timeframe or mode change is reflected
+    // immediately and countdowns never go negative or drift.
     const ensureSniperCountdown = useCallback(
         (ct: DigitContractType, generation: number, runId: string) => {
             if (fixedEntrySniperCountdownRef.current[ct]) return;
@@ -7931,15 +7932,16 @@ const DigitTradingLabInner = () => {
             if (
                 ct !== 'strategy_builder' &&
                 config.entryPoint.enabled &&
-                // The Candle Sniper is a TIMING gate: it must re-arm after
-                // every settlement (Settlement/Recovery → Re-armed), so the
-                // back-to-back continuous shortcut never bypasses it — each
-                // next purchase waits for its candle window while the
-                // existing money management, recovery and pacing stay
-                // authoritative. Manual Trigger keeps the original
-                // run-start semantics.
-                (config.entryPoint.mode === 'sniper' ||
-                    !(isContinuous && continuousExecutionReadyRef.current[ct]))
+                // Execution-mode flow: "Back to back after first signal"
+                // analyses ONLY the first purchase — this gate (Entry Point
+                // incl. Candle Sniper, plus the entry conditions above) runs
+                // until the first settlement flips
+                // continuousExecutionReadyRef, then every next purchase goes
+                // out back-to-back WITHOUT re-filtering. "Check conditions
+                // each trade" (and any non-continuous mode) re-runs the gate
+                // for EVERY purchase. The sniper countdown line stays
+                // informative in both modes; it never gates by itself.
+                !(isContinuous && continuousExecutionReadyRef.current[ct])
             ) {
                 const entryPointMatched = await evaluateFixedEntryPoint(ct, tradeSymbol, config);
                 if (!isRunActive(ct, generation, runId)) {
