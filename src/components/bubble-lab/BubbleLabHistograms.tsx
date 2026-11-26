@@ -57,6 +57,13 @@ import { createMatchesDistribution } from '@/pages/digit-trading-lab/matches-too
 import type { PercentageRank } from '@/pages/digit-trading-lab/strategy-builder-engine';
 import type { TBubbleLabContext } from './bubble-lab-bridge';
 import { getBubbleLabConfigState, getEmptyBubbleLabConfigState, subscribeBubbleLabConfig } from './bubble-lab-config';
+// The reused cards' presentation lives in the lab page stylesheet. The card
+// component imports it too, but THIS module owns the section — importing it
+// here as well keeps the chart geometry a direct dependency of Bubble Lab's
+// own chunk graph (identical webpack module, deduplicated — one set of
+// rules): the histograms render with the Trading Lab's EXACT layout on any
+// route, whether or not the lazy-loaded lab page was ever visited.
+import '@/pages/digit-trading-lab/digit-trading-lab.scss';
 
 // ─── Contract → histogram coverage (§5.4/§5.5) ─────────────────────────
 

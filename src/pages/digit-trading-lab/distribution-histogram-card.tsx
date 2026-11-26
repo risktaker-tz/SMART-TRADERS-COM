@@ -15,6 +15,18 @@ import type { MatchesRank } from './matches-tool-engine';
 import { createMatchesDistribution, MATCHES_RANK_OPTIONS, resolveMatchesRank } from './matches-tool-engine';
 import type { PercentageRank } from './strategy-builder-engine';
 import { getRankedDigitsFromDigits } from './strategy-builder-engine';
+// These cards are rendered OUTSIDE the Trading Lab page too — Bubble Lab's
+// Histograms section reuses them verbatim — while the lab page itself is
+// lazy-loaded (its chunk, and therefore this stylesheet, only exists after
+// the user visits that route). The card owns its presentation: importing the
+// stylesheet here guarantees the identical `dtl__histogram-*` geometry
+// (chart grid, bars, axis, labels, window controls) everywhere the cards
+// render, byte-for-byte the same rules the Trading Lab applies. Every rule
+// in the file is namespaced under `dtl__`/`body.dtl-*`, so loading it on
+// other pages cannot leak into them; inside the lab page the module is
+// deduplicated to the SAME stylesheet the page already loads (one set of
+// rules — zero cascade change).
+import './digit-trading-lab.scss';
 
 // ═══════════════════════════════════════════════════════════════════
 // VERTICAL DISTRIBUTION HISTOGRAM CARDS
