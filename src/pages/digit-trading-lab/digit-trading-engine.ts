@@ -1436,6 +1436,93 @@ export function shouldUseChartFastTickDriver(
     return !strategyAutoMarkets;
 }
 
+// ───────────── Contract-selection independence (MASTER EXECUTION PROMPT Phase 1) ─────────────
+// A scheduled or card-switch decision used to key off the Trading Lab's
+// ACTIVE CARD selection for every run. That silently dropped every purchase
+// of a Bubble Lab-origin run whose contract differs from the lab card (the
+// run showed "running" but never fired) and let a card switch kill the run
+// mid-flight. These two pure decisions make the run ORIGIN the authority:
+// lab-origin runs keep today's exact card-bound semantics; bubble-origin
+// runs execute their OWN selection and survive card switches.
+
+export type TradingLabRunOrigin = 'bubble_lab';
+
+/**
+ * Whether a pending scheduler callback may dispatch its trade.
+ *
+ * @param runActive          isRunActive(ct, generation, runId) — the run's
+ *                           own generation/id guard. Always authoritative.
+ * @param runOrigin          the scheduled run's origin (undefined = lab).
+ * @param selectedContractType  the Trading Lab's ACTIVE CARD selection.
+ * @param runContractType    the contract the RUN targets.
+ */
+export function shouldDispatchScheduledTrade(options: {
+    runActive: boolean;
+    runOrigin?: TradingLabRunOrigin;
+    selectedContractType: DigitContractType;
+    runContractType: DigitContractType;
+}): boolean {
+    if (!options.runActive) return false;
+    // The lab-card soft stop applies ONLY to lab-origin runs: a run started
+    // from Bubble Lab must execute Bubble Lab's OWN contract regardless of
+    // which tool card the lab currently displays. Its lifecycle is governed
+    // by its own run context (Start/Stop via the bridge), never by the card.
+    if (options.runOrigin === 'bubble_lab') return true;
+    return options.selectedContractType === options.runContractType;
+}
+
+/**
+ * Whether switching the lab's active card must stop this run.
+ * Lab-origin runs keep the established soft-stop (a card switch away from a
+ * running tool stops scheduling it). Bubble Lab-origin runs are INDEPENDENT:
+ * changing the lab card must never silently override or kill them.
+ */
+export function shouldStopRunOnCardSwitch(options: {
+    runActive: boolean;
+    runOrigin?: TradingLabRunOrigin;
+    runContractType: DigitContractType;
+    selectedContractType: DigitContractType;
+}): boolean {
+    return Boolean(
+        options.runActive &&
+            options.runContractType !== options.selectedContractType &&
+            options.runOrigin !== 'bubble_lab'
+    );
+}
+
+// ───────────── Execution timing (MASTER EXECUTION PROMPT Phase 6) ─────────────
+// Lightweight, opt-in, production-safe spans across the purchase lifecycle.
+// Enabled ONLY by the `lab_exec_timing=1` URL parameter (same pattern as the
+// settlement tracer's `lab_settlement_timing=1`); zero cost otherwise, and
+// the payload carries no credentials, tokens or account identifiers.
+
+let executionTimingEnabledCache: boolean | null = null;
+
+const isExecutionTimingEnabled = (): boolean => {
+    if (executionTimingEnabledCache === null) {
+        try {
+            executionTimingEnabledCache = new URLSearchParams(window.location.search).get('lab_exec_timing') === '1';
+        } catch {
+            executionTimingEnabledCache = false;
+        }
+    }
+    return executionTimingEnabledCache;
+};
+
+/** Test hook — the URL parameter is read once per page load. */
+export const resetExecutionTimingCacheForTests = (): void => {
+    executionTimingEnabledCache = null;
+};
+
+export const traceExecutionTiming = (event: string, detail: Record<string, number | string> = {}): void => {
+    if (!isExecutionTimingEnabled()) return;
+    try {
+        console.info(`[DigitLab exec timing] ${JSON.stringify({ event, ...detail, at: Date.now() })}`);
+    } catch {
+        /* Diagnostics must never affect execution. */
+    }
+};
+
 export function getPreferredAutoMarketCandidateIndex<T extends { symbol: string }>(
     candidates: T[],
     previousSymbol: string | null
@@ -3646,11 +3733,13 @@ export async function purchaseDigitContract(
 
     // ── Step 1: Get a proposal (validates availability + gets price) ──
     const proposalReq = makeProposalRequest(params);
+    const purchaseTimingStartedAt = Date.now();
 
     let proposalId: string | undefined;
     let askPrice: number = params.stake;
 
     try {
+        const proposalRequestStartedAt = Date.now();
         const hotProposal = control.useHotProposal ? await takeHotProposal(params) : null;
         if (!isPurchaseExecutionActive(control)) {
             return {
@@ -3667,6 +3756,11 @@ export async function purchaseDigitContract(
         } else {
             proposalResp = await api_base.api.send(proposalReq);
         }
+        traceExecutionTiming('proposal-received', {
+            source: hotProposal ? 'hot' : 'fresh',
+            contract_type: params.contractType,
+            elapsedMs: Date.now() - proposalRequestStartedAt,
+        });
         if (!isPurchaseExecutionActive(control)) {
             return {
                 contract_id: '',
@@ -3678,6 +3772,10 @@ export async function purchaseDigitContract(
         }
         if (proposalResp?.error) {
             const errMsg = proposalResp.error.message || proposalResp.error.code || 'Proposal rejected';
+            traceExecutionTiming('purchase-failed', {
+                stage: 'proposal',
+                contract_type: params.contractType,
+            });
             return {
                 contract_id: '',
                 buy_price: 0,
@@ -3734,7 +3832,14 @@ export async function purchaseDigitContract(
     };
 
     try {
+        const buyRequestStartedAt = Date.now();
         let response: any = await sendLabPurchase(buyRequest);
+        traceExecutionTiming('buy-acknowledged', {
+            accepted: String(Boolean(response?.buy)),
+            contract_type: params.contractType,
+            elapsedMs: Date.now() - buyRequestStartedAt,
+            totalMs: Date.now() - purchaseTimingStartedAt,
+        });
         if (
             response?.error &&
             isPurchaseExecutionActive(control) &&
