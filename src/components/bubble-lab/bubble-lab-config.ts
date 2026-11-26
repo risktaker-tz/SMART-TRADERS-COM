@@ -23,7 +23,7 @@
 // configuration and presentation scope persist — no run state, nothing that
 // could restart execution.
 
-import { DEFAULT_CONFIG, ContractTypeConfig, DigitContractType } from '@/pages/digit-trading-lab/digit-trading-engine';
+import { ContractTypeConfig, DEFAULT_CONFIG, DigitContractType } from '@/pages/digit-trading-lab/digit-trading-engine';
 
 export const BUBBLE_LAB_CONFIG_STORAGE_KEY = 'bubble_lab_config_v1';
 
@@ -164,9 +164,7 @@ export const seedBubbleLabCatalog = (
         seeded: true,
         configs,
         contractType:
-            (selection?.contractType as DigitContractType) ||
-            (Object.keys(configs)[0] as DigitContractType) ||
-            null,
+            (selection?.contractType as DigitContractType) || (Object.keys(configs)[0] as DigitContractType) || null,
         symbol: selection?.symbol || null,
         barrierDigit: Number.isFinite(selection?.barrierDigit) ? Number(selection?.barrierDigit) : 0,
         lastEditor: null,
@@ -190,10 +188,8 @@ export const ensureBubbleLabFamilyConfig = (family: DigitContractType, catalogCo
 };
 
 /** Bubble Lab's effective configuration for `family` (seeded state wins). */
-export const getBubbleLabFamilyConfig = (
-    family: DigitContractType,
-    fallback: ContractTypeConfig
-): ContractTypeConfig => state.configs[family] ?? fallback;
+export const getBubbleLabFamilyConfig = (family: DigitContractType, fallback: ContractTypeConfig): ContractTypeConfig =>
+    state.configs[family] ?? fallback;
 
 export const setBubbleLabContract = (family: DigitContractType) => {
     if (!family || state.contractType === family) return;
@@ -244,13 +240,8 @@ const configValueEqual = (left: unknown, right: unknown): boolean => {
 };
 
 /** True when at least one patch key differs from the current value. */
-const configPatchChangesValue = (
-    current: ContractTypeConfig,
-    patch: Partial<ContractTypeConfig>
-): boolean =>
-    (Object.keys(patch) as Array<keyof ContractTypeConfig>).some(
-        key => !configValueEqual(current[key], patch[key])
-    );
+const configPatchChangesValue = (current: ContractTypeConfig, patch: Partial<ContractTypeConfig>): boolean =>
+    (Object.keys(patch) as Array<keyof ContractTypeConfig>).some(key => !configValueEqual(current[key], patch[key]));
 
 /**
  * BIDIRECTIONAL SYNC (MASTER INTEGRATION §3.2) — merges a LAB-side family

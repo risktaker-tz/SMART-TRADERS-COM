@@ -21,6 +21,7 @@ import {
     pushBubbleLabEvent,
     registerBubbleLabSource,
     TBubbleLabContractOption,
+    TBubbleLabLabSelection,
     TBubbleLabContext,
     TBubbleLabDurationSupport,
     TBubbleLabMarketOption,
@@ -34,12 +35,7 @@ import {
 } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import Icon from '@/components/shared_ui/icon/icon';
 import MarketSelector from '@/components/shared_ui/market-selector';
-import {
-    buildMarketCatalogGroups,
-    ensureVolatilitySymbols,
-    flattenMarketCatalog,
-    TActiveSymbol,
-} from '@/components/shared_ui/market-selector/market-catalog';
+import { ensureVolatilitySymbols, TActiveSymbol } from '@/components/shared_ui/market-selector/market-catalog';
 import Text from '@/components/shared_ui/text';
 import ToggleSwitch from '@/components/shared_ui/toggle-switch/toggle-switch';
 import { contract_stages } from '@/constants/contract-stage';
@@ -71,7 +67,6 @@ import {
 import CollapsibleCard from './collapsible-card';
 import { createHedgeContractPublisher } from './hedge-contract-events';
 import {
-    BOOM_CRASH_UNIT_ORDER,
     BoomCrashDiscoverySnapshot,
     BoomCrashUnitRanges,
     evaluateBoomCrashTradeGate,
@@ -80,6 +75,14 @@ import {
     RISE_FALL_BOOM_CRASH,
 } from './rise-fall-boom-crash-engine';
 import { BoomCrashDurationFields, BoomCrashMarketSelector, useBoomCrashDiscovery } from './rise-fall-boom-crash';
+import {
+    buildBubbleLabBoomCrashMarketOptions,
+    buildBubbleLabContractOptions,
+    buildBubbleLabDurationSupport as sharedBuildBubbleLabDurationSupport,
+    buildBubbleLabFullMarketOptions,
+    buildBubbleLabPredictionOptions,
+    TRADING_LAB_ANALYSIS_STORAGE_KEY,
+} from './bubble-lab-duration-support';
 import {
     ACTIVATION_OPTIONS,
     ActivationTrigger,
@@ -555,7 +558,10 @@ const DIFFERS_ALLOWED_MARKET_GROUPS = new Set(MATCHES_MARKET_GROUP_OPTIONS.map(o
 // by the OUP execution path.
 const ADVANCED_OVER_UNDER_PRO_ALLOWED_MARKET_GROUPS = new Set(MATCHES_MARKET_GROUP_OPTIONS.map(option => option.value));
 
-const ANALYSIS_STORAGE_KEY = 'digit_trading_lab_config';
+// The lab's analysis-configuration storage — the key is OWNED by the shared
+// bubble-lab-duration-support module so the standalone Bubble Lab context
+// reads the exact same configuration (never a second value set).
+const ANALYSIS_STORAGE_KEY = TRADING_LAB_ANALYSIS_STORAGE_KEY;
 
 // Type-level view of a strategy leg session. The streak conditions read
 // `currentWinStreak` / `currentLossStreak`, which `SessionState` does not
@@ -835,109 +841,17 @@ const emitContract = (contractData: Record<string, unknown>) => {
     safeEmit('bot.contract', contractData);
 };
 
-const BUBBLE_LAB_UNIT_LABELS: Record<string, string> = {
-    t: 'Ticks',
-    s: 'Seconds',
-    m: 'Minutes',
-    h: 'Hours',
-    d: 'Days',
-};
-
-// Contracts whose shared card renders NO duration control at all.
-const BUBBLE_LAB_DURATION_HIDDEN_CONTRACTS = ['strategy_builder', 'multipliers', 'accumulators'];
-
 /**
  * Addendum — the authoritative duration capability of the selected contract
- * and market, published to Bubble Lab through the bridge. Built from the
- * EXACT same helpers the Trading Lab's own card renders:
- *   • getDurationLimits(ct, unit)            → verified continuous bounds
- *   • getNewContractFamilyDurationUnits      → family-supported units
- *   • DURATION_UNIT_OPTIONS                  → Rise/Fall units + bounds
- *   • Boom/Crash provider ranges             → discrete advertised values
- * Bubble Lab therefore offers every duration control the contract supports —
- * value, unit and validity — and every change lands in the SAME stored
- * configuration (updateConfig) the lab card uses: one source, zero drift.
+ * and market, published to Bubble Lab through the bridge. The implementation
+ * lives in bubble-lab-duration-support.ts — THE ONE shared builder (the
+ * standalone Bubble Lab context outside this page resolves the SAME
+ * capability through it, so the two surfaces can never drift).
  */
 const buildBubbleLabDurationSupport = (
     contractType: DigitContractType,
     boomCrashRanges: BoomCrashUnitRanges | null
-): TBubbleLabDurationSupport => {
-    if (BUBBLE_LAB_DURATION_HIDDEN_CONTRACTS.includes(contractType)) {
-        return { hidden: true, units: [], limits: {}, allowed: null };
-    }
-    if (contractType === RISE_FALL_BOOM_CRASH) {
-        const units = boomCrashRanges
-            ? BOOM_CRASH_UNIT_ORDER.filter(unit => (boomCrashRanges[unit]?.length ?? 0) > 0)
-            : [];
-        const limits: TBubbleLabDurationSupport['limits'] = {};
-        if (boomCrashRanges) {
-            units.forEach(unit => {
-                const ranges = boomCrashRanges[unit] || [];
-                if (!ranges.length) return;
-                limits[unit] = {
-                    min: Math.min(...ranges.map(range => range.min)),
-                    max: Math.max(...ranges.map(range => range.max)),
-                };
-            });
-        }
-        return {
-            hidden: false,
-            // Provider ranges not discovered yet → empty units render the
-            // controls disabled ("Select the market first"), matching the
-            // lab card's own disabled state.
-            units: units.map(unit => ({ value: unit, label: BUBBLE_LAB_UNIT_LABELS[unit] || unit })),
-            limits,
-            allowed: boomCrashRanges ? (JSON.parse(JSON.stringify(boomCrashRanges)) as typeof boomCrashRanges) : null,
-        };
-    }
-    if (isNewContractFamily(contractType)) {
-        const familyUnits = getNewContractFamilyDurationUnits(contractType as NewContractFamily);
-        const limits: TBubbleLabDurationSupport['limits'] = {};
-        familyUnits.forEach(unit => {
-            limits[unit] = getDurationLimits(contractType, unit);
-        });
-        return {
-            hidden: false,
-            units: familyUnits.map(unit => ({ value: unit, label: BUBBLE_LAB_UNIT_LABELS[unit] || unit })),
-            limits,
-            allowed: null,
-        };
-    }
-    if (contractType === 'rise_fall_tool') {
-        const limits: TBubbleLabDurationSupport['limits'] = {};
-        (['t', 's', 'm', 'h', 'd'] as DurationUnit[]).forEach(unit => {
-            limits[unit] = getDurationLimits(contractType, unit);
-        });
-        return {
-            hidden: false,
-            units: (['t', 's', 'm', 'h', 'd'] as DurationUnit[]).map(unit => ({
-                value: unit,
-                label: BUBBLE_LAB_UNIT_LABELS[unit] || unit,
-            })),
-            limits,
-            allowed: null,
-        };
-    }
-    if (contractType === 'rise_fall') {
-        const limits: TBubbleLabDurationSupport['limits'] = {};
-        DURATION_UNIT_OPTIONS.forEach(option => {
-            limits[option.value] = { min: option.min, max: option.max };
-        });
-        return {
-            hidden: false,
-            units: DURATION_UNIT_OPTIONS.map(option => ({ value: option.value, label: option.label })),
-            limits,
-            allowed: null,
-        };
-    }
-    // Ticks-only tools (the shared card renders "Duration (ticks)" 1-10).
-    return {
-        hidden: false,
-        units: [{ value: 't', label: BUBBLE_LAB_UNIT_LABELS.t }],
-        limits: { t: getDurationLimits(contractType, 't') },
-        allowed: null,
-    };
-};
+): TBubbleLabDurationSupport => sharedBuildBubbleLabDurationSupport(contractType, boomCrashRanges);
 
 // Forward ONE leg's live proposal_open_contract stream to the Summary
 // drawer so every contract of a multi-contract purchase (hedge legs,
@@ -1570,6 +1484,29 @@ const DigitTradingLabInner = () => {
     const lastAutoStrategyMarketRef = useRef<string | null>(null);
     const selectedMarketSymbolRef = useRef<string>('');
     const [selectedMarketSymbol, setSelectedMarketSymbol] = useState('');
+    // ── MASTER INTEGRATION §3.2 (source-aware selection sync) ──
+    // The lab switches the chart market PROGRAMMATICALLY in several automation
+    // flows (scanner selection, hedging signals, auto market monitor, the
+    // Boom/Crash interface enter/exit). Those switches ride the same
+    // chart_store.onSymbolChange entry a user click uses, so the programmatic
+    // wrapper below flags them; the chart reaction consumes the flag and
+    // records whether the change was user-driven. Bubble Lab's selection sync
+    // applies ONLY user-driven lab selection changes (a bot Run event or an
+    // automated scanner switch must never overwrite Bubble Lab's analytical
+    // selection).
+    const programmaticSymbolSwitchRef = useRef(false);
+    const lastMarketChangeUserDrivenRef = useRef(false);
+    const switchMarketProgrammatically = useCallback(
+        (symbol: string) => {
+            if (!symbol) return;
+            // Only a REAL change can fire the chart reaction (the consumer of
+            // this flag). An identical-value switch would leave the flag
+            // dangling and misclassify the next genuine user selection.
+            if (symbol !== chart_store?.symbol) programmaticSymbolSwitchRef.current = true;
+            chart_store?.onSymbolChange(symbol);
+        },
+        [chart_store]
+    );
     const ouaPreviewSample = useMemo(() => {
         if (contractType !== 'over_under_automation' || !streamSymbol || streamSymbol !== selectedMarketSymbol)
             return null;
@@ -1627,6 +1564,16 @@ const DigitTradingLabInner = () => {
                     matchesScannerSelectedSymbolRef.current = null;
                     setMatchesScannerSelection(null);
                 }
+                // MASTER INTEGRATION §3.2 (source-aware sync): classify WHO
+                // moved the chart symbol. A Bot Builder start clobbers it via
+                // updateSymbol (source 'bot') and the lab's own scanner /
+                // automation switches are flagged as programmatic below —
+                // NEITHER is the user's deliberate lab selection, so neither
+                // may drag Bubble Lab's analytical selection with it.
+                const marketChangeUserDriven =
+                    chart_store.symbolChangeSource === 'user' && !programmaticSymbolSwitchRef.current;
+                programmaticSymbolSwitchRef.current = false;
+                lastMarketChangeUserDrivenRef.current = marketChangeUserDriven;
                 selectedMarketSymbolRef.current = normalized;
                 setSelectedMarketSymbol(normalized);
             },
@@ -5146,7 +5093,7 @@ const DigitTradingLabInner = () => {
                     manualSymbolRef.current = signal.symbol;
                     selectedMarketSymbolRef.current = signal.symbol;
                     setSelectedMarketSymbol(signal.symbol);
-                    chart_store?.onSymbolChange(signal.symbol);
+                    switchMarketProgrammatically(signal.symbol);
                 }
                 // Execute through the existing pipeline — start the run if it is
                 // not running (zero-delay first trade is startTrading's own
@@ -5276,7 +5223,7 @@ const DigitTradingLabInner = () => {
             matchesLastTriggerRevisionRef.current = -1;
             matchesSequenceAttemptsRef.current = 0;
             matchesSequencePlanRef.current = null;
-            chart_store?.onSymbolChange(result.symbol);
+            switchMarketProgrammatically(result.symbol);
             if (
                 result.qualifies &&
                 configsRef.current.matches_tool.matchesScannerAutoExecute &&
@@ -5316,7 +5263,7 @@ const DigitTradingLabInner = () => {
             differsSequenceAttemptsRef.current = 0;
             differsSequencePlanRef.current = null;
             differsPreviousTickDigitRef.current = null;
-            chart_store?.onSymbolChange(result.symbol);
+            switchMarketProgrammatically(result.symbol);
             if (
                 result.qualified &&
                 !result.leastIsTied &&
@@ -5367,7 +5314,7 @@ const DigitTradingLabInner = () => {
             oupSequenceAttemptsRef.current = 0;
             oupSequencePlanRef.current = null;
             oupPreviousTickDigitRef.current = null;
-            chart_store?.onSymbolChange(result.symbol);
+            switchMarketProgrammatically(result.symbol);
             if (
                 result.qualified &&
                 !isIgnored &&
@@ -5464,7 +5411,7 @@ const DigitTradingLabInner = () => {
                         manualSymbolRef.current = symbol;
                         selectedMarketSymbolRef.current = symbol;
                         setSelectedMarketSymbol(symbol);
-                        chart_store?.onSymbolChange(symbol);
+                        switchMarketProgrammatically(symbol);
                     }
                     return;
                 }
@@ -5490,7 +5437,7 @@ const DigitTradingLabInner = () => {
                 manualSymbolRef.current = symbol;
                 selectedMarketSymbolRef.current = symbol;
                 setSelectedMarketSymbol(symbol);
-                chart_store?.onSymbolChange(symbol);
+                switchMarketProgrammatically(symbol);
                 return;
             }
             const targetSides: OuaSide[] =
@@ -5562,9 +5509,9 @@ const DigitTradingLabInner = () => {
             // Reset the hedge-run counter — a new market starts a fresh
             // 2-hedge throttle window (in hedging + auto-execute mode).
             hltHedgeRunCountRef.current = 0;
-            chart_store?.onSymbolChange(symbol);
+            switchMarketProgrammatically(symbol);
         },
-        [chart_store]
+        [chart_store, switchMarketProgrammatically]
     );
 
     // ── Rise/Fall Boom and Crash Indices ──────────────────────────────────
@@ -5606,9 +5553,9 @@ const DigitTradingLabInner = () => {
             manualSymbolRef.current = symbol;
             selectedMarketSymbolRef.current = symbol;
             setSelectedMarketSymbol(symbol);
-            chart_store?.onSymbolChange(symbol);
+            switchMarketProgrammatically(symbol);
         },
-        [chart_store]
+        [switchMarketProgrammatically]
     );
 
     // The user's choice: remembered for this interface, then applied.
@@ -5700,9 +5647,9 @@ const DigitTradingLabInner = () => {
             manualSymbolRef.current = symbol;
             selectedMarketSymbolRef.current = symbol;
             setSelectedMarketSymbol(symbol);
-            chart_store?.onSymbolChange(symbol);
+            switchMarketProgrammatically(symbol);
         },
-        [chart_store]
+        [switchMarketProgrammatically]
     );
 
     useEffect(() => {
@@ -14496,57 +14443,9 @@ const DigitTradingLabInner = () => {
     // lab's entry is the display-only fallback before the one-time seed).
     const blConfig = bubbleLabConfigState.configs[blContractType] ?? configs[blContractType];
 
-    const bubbleLabContractOptions = useMemo<TBubbleLabContractOption[]>(
-        () =>
-            CONTRACT_TYPES.map(({ value, label }) => ({
-                value,
-                label,
-                uses_prediction: [
-                    'over_under',
-                    'even_odd',
-                    'matches_differs',
-                    'rise_fall',
-                    'rise_fall_boom_crash',
-                    'rise_fall_tool',
-                    'only_ups_downs',
-                    'high_low_tick',
-                    'multipliers',
-                    'touch_no_touch',
-                    'vanilla_options',
-                    'turbo_options',
-                    'between_contracts',
-                    'in_out_contracts',
-                    'asian_options',
-                    'reset_call_put',
-                    'accumulators',
-                ].includes(value),
-                // Only the plain Over/Under view trades the shared digit-barrier
-                // state (barrierRef); every other tool derives its barrier from
-                // its own dedicated controls or strategy rules.
-                uses_digit_barrier: value === 'over_under',
-                // Tools with dedicated card controls beyond the shared settings.
-                has_dedicated_controls: [
-                    'advanced_over_under_pro',
-                    'over_under_automation',
-                    'signal_seeker',
-                    'matches_tool',
-                    'differs_tool',
-                    'matches_differs',
-                    'hybrid_automation',
-                    'strategy_builder',
-                    'multipliers',
-                    'touch_no_touch',
-                    'vanilla_options',
-                    'turbo_options',
-                    'between_contracts',
-                    'in_out_contracts',
-                    'asian_options',
-                    'reset_call_put',
-                    'accumulators',
-                ].includes(value),
-            })),
-        []
-    );
+    // Shared builder (bubble-lab-duration-support) — the SAME option set the
+    // standalone Bubble Lab context uses (Phase 2 parity, one source).
+    const bubbleLabContractOptions = useMemo<TBubbleLabContractOption[]>(buildBubbleLabContractOptions, []);
 
     // ── Authoritative market availability tick (Bubble Lab follow-up §5 C3/C5):
     // the catalog must react to provider updates (refresh, reconnect, new
@@ -14571,40 +14470,20 @@ const DigitTradingLabInner = () => {
     }, []);
 
     // ── Bubble Lab market catalog (follow-up §5): the SAME authoritative
-    // catalog the Trading Lab MarketSelector renders — one shared builder,
-    // identical grouping/ordering/labels, deduplicated by canonical symbol
-    // (one entry per distinct market no matter how many surfaces expose it).
-    // When the selected tool trades the Boom/Crash Rise/Fall list, the same
-    // discovery snapshot the BoomCrashMarketSelector renders is published
-    // instead (existing compatibility rules), with identical labels/order.
+    // catalog the Trading Lab MarketSelector renders — one shared builder
+    // (bubble-lab-duration-support), identical grouping/ordering/labels,
+    // deduplicated by canonical symbol (one entry per distinct market no
+    // matter how many surfaces expose it). When the selected tool trades the
+    // Boom/Crash Rise/Fall list, the same discovery snapshot the
+    // BoomCrashMarketSelector renders is published instead (existing
+    // compatibility rules), with identical labels/order. The standalone
+    // Bubble Lab context calls the SAME builders (Phase 2 parity).
     const bubbleLabMarketOptions = useMemo<TBubbleLabMarketOption[]>(() => {
         if (blContractType === RISE_FALL_BOOM_CRASH) {
-            const seenSymbols = new Set<string>();
-            const options: TBubbleLabMarketOption[] = [];
-            boomCrashDiscoveryState.markets.forEach(market => {
-                const identity = String(market.symbol || '');
-                if (!identity || seenSymbols.has(identity)) return;
-                seenSymbols.add(identity);
-                const directions = market.rise && market.fall ? '' : market.rise ? ' (Rise only)' : ' (Fall only)';
-                const availability = market.isTradingSuspended || !market.exchangeIsOpen ? ' — unavailable' : '';
-                options.push({
-                    symbol: identity,
-                    name: `${market.displayName}${directions}${availability}`,
-                    groupLabel: null,
-                    status: market.isTradingSuspended ? 'suspended' : market.exchangeIsOpen ? 'open' : 'closed',
-                });
-            });
-            return options;
+            return buildBubbleLabBoomCrashMarketOptions(boomCrashDiscoveryState.markets);
         }
         const symbols = ensureVolatilitySymbols((api_base.active_symbols as unknown as TActiveSymbol[]) || []);
-        const marketsOrder = chart_store?.getMarketsOrder(symbols) || [];
-        return flattenMarketCatalog(buildMarketCatalogGroups(symbols, marketsOrder)).map(entry => ({
-            symbol: entry.symbol,
-            name: entry.name,
-            groupLabel: entry.groupLabel,
-            status: entry.status,
-            statusLabel: entry.statusLabel,
-        }));
+        return buildBubbleLabFullMarketOptions(symbols, chart_store?.getMarketsOrder(symbols));
     }, [
         bubbleLabSymbolsTick, // cache-buster — advances when the provider answer changes
         blContractType,
@@ -14613,52 +14492,12 @@ const DigitTradingLabInner = () => {
         // eslint-disable-next-line react-hooks/exhaustive-deps -- tick is intentionally the catalog refresh signal
     ]);
 
-    const bubbleLabPredictionOptions = useMemo<TBubbleLabPredictionOption[]>(() => {
-        switch (blContractType) {
-            case 'over_under':
-                return [
-                    { value: 'over', label: `Over ${blBarrier}` },
-                    { value: 'under', label: `Under ${blBarrier}` },
-                ];
-            case 'even_odd':
-                return [
-                    { value: 'even', label: 'Even' },
-                    { value: 'odd', label: 'Odd' },
-                ];
-            case 'matches_differs':
-                return [
-                    { value: 'matches', label: 'Matches' },
-                    { value: 'differs', label: 'Differs' },
-                ];
-            case 'rise_fall':
-            case 'rise_fall_boom_crash':
-            case 'rise_fall_tool':
-                return [
-                    { value: 'rise', label: 'Rise' },
-                    { value: 'fall', label: 'Fall' },
-                ];
-            case 'only_ups_downs':
-                return [
-                    { value: 'only_ups', label: 'Only Ups' },
-                    { value: 'only_downs', label: 'Only Downs' },
-                ];
-            case 'high_low_tick':
-                return [
-                    { value: 'tick_high', label: 'High' },
-                    { value: 'tick_low', label: 'Low' },
-                ];
-            default: {
-                // New contract families — labels come from the shared catalog.
-                if (isNewContractFamily(blContractType)) {
-                    return NEW_CONTRACT_FAMILY_SIDES[blContractType].map(side => ({
-                        value: side,
-                        label: getNewContractSideSpec(side).label,
-                    }));
-                }
-                return [];
-            }
-        }
-    }, [blContractType, blBarrier]);
+    // Shared builder (bubble-lab-duration-support) — the SAME direction
+    // mapping the standalone Bubble Lab context uses (one source).
+    const bubbleLabPredictionOptions = useMemo<TBubbleLabPredictionOption[]>(
+        () => buildBubbleLabPredictionOptions(blContractType, blBarrier),
+        [blContractType, blBarrier]
+    );
 
     const bubbleLabContext = useMemo<TBubbleLabContext>(() => {
         const config = blConfig;
@@ -14789,6 +14628,8 @@ const DigitTradingLabInner = () => {
     // EXECUTION actions only, and each targets Bubble Lab's OWN selection
     // (or the bubble-origin run in flight), never this page's card tool.
     const bubbleLabSourceRef = useRef<TBubbleLabSource | null>(null);
+    // Previous publish's lab selection — the delta classifier for §3.2 tags.
+    const lastPublishedLabSelectionRef = useRef<TBubbleLabLabSelection | null>(null);
     bubbleLabSourceRef.current = {
         getContext: () => bubbleLabContext,
         getActions: () => ({
@@ -14851,7 +14692,30 @@ const DigitTradingLabInner = () => {
     }, []);
 
     useEffect(() => {
-        publishBubbleLabContext(bubbleLabContext);
+        // BIDIRECTIONAL SYNC §3.2 — tag WHAT MOVED since the previous publish.
+        // Only deliberate user actions change the lab's contract card or the
+        // shared digit barrier; the market can additionally move through the
+        // Bot Builder clobber (chart_store.updateSymbol) or the lab's own
+        // programmatic switches (flagged in the chart reaction). The tag lets
+        // Bubble Lab apply user-driven changes and merely REMEMBER the
+        // programmatic ones (never applying them — an unrelated trading
+        // operation must not overwrite Bubble Lab's analytical selection).
+        const current = bubbleLabContext.labSelection!;
+        const previous = lastPublishedLabSelectionRef.current;
+        let userInitiated = false;
+        if (previous) {
+            if (current.contractType !== previous.contractType || current.barrierDigit !== previous.barrierDigit) {
+                userInitiated = true;
+            } else if (current.symbol !== previous.symbol) {
+                userInitiated = lastMarketChangeUserDrivenRef.current;
+            }
+        }
+        lastMarketChangeUserDrivenRef.current = false;
+        lastPublishedLabSelectionRef.current = current;
+        publishBubbleLabContext({
+            ...bubbleLabContext,
+            labSelection: { ...current, userInitiated },
+        });
         // MASTER PRECISION AUDIT §1 — one-time seed of Bubble Lab's
         // independent configuration from this page's per-family catalog
         // (sane starting values incl. each family's verified duration).

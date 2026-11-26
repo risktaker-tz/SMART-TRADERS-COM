@@ -19,6 +19,7 @@ import { LogTypes, MessageTypes } from '@/external/bot-skeleton/constants/messag
 import { getContractTypeName } from '@/external/bot-skeleton/utils/contract';
 import { useStore } from '@/hooks/useStore';
 import type { ContractTypeConfig, DigitContractType } from '@/pages/digit-trading-lab/digit-trading-engine';
+import { getEffectiveBaseStake } from '@/pages/digit-trading-lab/digit-trading-engine';
 import { getTransactionIdentity } from '@/stores/transaction-identity';
 import { computeTransactionStatistics } from '@/stores/transactions-store';
 import { getSymbolDisplayNameSync } from '@/utils/symbol-display-name';
@@ -27,7 +28,6 @@ import {
     describeDurationValidity,
     reconcileBubbleLabDuration,
 } from './bubble-lab-adaptation';
-import { BubbleLabHistograms } from './BubbleLabHistograms';
 import {
     playBubbleLabPreview,
     SETTLEMENT_LOSS_SOUNDS,
@@ -40,6 +40,7 @@ import {
     getBubbleLabActions,
     getBubbleLabContext,
     getBubbleLabEvents,
+    isBubbleLabMounted,
     pushBubbleLabEvent,
     subscribeBubbleLab,
     TBubbleLabContext,
@@ -75,6 +76,8 @@ import {
     TBubbleLabPrefs,
     updateBubbleLabPrefs,
 } from './bubble-lab-preference';
+import { useBubbleLabStandaloneContext } from './bubble-lab-standalone-context';
+import { BubbleLabHistograms } from './BubbleLabHistograms';
 import './bubble-lab.scss';
 
 // Static, locally-bundled mascot sprites (no network fetch, MASTER_IMPLEMENTATION.md §8).
@@ -711,12 +714,15 @@ const DurationFields: React.FC<{ context: TBubbleLabContext; idPrefix?: string }
 
 // ─── Trade tab ──────────────────────────────────────────────────────────
 
+// observer: the Trade Area's percentage-stake hint follows the LIVE account
+// balance (the same store field the execution pipeline reads).
 const TradeTab: React.FC<{
     context: TBubbleLabContext;
     onStartIntent: () => void;
     adaptationNotice?: string | null;
-}> = ({ context, onStartIntent, adaptationNotice }) => {
+}> = observer(({ context, onStartIntent, adaptationNotice }) => {
     const actions = getBubbleLabActions();
+    const store = useStore();
     const config = context.config;
     // MASTER PRECISION AUDIT §1 — Bubble Lab's OWN selection controls. Edits
     // mutate the independent bubble store only.
@@ -745,18 +751,18 @@ const TradeTab: React.FC<{
           )
         : { ok: true, reason: '' };
     const durationBlocked = !durationValidity.ok;
-
-    // Outside the Trading Lab (engine not mounted) the retained context is
-    // displayed read-only; execution stays where the engine lives (§7.1).
-    if (!actions) {
-        return (
-            <div className='bl-tab-body'>
-                <p className='bl-note bl-note--warn' role='status'>
-                    Open Trading Lab to access Bubble Lab.
-                </p>
-            </div>
-        );
-    }
+    // PHASE 8 — Trade Area stake modes: BOTH modes (fixed / balance
+    // percentage) are selectable and editable RIGHT HERE, bound to the SAME
+    // authoritative configuration the Trade Settings tab edits (one model —
+    // the two areas can never diverge). The percentage hint shows the
+    // effective monetary stake through THE ONE execution formula
+    // (getEffectiveBaseStake) — never a second calculation.
+    const accountBalance = Number.parseFloat(String(store?.client?.balance ?? '')) || 0;
+    const effectiveStake = getEffectiveBaseStake(config as unknown as ContractTypeConfig, accountBalance);
+    // Outside the Trading Lab the analysis and configuration stay fully
+    // available (Phase 2); execution honestly reports where the engine lives
+    // (§7.1) — the Start control is disabled with that exact reason.
+    const engineAvailable = Boolean(actions);
 
     return (
         <div className='bl-tab-body'>
@@ -866,14 +872,41 @@ const TradeTab: React.FC<{
             )}
 
             <div className='bl-grid bl-grid--two'>
-                <EditableNumberInput
-                    id='bl-stake'
-                    label={`Stake (${context.currency})`}
-                    value={config.baseStake}
-                    min={0.01}
-                    step={0.01}
-                    onChange={value => patchBubbleLabConfig(family, { baseStake: value })}
+                {/* PHASE 8 — the stake MODE is selectable in the Trade Area
+                    itself; both areas edit ONE authoritative model. */}
+                <SelectInput
+                    label='Stake basis'
+                    value={config.stakeMode}
+                    options={STAKE_MODE_OPTIONS}
+                    onChange={value =>
+                        patchBubbleLabConfig(family, { stakeMode: value as ContractTypeConfig['stakeMode'] })
+                    }
                 />
+                {config.stakeMode === 'percentage' ? (
+                    <EditableNumberInput
+                        id='bl-trade-stake-pct'
+                        label='Stake %'
+                        value={config.percentageStake}
+                        min={0.01}
+                        max={100}
+                        step={0.01}
+                        onChange={value => patchBubbleLabConfig(family, { percentageStake: value })}
+                        // A plain amount — the P/L sign formatter must never
+                        // dress a stake as a profit.
+                        hint={`≈ ${effectiveStake.toFixed(2)} ${context.currency} per trade`}
+                    />
+                ) : (
+                    <EditableNumberInput
+                        id='bl-stake'
+                        label={`Stake (${context.currency})`}
+                        value={config.baseStake}
+                        min={0.01}
+                        step={0.01}
+                        onChange={value => patchBubbleLabConfig(family, { baseStake: value })}
+                    />
+                )}
+            </div>
+            <div className='bl-grid bl-grid--two'>
                 {/* Addendum: the authoritative duration controls for THIS
                     contract and market — stored in Bubble Lab's OWN
                     independent configuration. */}
@@ -890,10 +923,10 @@ const TradeTab: React.FC<{
 
             <div className='bl-actions'>
                 {context.session.isRunning ? (
-                    <button type='button' className='bl-btn bl-btn--stop' onClick={() => actions.stop()}>
+                    <button type='button' className='bl-btn bl-btn--stop' onClick={() => actions?.stop()}>
                         Stop
                     </button>
-                ) : (
+                ) : engineAvailable ? (
                     <button
                         type='button'
                         className='bl-btn bl-btn--start'
@@ -909,14 +942,26 @@ const TradeTab: React.FC<{
                             // ACCEPTED start opens Stats inside Bubble Lab (never on
                             // rejected starts, purchases or ticks).
                             onStartIntent();
-                            actions.start('bubble_lab');
+                            actions?.start('bubble_lab');
                         }}
+                    >
+                        Start
+                    </button>
+                ) : (
+                    // Phase 2: the engine lives with the Trading Lab page (the
+                    // established execution policy). Analysis and configuration
+                    // stay fully usable here; Start reports the honest path.
+                    <button
+                        type='button'
+                        className='bl-btn bl-btn--start'
+                        disabled
+                        title='Trading runs on the Trading Lab engine — open the Trading Lab tab to start this session.'
                     >
                         Start
                     </button>
                 )}
                 {context.session.totalTrades > 0 && !context.session.isRunning && (
-                    <button type='button' className='bl-btn bl-btn--ghost' onClick={() => actions.resetSession()}>
+                    <button type='button' className='bl-btn bl-btn--ghost' onClick={() => actions?.resetSession()}>
                         Reset session
                     </button>
                 )}
@@ -944,9 +989,15 @@ const TradeTab: React.FC<{
                     {context.startBlockReason}
                 </p>
             )}
+            {!engineAvailable && (
+                <p className='bl-note' role='status'>
+                    Analysis and setup are fully available here. Trading runs on the Trading Lab engine — open the
+                    Trading Lab tab to start a session from this configuration.
+                </p>
+            )}
         </div>
     );
-};
+});
 
 // ─── Settings tab ───────────────────────────────────────────────────────
 
@@ -955,22 +1006,14 @@ const SettingsTab: React.FC<{
     prefs: TBubbleLabPrefs;
     adaptationNotice?: string | null;
 }> = ({ context, prefs, adaptationNotice }) => {
-    const actions = getBubbleLabActions();
     const config = context.config;
     // MASTER PRECISION AUDIT §1 — edits land in Bubble Lab's OWN independent
     // configuration (never the Trading Lab's stored settings).
     const family = context.contractType as DigitContractType;
 
-    // Outside the Trading Lab the retained config is display-only (§7.1).
-    if (!actions) {
-        return (
-            <div className='bl-tab-body'>
-                <p className='bl-note bl-note--warn' role='status'>
-                    Open Trading Lab to access Bubble Lab.
-                </p>
-            </div>
-        );
-    }
+    // Phase 2 — settings are Bubble Lab's OWN independent configuration;
+    // they stay editable from EVERY entry point. (Execution availability is
+    // independent of editing: the engine lives with the Trading Lab page.)
 
     const isRunning = context.session.isRunning;
 
@@ -1884,6 +1927,9 @@ const BubblePanel: React.FC<{
     isDragging: boolean;
     reducedMotion: boolean;
     keyboardMove: (dx: number, dy: number) => void;
+    /** PHASE 7 — compact Exit control target: returns to the section the
+     *  user was on before opening Histograms (config/session untouched). */
+    onExitHistograms: () => void;
 }> = ({
     context,
     expression,
@@ -1917,6 +1963,7 @@ const BubblePanel: React.FC<{
     isDragging,
     reducedMotion,
     keyboardMove,
+    onExitHistograms,
 }) => {
     const tabs: { id: TTab; label: string }[] = [
         { id: 'trade', label: 'Trade' },
@@ -2191,7 +2238,8 @@ const BubblePanel: React.FC<{
                 <div className='bl-panel__main'>
                     {!context ? (
                         <p className='bl-note bl-note--warn' role='status'>
-                            Open Trading Lab to access Bubble Lab.
+                            Sign in to a trading account to use Bubble Lab — live market analysis, configuration and
+                            sections are available in every app section once the account context is ready.
                         </p>
                     ) : (
                         <>
@@ -2226,11 +2274,17 @@ const BubblePanel: React.FC<{
                                     clearLocked={clearLocked}
                                 />
                             )}
-                            {tab === 'histograms' && <BubbleLabHistograms context={context} />}
+                            {tab === 'histograms' && (
+                                <BubbleLabHistograms context={context} onExit={onExitHistograms} />
+                            )}
                         </>
                     )}
                 </div>
-                {context && (
+                {/* PHASE 7 — histogram-focused view: on the Histograms tab
+                    the rail steps aside so the Major/Mirror histograms get the
+                    ENTIRE viewing area (pure presentation — no data, session
+                    or configuration impact). */}
+                {context && tab !== 'histograms' && (
                     <aside className='bl-panel__rail' aria-label='Live performance and recent events'>
                         <div className='bl-card'>
                             <h3 className='bl-card__title'>Live performance</h3>
@@ -2356,7 +2410,18 @@ const BubbleLabOverlay: React.FC = observer(() => {
         winSoundId: 'bl-win-01',
         lossSoundId: 'bl-loss-01',
     }));
-    const context = useSyncExternalStore(subscribeBubbleLab, getBubbleLabContext, () => null);
+    const bridgeContext = useSyncExternalStore(subscribeBubbleLab, getBubbleLabContext, () => null);
+    // Bridge mount state is reactive (register/unregister notify subscribers);
+    // it decides whether the live lab context or the STANDALONE context rules.
+    const labMounted = useSyncExternalStore(subscribeBubbleLab, isBubbleLabMounted, () => false);
+    // PHASE 2 — INDEPENDENT INITIALIZATION: outside the lab (fresh session,
+    // Bot Builder, TradingView, any section) the standalone context provides
+    // the SAME canonical trading context from the app's shared infrastructure
+    // — Bubble Lab's sections, live market analysis and configuration are
+    // fully available WITHOUT ever opening the Trading Lab. Execution stays
+    // with the lab engine (the established policy) and Start honestly says so.
+    const standaloneContext = useBubbleLabStandaloneContext(enabled && !labMounted);
+    const context = (labMounted ? bridgeContext : null) ?? standaloneContext ?? bridgeContext;
     const events = useSyncExternalStore(subscribeBubbleLab, getBubbleLabEvents, () => []);
     // Bubble Lab's OWN independent configuration state (MASTER PRECISION
     // AUDIT §1) — subscribing keeps the overlay reactive to owned-history
@@ -2393,6 +2458,17 @@ const BubbleLabOverlay: React.FC = observer(() => {
     // draft-validation gate still blocks Start until it is corrected). Every
     // adaptation is announced through `adaptationNotice` — nothing is silent.
     const [adaptationNotice, setAdaptationNotice] = useState<string | null>(null);
+    // The adaptation record stays readable: a follow-up reconciliation pass
+    // (which judged the ALREADY-adapted selection and changed nothing) must
+    // never erase the announcement of the change itself. A bounded timer owns
+    // the notice lifetime instead (visible, never a permanent residue).
+    const adaptationNoticeTimerRef = useRef<number | null>(null);
+    useEffect(
+        () => () => {
+            if (adaptationNoticeTimerRef.current) window.clearTimeout(adaptationNoticeTimerRef.current);
+        },
+        []
+    );
     const adaptationContextRef = useRef<TBubbleLabContext | null>(null);
     adaptationContextRef.current = context;
     const adaptationConfigRef = useRef(blConfigState);
@@ -2460,7 +2536,13 @@ const BubbleLabOverlay: React.FC = observer(() => {
             }
         }
         lastAdaptedSymbolRef.current = ctx.symbol;
-        setAdaptationNotice(notices.length ? notices.join(' ') : null);
+        if (notices.length) {
+            setAdaptationNotice(notices.join(' '));
+            if (adaptationNoticeTimerRef.current) window.clearTimeout(adaptationNoticeTimerRef.current);
+            adaptationNoticeTimerRef.current = window.setTimeout(() => setAdaptationNotice(null), 6000);
+        }
+        // Zero-notice passes leave the previous announcement untouched — the
+        // timer above owns its lifetime.
     }, [adaptationKey]);
 
     // ── BIDIRECTIONAL SYNC §3.2 — Trading Lab → Bubble Lab SELECTION ──
@@ -2490,7 +2572,17 @@ const BubbleLabOverlay: React.FC = observer(() => {
             return;
         }
         if (lastLabSelectionKeyRef.current === key) return;
-        if (selectionLocked) return; // pending — re-evaluated on the next unlocked publish
+        // PHASE 3/4 — source-aware sync: only a DELIBERATE user action on the
+        // lab moves Bubble Lab's selection. A programmatic/external lab change
+        // (a Bot Builder start clobbering chart_store.symbol via updateSymbol,
+        // or the lab's own scanner/automation switches) is REMEMBERED ONLY —
+        // never applied now and never replayed later: an unrelated trading
+        // operation must not overwrite Bubble Lab's analytical selections.
+        if (!labSelection.userInitiated) {
+            lastLabSelectionKeyRef.current = key;
+            return;
+        }
+        if (selectionLocked) return; // deliberate change stays pending — re-evaluated on the next unlocked publish
         lastLabSelectionKeyRef.current = key;
         const family = labSelection.contractType as DigitContractType;
         if (family) setBubbleLabContract(family);
@@ -2500,6 +2592,17 @@ const BubbleLabOverlay: React.FC = observer(() => {
 
     const [surface, setSurface] = useState<TSurface>('collapsed');
     const [tab, setTab] = useState<TTab>((prefs.lastTab as TTab) || 'trade');
+    // PHASE 7 — the Histograms Exit control returns to the section the user
+    // came from (a pure tab switch: no remount, no data or session change).
+    const lastNonHistogramTabRef = useRef<TTab>('trade');
+    useEffect(() => {
+        if (tab !== 'histograms') lastNonHistogramTabRef.current = tab;
+    }, [tab]);
+    const exitHistograms = useCallback(() => {
+        const target = lastNonHistogramTabRef.current === 'histograms' ? 'trade' : lastNonHistogramTabRef.current;
+        setTab(target);
+        updateBubbleLabPrefs({ lastTab: target });
+    }, []);
     const [statsSubview, setStatsSubview] = useState<TStatsSubview>('summary');
     const [filter, setFilter] = useState<TAlertFilter>('all');
     const [expression, setExpression] = useState<TExpression>('idle');
@@ -3234,6 +3337,7 @@ const BubbleLabOverlay: React.FC = observer(() => {
                         isDragging={isDragging}
                         reducedMotion={reducedMotion}
                         keyboardMove={panelKeyboardMove}
+                        onExitHistograms={exitHistograms}
                     />
                 </div>
             )}

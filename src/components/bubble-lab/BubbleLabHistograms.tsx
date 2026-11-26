@@ -30,23 +30,25 @@ import {
     DigitAnalysisProvider,
     useDigitAnalysisContext,
 } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
+import type { DigitContractType } from '@/pages/digit-trading-lab/digit-trading-engine';
 import {
+    type DistributionSnapshotLike,
     EvenOddHistogramCard,
     MatchDiffersHistogramCard,
     OverUnderBarrierHistogramCard,
     OverUnderHistogramCard,
     RiseFallHistogramCard,
-    type DistributionSnapshotLike,
 } from '@/pages/digit-trading-lab/distribution-histogram-card';
 import { createMatchesDistribution } from '@/pages/digit-trading-lab/matches-tool-engine';
 import type { PercentageRank } from '@/pages/digit-trading-lab/strategy-builder-engine';
-import type { DigitContractType } from '@/pages/digit-trading-lab/digit-trading-engine';
-import {
-    getBubbleLabConfigState,
-    getEmptyBubbleLabConfigState,
-    subscribeBubbleLabConfig,
-} from './bubble-lab-config';
 import type { TBubbleLabContext } from './bubble-lab-bridge';
+import { getBubbleLabConfigState, getEmptyBubbleLabConfigState, subscribeBubbleLabConfig } from './bubble-lab-config';
+
+// ─── Histogram-focused view chrome (Phase 7) ────────────────────────────
+// A minimal, always-reachable Exit control above the charts: returns to the
+// previous Bubble Lab section (pure tab switch — configuration, subscriptions
+// and any active trading state are untouched). No large section headings; the
+// visualization itself is the content.
 
 // ─── Contract → histogram coverage (§5.4/§5.5) ─────────────────────────
 
@@ -231,8 +233,34 @@ const BubbleLabHistogramPanel: React.FC<{ context: TBubbleLabContext }> = ({ con
  * ONLY while displayed (the section renders only when its tab is active) and
  * streams EXACTLY Bubble Lab's selected market.
  */
-export const BubbleLabHistograms: React.FC<{ context: TBubbleLabContext }> = ({ context }) => (
+export const BubbleLabHistograms: React.FC<{ context: TBubbleLabContext; onExit?: () => void }> = ({
+    context,
+    onExit,
+}) => (
     <div className='bl-histograms'>
+        {onExit && (
+            <div className='bl-histograms__chrome'>
+                <button
+                    type='button'
+                    className='bl-btn bl-btn--ghost bl-btn--small bl-histograms__exit'
+                    onClick={onExit}
+                    title='Exit Histograms — return to the previous section'
+                >
+                    <svg viewBox='0 0 24 24' aria-hidden='true'>
+                        <path
+                            d='M14.5 6 8.5 12l6 6'
+                            fill='none'
+                            stroke='currentColor'
+                            strokeWidth='1.8'
+                            strokeLinecap='round'
+                            strokeLinejoin='round'
+                        />
+                    </svg>
+                    Exit
+                </button>
+                <span className='bl-histograms__market'>{context.symbolName || context.symbol}</span>
+            </div>
+        )}
         <DigitAnalysisProvider symbol={context.symbol}>
             <BubbleLabHistogramPanel context={context} />
         </DigitAnalysisProvider>

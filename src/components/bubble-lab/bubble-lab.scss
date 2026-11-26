@@ -1837,6 +1837,37 @@ body.bl-resizing {
     gap: 10px;
 }
 
+/* PHASE 7 — histogram-focused chrome: a compact Exit control row above the
+   charts (no large headings). The current market sits beside it so the
+   displayed data identity stays obvious without consuming chart space. */
+.bl-histograms__chrome {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.bl-histograms__exit {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+
+    svg {
+        width: 14px;
+        height: 14px;
+    }
+}
+
+.bl-histograms__market {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    opacity: 0.75;
+}
+
 .bl-histograms__unavailable {
     background: #111b2d;
     border: 1px solid #2a3d5c;

@@ -10,8 +10,10 @@
 //     preserves unsettled obligations.
 //   • persistence: state survives reload with a defaults-merge so config
 //     fields added by app updates can never be undefined.
+import type { ContractTypeConfig } from '@/pages/digit-trading-lab/digit-trading-engine';
 import { act } from '@testing-library/react';
 import {
+    BUBBLE_LAB_CONFIG_STORAGE_KEY,
     buildFrozenBubbleLabRun,
     clearBubbleLabHistoryScope,
     ensureBubbleLabFamilyConfig,
@@ -25,10 +27,7 @@ import {
     setBubbleLabContract,
     setBubbleLabSymbol,
     subscribeBubbleLabConfig,
-    BUBBLE_LAB_CONFIG_STORAGE_KEY,
 } from '../bubble-lab-config';
-
-import type { ContractTypeConfig } from '@/pages/digit-trading-lab/digit-trading-engine';
 
 const labCatalog: Record<string, Partial<ContractTypeConfig>> = {
     over_under: { baseStake: 1.5, purchaseDuration: 5, durationUnit: 't', prediction: 'over' },
@@ -130,7 +129,9 @@ describe('Bubble Lab independent configuration store (MASTER PRECISION AUDIT §1
         ensureBubbleLabFamilyConfig('over_under', { baseStake: 123 });
         expect(getBubbleLabConfigState().configs.over_under?.baseStake).toBe(9); // untouched
         ensureBubbleLabFamilyConfig('new_family' as never, { baseStake: 3.5 });
-        expect((getBubbleLabConfigState().configs as Record<string, { baseStake: number }>).new_family.baseStake).toBe(3.5);
+        expect((getBubbleLabConfigState().configs as Record<string, { baseStake: number }>).new_family.baseStake).toBe(
+            3.5
+        );
     });
 
     it('state persists across reloads and merges stored families over the shared defaults', async () => {

@@ -68,11 +68,19 @@ const baseContext = (overrides: Partial<TBubbleLabContext> = {}): TBubbleLabCont
     contractType: 'rise_fall',
     contractLabel: 'Rise/Fall',
     contractOptions: [
-        { value: 'rise_fall', label: 'Rise/Fall', uses_prediction: true, uses_digit_barrier: false, has_dedicated_controls: false },
+        {
+            value: 'rise_fall',
+            label: 'Rise/Fall',
+            uses_prediction: true,
+            uses_digit_barrier: false,
+            has_dedicated_controls: false,
+        },
     ],
     symbol: 'R_100',
     symbolName: 'Volatility 100 Index',
-    marketOptions: [{ symbol: 'R_100', name: 'Volatility 100 Index', groupLabel: 'Derived › Continuous Indices', status: 'open' }],
+    marketOptions: [
+        { symbol: 'R_100', name: 'Volatility 100 Index', groupLabel: 'Derived › Continuous Indices', status: 'open' },
+    ],
     barrierDigit: 5,
     predictionOptions: [
         { value: 'rise', label: 'Rise' },
@@ -146,7 +154,9 @@ describe('Signed transaction results (MASTER INTEGRATION §2)', () => {
         window.localStorage.setItem(BUBBLE_LAB_ENABLED_KEY, 'false');
         act(() => {
             resetBubbleLabConfigForTests();
-            seedBubbleLabCatalog({ rise_fall: { baseStake: 1, purchaseDuration: 1, durationUnit: 't', prediction: 'rise' } });
+            seedBubbleLabCatalog({
+                rise_fall: { baseStake: 1, purchaseDuration: 1, durationUnit: 't', prediction: 'rise' },
+            });
             updateBubbleLabPrefs({ ...DEFAULT_PREFS, mascotX: 10, mascotY: 10, panelX: 10, panelY: 10 });
         });
         clearBubbleLabEvents();
@@ -247,7 +257,7 @@ describe('Trading Lab → Bubble Lab selection sync (MASTER INTEGRATION §3.2)',
             mock_store.journal.unfiltered_messages = [];
         });
         currentContext = baseContext({
-            labSelection: { contractType: 'rise_fall', symbol: 'R_100', barrierDigit: 5 },
+            labSelection: { contractType: 'rise_fall', symbol: 'R_100', barrierDigit: 5, userInitiated: false },
         });
         registerBubbleLabSource({
             getContext: () => currentContext,
@@ -277,7 +287,7 @@ describe('Trading Lab → Bubble Lab selection sync (MASTER INTEGRATION §3.2)',
         await enableAndExpand();
         act(() => {
             currentContext = baseContext({
-                labSelection: { contractType: 'over_under', symbol: '1HZ15V', barrierDigit: 7 },
+                labSelection: { contractType: 'over_under', symbol: '1HZ15V', barrierDigit: 7, userInitiated: true },
             });
             publishBubbleLabContext(currentContext);
         });
@@ -292,7 +302,7 @@ describe('Trading Lab → Bubble Lab selection sync (MASTER INTEGRATION §3.2)',
             currentContext = baseContext({
                 selectionLocked: true,
                 session: { ...baseContext().session, isRunning: true, totalTrades: 2 },
-                labSelection: { contractType: 'over_under', symbol: '1HZ15V', barrierDigit: 7 },
+                labSelection: { contractType: 'over_under', symbol: '1HZ15V', barrierDigit: 7, userInitiated: true },
             });
             publishBubbleLabContext(currentContext);
         });
@@ -308,14 +318,14 @@ describe('Trading Lab → Bubble Lab selection sync (MASTER INTEGRATION §3.2)',
             currentContext = baseContext({
                 selectionLocked: true,
                 session: { ...baseContext().session, isRunning: true },
-                labSelection: { contractType: 'over_under', symbol: '1HZ15V', barrierDigit: 7 },
+                labSelection: { contractType: 'over_under', symbol: '1HZ15V', barrierDigit: 7, userInitiated: true },
             });
             publishBubbleLabContext(currentContext);
         });
         expect(getBubbleLabConfigState().contractType).toBe('rise_fall');
         act(() => {
             currentContext = baseContext({
-                labSelection: { contractType: 'over_under', symbol: '1HZ15V', barrierDigit: 7 },
+                labSelection: { contractType: 'over_under', symbol: '1HZ15V', barrierDigit: 7, userInitiated: true },
             });
             publishBubbleLabContext(currentContext);
         });

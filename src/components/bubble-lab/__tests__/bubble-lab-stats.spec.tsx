@@ -172,7 +172,9 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
         window.localStorage.clear();
         act(() => {
             resetBubbleLabConfigForTests();
-            seedBubbleLabCatalog({ rise_fall: { baseStake: 1, purchaseDuration: 1, durationUnit: 't', prediction: 'rise' } });
+            seedBubbleLabCatalog({
+                rise_fall: { baseStake: 1, purchaseDuration: 1, durationUnit: 't', prediction: 'rise' },
+            });
             updateBubbleLabPrefs({ ...DEFAULT_PREFS, mascotX: 10, mascotY: 10, panelX: 10, panelY: 10 });
         });
         clearBubbleLabEvents();
@@ -648,14 +650,20 @@ describe('Bubble Lab out-of-context presentation (A09/A10)', () => {
         window.localStorage.removeItem(BUBBLE_LAB_PREFS_KEY);
     });
 
-    it('shows ONLY the exact required message when the Trading Lab is not mounted', async () => {
+    it('outside the lab, the Trade tab stays usable with the honest engine note (Phase 2)', async () => {
         act(() => setBubbleLabEnabled(true));
         render(<BubbleLabOverlay />);
         fireEvent.click(screen.getByRole('button', { name: /Bubble Lab/ }));
         await screen.findByRole('dialog', { name: 'Bubble Lab trading assistant' });
-        fireEvent.click(screen.getByRole('tab', { name: 'Trade' }));
-        expect(await screen.findByText('Open Trading Lab to access Bubble Lab.')).toBeInTheDocument();
-        // No technical disclosures alongside or instead of the message.
-        expect(screen.queryByText(/trading engine lives/i)).not.toBeInTheDocument();
+        // Phase 2: with the retained account context (this suite's earlier
+        // bridge publications), the Trade tab renders its real controls; the
+        // engine absence is reported honestly instead of a dead-end message.
+        expect(await screen.findByRole('button', { name: 'Start' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Start' })).toBeDisabled();
+        expect(
+            screen.getByText(
+                'Analysis and setup are fully available here. Trading runs on the Trading Lab engine — open the Trading Lab tab to start a session from this configuration.'
+            )
+        ).toBeInTheDocument();
     });
 });

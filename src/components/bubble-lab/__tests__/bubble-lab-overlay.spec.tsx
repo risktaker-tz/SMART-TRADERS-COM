@@ -413,15 +413,23 @@ describe('Bubble Lab overlay lifecycle', () => {
         // Leaving the lab (bridge unregister) does NOT remove the global UI.
         act(() => unregisterBubbleLabSource());
         expect(screen.getByRole('button', { name: /Bubble Lab/ })).toBeInTheDocument();
-        // The panel opens with the retained context but execution stays in the lab.
+        // The panel opens with the retained context; analysis and configuration
+        // stay fully usable, and execution honestly reports where the engine
+        // lives (Phase 2 — no dead-end message, no pretending either).
         fireEvent.click(screen.getByRole('button', { name: /Bubble Lab/ }));
         await screen.findByRole('dialog', { name: 'Bubble Lab trading assistant' });
         expect(screen.getByText('Ready')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('tab', { name: 'Trade' }));
-        // Bubble Lab follow-up Improvement B: the ONLY out-of-context message.
-        expect(await screen.findByText('Open Trading Lab to access Bubble Lab.')).toBeInTheDocument();
-        expect(screen.queryByText(/trading engine lives/i)).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: 'Start' })).not.toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Start' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Start' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Start' }).getAttribute('title')).toBe(
+            'Trading runs on the Trading Lab engine — open the Trading Lab tab to start this session.'
+        );
+        expect(
+            screen.getByText(
+                'Analysis and setup are fully available here. Trading runs on the Trading Lab engine — open the Trading Lab tab to start a session from this configuration.'
+            )
+        ).toBeInTheDocument();
     });
 
     it('enabled with NO lab context this session shows the honest unavailable state (no tabs)', async () => {
@@ -435,8 +443,13 @@ describe('Bubble Lab overlay lifecycle', () => {
         render(<BubbleLabOverlay />);
         fireEvent.click(screen.getByRole('button', { name: /Bubble Lab/ }));
         await screen.findByRole('dialog', { name: 'Bubble Lab trading assistant' });
-        // Bubble Lab follow-up Improvement B: the exact message, no disclosures.
-        expect(screen.getByText('Open Trading Lab to access Bubble Lab.')).toBeInTheDocument();
+        // The honest no-context note (no account identity to bind a context
+        // to): no tabs, no fabricated analysis, no engine disclosures.
+        expect(
+            screen.getByText(
+                'Sign in to a trading account to use Bubble Lab — live market analysis, configuration and sections are available in every app section once the account context is ready.'
+            )
+        ).toBeInTheDocument();
         expect(screen.queryByRole('tab', { name: 'Trade' })).not.toBeInTheDocument();
     });
 });

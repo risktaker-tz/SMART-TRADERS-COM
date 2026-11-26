@@ -3,11 +3,7 @@
 // The row itself toggles the feature; the switch is the visible state.
 
 import { useSyncExternalStore } from 'react';
-import {
-    dispatchBubbleLabToggle,
-    isBubbleLabEnabled,
-    subscribeBubbleLabEnabled,
-} from './bubble-lab-preference';
+import { dispatchBubbleLabToggle, isBubbleLabEnabled, subscribeBubbleLabEnabled } from './bubble-lab-preference';
 
 export const BubbleLabMenuIcon = ({ className }: { className?: string }) => (
     <img

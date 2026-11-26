@@ -25,6 +25,7 @@ export default class ChartStore {
             granularity: observable,
             is_contract_ended: computed,
             ignoreBlocklySymbol: observable,
+            symbolChangeSource: observable,
             updateSymbol: action,
             onSymbolChange: action,
             updateGranularity: action,
@@ -58,6 +59,16 @@ export default class ChartStore {
         subscriber: null,
     };
     chart_subscription_id = '';
+    /**
+     * Origin of the MOST RECENT chart symbol change (Bubble Lab selection-sync
+     * tagging). 'user' = a deliberate selection (MarketSelector / an explicit
+     * onSymbolChange call); 'bot' = the Bot Builder workspace clobber
+     * (updateSymbol); 'unknown' = initial load / storage restore. The Digit
+     * Trading Lab's programmatic scanner switches call onSymbolChange and are
+     * additionally flagged by the lab itself (its reaction knows when the
+     * switch was not a user click).
+     */
+    symbolChangeSource: 'user' | 'bot' | 'unknown' = 'unknown';
 
     // When true, updateSymbol() is a no-op. Digit Trading Lab sets this before
     // calling run_panel.setIsRunning(true) to prevent the Blockly workspace's
@@ -114,10 +125,20 @@ export default class ChartStore {
         });
         if (!market_block) return;
         const symbol = market_block?.getFieldValue?.('SYMBOL_LIST');
-        if (symbol) this.symbol = symbol;
+        if (symbol) {
+            // Tag the origin BEFORE the observable write so consumers reacting
+            // to the symbol change can tell a Bot Builder event from a
+            // deliberate user selection (Bubble Lab selection-sync §3.2).
+            this.symbolChangeSource = 'bot';
+            this.symbol = symbol;
+        }
     };
 
     onSymbolChange = (symbol: string) => {
+        // Deliberate selection entry point (MarketSelector click, the lab's
+        // own explicit switches). The lab's PROGRAMMATIC scanner switches
+        // wrap this call and downgrade the tag at their reaction site.
+        this.symbolChangeSource = 'user';
         this.symbol = symbol;
         this.saveToLocalStorage();
     };

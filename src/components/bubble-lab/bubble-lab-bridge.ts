@@ -96,6 +96,10 @@ export type TBubbleLabLabSelection = {
     symbol: string;
     /** The Trading Lab's shared digit barrier. */
     barrierDigit: number;
+    /** True when THIS selection snapshot differs from the previous one
+     *  because of a deliberate user action on the lab. Snapshot-level tag:
+     *  the overlay compares keys and applies only user-initiated deltas. */
+    userInitiated?: boolean;
 };
 
 export type TBubbleLabLabAnalysis = {
@@ -154,7 +158,14 @@ export type TBubbleLabContext = {
      *  Bubble Lab's unlocked selection follows (change-event driven — the
      *  overlay never retro-applies a first observation, and a locked run is
      *  never retargeted). Selection never flows bubble→lab (§3.3 reflects
-     *  configuration, not the lab's active card). */
+     *  configuration, not the lab's active card).
+     *  `userInitiated` tags the CHANGE EVENT's origin: true only when the
+     *  change was a deliberate user action on the lab (market-selector click,
+     *  tool-card switch, barrier input). A Bot Builder start (which clobbers
+     *  chart_store.symbol via updateSymbol) or the lab's own programmatic
+     *  scanner/automation switches publish userInitiated:false — Bubble Lab
+     *  records the new key but NEVER applies it (an unrelated trading
+     *  operation must not overwrite Bubble Lab's analytical selection). */
     labSelection?: TBubbleLabLabSelection;
     /** The lab's shared analysis settings (Ticks to Analyse, O/U barrier
      *  mode/rank) — published so the Histograms section resolves its windows

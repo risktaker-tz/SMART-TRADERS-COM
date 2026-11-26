@@ -1654,7 +1654,14 @@ export function formatCountdown(remainingSeconds: number): string {
 }
 
 // ───────────── Core: Calculate next stake ─────────────
-function getEffectiveBaseStake(config: ContractTypeConfig, currentBalance: number): number {
+/**
+ * The effective monetary stake of a configuration — THE ONE calculation the
+ * execution pipeline uses (percentage mode: balance × clamped %, floored at
+ * 0.35). Exported for Bubble Lab's Trade Area effective-stake DISPLAY so the
+ * shown amount can never drift from what a purchase would actually use (the
+ * display reuses this function; percentages are never computed twice).
+ */
+export function getEffectiveBaseStake(config: ContractTypeConfig, currentBalance: number): number {
     return config.stakeMode === 'percentage'
         ? Math.max(0.35, (currentBalance * Math.min(100, Math.max(0.01, config.percentageStake))) / 100)
         : config.baseStake;

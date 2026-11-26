@@ -10,17 +10,16 @@
 //     DigitAnalysisProvider pinned to context.symbol (§5.6/§8.3) — asserted
 //     via the mocked stream symbol.
 import React from 'react';
-import { render, screen } from '@testing-library/react';
-import { DigitAnalysisProvider, useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import type { TDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
-import { createMatchesDistribution } from '@/pages/digit-trading-lab/matches-tool-engine';
-import { act } from '@testing-library/react';
 import {
-    getBubbleLabConfigState,
-    resetBubbleLabConfigForTests,
-    seedBubbleLabCatalog,
-} from '../bubble-lab-config';
+    DigitAnalysisProvider,
+    useDigitAnalysisContext,
+} from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
+import { createMatchesDistribution } from '@/pages/digit-trading-lab/matches-tool-engine';
+import { render, screen } from '@testing-library/react';
+import { act } from '@testing-library/react';
 import type { TBubbleLabContext } from '../bubble-lab-bridge';
+import { getBubbleLabConfigState, resetBubbleLabConfigForTests, seedBubbleLabCatalog } from '../bubble-lab-config';
 import {
     BubbleLabHistograms,
     isBubbleLabHistogramUnavailable,
@@ -30,9 +29,9 @@ import {
 // The real provider would open the analysis socket; these specs pin the
 // stream with deterministic fixture data instead (the REAL cards consume it).
 jest.mock('@/components/shared_ui/digit-analyzer/digit-analysis-context', () => {
-    const actual = jest.requireActual<
-        typeof import('@/components/shared_ui/digit-analyzer/digit-analysis-context')
-    >('@/components/shared_ui/digit-analyzer/digit-analysis-context');
+    const actual = jest.requireActual<typeof import('@/components/shared_ui/digit-analyzer/digit-analysis-context')>(
+        '@/components/shared_ui/digit-analyzer/digit-analysis-context'
+    );
     const fixture: TDigitAnalysisContext = {
         symbol: 'stream-symbol',
         digits: Array.from({ length: 600 }, (_, i) => i % 10),
