@@ -2136,7 +2136,24 @@ const BubblePanel: React.FC<{
                             aria-selected={tab === item.id}
                             title={item.label}
                             className={`bl-panel__tab ${tab === item.id ? 'bl-panel__tab--active' : ''}`}
-                            onClick={() => onTabChange(item.id)}
+                            onClick={event => {
+                                onTabChange(item.id);
+                                // NAV ROW PARITY WITH THE APP HEADER: the tab
+                                // strip is a single never-wrapping row that
+                                // extends beyond the panel's edge when narrow.
+                                // Clicking a tab exposes it — scrolling the row
+                                // toward the clicked side (left OR right) keeps
+                                // the following/preceding navigation revealed,
+                                // exactly like the site's own header menu. The
+                                // row never grows taller, so nothing below it
+                                // (the histogram charts included) is ever pushed
+                                // downward during a resize. Nearest-only on both
+                                // axes: no unintended ancestor scrolling.
+                                const el = event.currentTarget;
+                                if (typeof el.scrollIntoView === 'function') {
+                                    el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+                                }
+                            }}
                         >
                             <span className='bl-panel__tab-icon'>{TAB_ICONS[item.id]}</span>
                             {/* Addendum: the label collapses to icon-only at very

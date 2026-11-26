@@ -1340,6 +1340,7 @@ export const OverUnderBarrierHistogramCard = ({
             subtitle={subtitle ?? `${sampleSize} of ${tickCount} ticks`}
             defaultOpen={false}
             persistenceKey={persistenceKey}
+            className='dtl__histogram-card'
         >
             {sampleSize > 0 ? (
                 <>
@@ -1543,6 +1544,7 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
                 subtitle={subtitle}
                 defaultOpen={false}
                 persistenceKey={persistenceKey}
+                className='dtl__histogram-card'
             >
                 <HistogramEmptyState message={error} />
             </CollapsibleCard>
@@ -1555,6 +1557,7 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
             subtitle={subtitle}
             defaultOpen={false}
             persistenceKey={persistenceKey}
+            className='dtl__histogram-card'
         >
             <div className='dtl__histogram-dual'>
                 <div className='dtl__histogram-dual-section dtl__histogram-dual-section--primary'>
@@ -1764,6 +1767,7 @@ export const RiseFallHistogramCard = ({
             subtitle={subtitle}
             defaultOpen={false}
             persistenceKey={persistenceKey}
+            className='dtl__histogram-card'
         >
             <div className='dtl__histogram-dual'>
                 <div className='dtl__histogram-dual-section dtl__histogram-dual-section--primary'>
@@ -1875,6 +1879,7 @@ export const SnapshotHistogramCard = ({
             subtitle={`${result?.sampleSize ?? 0} of ${tickCount} ticks`}
             defaultOpen={false}
             persistenceKey={persistenceKey}
+            className='dtl__histogram-card'
         >
             {result ? (
                 <DistributionHistogram
@@ -2069,6 +2074,7 @@ export const MatchDiffersHistogramCard = ({
             subtitle={`${analysis?.snapshot.sampleSize ?? 0} of ${tickCount} ticks`}
             defaultOpen={false}
             persistenceKey={persistenceKey}
+            className='dtl__histogram-card'
         >
             {error ? (
                 <HistogramEmptyState message={error} />

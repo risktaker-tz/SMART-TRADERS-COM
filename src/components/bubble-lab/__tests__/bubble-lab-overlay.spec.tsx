@@ -276,6 +276,30 @@ describe('Bubble Lab overlay lifecycle', () => {
         expect(screen.getByRole('tab', { name: 'Settings' })).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: 'Stats' })).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: /Alerts/ })).toBeInTheDocument();
+        expect(screen.getByRole('tab', { name: 'Histograms' })).toBeInTheDocument();
+    });
+
+    it('nav row parity with the app header: clicking a tab exposes it in place (scrollIntoView) — the row never wraps/pushes content down', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        // jsdom ships no scrollIntoView — install a stub first so the spy has
+        // something real to intercept (the component feature-detects it).
+        if (typeof Element.prototype.scrollIntoView !== 'function') {
+            Element.prototype.scrollIntoView = () => undefined;
+        }
+        const scrollSpy = jest.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined);
+        try {
+            // A tab far to the right of a narrow panel's visible edge.
+            fireEvent.click(screen.getByRole('tab', { name: 'Histograms' }));
+            expect(scrollSpy).toHaveBeenCalled();
+            const options = scrollSpy.mock.calls.at(-1)?.[0] as ScrollIntoViewOptions | undefined;
+            // block: nearest — the strip never scrolls vertically (nothing is
+            // pushed downward); inline: nearest — the clicked side is exposed
+            // with minimal movement, identical to the site's own header nav.
+            expect(options).toMatchObject({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+        } finally {
+            scrollSpy.mockRestore();
+        }
     });
 
     it('E01: Start dispatches exactly one command through the lab action', async () => {

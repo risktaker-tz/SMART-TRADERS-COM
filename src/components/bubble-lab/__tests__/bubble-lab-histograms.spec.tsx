@@ -276,6 +276,63 @@ describe('Histograms — byte-to-byte display parity with the Trading Lab', () =
     });
 });
 
+describe('Histograms — resize adaptation (card-width container queries)', () => {
+    // RESIZE ADAPTATION: every reused card root carries dtl__histogram-card
+    // — the inline-size container the lab stylesheet's compact/stacked
+    // layout queries against. The SAME class ships in both labs (the cards
+    // are the lab's own components), so the responsive behavior is
+    // identical everywhere: a narrow host (Bubble Lab panel resized small,
+    // or a phone) stacks the dual sections — MAJOR full-width, MIRROR below
+    // (scroll to it) — a wide host shows both side-by-side. The chart
+    // follows the CARD's width, never the browser window's.
+    beforeEach(() => {
+        act(() => {
+            resetBubbleLabConfigForTests();
+            seedBubbleLabCatalog({
+                rise_fall: { baseStake: 1, purchaseDuration: 1, durationUnit: 't', prediction: 'rise' },
+                advanced_over_under_pro: { baseStake: 1, oupOverBarrier: 2, oupUnderBarrier: 7 },
+            });
+        });
+        window.localStorage.clear();
+    });
+
+    afterEach(() => {
+        window.localStorage.clear();
+    });
+
+    it.each([
+        ['rise_fall', 'Rise/Fall Histogram'],
+        ['even_odd', 'Even/Odd Histogram'],
+        ['matches_differs', 'Match/Differs Histogram'],
+        ['advanced_over_under_pro', 'Over/Under Histogram'],
+    ])('the %s card renders inside its own dtl-histogram-card container', (contractType, title) => {
+        const { container } = render(
+            <BubbleLabHistograms context={contextFixture({ contractType })} />
+        );
+        expect(screen.getByText(title)).toBeInTheDocument();
+        const cardRoot = container.querySelector('section.dtl__histogram-card');
+        expect(cardRoot).not.toBeNull();
+        // The container class is on the CollapsibleCard root (dtl__section
+        // + dtl__collapsible-card + the container) — one element carries all
+        // three, so containment wraps the whole card, header included.
+        expect(cardRoot?.classList.contains('dtl__section')).toBe(true);
+        expect(cardRoot?.classList.contains('dtl__collapsible-card')).toBe(true);
+    });
+
+    it('the Over/Under card (MAJOR/MIRROR) keeps its whole body inside the container context', () => {
+        window.localStorage.setItem('digit_trading_lab_histogram_open.over_under', '1');
+        const { container } = render(
+            <BubbleLabHistograms context={contextFixture({ contractType: 'over_under' })} />
+        );
+        const cardRoot = container.querySelector('section.dtl__histogram-card');
+        expect(cardRoot).not.toBeNull();
+        // The expanded card body — whatever the live data state — renders
+        // INSIDE the container element, so the card-width queries always
+        // drive the chart geometry the body carries.
+        expect(cardRoot?.querySelector('.dtl__collapsible-card-body')).not.toBeNull();
+    });
+});
+
 describe('Histograms — distribution built from the live stream (snapshot-shape fidelity)', () => {
     it('produces the exact DistributionSnapshot the lab cards consume', () => {
         const digits = Array.from({ length: 100 }, (_, i) => (i < 60 ? 9 : 1));

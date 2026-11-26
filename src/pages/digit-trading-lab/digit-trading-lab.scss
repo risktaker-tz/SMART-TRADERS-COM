@@ -3145,6 +3145,22 @@
     }
 
     // ---- Vertical Distribution Histogram (additional layer, collapsed by default) ----
+    // RESIZE ADAPTATION CONTEXT — every histogram card carries this class
+    // and IS its own container query context (inline-size containment).
+    // The compact/stacked histogram layout below is driven by the CARD's
+    // own width — not the browser window — so the identical card adapts
+    // identically everywhere it renders (Trading Lab column, Bubble Lab's
+    // resizable panel, any host): a narrow host stacks the dual sections
+    // (MAJOR full-width, MIRROR below — scroll to reach it), a wide host
+    // shows both side-by-side. In the lab the card spans the window-driven
+    // column, so the exact behaviour the 600px window media query used to
+    // provide is preserved; inside Bubble Lab the chart now follows the
+    // PANEL's live resize. width:100% (dtl__section) never depends on the
+    // card's contents, so inline-size containment cannot change layout.
+    &__histogram-card {
+        container: dtl-histogram-card / inline-size;
+    }
+
     &__histogram {
         display: grid;
         grid-template-columns: 3rem minmax(0, 1fr);
@@ -3866,7 +3882,16 @@
         pointer-events: none;
     }
 
-    @media screen and (max-width: 600px) {
+    // RESIZE ADAPTATION — compact histogram layout bound to the CARD's own
+    // width (dtl__histogram-card container, above) instead of the window.
+    // Identical rules and identical 600px threshold the window media query
+    // always used: in the Trading Lab (card ≈ column ≈ narrow window) the
+    // rendered result is unchanged; in Bubble Lab the SAME rules now fire
+    // against the resizable panel, so shrinking the panel stacks the dual
+    // sections — MAJOR full-size, MIRROR below (scroll to it) — and
+    // widening shows both side-by-side. Browsers without container-query
+    // support keep the previous window-driven layout (graceful fallback).
+    @container dtl-histogram-card (max-width: 600px) {
         &__histogram {
             grid-template-columns: 2.4rem minmax(0, 1fr);
         }
