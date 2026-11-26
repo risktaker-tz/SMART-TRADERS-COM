@@ -164,6 +164,7 @@
     position: absolute;
     z-index: 5;
     touch-action: none;
+    user-select: none;
 
     &--right {
         top: 40px;
@@ -187,7 +188,45 @@
         width: 18px;
         height: 18px;
         cursor: nwse-resize;
+
+        /* MOBILE RESIZING ADDENDUM — the corner grip becomes a clearly
+           recognizable diagonal resize affordance: small, subtle at rest,
+           brighter on hover/press, anchored INSIDE the panel's rounded
+           corner so it stays visible at every panel size (the hit area
+           itself already extends beyond the panel for touch comfort). */
+        &::before {
+            content: '';
+            position: absolute;
+            right: 4px;
+            bottom: 4px;
+            width: 11px;
+            height: 11px;
+            border-radius: 3px;
+            background: repeating-linear-gradient(
+                135deg,
+                transparent 0,
+                transparent 2px,
+                rgba(170, 187, 210, 0.85) 2px,
+                rgba(170, 187, 210, 0.85) 3px
+            );
+            transition: background 0.14s ease-out;
+            pointer-events: none;
+        }
+
+        &:hover::before,
+        &:active::before {
+            background: repeating-linear-gradient(135deg, transparent 0, transparent 2px, #13dfff 2px, #13dfff 3px);
+        }
     }
+}
+
+/* Active resize gesture ONLY: suppress text selection (and any stray page
+   interaction) while the user drags a handle. The flag class is added by the
+   resize handler and removed on pointer up/cancel/unmount — with no gesture
+   in progress, normal scrolling and selection elsewhere are untouched. */
+body.bl-resizing {
+    user-select: none;
+    -webkit-user-select: none;
 }
 
 .bl-panel__header {
@@ -359,6 +398,9 @@
     flex: 1;
     overflow-y: auto;
     overflow-x: hidden;
+    /* Contain the scroll inside the panel — an internal scroll hitting its
+       edge must never chain into page scrolling (mobile resize addendum). */
+    overscroll-behavior: contain;
     padding: 14px 16px;
 }
 
@@ -898,6 +940,15 @@
             height: 30px;
             right: -10px;
             bottom: -10px;
+
+            /* Touch: a slightly larger diagonal glyph inside the SAME larger
+               hit area — remains visible and recognizable on phones. */
+            &::before {
+                right: 12px;
+                bottom: 12px;
+                width: 13px;
+                height: 13px;
+            }
         }
     }
 
@@ -1364,5 +1415,387 @@
     .bl-btn--small {
         padding: 6px 10px;
         font-size: 11px;
+    }
+}
+
+/* ─── MOBILE RESIZING ADDENDUM — fully adaptive interface at EVERY size ───
+   The panel now shrinks continuously in both axes (no configured minimum).
+   These tiers compact the interface progressively instead of blocking the
+   gesture: classes are inclusive (micro ⊃ tiny ⊃ narrow; mini ⊃ short) so
+   the compaction is cumulative, and ALL of them keep internal scrolling,
+   the navigation and the resize handle reachable. Pure presentation —
+   resizing never touches trades, configuration, statistics, alerts or the
+   user's chosen geometry. */
+
+/* Compact section navigation (micro width tier): the conventional tab row is
+   replaced by ONE always-visible entry point; its floating menu carries the
+   four sections AND the window actions (whose header buttons collapse at
+   this size), so nothing becomes unreachable even at the functional floor. */
+
+.bl-panel__sectionnav {
+    position: relative;
+    z-index: 6;
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    background: #101a2b;
+    border-bottom: 1px solid #2a3d5c;
+}
+
+.bl-panel__sectionnav-toggle {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    min-height: 34px;
+    padding: 4px 10px;
+    background: transparent;
+    border: none;
+    color: #aabbd2;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+
+    svg {
+        width: 16px;
+        height: 16px;
+        flex-shrink: 0;
+    }
+
+    &:hover {
+        color: #f4f7ff;
+    }
+
+    &:focus-visible {
+        outline: 2px solid #13dfff;
+        outline-offset: -2px;
+    }
+}
+
+.bl-panel__sectionnav-current {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bl-section-menu {
+    position: absolute;
+    top: 100%;
+    left: 6px;
+    right: 6px;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    max-height: 240px;
+    padding: 6px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: #142036;
+    border: 1px solid rgba(70, 122, 255, 0.55);
+    border-radius: 12px;
+    box-shadow: 0 14px 34px rgba(3, 10, 24, 0.6);
+}
+
+.bl-section-menu__item {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    min-height: 34px;
+    padding: 6px 8px;
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+    color: #aabbd2;
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 600;
+    text-align: left;
+
+    .bl-panel__tab-icon {
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+    }
+
+    &:hover {
+        background: rgba(255, 255, 255, 0.06);
+        color: #f4f7ff;
+    }
+
+    &:focus-visible {
+        outline: 2px solid #13dfff;
+        outline-offset: -2px;
+    }
+
+    &--active {
+        background: #10386c;
+        color: #f4f7ff;
+    }
+
+    &--action {
+        font-weight: 500;
+    }
+}
+
+.bl-section-menu__label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bl-section-menu__divider {
+    height: 1px;
+    margin: 4px 2px;
+    background: #2a3d5c;
+}
+
+/* Width tier: micro (< 220 px). Nonessential visuals collapse; the compact
+   menu above carries navigation + window actions. Content reflows to the
+   narrow column layouts and everything scrolls internally. */
+
+.bl-panel--micro {
+    .bl-panel__mascot,
+    .bl-panel__title-wrap,
+    .bl-panel__control:not(.bl-panel__control--close) {
+        display: none;
+    }
+
+    .bl-panel__header {
+        height: 38px;
+        min-height: 38px;
+        padding: 2px 6px;
+        gap: 4px;
+    }
+
+    .bl-panel__control {
+        width: 26px;
+        height: 26px;
+
+        svg {
+            width: 15px;
+            height: 15px;
+        }
+    }
+
+    .bl-panel__main {
+        padding: 6px 8px;
+    }
+
+    .bl-panel__sectionnav-toggle {
+        min-height: 30px;
+        padding: 3px 8px;
+        font-size: 11.5px;
+    }
+
+    .bl-field__input {
+        height: 36px;
+        padding: 0 8px;
+        font-size: 13px;
+    }
+
+    .bl-duration-row {
+        flex-direction: column;
+
+        .bl-field {
+            width: 100%;
+        }
+    }
+
+    .bl-direction-btn {
+        min-width: 64px;
+        height: 34px;
+        padding: 0 8px;
+        font-size: 12px;
+    }
+
+    .bl-digit-btn {
+        width: 30px;
+        height: 30px;
+        font-size: 13px;
+    }
+
+    .bl-btn {
+        min-height: 36px;
+        padding: 0 12px;
+        font-size: 13px;
+    }
+
+    .bl-btn--small {
+        min-height: 28px;
+        padding: 4px 8px;
+        font-size: 10.5px;
+    }
+
+    .bl-chip {
+        height: 30px;
+        padding: 0 8px;
+    }
+
+    .bl-stats-grid {
+        grid-template-columns: repeat(2, 1fr);
+        gap: 6px;
+    }
+
+    .bl-stat-card {
+        padding: 8px;
+    }
+
+    .bl-transactions__head {
+        display: none;
+    }
+
+    .bl-transaction {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            'type   stake'
+            'spots  pl';
+        row-gap: 4px;
+        padding: 7px 8px;
+    }
+
+    .bl-transaction__type {
+        grid-area: type;
+    }
+
+    .bl-transaction__spots {
+        grid-area: spots;
+    }
+
+    .bl-transaction__stake {
+        grid-area: stake;
+    }
+
+    .bl-transaction__pl {
+        grid-area: pl;
+    }
+
+    .bl-event {
+        grid-template-columns: 44px minmax(0, 1fr);
+        font-size: 11.5px;
+    }
+
+    .bl-actions {
+        flex-wrap: wrap;
+    }
+}
+
+/* Height tiers: short (< 340 px) and mini (< 220 px). Vertical space is
+   compacted progressively — the body keeps scrolling internally, the
+   navigation stays reachable, and the resize handle stays clear. */
+
+.bl-panel--short {
+    .bl-panel__header {
+        height: 50px;
+    }
+
+    .bl-panel__mascot {
+        width: 36px;
+        height: 36px;
+    }
+
+    .bl-panel__title {
+        font-size: 14px;
+    }
+
+    .bl-panel__control {
+        width: 32px;
+        height: 32px;
+    }
+
+    .bl-panel__tab {
+        min-height: 38px;
+        padding: 6px 10px;
+    }
+
+    .bl-panel__main {
+        padding: 10px 12px;
+    }
+
+    .bl-card {
+        padding: 9px;
+    }
+
+    .bl-tab-body {
+        gap: 8px;
+    }
+}
+
+.bl-panel--mini {
+    .bl-panel__header {
+        height: 36px;
+        min-height: 36px;
+        padding: 2px 6px;
+        gap: 4px;
+    }
+
+    .bl-panel__mascot {
+        width: 26px;
+        height: 26px;
+    }
+
+    /* The title strip is nonessential at this height; the window controls
+       and navigation carry everything the user needs. */
+    .bl-panel__title-wrap {
+        display: none;
+    }
+
+    .bl-panel__control {
+        width: 26px;
+        height: 26px;
+
+        svg {
+            width: 15px;
+            height: 15px;
+        }
+    }
+
+    .bl-panel__tab {
+        min-height: 30px;
+        padding: 4px 8px;
+        gap: 4px;
+        font-size: 12px;
+    }
+
+    .bl-panel__tab-icon {
+        width: 13px;
+        height: 13px;
+    }
+
+    .bl-panel__sectionnav-toggle {
+        min-height: 28px;
+        padding: 2px 8px;
+        font-size: 11px;
+    }
+
+    .bl-panel__main {
+        padding: 6px 8px;
+    }
+
+    .bl-tab-body,
+    .bl-grid {
+        gap: 6px;
+    }
+
+    .bl-field {
+        gap: 2px;
+    }
+
+    .bl-field__input {
+        height: 34px;
+    }
+
+    .bl-btn {
+        min-height: 36px;
+    }
+
+    .bl-card {
+        padding: 8px;
+    }
+
+    .bl-card__title {
+        margin-bottom: 4px;
     }
 }

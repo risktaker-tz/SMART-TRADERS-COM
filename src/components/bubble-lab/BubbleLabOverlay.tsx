@@ -18,10 +18,10 @@ import { transaction_elements } from '@/constants/transactions';
 import { LogTypes, MessageTypes } from '@/external/bot-skeleton/constants/messages';
 import { getContractTypeName } from '@/external/bot-skeleton/utils/contract';
 import { useStore } from '@/hooks/useStore';
+import type { ContractTypeConfig, DigitContractType } from '@/pages/digit-trading-lab/digit-trading-engine';
 import { getTransactionIdentity } from '@/stores/transaction-identity';
 import { computeTransactionStatistics } from '@/stores/transactions-store';
 import { getSymbolDisplayNameSync } from '@/utils/symbol-display-name';
-import type { ContractTypeConfig, DigitContractType } from '@/pages/digit-trading-lab/digit-trading-engine';
 import {
     playBubbleLabPreview,
     SETTLEMENT_LOSS_SOUNDS,
@@ -247,8 +247,7 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 /** The shared contract predicates accept the shared ProposalOpenContract
  *  shape; the store's records carry the summary-flavored variant — the SAME
  *  cast the drawer's own contract card applies at this boundary. */
-const asSharedContractInfo = (contract: TContractInfo) =>
-    contract as unknown as Parameters<typeof isValidToSell>[0];
+const asSharedContractInfo = (contract: TContractInfo) => contract as unknown as Parameters<typeof isValidToSell>[0];
 
 /** Invalid-draft blocker version — Start re-renders when any field fails commit. */
 const useInvalidFieldBlocker = () => useSyncExternalStore(subscribeInvalidFields, getInvalidFieldsVersion, () => 0);
@@ -830,7 +829,11 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
                                 aria-checked={predictionValue === option.value}
                                 disabled={selectionLocked}
                                 className={`bl-direction-btn ${predictionValue === option.value ? 'bl-direction-btn--active' : ''}`}
-                                onClick={() => patchBubbleLabConfig(family, { prediction: option.value as ContractTypeConfig['prediction'] })}
+                                onClick={() =>
+                                    patchBubbleLabConfig(family, {
+                                        prediction: option.value as ContractTypeConfig['prediction'],
+                                    })
+                                }
                             >
                                 {option.label}
                             </button>
@@ -970,7 +973,9 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                     label='Stake basis'
                     value={config.stakeMode}
                     options={STAKE_MODE_OPTIONS}
-                    onChange={value => patchBubbleLabConfig(family, { stakeMode: value as ContractTypeConfig['stakeMode'] })}
+                    onChange={value =>
+                        patchBubbleLabConfig(family, { stakeMode: value as ContractTypeConfig['stakeMode'] })
+                    }
                 />
                 {config.stakeMode === 'percentage' ? (
                     <EditableNumberInput
@@ -1026,7 +1031,9 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                     value={config.executionMode}
                     options={EXECUTION_MODE_OPTIONS}
                     disabled={isRunning}
-                    onChange={value => patchBubbleLabConfig(family, { executionMode: value as ContractTypeConfig['executionMode'] })}
+                    onChange={value =>
+                        patchBubbleLabConfig(family, { executionMode: value as ContractTypeConfig['executionMode'] })
+                    }
                 />
             </div>
             <div className='bl-grid bl-grid--two'>
@@ -1051,7 +1058,9 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                     value={config.tickSpeed}
                     options={TICK_SPEED_OPTIONS}
                     disabled={isRunning}
-                    onChange={value => patchBubbleLabConfig(family, { tickSpeed: value as ContractTypeConfig['tickSpeed'] })}
+                    onChange={value =>
+                        patchBubbleLabConfig(family, { tickSpeed: value as ContractTypeConfig['tickSpeed'] })
+                    }
                 />
                 {/* Addendum: duration is editable HERE too — the same
                     authoritative controls as the Trade tab, stored in Bubble
@@ -1821,10 +1830,13 @@ const BubblePanel: React.FC<{
     onClearEvents: () => void;
     clearNote: boolean;
     clearLocked: boolean;
-    /** Addendum — panel-width state (normal | narrow | tiny) driving the
-     *  compact/adaptive layout classes. Pure presentation: it never resets
-     *  configuration, trades, statistics or alerts. */
-    panelWidthState: 'normal' | 'narrow' | 'tiny';
+    /** MOBILE RESIZING ADDENDUM — the panel's live adaptive layout tiers
+     *  (width: normal | narrow | tiny | micro, height: comfortable | short |
+     *  mini) driving the compact/adaptive layout classes. Pure presentation:
+     *  they never reset configuration, trades, statistics or alerts, and they
+     *  never change the user's chosen panel geometry. */
+    widthTier: TPanelWidthTier;
+    heightTier: TPanelHeightTier;
     isDragging: boolean;
     reducedMotion: boolean;
     keyboardMove: (dx: number, dy: number) => void;
@@ -1855,7 +1867,8 @@ const BubblePanel: React.FC<{
     onClearEvents,
     clearNote,
     clearLocked,
-    panelWidthState,
+    widthTier,
+    heightTier,
     isDragging,
     reducedMotion,
     keyboardMove,
@@ -1867,9 +1880,40 @@ const BubblePanel: React.FC<{
         { id: 'alerts', label: `Alerts${unread > 0 ? ` (${unread})` : ''}` },
     ];
 
+    // ── Compact navigation (micro width tier, MOBILE RESIZING ADDENDUM) ──
+    // Below 220 px the conventional tab row is replaced by a single entry
+    // point plus a floating menu so all four sections AND the window actions
+    // stay reachable at extremely small sizes. Opening or closing the menu —
+    // or switching sections inside it — NEVER changes the user's chosen
+    // panel geometry, and the active section + its subview state survive the
+    // transition untouched (they live above this component).
+    const [sectionMenuOpen, setSectionMenuOpen] = useState(false);
+    useEffect(() => {
+        // Growing back to the conventional tab row retires the floating menu.
+        if (widthTier !== 'micro') setSectionMenuOpen(false);
+    }, [widthTier]);
+
+    // Inclusive tier classes: every tier keeps the compaction of the wider
+    // ones (micro ⊃ tiny ⊃ narrow), so spacing, grids and controls collapse
+    // progressively instead of jumping.
+    const widthTierClasses =
+        widthTier === 'normal'
+            ? ''
+            : widthTier === 'narrow'
+              ? 'bl-panel--narrow'
+              : widthTier === 'tiny'
+                ? 'bl-panel--narrow bl-panel--tiny'
+                : 'bl-panel--narrow bl-panel--tiny bl-panel--micro';
+    const heightTierClasses =
+        heightTier === 'comfortable'
+            ? ''
+            : heightTier === 'short'
+              ? 'bl-panel--short'
+              : 'bl-panel--short bl-panel--mini';
+
     return (
         <section
-            className={`bl-panel ${maximized ? 'bl-panel--max' : ''} ${panelWidthState === 'narrow' ? 'bl-panel--narrow' : ''} ${panelWidthState === 'tiny' ? 'bl-panel--tiny' : ''} ${isDragging ? 'bl-panel--dragging' : ''} ${reducedMotion ? 'bl-panel--reduced' : ''}`}
+            className={`bl-panel ${maximized ? 'bl-panel--max' : ''} ${widthTierClasses} ${heightTierClasses} ${isDragging ? 'bl-panel--dragging' : ''} ${reducedMotion ? 'bl-panel--reduced' : ''}`}
             role='dialog'
             aria-label='Bubble Lab trading assistant'
         >
@@ -1990,7 +2034,7 @@ const BubblePanel: React.FC<{
                 </span>
             </div>
 
-            {context && (
+            {context && widthTier !== 'micro' && (
                 <div className='bl-panel__tabs' role='tablist' aria-label='Bubble Lab sections'>
                     {tabs.map(item => (
                         <button
@@ -2010,6 +2054,87 @@ const BubblePanel: React.FC<{
                             <span className='bl-panel__tab-label'>{item.label}</span>
                         </button>
                     ))}
+                </div>
+            )}
+
+            {/* MOBILE RESIZING ADDENDUM — compact navigation at extremely
+                small widths. One always-visible entry point opens a floating
+                menu with the four sections AND the window actions (whose
+                header buttons collapse at this size): nothing becomes
+                unreachable, and no interaction here resizes the panel. */}
+            {context && widthTier === 'micro' && (
+                <div className='bl-panel__sectionnav'>
+                    <button
+                        type='button'
+                        className='bl-panel__sectionnav-toggle'
+                        aria-expanded={sectionMenuOpen}
+                        aria-label={sectionMenuOpen ? 'Hide sections menu' : 'Show sections menu'}
+                        title='Sections'
+                        onClick={() => setSectionMenuOpen(open => !open)}
+                    >
+                        <svg viewBox='0 0 24 24' aria-hidden='true'>
+                            <path
+                                d='M4 7h16M4 12h16M4 17h16'
+                                fill='none'
+                                stroke='currentColor'
+                                strokeWidth='1.8'
+                                strokeLinecap='round'
+                            />
+                        </svg>
+                        <span className='bl-panel__sectionnav-current'>
+                            {tabs.find(item => item.id === tab)?.label || 'Menu'}
+                        </span>
+                    </button>
+                    {sectionMenuOpen && (
+                        <div className='bl-section-menu' aria-label='Bubble Lab sections menu'>
+                            {tabs.map(item => (
+                                <button
+                                    key={item.id}
+                                    type='button'
+                                    className={`bl-section-menu__item ${tab === item.id ? 'bl-section-menu__item--active' : ''}`}
+                                    aria-current={tab === item.id || undefined}
+                                    onClick={() => {
+                                        onTabChange(item.id);
+                                        setSectionMenuOpen(false);
+                                    }}
+                                >
+                                    <span className='bl-panel__tab-icon'>{TAB_ICONS[item.id]}</span>
+                                    <span className='bl-section-menu__label'>{item.label}</span>
+                                </button>
+                            ))}
+                            <div className='bl-section-menu__divider' />
+                            <button
+                                type='button'
+                                className='bl-section-menu__item bl-section-menu__item--action'
+                                onClick={() => {
+                                    onPinToggle();
+                                    setSectionMenuOpen(false);
+                                }}
+                            >
+                                {pinned ? 'Unpin position' : 'Pin position'}
+                            </button>
+                            <button
+                                type='button'
+                                className='bl-section-menu__item bl-section-menu__item--action'
+                                onClick={() => {
+                                    onMaximizeToggle();
+                                    setSectionMenuOpen(false);
+                                }}
+                            >
+                                {maximized ? 'Restore size' : 'Maximize size'}
+                            </button>
+                            <button
+                                type='button'
+                                className='bl-section-menu__item bl-section-menu__item--action'
+                                onClick={() => {
+                                    setSectionMenuOpen(false);
+                                    onMinimize();
+                                }}
+                            >
+                                Minimize to mascot
+                            </button>
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -2117,25 +2242,41 @@ const BubblePanel: React.FC<{
 const MASCOT_SIZE_DEFAULT = 76;
 const PANEL_WIDTH_DEFAULT = 720;
 const PANEL_HEIGHT_DEFAULT = 530;
-const PANEL_WIDTH_MIN = 420;
-const PANEL_HEIGHT_MIN = 360;
 const PANEL_MARGIN = 12;
-/** Absolute floor for tiny viewports — the panel must stay usable and never
- *  force itself beyond the window it lives in (correction 4: the physical
- *  viewport constrains the panel; it never ACTIVATES Maximize). */
-const PANEL_WIDTH_FLOOR = 240;
-const PANEL_HEIGHT_FLOOR = 180;
+/** MOBILE RESIZING ADDENDUM — the configured minimum panel size (420×360)
+ *  and the old 240×180 viewport floor are GONE. The user may shrink the
+ *  panel continuously in both directions; the layout adapts instead of
+ *  blocking the gesture (width tiers: normal → narrow → tiny → micro,
+ *  height tiers: comfortable → short → mini; CSS + compact navigation).
+ *
+ *  PANEL_*_FLOOR is NOT a preferred minimum — it is the FUNCTIONAL floor:
+ *  the smallest box in which the bottom-right resize handle and the compact
+ *  section-menu entry stay physically operable. Below it the handle could
+ *  no longer be grabbed, stranding the window at a size that could never be
+ *  changed again. It is far below every previous limit and itself yields to
+ *  the usable viewport on ultra-small windows. */
+const PANEL_WIDTH_FLOOR = 96;
+const PANEL_HEIGHT_FLOOR = 72;
 
-/** Viewport-aware effective minimum size: the configured minimums apply while
- *  the window can hold them; below that the usable viewport is the limit. */
+/** Viewport-aware effective minimum size: the functional floor applies while
+ *  the window can hold it; below that the usable viewport is the limit. */
 const getEffectiveMinSize = () => {
     const usableWidth = Math.max(0, window.innerWidth - PANEL_MARGIN * 2);
     const usableHeight = Math.max(0, window.innerHeight - PANEL_MARGIN * 2);
     return {
-        width: Math.max(PANEL_WIDTH_FLOOR, Math.min(PANEL_WIDTH_MIN, usableWidth)),
-        height: Math.max(PANEL_HEIGHT_FLOOR, Math.min(PANEL_HEIGHT_MIN, usableHeight)),
+        width: Math.min(PANEL_WIDTH_FLOOR, usableWidth),
+        height: Math.min(PANEL_HEIGHT_FLOOR, usableHeight),
     };
 };
+
+/** Adaptive layout tiers (MOBILE RESIZING ADDENDUM). Derived from the
+ *  panel's OWN live box on both axes — recalculated on every resize frame,
+ *  they drive the CSS classes that progressively compact the header,
+ *  navigation and body as space diminishes. Pure presentation: resizing and
+ *  navigating never touch trades, configuration, statistics, alerts or the
+ *  user's geometry. */
+type TPanelWidthTier = 'normal' | 'narrow' | 'tiny' | 'micro';
+type TPanelHeightTier = 'comfortable' | 'short' | 'mini';
 
 const BubbleLabOverlay: React.FC = observer(() => {
     const store = useStore();
@@ -2565,12 +2706,25 @@ const BubbleLabOverlay: React.FC = observer(() => {
             }));
     }, [journal?.unfiltered_messages, historyBoundary]);
 
-    // ── Addendum — panel-width state for the adaptive compact layout. ──
-    // Pure presentation: derived from the panel's own width (any viewport),
-    // it drives the CSS classes for wrapping/stacked content and icon-only
-    // tabs so every section stays reachable at the smallest usable size.
-    const panelWidthState: 'normal' | 'narrow' | 'tiny' =
-        panelSize.width < 330 ? 'tiny' : panelSize.width < 500 ? 'narrow' : 'normal';
+    // ── MOBILE RESIZING ADDENDUM — continuous adaptive layout tiers. ──
+    // Derived from the panel's OWN live box on BOTH axes (any viewport),
+    // recalculated on every resize frame, they drive the CSS classes that
+    // progressively compact the header, navigation and body as space
+    // diminishes — the content never dictates a resizing restriction. Pure
+    // presentation: resizing and navigating never touch trades, configuration,
+    // statistics, alerts or the user's geometry (zero regression). A
+    // maximized panel's box is the usable viewport (its inline geometry is
+    // viewport-driven), so the tiers follow the viewport in that mode.
+    const layoutBox = prefs.maximized
+        ? {
+              width: Math.max(PANEL_WIDTH_FLOOR, window.innerWidth - PANEL_MARGIN * 2),
+              height: Math.max(PANEL_HEIGHT_FLOOR, window.innerHeight - PANEL_MARGIN * 2),
+          }
+        : panelSize;
+    const widthTier: TPanelWidthTier =
+        layoutBox.width < 220 ? 'micro' : layoutBox.width < 330 ? 'tiny' : layoutBox.width < 500 ? 'narrow' : 'normal';
+    const heightTier: TPanelHeightTier =
+        layoutBox.height < 220 ? 'mini' : layoutBox.height < 340 ? 'short' : 'comfortable';
 
     // ── Drag logic (pointer capture + movement threshold distinguishes tap from drag) ──
     const beginDrag = (target: 'mascot' | 'panel') => (event: React.PointerEvent) => {
@@ -2653,6 +2807,13 @@ const BubbleLabOverlay: React.FC = observer(() => {
     // a maximized panel is restored first (window mode ≠ resize). Touch and
     // mouse share the same pointer handlers; the handles are available at
     // every viewport width (correction 4 — no mobile exception).
+    //
+    // MOBILE RESIZING ADDENDUM: there is no configured minimum anymore — the
+    // gesture runs continuously down to the FUNCTIONAL floor (see
+    // PANEL_*_FLOOR), which exists only so the handle stays grabbable. While
+    // a gesture is active a body-level flag suppresses text selection and
+    // stray page interaction; it is removed on pointer up/cancel and on
+    // unmount, so scrolling/selection elsewhere is never affected.
     const beginResize = (direction: 'e' | 's' | 'se') => (event: React.PointerEvent) => {
         if (event.button !== 0 && event.pointerType === 'mouse') return;
         if (prefs.maximized) return;
@@ -2661,6 +2822,7 @@ const BubbleLabOverlay: React.FC = observer(() => {
         event.preventDefault();
         event.stopPropagation();
         (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+        document.body.classList.add('bl-resizing');
         resizeRef.current = {
             pointerId: event.pointerId,
             startX: event.clientX,
@@ -2678,8 +2840,9 @@ const BubbleLabOverlay: React.FC = observer(() => {
         const onPointerMove = (event: PointerEvent) => {
             const resize = resizeRef.current;
             if (!resize || resize.pointerId !== event.pointerId) return;
-            // Effective minimums keep the panel usable on small viewports
-            // without ever blocking shrink below the desktop minimums.
+            // The ONLY bounds are the functional floor (handle stays
+            // grabbable) and the viewport itself — no configured minimum
+            // interrupts the gesture (MOBILE RESIZING ADDENDUM).
             const effectiveMin = getEffectiveMinSize();
             const maxWidth = Math.max(effectiveMin.width, window.innerWidth - resize.anchorX - PANEL_MARGIN);
             const maxHeight = Math.max(effectiveMin.height, window.innerHeight - resize.anchorY - PANEL_MARGIN);
@@ -2697,6 +2860,7 @@ const BubbleLabOverlay: React.FC = observer(() => {
         const endResize = (event: PointerEvent) => {
             if (!resizeRef.current || resizeRef.current.pointerId !== event.pointerId) return;
             resizeRef.current = null;
+            document.body.classList.remove('bl-resizing');
             // Persist the preferred normal size (§9); position never changed.
             const size = panelSizeRef.current;
             updateBubbleLabPrefs({ panelWidth: size.width, panelHeight: size.height });
@@ -2708,6 +2872,8 @@ const BubbleLabOverlay: React.FC = observer(() => {
             window.removeEventListener('pointermove', onPointerMove);
             window.removeEventListener('pointerup', endResize);
             window.removeEventListener('pointercancel', endResize);
+            // An unmount mid-gesture must never leak the suppression flag.
+            document.body.classList.remove('bl-resizing');
         };
     }, [shouldRender]);
 
@@ -2877,7 +3043,8 @@ const BubbleLabOverlay: React.FC = observer(() => {
                         onClearEvents={clearPresentationHistory}
                         clearNote={clearNoteVisible}
                         clearLocked={clearLocked}
-                        panelWidthState={panelWidthState}
+                        widthTier={widthTier}
+                        heightTier={heightTier}
                         isDragging={isDragging}
                         reducedMotion={reducedMotion}
                         keyboardMove={panelKeyboardMove}

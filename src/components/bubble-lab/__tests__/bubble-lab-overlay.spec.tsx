@@ -10,7 +10,7 @@
 // (deletion leaves the draft empty, invalid drafts block Start, valid drafts
 // commit once). Engine-level start/stop/settlement evidence lives in
 // digit-trading-lab/__tests__ (160+ settlement-path specs already executed).
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { SETTLEMENT_LOSS_SOUNDS, SETTLEMENT_WIN_SOUNDS } from '../bubble-lab-audio';
 import {
     clearBubbleLabEvents,
@@ -23,13 +23,13 @@ import {
     TBubbleLabContext,
     unregisterBubbleLabSource,
 } from '../bubble-lab-bridge';
-import { clearInvalidFields } from '../bubble-lab-draft-validation';
 import {
     getBubbleLabConfigState,
     resetBubbleLabConfigForTests,
     seedBubbleLabCatalog,
     subscribeBubbleLabConfig,
 } from '../bubble-lab-config';
+import { clearInvalidFields } from '../bubble-lab-draft-validation';
 import {
     BUBBLE_LAB_ENABLED_KEY,
     BUBBLE_LAB_PREFS_KEY,
@@ -698,9 +698,8 @@ describe('Bubble Lab editable numeric drafts (master repair §8)', () => {
         fireEvent.focus(stake);
         fireEvent.change(stake, { target: { value: '3.25' } });
         fireEvent.blur(stake);
-        const familyConfig = (
-            getBubbleLabConfigState().configs as unknown as Record<string, Record<string, unknown>>
-        ).over_under;
+        const familyConfig = (getBubbleLabConfigState().configs as unknown as Record<string, Record<string, unknown>>)
+            .over_under;
         expect(familyConfig.baseStake).toBe(3.25);
         // The lab bridge exposes NO configuration action at all — the shared
         // Trading Lab state is structurally unreachable from Bubble Lab.
@@ -842,5 +841,186 @@ describe('Bubble Lab panel sizing containment', () => {
         const actions = getBubbleLabActions();
         expect(Object.keys(actions ?? {}).sort()).toEqual(['resetSession', 'sell', 'start', 'stop']);
         unregisterBubbleLabSource();
+    });
+});
+
+describe('Bubble Lab adaptive resizing (mobile resizing addendum)', () => {
+    beforeEach(() => {
+        window.localStorage.clear();
+        act(() => updateBubbleLabPrefs({ ...DEFAULT_PREFS, mascotX: 10, mascotY: 10, panelX: 10, panelY: 10 }));
+    });
+
+    afterEach(() => {
+        unregisterBubbleLabSource();
+        clearBubbleLabEvents();
+        act(() => {
+            setBubbleLabEnabled(false);
+            updateBubbleLabPrefs({ ...DEFAULT_PREFS });
+        });
+        clearInvalidFields();
+        // A gesture interrupted by the test end must never leak the flag.
+        document.body.classList.remove('bl-resizing');
+        window.localStorage.removeItem(BUBBLE_LAB_ENABLED_KEY);
+        window.localStorage.removeItem(BUBBLE_LAB_PREFS_KEY);
+    });
+
+    /** Chains a corner-resize gesture from the panel's CURRENT bottom-right
+     *  corner (read from the live DOM), so consecutive gestures compose. */
+    const resizeCornerBy = (dx: number, dy: number) => {
+        const expanded = document.querySelector('.bl-expanded') as HTMLElement;
+        const corner = document.querySelector('.bl-resize-handle--corner') as HTMLElement;
+        const startX = parseFloat(expanded.style.left) + parseFloat(expanded.style.width);
+        const startY = parseFloat(expanded.style.top) + parseFloat(expanded.style.height);
+        fireEvent.pointerDown(corner, { button: 0, pointerId: 1, clientX: startX, clientY: startY });
+        fireEvent.pointerMove(document.body, { pointerId: 1, clientX: startX + dx, clientY: startY + dy });
+        fireEvent.pointerUp(document.body, { pointerId: 1, clientX: startX + dx, clientY: startY + dy });
+    };
+
+    it('R01: shrinking CONTINUES past the legacy 420×360 stop on both axes', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        resizeCornerBy(-300, -170); // exactly the OLD configured minimums
+        let style = getExpandedStyle();
+        expect(style.width).toBe('420px');
+        expect(style.height).toBe('360px');
+        // The gesture keeps working below the old stopping point.
+        resizeCornerBy(-150, -150);
+        style = getExpandedStyle();
+        expect(style.width).toBe('270px');
+        expect(style.height).toBe('210px');
+    });
+
+    it('R02: the gesture runs to the FUNCTIONAL floor (96×72) and the handles stay mounted', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        resizeCornerBy(-2000, -2000);
+        const style = getExpandedStyle();
+        // No arbitrary stop — only the floor that keeps the handle grabbable.
+        expect(style.width).toBe('96px');
+        expect(style.height).toBe('72px');
+        // The resize interaction remains usable at the floor.
+        expect(document.querySelectorAll('.bl-resize-handle')).toHaveLength(3);
+    });
+
+    it('R03: an extremely compact panel enlarges again from the SAME handle', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        resizeCornerBy(-2000, -2000);
+        resizeCornerBy(300, 200);
+        const style = getExpandedStyle();
+        expect(style.width).toBe('396px');
+        expect(style.height).toBe('272px');
+    });
+
+    it('R04: a stored compact size loads exactly — no minimum inflation on mount', async () => {
+        actionsSpy();
+        act(() => updateBubbleLabPrefs({ panelWidth: 200, panelHeight: 150 }));
+        await enableAndExpand();
+        const style = getExpandedStyle();
+        expect(style.width).toBe('200px');
+        expect(style.height).toBe('150px');
+    });
+
+    it('R05: compact navigation keeps all four sections reachable at micro width', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        resizeCornerBy(-520, -110); // 200×420 → micro width
+        // The conventional tab row is replaced by the compact entry point.
+        expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Show sections menu' }));
+        const menu = document.querySelector('.bl-section-menu') as HTMLElement;
+        expect(menu).not.toBeNull();
+        expect(within(menu).getByRole('button', { name: 'Trade' })).toBeInTheDocument();
+        expect(within(menu).getByRole('button', { name: 'Settings' })).toBeInTheDocument();
+        expect(within(menu).getByRole('button', { name: 'Stats' })).toBeInTheDocument();
+        expect(within(menu).getByRole('button', { name: /Alerts/ })).toBeInTheDocument();
+        fireEvent.click(within(menu).getByRole('button', { name: 'Stats' }));
+        // Menu retired, entry point shows the active section, Stats rendered.
+        const toggle = screen.getByRole('button', { name: 'Show sections menu' });
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        const current = document.querySelector('.bl-panel__sectionnav-current') as HTMLElement;
+        expect(current.textContent).toBe('Stats');
+        expect(screen.getByRole('radio', { name: 'Summary' })).toHaveAttribute('aria-checked', 'true');
+    });
+
+    it('R06: navigating sections NEVER changes the user\u2019s chosen geometry', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        resizeCornerBy(-520, -110); // 200×420
+        const before = getExpandedStyle();
+        fireEvent.click(screen.getByRole('button', { name: 'Show sections menu' }));
+        const menu = document.querySelector('.bl-section-menu') as HTMLElement;
+        fireEvent.click(within(menu).getByRole('button', { name: 'Settings' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Show sections menu' }));
+        const menuAgain = document.querySelector('.bl-section-menu') as HTMLElement;
+        fireEvent.click(within(menuAgain).getByRole('button', { name: /Alerts/ }));
+        const after = getExpandedStyle();
+        expect(after.width).toBe(before.width);
+        expect(after.height).toBe(before.height);
+        expect(after.left).toBe(before.left);
+        expect(after.top).toBe(before.top);
+    });
+
+    it('R07: the active section and its subview survive shrinking and re-expanding', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: 'Stats' }));
+        resizeCornerBy(-540, -230); // 180×300 — micro width, short height
+        const current = document.querySelector('.bl-panel__sectionnav-current') as HTMLElement;
+        expect(current.textContent).toBe('Stats');
+        expect(screen.getByRole('radio', { name: 'Summary' })).toHaveAttribute('aria-checked', 'true');
+        resizeCornerBy(540, 230); // back to 720×530
+        const statsTab = screen.getByRole('tab', { name: 'Stats' });
+        expect(statsTab).toHaveAttribute('aria-selected', 'true');
+        expect(screen.getByRole('radio', { name: 'Summary' })).toHaveAttribute('aria-checked', 'true');
+    });
+
+    it('R08: adaptive tier classes track BOTH axes (inclusive compaction)', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        const panelClass = () => ((document.querySelector('.bl-panel') as HTMLElement).className as string) || '';
+        resizeCornerBy(-260, 0); // 460 wide
+        expect(panelClass()).toContain('bl-panel--narrow');
+        expect(panelClass()).not.toContain('bl-panel--tiny');
+        resizeCornerBy(-160, 0); // 300 wide
+        expect(panelClass()).toContain('bl-panel--tiny');
+        resizeCornerBy(-100, 0); // 200 wide
+        expect(panelClass()).toContain('bl-panel--micro');
+        expect(panelClass()).toContain('bl-panel--narrow'); // inclusive tiers
+        resizeCornerBy(520, -230); // 720×300 — height tier
+        expect(panelClass()).toContain('bl-panel--short');
+        expect(panelClass()).not.toContain('bl-panel--mini');
+        resizeCornerBy(0, -130); // 720×170
+        expect(panelClass()).toContain('bl-panel--mini');
+    });
+
+    it('R09: text-selection suppression is scoped to the active resize gesture', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        const corner = document.querySelector('.bl-resize-handle--corner') as HTMLElement;
+        expect(document.body.classList.contains('bl-resizing')).toBe(false);
+        fireEvent.pointerDown(corner, { button: 0, pointerId: 1, clientX: 725, clientY: 535 });
+        expect(document.body.classList.contains('bl-resizing')).toBe(true);
+        fireEvent.pointerUp(document.body, { pointerId: 1, clientX: 700, clientY: 500 });
+        expect(document.body.classList.contains('bl-resizing')).toBe(false);
+        // pointercancel clears it too (no stuck suppression).
+        fireEvent.pointerDown(corner, { button: 0, pointerId: 2, clientX: 700, clientY: 500 });
+        expect(document.body.classList.contains('bl-resizing')).toBe(true);
+        fireEvent.pointerCancel(document.body, { pointerId: 2, clientX: 700, clientY: 500 });
+        expect(document.body.classList.contains('bl-resizing')).toBe(false);
+    });
+
+    it('R10: window actions stay reachable through the compact menu at micro size', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        resizeCornerBy(-520, -110); // 200×420
+        fireEvent.click(screen.getByRole('button', { name: 'Show sections menu' }));
+        const menu = document.querySelector('.bl-section-menu') as HTMLElement;
+        expect(within(menu).getByRole('button', { name: 'Minimize to mascot' })).toBeInTheDocument();
+        expect(within(menu).getByRole('button', { name: 'Maximize size' })).toBeInTheDocument();
+        expect(within(menu).getByRole('button', { name: 'Pin position' })).toBeInTheDocument();
+        fireEvent.click(within(menu).getByRole('button', { name: 'Minimize to mascot' }));
+        expect(screen.getByRole('button', { name: /Bubble Lab/ })).toBeInTheDocument();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 });
