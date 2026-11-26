@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import classNames from 'classnames';
 import { reaction } from 'mobx';
 import { botNotification } from '@/components/bot-notification/bot-notification';
@@ -6,6 +6,15 @@ import {
     playBubbleLabSettlementCue,
     isBubbleLabSettlementAudioEnabled,
 } from '@/components/bubble-lab/bubble-lab-audio';
+import {
+    buildFrozenBubbleLabRun,
+    ensureBubbleLabFamilyConfig,
+    getBubbleLabConfigState,
+    recordBubbleLabContract,
+    seedBubbleLabCatalog,
+    subscribeBubbleLabConfig,
+    getEmptyBubbleLabConfigState,
+} from '@/components/bubble-lab/bubble-lab-config';
 import {
     publishBubbleLabContext,
     pushBubbleLabEvent,
@@ -753,7 +762,24 @@ type StrategyJournalEntry = {
     profit: number | null;
 };
 
-type TradingLabRunContext = { id: string; generation: number; controller: AbortController };
+type TradingLabRunContext = {
+    id: string;
+    generation: number;
+    controller: AbortController;
+    /** Bubble Lab-origin marker (audio routing + independent history scope). */
+    origin?: 'bubble_lab';
+    /** MASTER PRECISION AUDIT §1.7 — the EXPLICIT, FROZEN Bubble Lab trade
+     *  configuration for bubble-origin runs. Every config/barrier/symbol read
+     *  during such a run resolves HERE, so Trading Lab selections and edits
+     *  can never alter a Bubble Lab purchase (or its settlement money
+     *  management), and Bubble Lab edits never leak into the lab. Lab-origin
+     *  runs keep today's live-config semantics (runConfig undefined). */
+    runConfig?: {
+        config: ContractTypeConfig;
+        symbol: string;
+        barrier: number;
+    };
+};
 
 type MatchesScannerMarketState = {
     symbol: string;
@@ -1755,6 +1781,19 @@ const DigitTradingLabInner = () => {
                 sessionsRef.current[ct].isRunning
         );
     }, []);
+
+    /**
+     * MASTER PRECISION AUDIT §4 — records the contract ids a Bubble Lab-origin
+     * run purchased, so Bubble Lab's Stats can present its independent
+     * history scope. Lab-origin runs record nothing. Idempotent + bounded in
+     * bubble-lab-config; broker records are never touched.
+     */
+    const recordBubbleOwnedContracts = (contractType: DigitContractType, ids: Array<unknown>) => {
+        if (runContextRef.current[contractType]?.origin !== 'bubble_lab') return;
+        ids.forEach(id => {
+            if (id !== undefined && id !== null && id !== '') recordBubbleLabContract(String(id));
+        });
+    };
 
     const nextTradeTimerRef = useRef<Record<DigitContractType, ReturnType<typeof setTimeout> | null>>({
         hybrid_automation: null,
@@ -6268,7 +6307,8 @@ const DigitTradingLabInner = () => {
                 hedgeBatchRunIdRef.current = null;
                 hedgeBatchInFlightRef.current = false;
             };
-            const config = configsRef.current[ct];
+            // MASTER PRECISION AUDIT §1 — frozen config for bubble-origin runs.
+            const config = runContext.runConfig?.config ?? configsRef.current[ct];
             const selectedStrategies = getSelectedExecutionStrategies(
                 strategiesRef.current,
                 strategyExecutionSettingsRef.current
@@ -6359,6 +6399,8 @@ const DigitTradingLabInner = () => {
             const successfulLegs = results
                 .map((result, index) => ({ result, strategy: selectedStrategies[index], params: params[index] }))
                 .filter(leg => !leg.result.error && leg.result.contract_id);
+            // Bubble Lab independent history scope (audit §4).
+            recordBubbleOwnedContracts(ct, successfulLegs.map(leg => leg.result.contract_id));
 
             // Purchased legs are REAL MONEY: even if the run was stopped while
             // the batch was in flight, every purchased leg is journaled, drawn
@@ -6495,9 +6537,11 @@ const DigitTradingLabInner = () => {
                 // pollutes a fresh session.
                 if (!isRunActive(ct, generation, runId)) return;
                 const balance = parseFloat(client.balance) || 0;
+                // Frozen run config for bubble-origin runs (audit §1).
+                const hedgeConfig = runContext.runConfig?.config ?? configsRef.current[ct];
                 const hedgeUpdate = applyHedgeBatchResults(
                     settledProfits,
-                    configsRef.current[ct],
+                    hedgeConfig,
                     strategyLegSessionsRef.current,
                     hedgeCyclePnlRef.current,
                     balance
@@ -6517,7 +6561,7 @@ const DigitTradingLabInner = () => {
                 // of all legs is positive, regardless of settlement order or
                 // which leg is first. Money management per leg is untouched.
                 const riskConfig: ContractTypeConfig = {
-                    ...configsRef.current[ct],
+                    ...hedgeConfig,
                     mmType: 'none',
                     activationTrigger: null,
                     takeProfit: 0,
@@ -6528,7 +6572,7 @@ const DigitTradingLabInner = () => {
                 Object.values(settledProfits).forEach(profit => {
                     aggregate = processTradeResult(profit, riskConfig, aggregate).session;
                 });
-                const batchRiskStops = evaluateSessionRiskStops(configsRef.current[ct], aggregate);
+                const batchRiskStops = evaluateSessionRiskStops(hedgeConfig, aggregate);
                 const stopReason: string | null = batchRiskStops.shouldStop ? batchRiskStops.stopReason : null;
                 aggregate.currentStake = Object.values(hedgeUpdate.legSessions).reduce(
                     (total, leg) => total + leg.currentStake,
@@ -6577,7 +6621,7 @@ const DigitTradingLabInner = () => {
                     }
                     return;
                 }
-                const speed = configsRef.current[ct].tickSpeed;
+                const speed = hedgeConfig.tickSpeed;
                 if (speed !== 'fast') scheduleTrade(ct, generation, getTickDelay(speed));
             };
 
@@ -7125,14 +7169,20 @@ const DigitTradingLabInner = () => {
             const runContext = runContextRef.current[ct];
             if (!runContext || !isRunActive(ct, generation, runContext.id)) return;
             const runId = runContext.id;
-            const config = configsRef.current[ct];
+            // MASTER PRECISION AUDIT §1 — a bubble-origin run resolves its
+            // config/barrier/symbol from the FROZEN run configuration; the
+            // lab's own runs keep reading the live shared state exactly as
+            // before (runConfig undefined → identical semantics).
+            const runConfig = runContext.runConfig;
+            const config = runConfig?.config ?? configsRef.current[ct];
             const session = sessionsRef.current[ct];
-            let currentBarrier = barrierRef.current;
+            let currentBarrier = runConfig ? runConfig.barrier : barrierRef.current;
             // Prefer manualSymbolRef (immune to updateSymbol() clobber) then
             // selectedMarketSymbolRef, then live store value. Auto-market modes
             // override tradeSymbol later via resolved.symbol.
             let tradeSymbol =
-                manualSymbolRef.current || selectedMarketSymbolRef.current || chart_store?.symbol || 'R_100';
+                runConfig?.symbol ??
+                (manualSymbolRef.current || selectedMarketSymbolRef.current || chart_store?.symbol || 'R_100');
             let prediction = config.prediction;
             let tradeDuration = config.purchaseDuration;
             let rankedBarrierResolved = false;
@@ -8612,6 +8662,8 @@ const DigitTradingLabInner = () => {
                 const hedgeLegs = hedgeResults
                     .map((hedgeResult, index) => ({ result: hedgeResult, legType: hedgeLegTypes[index] }))
                     .filter(leg => !leg.result.error && leg.result.contract_id);
+                // Bubble Lab independent history scope (audit §4).
+                recordBubbleOwnedContracts(ct, hedgeLegs.map(leg => leg.result.contract_id));
 
                 if (!hedgeLegs.length) {
                     if (!hedgeRunStillActive) return;
@@ -8738,7 +8790,7 @@ const DigitTradingLabInner = () => {
                         Math.round(
                             Object.values(settledLegProfits).reduce((total, profit) => total + profit, 0) * 100
                         ) / 100;
-                    const latestConfig = configsRef.current[ct];
+                    const latestConfig = runConfig?.config ?? configsRef.current[ct];
                     const latestSession = sessionsRef.current[ct];
                     const settlementBalance = parseFloat(client.balance) || 0;
                     const {
@@ -8880,7 +8932,7 @@ const DigitTradingLabInner = () => {
                     }
 
                     // Auto-fire after settlement (same scheduling as the single path).
-                    const latestSpeed = configsRef.current[ct].tickSpeed;
+                    const latestSpeed = runConfig?.config.tickSpeed ?? configsRef.current[ct].tickSpeed;
                     if (!hedgeMustStop && runningLoopRef.current[ct] && latestSpeed !== 'fast') {
                         scheduleTrade(
                             ct,
@@ -9133,6 +9185,8 @@ const DigitTradingLabInner = () => {
                 const rfHedgeLegs = rfHedgeResults
                     .map((rfResult, index) => ({ result: rfResult, legType: rfLegTypes[index] }))
                     .filter(leg => !leg.result.error && leg.result.contract_id);
+                // Bubble Lab independent history scope (audit §4).
+                recordBubbleOwnedContracts(ct, rfHedgeLegs.map(leg => leg.result.contract_id));
 
                 if (!rfHedgeLegs.length) {
                     if (!rfRunStillActive) return;
@@ -9267,7 +9321,7 @@ const DigitTradingLabInner = () => {
                     if (Object.keys(rfSettledProfits).length !== rfHedgeLegs.length) return;
                     const riseProfit = rfSettledProfits['CALL'] ?? 0;
                     const fallProfit = rfSettledProfits['PUT'] ?? 0;
-                    const latestConfig = configsRef.current[ct];
+                    const latestConfig = runConfig?.config ?? configsRef.current[ct];
                     const settlementBalance = parseFloat(client.balance) || 0;
                     const latestLegs =
                         riseFallLegSessionsRefFor(ct).current ||
@@ -9475,7 +9529,7 @@ const DigitTradingLabInner = () => {
                                 : `Step Index Hedging Automation: hedge lost on ${stepIndexContinuationIntent.symbol} — immediate trade ${stepIndexContinuationIntent.attemptNumber} of ${stepIndexContinuationIntent.attemptTotal} starting on the same market with the existing money-management rules.`,
                         });
                     }
-                    const rfSpeed = configsRef.current[ct].tickSpeed;
+                    const rfSpeed = runConfig?.config.tickSpeed ?? configsRef.current[ct].tickSpeed;
                     if (rfSpeed !== 'fast') scheduleTrade(ct, generation, getTickDelay(rfSpeed));
                 };
 
@@ -9674,6 +9728,8 @@ const DigitTradingLabInner = () => {
                 const ouHedgeLegs = ouHedgeResults
                     .map((ouResult, index) => ({ result: ouResult, legType: ouLegTypes[index] }))
                     .filter(leg => !leg.result.error && leg.result.contract_id);
+                // Bubble Lab independent history scope (audit §4).
+                recordBubbleOwnedContracts(ct, ouHedgeLegs.map(leg => leg.result.contract_id));
 
                 if (!ouHedgeLegs.length) {
                     if (!ouRunStillActive) return;
@@ -9809,7 +9865,7 @@ const DigitTradingLabInner = () => {
                     if (Object.keys(ouSettledProfits).length !== ouHedgeLegs.length) return;
                     const overProfit = ouSettledProfits['DIGITOVER'] ?? 0;
                     const underProfit = ouSettledProfits['DIGITUNDER'] ?? 0;
-                    const latestConfig = configsRef.current[ct];
+                    const latestConfig = runConfig?.config ?? configsRef.current[ct];
                     const settlementBalance = parseFloat(client.balance) || 0;
                     const latestLegs =
                         overUnderHedgeLegSessionsRef.current ||
@@ -9917,7 +9973,7 @@ const DigitTradingLabInner = () => {
                         }
                         return;
                     }
-                    const ouSpeed = configsRef.current[ct].tickSpeed;
+                    const ouSpeed = runConfig?.config.tickSpeed ?? configsRef.current[ct].tickSpeed;
                     if (ouSpeed !== 'fast') scheduleTrade(ct, generation, getTickDelay(ouSpeed));
                 };
 
@@ -10100,6 +10156,8 @@ const DigitTradingLabInner = () => {
                 const eoHedgeLegs = eoHedgeResults
                     .map((eoResult, index) => ({ result: eoResult, legType: eoLegTypes[index] }))
                     .filter(leg => !leg.result.error && leg.result.contract_id);
+                // Bubble Lab independent history scope (audit §4).
+                recordBubbleOwnedContracts(ct, eoHedgeLegs.map(leg => leg.result.contract_id));
 
                 if (!eoHedgeLegs.length) {
                     if (!eoRunStillActive) return;
@@ -10234,7 +10292,7 @@ const DigitTradingLabInner = () => {
                     if (Object.keys(eoSettledProfits).length !== eoHedgeLegs.length) return;
                     const evenProfit = eoSettledProfits['DIGITEVEN'] ?? 0;
                     const oddProfit = eoSettledProfits['DIGITODD'] ?? 0;
-                    const latestConfig = configsRef.current[ct];
+                    const latestConfig = runConfig?.config ?? configsRef.current[ct];
                     const settlementBalance = parseFloat(client.balance) || 0;
                     const latestLegs =
                         evenOddHedgeLegSessionsRef.current ||
@@ -10333,7 +10391,7 @@ const DigitTradingLabInner = () => {
                         }
                         return;
                     }
-                    const eoSpeed = configsRef.current[ct].tickSpeed;
+                    const eoSpeed = runConfig?.config.tickSpeed ?? configsRef.current[ct].tickSpeed;
                     if (eoSpeed !== 'fast') scheduleTrade(ct, generation, getTickDelay(eoSpeed));
                 };
 
@@ -10432,9 +10490,12 @@ const DigitTradingLabInner = () => {
                 if (!isRunActive(ct, generation, runId)) return false;
                 if (!ouaExecutionLane) return true;
                 const { side, symbol } = ouaExecutionLane;
-                const latest = configsRef.current.over_under_automation;
+                // Frozen run config for bubble-origin runs (audit §1) — the
+                // re-authorization compares the run's OWN configuration, not
+                // a live shared entry that another surface could edit.
+                const latest = runConfig?.config ?? configsRef.current.over_under_automation;
                 return (
-                    contractTypeRef.current === ct &&
+                    (contractTypeRef.current === ct || Boolean(runConfig)) &&
                     latest.ouAutomationScannerEnabled &&
                     !ouaDisconnectedRef.current &&
                     api_base.api === ouaPurchaseApi &&
@@ -10467,7 +10528,7 @@ const DigitTradingLabInner = () => {
                 if (!hasCurrentPurchaseAuthorization()) return false;
                 if (!ouaExecutionLane) return true;
                 const { side, symbol, entry } = ouaExecutionLane;
-                const latest = configsRef.current.over_under_automation;
+                const latest = runConfig?.config ?? configsRef.current.over_under_automation;
                 const data = ouaScannerDataRef.current[symbol];
                 return (
                     !!data &&
@@ -10669,6 +10730,9 @@ const DigitTradingLabInner = () => {
             if (ct === 'matches_tool') matchesSequenceAttemptsRef.current += 1;
             if (ct === 'differs_tool') differsSequenceAttemptsRef.current += 1;
             if (ct === 'advanced_over_under_pro') oupSequenceAttemptsRef.current += 1;
+            // Bubble Lab independent history scope (audit §4): record the
+            // contract this bubble-origin run purchased.
+            recordBubbleOwnedContracts(ct, [result?.contract_id]);
 
             if (attachedToRun) {
                 try {
@@ -11083,8 +11147,11 @@ const DigitTradingLabInner = () => {
                         return;
                     }
                     openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
-                    // Read LATEST config/session from refs
-                    const latestConfig = configsRef.current[ct];
+                    // Read LATEST session from refs; config comes from the
+                    // run's FROZEN snapshot for bubble-origin runs (audit §1)
+                    // so a mid-run edit on either surface can never rewrite
+                    // the settled trade's money management.
+                    const latestConfig = runConfig?.config ?? configsRef.current[ct];
                     const latestSession = sessionsRef.current[ct];
                     const isWin = profit > 0;
                     playSettlementSound(profit, settlementSoundsEnabledRef.current, {
@@ -11382,7 +11449,7 @@ const DigitTradingLabInner = () => {
                         sessionsRef.current = { ...sessionsRef.current, [ct]: portfolioSession };
                         setSessions(previous => ({ ...previous, [ct]: portfolioSession }));
 
-                        const latestSpeed = configsRef.current[ct].tickSpeed;
+                        const latestSpeed = runConfig?.config.tickSpeed ?? configsRef.current[ct].tickSpeed;
                         strategyNextEligibleAtRef.current[strategyId] =
                             latestSpeed === 'fast' ? 0 : Date.now() + getTickDelay(latestSpeed);
                         if (strategyId) {
@@ -12050,7 +12117,7 @@ const DigitTradingLabInner = () => {
                     setSessions(prev => ({ ...prev, [ct]: newSession }));
 
                     // Auto-fire after settlement unless fixed-stake fast mode already pre-scheduled.
-                    const latestSpeed = configsRef.current[ct].tickSpeed;
+                    const latestSpeed = runConfig?.config.tickSpeed ?? configsRef.current[ct].tickSpeed;
                     if (
                         !mustStop &&
                         runningLoopRef.current[ct] &&
@@ -12179,13 +12246,24 @@ const DigitTradingLabInner = () => {
 
     // Start trading
     const startTrading = useCallback(
-        (ct: DigitContractType, options?: { origin?: 'bubble_lab' }) => {
-            const config = configsRef.current[ct];
+        (
+            ct: DigitContractType,
+            options?: {
+                origin?: 'bubble_lab';
+                /** MASTER PRECISION AUDIT §1 — the explicit, immutable trade
+                 *  configuration for Bubble Lab-origin runs (frozen by
+                 *  bubble-lab-config). Undefined for the lab's own starts,
+                 *  which keep the existing live-config semantics. */
+                runConfig?: TradingLabRunContext['runConfig'];
+            }
+        ) => {
+            const runConfig = options?.runConfig;
+            const config = runConfig?.config ?? configsRef.current[ct];
             if (!hasExecutionPrediction(ct, config) || runningLoopRef.current[ct]) return;
             if (ct === RISE_FALL_BOOM_CRASH) {
                 const verdict = evaluateBoomCrashTradeGate(
                     boomCrashDiscoveryRef.current,
-                    manualSymbolRef.current || selectedMarketSymbolRef.current || chart_store?.symbol,
+                    runConfig?.symbol || manualSymbolRef.current || selectedMarketSymbolRef.current || chart_store?.symbol,
                     config
                 );
                 if (!verdict.ok) {
@@ -12234,6 +12312,8 @@ const DigitTradingLabInner = () => {
                 id: `${ct}:${Date.now()}:${++runSequenceRef.current}`,
                 generation,
                 controller,
+                ...(options?.origin ? { origin: options.origin } : {}),
+                ...(runConfig ? { runConfig } : {}),
             };
             fastTradeRevisionRef.current[ct] = 0;
             fastTriggerRevisionRef.current[ct] = 0;
@@ -12328,7 +12408,12 @@ const DigitTradingLabInner = () => {
                 // new session always begins at analysis) and the cycle
                 // boundaries (TP/SL/limit) will end CYCLES, never the
                 // session.
-                ouaCycleControllerRef.current = new OuaCycleController(() => configsRef.current.over_under_automation);
+                ouaCycleControllerRef.current = new OuaCycleController(
+                    // MASTER PRECISION AUDIT §1 — a bubble-origin run's cycle
+                    // reads the run's FROZEN configuration; lab-origin runs
+                    // keep the live shared config.
+                    () => runContextRef.current.over_under_automation?.runConfig?.config ?? configsRef.current.over_under_automation
+                );
                 ouaLastPurchasedSideRef.current = null;
             }
             if (ct === 'strategy_builder') {
@@ -12990,7 +13075,10 @@ const DigitTradingLabInner = () => {
                 generation,
                 signal: context.controller.signal,
                 isRunActive: () => isRunActive('signal_seeker', generation, context.id),
-                getConfig: () => configsRef.current.signal_seeker,
+                // Frozen run config for bubble-origin runs (audit §1) — the
+                // controller's per-cycle reads and its config-freshness guard
+                // both resolve to the run's own immutable snapshot.
+                getConfig: () => context.runConfig?.config ?? configsRef.current.signal_seeker,
                 getSession: () => sessionsRef.current.signal_seeker,
                 commitSession: session => updateSession('signal_seeker', session),
                 getBalance: () => parseFloat(client.balance) || 0,
@@ -13005,17 +13093,23 @@ const DigitTradingLabInner = () => {
                 processResult: processTradeResult,
                 evaluateStops: evaluateSessionRiskStops,
                 isPurchaseBlocked,
-                purchase: async (params, control) =>
+                purchase: async (params, control) => {
                     // The engine's nullable result is normalized into the
                     // controller's error-as-value shape (never a synthetic
                     // loss — an error result is handled as a technical fault).
-                    (await purchaseDigitContract(params, control)) ?? {
+                    const purchaseResult = (await purchaseDigitContract(params, control)) ?? {
                         contract_id: '',
                         buy_price: 0,
                         payout: 0,
                         balance_after: 0,
                         error: 'No purchase response',
-                    },
+                    };
+                    // Bubble Lab independent history scope (audit §4).
+                    if (context.origin === 'bubble_lab' && purchaseResult.contract_id) {
+                        recordBubbleLabContract(String(purchaseResult.contract_id));
+                    }
+                    return purchaseResult;
+                },
                 waitForRetry: waitForPurchaseRetry,
                 shouldRetryPurchase: shouldRetryPurchaseAttempt,
                 computeExpiry: computeExpiryEpoch,
@@ -13125,7 +13219,8 @@ const DigitTradingLabInner = () => {
                 generation,
                 signal: context.controller.signal,
                 isRunActive: () => isRunActive('hybrid_automation', generation, context.id),
-                getConfig: () => configsRef.current.hybrid_automation,
+                // Frozen run config for bubble-origin runs (audit §1).
+                getConfig: () => context.runConfig?.config ?? configsRef.current.hybrid_automation,
                 getSession: () => sessionsRef.current.hybrid_automation,
                 commitSession: session => updateSession('hybrid_automation', session),
                 getBalance: () => parseFloat(client.balance) || 0,
@@ -13139,17 +13234,23 @@ const DigitTradingLabInner = () => {
                 processResult: processTradeResult,
                 evaluateStops: evaluateSessionRiskStops,
                 isPurchaseBlocked,
-                purchase: async (params, control) =>
+                purchase: async (params, control) => {
                     // The shared purchase path — the controller's error-
                     // as-value shape never synthesizes a loss from a
                     // technical fault.
-                    (await purchaseDigitContract(params, control)) ?? {
+                    const purchaseResult = (await purchaseDigitContract(params, control)) ?? {
                         contract_id: '',
                         buy_price: 0,
                         payout: 0,
                         balance_after: 0,
                         error: 'No purchase response',
-                    },
+                    };
+                    // Bubble Lab independent history scope (audit §4).
+                    if (context.origin === 'bubble_lab' && purchaseResult.contract_id) {
+                        recordBubbleLabContract(String(purchaseResult.contract_id));
+                    }
+                    return purchaseResult;
+                },
                 waitForRetry: waitForPurchaseRetry,
                 shouldRetryPurchase: shouldRetryPurchaseAttempt,
                 computeExpiry: computeExpiryEpoch,
@@ -14231,14 +14332,48 @@ const DigitTradingLabInner = () => {
         [stopTrading, updateSession]
     );
 
-    // ── Bubble Lab bridge (additive; no behavior change when the feature is OFF) ──
-    // Publishes this page's canonical context (tool, market, config, session,
-    // settlements) to the Bubble Lab overlay and exposes the lab's OWN
-    // commands (startTrading / stopTrading / updateConfig / setContractType /
-    // chart_store.onSymbolChange / resetSession) as the overlay's only
-    // control path. The overlay owns no trade logic (MASTER_IMPLEMENTATION.md
-    // §8); when this page unmounts (user leaves the Trading Lab tab) the
-    // bridge unregisters and the overlay renders nothing.
+    // ── Bubble Lab bridge (MASTER PRECISION AUDIT §1 — independent configuration) ──
+    // Bubble Lab maintains its OWN authoritative configuration state
+    // (bubble-lab-config): its own contract family, market, digit barrier and
+    // per-family trade settings. This page still owns the authoritative
+    // CATALOGS (market availability, contract options, direction choices,
+    // per-contract duration capability) and the per-tool SESSIONS, and the
+    // context below is composed for BUBBLE Lab's selection — never for this
+    // page's card selection. Purchases started from Bubble Lab run on the
+    // store's FROZEN run configuration (see startTrading); selections and
+    // edits made inside Bubble Lab mutate ONLY the bubble store, and edits
+    // made on this page never touch it.
+    const bubbleLabConfigState = useSyncExternalStore(
+        subscribeBubbleLabConfig,
+        getBubbleLabConfigState,
+        getEmptyBubbleLabConfigState
+    );
+    // A Bubble Lab-origin run in flight: the displayed session and the
+    // Stop/Reset targets follow THE RUN (never a re-selection), and further
+    // contract/market switches inside Bubble Lab are locked until it stops.
+    const activeBubbleRunCt = useMemo<DigitContractType | null>(() => {
+        let active: DigitContractType | null = null;
+        CONTRACT_TYPES.some(({ value }) => {
+            const session = sessions[value];
+            if (bubbleOwnedRunRef.current[value] && (session?.isRunning || session?.isWaitingForSettlement)) {
+                active = value as DigitContractType;
+                return true;
+            }
+            return false;
+        });
+        return active;
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- refs are read for ownership; session state drives re-computation
+    }, [sessions]);
+    const bubbleSelectionLocked = Boolean(activeBubbleRunCt);
+    const blContractType = (
+        activeBubbleRunCt ?? bubbleLabConfigState.contractType ?? contractType
+    ) as DigitContractType;
+    const blSymbol = bubbleLabConfigState.symbol ?? (selectedMarketSymbol || chart_store?.symbol || '');
+    const blBarrier = bubbleLabConfigState.seeded ? bubbleLabConfigState.barrierDigit : barrier;
+    // Bubble Lab's own per-family configuration (store wins once seeded; the
+    // lab's entry is the display-only fallback before the one-time seed).
+    const blConfig = bubbleLabConfigState.configs[blContractType] ?? configs[blContractType];
+
     const bubbleLabContractOptions = useMemo<TBubbleLabContractOption[]>(
         () =>
             CONTRACT_TYPES.map(({ value, label }) => ({
@@ -14321,7 +14456,7 @@ const DigitTradingLabInner = () => {
     // discovery snapshot the BoomCrashMarketSelector renders is published
     // instead (existing compatibility rules), with identical labels/order.
     const bubbleLabMarketOptions = useMemo<TBubbleLabMarketOption[]>(() => {
-        if (contractType === RISE_FALL_BOOM_CRASH) {
+        if (blContractType === RISE_FALL_BOOM_CRASH) {
             const seenSymbols = new Set<string>();
             const options: TBubbleLabMarketOption[] = [];
             boomCrashDiscoveryState.markets.forEach(market => {
@@ -14350,18 +14485,18 @@ const DigitTradingLabInner = () => {
         }));
     }, [
         bubbleLabSymbolsTick, // cache-buster — advances when the provider answer changes
-        contractType,
+        blContractType,
         boomCrashDiscoveryState,
         chart_store,
         // eslint-disable-next-line react-hooks/exhaustive-deps -- tick is intentionally the catalog refresh signal
     ]);
 
     const bubbleLabPredictionOptions = useMemo<TBubbleLabPredictionOption[]>(() => {
-        switch (contractType) {
+        switch (blContractType) {
             case 'over_under':
                 return [
-                    { value: 'over', label: `Over ${barrier}` },
-                    { value: 'under', label: `Under ${barrier}` },
+                    { value: 'over', label: `Over ${blBarrier}` },
+                    { value: 'under', label: `Under ${blBarrier}` },
                 ];
             case 'even_odd':
                 return [
@@ -14392,8 +14527,8 @@ const DigitTradingLabInner = () => {
                 ];
             default: {
                 // New contract families — labels come from the shared catalog.
-                if (isNewContractFamily(contractType)) {
-                    return NEW_CONTRACT_FAMILY_SIDES[contractType].map(side => ({
+                if (isNewContractFamily(blContractType)) {
+                    return NEW_CONTRACT_FAMILY_SIDES[blContractType].map(side => ({
                         value: side,
                         label: getNewContractSideSpec(side).label,
                     }));
@@ -14401,32 +14536,34 @@ const DigitTradingLabInner = () => {
                 return [];
             }
         }
-    }, [contractType, barrier]);
+    }, [blContractType, blBarrier]);
 
     const bubbleLabContext = useMemo<TBubbleLabContext>(() => {
-        const config = configs[contractType];
-        const session = sessions[contractType];
-        const contractOption = bubbleLabContractOptions.find(option => option.value === contractType);
+        const config = blConfig;
+        const session = sessions[blContractType] ?? sessionsRef.current[blContractType];
+        const contractOption = bubbleLabContractOptions.find(option => option.value === blContractType);
         const symbolInfo = ((api_base.active_symbols as Array<Record<string, unknown>> | undefined) || []).find(
-            candidate => candidate.symbol === selectedMarketSymbol
+            candidate => candidate.symbol === blSymbol
         );
         const canStart =
-            contractType === 'strategy_builder'
+            blContractType === 'strategy_builder'
                 ? getSelectedExecutionStrategies(strategiesRef.current, strategyExecutionSettingsRef.current).length > 0
-                : hasExecutionPrediction(contractType, config);
+                : hasExecutionPrediction(blContractType, config);
         return {
             loginid: client.loginid || '',
             isVirtual: Boolean(client.is_virtual),
             currency: currentCurrency,
-            contractType,
-            contractLabel: contractOption?.label || contractType,
+            // Bubble Lab's OWN selection (audit §1) — never this page's card
+            // selection.
+            contractType: blContractType,
+            contractLabel: contractOption?.label || blContractType,
             contractOptions: bubbleLabContractOptions,
-            symbol: selectedMarketSymbol || chart_store?.symbol || '',
+            symbol: blSymbol,
             symbolName: symbolInfo
                 ? String(symbolInfo.display_name || symbolInfo.symbol)
-                : selectedMarketSymbol || chart_store?.symbol || '',
+                : blSymbol,
             marketOptions: bubbleLabMarketOptions,
-            barrierDigit: barrier,
+            barrierDigit: blBarrier,
             predictionOptions: bubbleLabPredictionOptions,
             config: {
                 baseStake: config.baseStake,
@@ -14458,51 +14595,100 @@ const DigitTradingLabInner = () => {
             startBlockReason: canStart
                 ? null
                 : 'Complete the required setup in the tool card first (direction or strategy selection).',
-            // Addendum: the authoritative duration capability of THIS contract
-            // and market — the same helpers the lab's own card renders.
+            // Addendum: the authoritative duration capability of Bubble Lab's
+            // OWN contract and market — the same helpers the lab's own card
+            // renders, built for the bubble selection.
             durationSupport: buildBubbleLabDurationSupport(
-                contractType,
-                contractType === RISE_FALL_BOOM_CRASH
+                blContractType,
+                blContractType === RISE_FALL_BOOM_CRASH
                     ? getBoomCrashRangesForConfig(
-                          boomCrashDiscoveryState.markets.find(entry => entry.symbol === selectedMarketSymbol) || null,
+                          boomCrashDiscoveryState.markets.find(entry => entry.symbol === blSymbol) || null,
                           config
                       )
                     : null
             ),
+            // One-time seed catalog (the LAB's own per-family configurations).
+            // The store reads this ONCE; afterwards the surfaces are
+            // independent and this field is never re-read.
+            configByContract: configs as unknown as Record<string, Record<string, unknown>>,
+            // A bubble-origin run is active: selection is locked to the run.
+            selectionLocked: bubbleSelectionLocked,
         };
     }, [
-        barrier,
+        blBarrier,
+        blConfig,
+        blContractType,
+        blSymbol,
+        bubbleLabConfigState,
+        bubbleSelectionLocked,
         bubbleLabContractOptions,
         bubbleLabMarketOptions,
         bubbleLabPredictionOptions,
         configs,
-        contractType,
         currentCurrency,
-        selectedMarketSymbol,
         sessions,
-        chart_store?.symbol,
         client.loginid,
         client.is_virtual,
         boomCrashDiscoveryState,
     ]);
 
-    // Stable action wrappers: the overlay always reaches the LATEST closures
-    // (contractTypeRef reads the live tool; getContext re-closes each render).
+    // Stable action wrappers: the overlay always reaches the LATEST closures.
+    // Configuration actions do NOT pass through here — the overlay mutates
+    // bubble-lab-config directly (independence, audit §1). These are the
+    // EXECUTION actions only, and each targets Bubble Lab's OWN selection
+    // (or the bubble-origin run in flight), never this page's card tool.
     const bubbleLabSourceRef = useRef<TBubbleLabSource | null>(null);
     bubbleLabSourceRef.current = {
         getContext: () => bubbleLabContext,
         getActions: () => ({
-            start: origin => startTrading(contractTypeRef.current, origin ? { origin } : undefined),
-            stop: () => stopTrading(contractTypeRef.current),
-            resetSession: () => resetSession(contractTypeRef.current),
-            setContractType: nextType => {
-                if (TRADING_LAB_CONTRACT_TYPE_OPTIONS.some(option => option.value === nextType)) {
-                    setContractType(nextType as DigitContractType);
+            start: origin => {
+                const bubbleState = getBubbleLabConfigState();
+                const target = (bubbleState.contractType ?? contractTypeRef.current) as DigitContractType;
+                if (!bubbleState.seeded) {
+                    // Pre-seed fallback (store empty) — the lab's live config
+                    // behavior, unchanged.
+                    startTrading(target, origin ? { origin } : undefined);
+                    return;
+                }
+                // MASTER PRECISION AUDIT §1.7 — the run receives Bubble Lab's
+                // EXPLICIT, FROZEN trade configuration. A pending purchase can
+                // never be mutated by later edits on either surface.
+                const frozen = buildFrozenBubbleLabRun(target);
+                startTrading(target, { origin: 'bubble_lab', runConfig: frozen ?? undefined });
+            },
+            stop: () => {
+                // Stop THE BUBBLE RUN in flight (or Bubble Lab's selection) —
+                // never this page's card tool.
+                const bubbleState = getBubbleLabConfigState();
+                let active: DigitContractType | null = null;
+                CONTRACT_TYPES.some(({ value }) => {
+                    const session = sessionsRef.current[value as DigitContractType];
+                    if (
+                        bubbleOwnedRunRef.current[value as DigitContractType] &&
+                        (session?.isRunning || session?.isWaitingForSettlement)
+                    ) {
+                        active = value as DigitContractType;
+                        return true;
+                    }
+                    return false;
+                });
+                stopTrading((active ?? bubbleState.contractType ?? contractTypeRef.current) as DigitContractType);
+            },
+            resetSession: () => {
+                const bubbleState = getBubbleLabConfigState();
+                resetSession((bubbleState.contractType ?? contractTypeRef.current) as DigitContractType);
+            },
+            // MASTER PRECISION AUDIT §5 — the proven direct sell path
+            // ({ sell: <contract_id>, price: 0 } + journal-logged
+            // rejections). sellContractById NEVER routes through the bot
+            // interpreter, so the request always targets THIS contract id.
+            sell: contractId => {
+                try {
+                    run_panel?.sellContractById(Number(contractId));
+                } catch {
+                    /* non-critical — the action must never break the overlay */
                 }
             },
-            setSymbol: symbol => chart_store?.onSymbolChange(symbol),
-            patchConfig: patch => updateConfig(contractTypeRef.current, patch as Partial<ContractTypeConfig>),
-            setBarrierDigit: digit => setBarrier(Math.min(9, Math.max(0, Math.round(digit)))),
         }),
     };
 
@@ -14515,6 +14701,27 @@ const DigitTradingLabInner = () => {
 
     useEffect(() => {
         publishBubbleLabContext(bubbleLabContext);
+        // MASTER PRECISION AUDIT §1 — one-time seed of Bubble Lab's
+        // independent configuration from this page's per-family catalog
+        // (sane starting values incl. each family's verified duration).
+        // The store GUARDS this: after the first seed this page's configs
+        // are never read for Bubble Lab again, and Bubble Lab edits never
+        // reach updateConfig — the two surfaces are fully independent.
+        const bubbleStore = getBubbleLabConfigState();
+        if (!bubbleStore.seeded) {
+            seedBubbleLabCatalog(
+                configs as unknown as Record<string, ContractTypeConfig>,
+                {
+                    contractType,
+                    symbol: selectedMarketSymbol || chart_store?.symbol || '',
+                    barrierDigit: barrier,
+                }
+            );
+        } else {
+            // A family introduced after the original seed gets its starting
+            // values on first encounter; known families are never touched.
+            ensureBubbleLabFamilyConfig(contractType, configs[contractType]);
+        }
     });
 
     // When isLoading (e.g., during a market auto-switch), we NO LONGER

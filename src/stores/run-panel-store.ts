@@ -92,6 +92,7 @@ export default class RunPanelStore {
             onBotTradeAgain: action,
             onContractStatusEvent: action,
             onClickSell: action,
+            sellContractById: action,
             clear: action,
             onBotContractEvent: action,
             onError: action,
@@ -741,6 +742,33 @@ export default class RunPanelStore {
                     this.root_store.journal.pushMessage('Sell failed — network error.', MessageTypes.NOTIFY, '');
                 });
         }
+    };
+
+    /**
+     * MASTER PRECISION AUDIT §5 — direct market sell for an EXPLICIT contract
+     * id. Unlike onClickSell, this NEVER routes through the bot interpreter's
+     * sellAtMarket — the request always targets the given contract id, so a
+     * loaded Bot Builder's active contract can never be sold by mistake from
+     * another surface. Same real Deriv endpoint ({ sell, price: 0 }) and the
+     * same journal-logged rejections as the drawer's own sell path.
+     */
+    sellContractById = (contract_id?: number | string | null) => {
+        const sell_target = Number(contract_id);
+        if (!Number.isFinite(sell_target) || sell_target <= 0) return;
+        void api_base?.api
+            ?.send({ sell: sell_target, price: 0 })
+            .then((response: { error?: { message?: string; code?: string } }) => {
+                if (response?.error) {
+                    this.root_store.journal.pushMessage(
+                        `Sell rejected: ${response.error.message || response.error.code || 'unknown error'}`,
+                        MessageTypes.NOTIFY,
+                        ''
+                    );
+                }
+            })
+            .catch(() => {
+                this.root_store.journal.pushMessage('Sell failed — network error.', MessageTypes.NOTIFY, '');
+            });
     };
 
     clear = () => {

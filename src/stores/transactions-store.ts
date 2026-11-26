@@ -1,6 +1,7 @@
 import { action, computed, makeObservable, observable, reaction } from 'mobx';
 import { formatDate, isEnded } from '@/components/shared';
 import { LogTypes } from '@/external/bot-skeleton';
+import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { ProposalOpenContract } from '@deriv/api-types';
 import { TPortfolioPosition, TStores } from '@deriv/stores/types';
 import { TContractInfo } from '../components/summary/summary-card.types';
@@ -132,6 +133,31 @@ export default class TransactionsStore {
 
     onBotContractEvent(data: TContractInfo) {
         this.pushTransaction(data);
+    }
+
+    /**
+     * MASTER PRECISION AUDIT §5 — resale eligibility refresh: one authoritative
+     * `proposal_open_contract` read for an OPEN contract. The broker's own
+     * answer (is_valid_to_sell, entry spot, indicative bid) is merged into the
+     * EXISTING record through the identity-based in-place replace — the same
+     * canonical record the drawer reads, never a duplicate, never a second
+     * accounting model. Bounded one-shot read (no subscription).
+     */
+    async refreshContractEligibility(contract_id: number) {
+        if (!contract_id || !api_base?.api) return;
+        try {
+            const response = (await api_base.api.send({
+                proposal_open_contract: 1,
+                contract_id,
+            })) as Record<string, unknown>;
+            if (response?.error) return;
+            const contract = response?.proposal_open_contract as TContractInfo | undefined;
+            if (!contract || typeof contract !== 'object') return;
+            if (Number(contract.contract_id) !== Number(contract_id)) return;
+            this.onBotContractEvent(contract);
+        } catch {
+            /* network hiccup — the next eligibility cycle retries */
+        }
     }
 
     pushTransaction(data: TContractInfo) {

@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { observer } from 'mobx-react-lite';
 import { createPortal } from 'react-dom';
 import { formatMoney as formatCurrencyAmount, getCurrencyDisplayCode } from '@/components/shared';
+import { hasContractEntered, isOpen, isValidToSell } from '@/components/shared';
 import Money from '@/components/shared_ui/money/money';
 import { TContractInfo } from '@/components/summary/summary-card.types';
 import { transaction_elements } from '@/constants/transactions';
@@ -20,6 +21,7 @@ import { useStore } from '@/hooks/useStore';
 import { getTransactionIdentity } from '@/stores/transaction-identity';
 import { computeTransactionStatistics } from '@/stores/transactions-store';
 import { getSymbolDisplayNameSync } from '@/utils/symbol-display-name';
+import type { ContractTypeConfig, DigitContractType } from '@/pages/digit-trading-lab/digit-trading-engine';
 import {
     playBubbleLabPreview,
     SETTLEMENT_LOSS_SOUNDS,
@@ -39,6 +41,17 @@ import {
     TBubbleLabEvent,
     TBubbleLabMarketOption,
 } from './bubble-lab-bridge';
+import {
+    clearBubbleLabHistoryScope,
+    getBubbleLabConfigState,
+    getEmptyBubbleLabConfigState,
+    isBubbleLabOwnedContract,
+    patchBubbleLabConfig,
+    setBubbleLabBarrierDigit,
+    setBubbleLabContract,
+    setBubbleLabSymbol,
+    subscribeBubbleLabConfig,
+} from './bubble-lab-config';
 import {
     clearInvalidFields,
     getInvalidFieldMessages,
@@ -192,7 +205,9 @@ type TStatsSubview = 'summary' | 'transactions' | 'journal';
 /** Compact transaction row drawn from the authoritative transactions store.
     Columns mirror the real drawer's Transactions tab (Type · Entry/Exit spot
     · Buy price · P/L) plus the row meta the drawer surfaces in its popover
-    (contract identity, market display name, purchase timestamp). */
+    (contract identity, market display name, purchase timestamp) and the
+    resale state the drawer's contract card exposes (MASTER PRECISION AUDIT
+    §5 — Sell uses the SAME predicates as the drawer's own sell button). */
 type TStatsTransactionRow = {
     key: string;
     reference: string;
@@ -206,6 +221,13 @@ type TStatsTransactionRow = {
     profit: number;
     isCompleted: boolean;
     isWin: boolean;
+    /** Broker resale eligibility of the OPEN contract (is_valid_to_sell). */
+    canSell: boolean;
+    /** True once the contract has an entry spot (the drawer's own
+     *  precondition for offering resale at all). */
+    hasEntered: boolean;
+    /** True while the contract is still open (status 'open'). */
+    isOpen: boolean;
 };
 
 type TJournalMessage = {
@@ -221,6 +243,12 @@ type TJournalMessage = {
 const suppressTapClickRef = { value: false, target: 'mascot' as 'mascot' | 'panel' };
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+/** The shared contract predicates accept the shared ProposalOpenContract
+ *  shape; the store's records carry the summary-flavored variant — the SAME
+ *  cast the drawer's own contract card applies at this boundary. */
+const asSharedContractInfo = (contract: TContractInfo) =>
+    contract as unknown as Parameters<typeof isValidToSell>[0];
 
 /** Invalid-draft blocker version — Start re-renders when any field fails commit. */
 const useInvalidFieldBlocker = () => useSyncExternalStore(subscribeInvalidFields, getInvalidFieldsVersion, () => 0);
@@ -325,6 +353,14 @@ const buildStatsTransactionRows = (
             profit,
             isCompleted,
             isWin: isCompleted && profit > 0,
+            // MASTER PRECISION AUDIT §5 — the EXACT predicates the drawer's
+            // contract card uses for its Sell button. The broker's
+            // is_valid_to_sell arrives through the canonical records (the
+            // lab's eligibility refresh below feeds the SAME store), so
+            // resale is offered only when Deriv actually offers it.
+            canSell: !isCompleted && isValidToSell(asSharedContractInfo(contract)),
+            hasEntered: hasContractEntered(asSharedContractInfo(contract)),
+            isOpen: !isCompleted && isOpen(asSharedContractInfo(contract)),
         });
     });
     return rows;
@@ -596,20 +632,22 @@ const SelectInput: React.FC<{
 // The EXACT duration controls the selected contract and market support:
 // value + unit rendered from the authoritative durationSupport (per-contract
 // units, verified limits, Boom/Crash provider ranges). Both Bubble Lab tabs
-// (Trade and Settings) render the same component and patch the SAME stored
-// configuration the Trading Lab card applies — every edit is synchronized
-// with the lab, and the former "Editable on the Trade tab" restriction is
-// gone. Units the contract does not support are never offered.
+// (Trade and Settings) render the same component and patch Bubble Lab's OWN
+// independent configuration (MASTER PRECISION AUDIT §1) — the Trading Lab's
+// stored configuration is never touched, and Bubble Lab's durations never
+// leak into it. Units the contract does not support are never offered.
 
 const DurationFields: React.FC<{ context: TBubbleLabContext; idPrefix?: string }> = ({
     context,
     idPrefix = 'bl-duration',
 }) => {
-    const actions = getBubbleLabActions();
+    // MASTER PRECISION AUDIT §1 — edits land in Bubble Lab's OWN independent
+    // configuration for ITS selected family (never the Trading Lab's).
+    const family = context.contractType as DigitContractType;
     const config = context.config;
     const support = resolveDurationSupport(context);
     if (!support || !support.visible) return null; // contract exposes no shared duration control
-    const disabled = support.disabled || !actions;
+    const disabled = support.disabled;
     const limits = support.limitsFor(config.durationUnit);
     const validity = describeDurationValidity(
         config.purchaseDuration,
@@ -620,14 +658,16 @@ const DurationFields: React.FC<{ context: TBubbleLabContext; idPrefix?: string }
     // Unit switches keep the value when it is valid in the new unit, exactly
     // like the lab's own unit dropdown; otherwise the new unit's own minimum.
     const changeUnit = (nextUnit: string) => {
-        if (!actions || support.disabled) return;
+        if (support.disabled) return;
         const nextLimits = support.limitsFor(nextUnit);
         const kept = describeDurationValidity(config.purchaseDuration, nextUnit, support.limitsFor, support.allowed);
-        actions.patchConfig(
+        const unit = nextUnit as ContractTypeConfig['durationUnit'];
+        patchBubbleLabConfig(
+            family,
             kept.ok
-                ? { durationUnit: nextUnit }
+                ? { durationUnit: unit }
                 : {
-                      durationUnit: nextUnit,
+                      durationUnit: unit,
                       purchaseDuration: Math.min(nextLimits.max, Math.max(nextLimits.min, config.purchaseDuration)),
                   }
         );
@@ -645,7 +685,7 @@ const DurationFields: React.FC<{ context: TBubbleLabContext; idPrefix?: string }
                     max={limits.max}
                     integer
                     disabled={disabled}
-                    onChange={value => actions?.patchConfig({ purchaseDuration: value })}
+                    onChange={value => patchBubbleLabConfig(family, { purchaseDuration: value })}
                 />
                 <select
                     className='bl-field__input bl-field__input--select'
@@ -686,6 +726,9 @@ const DurationFields: React.FC<{ context: TBubbleLabContext; idPrefix?: string }
 const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void }> = ({ context, onStartIntent }) => {
     const actions = getBubbleLabActions();
     const config = context.config;
+    // MASTER PRECISION AUDIT §1 — Bubble Lab's OWN selection controls. Edits
+    // mutate the independent bubble store only.
+    const family = context.contractType as DigitContractType;
     const contractOption = context.contractOptions.find(option => option.value === context.contractType);
     const usesPrediction = Boolean(contractOption?.uses_prediction);
     const usesBarrier = Boolean(contractOption?.uses_digit_barrier);
@@ -693,6 +736,23 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
     const invalidVersion = useInvalidFieldBlocker();
     const invalidMessages = invalidVersion >= 0 ? getInvalidFieldMessages() : [];
     const marketGroups = useMemo(() => groupMarketOptions(context.marketOptions), [context.marketOptions]);
+    // A bubble-origin run is active: selection is locked to the run's own
+    // contract/market (Stop stays available; switching would retarget the
+    // session). Never blocks Start/Stop/close.
+    const selectionLocked = Boolean(context.selectionLocked);
+    // MASTER PRECISION AUDIT §2 — the honest duration gate: an unsupported
+    // duration NEVER reaches a proposal. The Start control blocks with the
+    // REAL limitation instead of silently substituting values.
+    const durationSupport = resolveDurationSupport(context);
+    const durationValidity = durationSupport
+        ? describeDurationValidity(
+              config.purchaseDuration,
+              config.durationUnit,
+              durationSupport.limitsFor,
+              durationSupport.allowed
+          )
+        : { ok: true, reason: '' };
+    const durationBlocked = !durationValidity.ok;
 
     // Outside the Trading Lab (engine not mounted) the retained context is
     // displayed read-only; execution stays where the engine lives (§7.1).
@@ -715,7 +775,8 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
                         className='bl-field__input bl-field__input--select'
                         value={context.symbol}
                         aria-label='Market'
-                        onChange={event => actions.setSymbol(event.target.value)}
+                        disabled={selectionLocked}
+                        onChange={event => setBubbleLabSymbol(event.target.value)}
                     >
                         {context.marketOptions.length === 0 && (
                             <option value={context.symbol}>{context.symbolName || context.symbol}</option>
@@ -745,7 +806,8 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
                         className='bl-field__input bl-field__input--select'
                         value={context.contractType}
                         aria-label='Contract or tool'
-                        onChange={event => actions.setContractType(event.target.value)}
+                        disabled={selectionLocked}
+                        onChange={event => setBubbleLabContract(event.target.value as DigitContractType)}
                     >
                         {context.contractOptions.map(option => (
                             <option key={option.value} value={option.value}>
@@ -766,8 +828,9 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
                                 type='button'
                                 role='radio'
                                 aria-checked={predictionValue === option.value}
+                                disabled={selectionLocked}
                                 className={`bl-direction-btn ${predictionValue === option.value ? 'bl-direction-btn--active' : ''}`}
-                                onClick={() => actions.patchConfig({ prediction: option.value })}
+                                onClick={() => patchBubbleLabConfig(family, { prediction: option.value as ContractTypeConfig['prediction'] })}
                             >
                                 {option.label}
                             </button>
@@ -786,8 +849,9 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
                                 type='button'
                                 role='radio'
                                 aria-checked={context.barrierDigit === digit}
+                                disabled={selectionLocked}
                                 className={`bl-digit-btn ${context.barrierDigit === digit ? 'bl-digit-btn--active' : ''}`}
-                                onClick={() => actions.setBarrierDigit(digit)}
+                                onClick={() => setBubbleLabBarrierDigit(digit)}
                             >
                                 {digit}
                             </button>
@@ -803,11 +867,11 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
                     value={config.baseStake}
                     min={0.01}
                     step={0.01}
-                    onChange={value => actions.patchConfig({ baseStake: value })}
+                    onChange={value => patchBubbleLabConfig(family, { baseStake: value })}
                 />
                 {/* Addendum: the authoritative duration controls for THIS
-                    contract and market — value, unit and provider ranges —
-                    synced with the Trading Lab's stored configuration. */}
+                    contract and market — stored in Bubble Lab's OWN
+                    independent configuration. */}
                 <DurationFields context={context} idPrefix='bl-trade-duration' />
             </div>
 
@@ -828,8 +892,13 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
                     <button
                         type='button'
                         className='bl-btn bl-btn--start'
-                        disabled={Boolean(context.startBlockReason) || invalidMessages.length > 0}
-                        title={invalidMessages[0] || context.startBlockReason || 'Start trading'}
+                        disabled={Boolean(context.startBlockReason) || invalidMessages.length > 0 || durationBlocked}
+                        title={
+                            invalidMessages[0] ||
+                            context.startBlockReason ||
+                            (durationValidity.ok ? '' : `Not supported: ${durationValidity.reason}.`) ||
+                            'Start trading'
+                        }
                         onClick={() => {
                             // Improvement A: record the explicit start intent so an
                             // ACCEPTED start opens Stats inside Bubble Lab (never on
@@ -852,6 +921,17 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
                     Fix the highlighted fields — a trade cannot start with an invalid configuration.
                 </p>
             )}
+            {durationBlocked && !context.session.isRunning && (
+                <p className='bl-note bl-note--warn' role='status'>
+                    {`${context.contractLabel} does not support this duration: ${durationValidity.reason}. Adjust it — Bubble Lab never silently changes your selection.`}
+                </p>
+            )}
+            {selectionLocked && (
+                <p className='bl-note' role='status'>
+                    A Bubble Lab session is running — contract and market selection stay locked to it until you press
+                    Stop.
+                </p>
+            )}
             {context.startBlockReason && !context.session.isRunning && (
                 <p className='bl-note bl-note--warn' role='status'>
                     {context.startBlockReason}
@@ -866,6 +946,9 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
 const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs }> = ({ context, prefs }) => {
     const actions = getBubbleLabActions();
     const config = context.config;
+    // MASTER PRECISION AUDIT §1 — edits land in Bubble Lab's OWN independent
+    // configuration (never the Trading Lab's stored settings).
+    const family = context.contractType as DigitContractType;
 
     // Outside the Trading Lab the retained config is display-only (§7.1).
     if (!actions) {
@@ -887,7 +970,7 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                     label='Stake basis'
                     value={config.stakeMode}
                     options={STAKE_MODE_OPTIONS}
-                    onChange={value => actions.patchConfig({ stakeMode: value })}
+                    onChange={value => patchBubbleLabConfig(family, { stakeMode: value as ContractTypeConfig['stakeMode'] })}
                 />
                 {config.stakeMode === 'percentage' ? (
                     <EditableNumberInput
@@ -897,7 +980,7 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                         min={0.01}
                         max={100}
                         step={0.01}
-                        onChange={value => actions.patchConfig({ percentageStake: value })}
+                        onChange={value => patchBubbleLabConfig(family, { percentageStake: value })}
                     />
                 ) : (
                     <EditableNumberInput
@@ -906,7 +989,7 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                         value={config.baseStake}
                         min={0.01}
                         step={0.01}
-                        onChange={value => actions.patchConfig({ baseStake: value })}
+                        onChange={value => patchBubbleLabConfig(family, { baseStake: value })}
                     />
                 )}
             </div>
@@ -917,7 +1000,7 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                     value={config.takeProfit}
                     min={0}
                     step={0.01}
-                    onChange={value => actions.patchConfig({ takeProfit: value })}
+                    onChange={value => patchBubbleLabConfig(family, { takeProfit: value })}
                 />
                 <EditableNumberInput
                     id='bl-stop-loss'
@@ -925,7 +1008,7 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                     value={config.stopLoss}
                     min={0}
                     step={0.01}
-                    onChange={value => actions.patchConfig({ stopLoss: value })}
+                    onChange={value => patchBubbleLabConfig(family, { stopLoss: value })}
                 />
             </div>
             <div className='bl-grid bl-grid--two'>
@@ -936,14 +1019,14 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                     min={0}
                     step={1}
                     integer
-                    onChange={value => actions.patchConfig({ tradeLimit: value })}
+                    onChange={value => patchBubbleLabConfig(family, { tradeLimit: value })}
                 />
                 <SelectInput
                     label='Execution mode'
                     value={config.executionMode}
                     options={EXECUTION_MODE_OPTIONS}
                     disabled={isRunning}
-                    onChange={value => actions.patchConfig({ executionMode: value })}
+                    onChange={value => patchBubbleLabConfig(family, { executionMode: value as ContractTypeConfig['executionMode'] })}
                 />
             </div>
             <div className='bl-grid bl-grid--two'>
@@ -951,7 +1034,7 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                     label='Money management'
                     value={config.mmType}
                     options={MM_OPTIONS}
-                    onChange={value => actions.patchConfig({ mmType: value })}
+                    onChange={value => patchBubbleLabConfig(family, { mmType: value as ContractTypeConfig['mmType'] })}
                 />
                 <EditableNumberInput
                     id='bl-mm-param'
@@ -959,7 +1042,7 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                     value={config.mmParam}
                     min={0}
                     step={0.01}
-                    onChange={value => actions.patchConfig({ mmParam: value })}
+                    onChange={value => patchBubbleLabConfig(family, { mmParam: value })}
                 />
             </div>
             <div className='bl-grid bl-grid--two'>
@@ -968,18 +1051,17 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
                     value={config.tickSpeed}
                     options={TICK_SPEED_OPTIONS}
                     disabled={isRunning}
-                    onChange={value => actions.patchConfig({ tickSpeed: value })}
+                    onChange={value => patchBubbleLabConfig(family, { tickSpeed: value as ContractTypeConfig['tickSpeed'] })}
                 />
                 {/* Addendum: duration is editable HERE too — the same
-                    authoritative controls as the Trade tab, synced with the
-                    Trading Lab. The former read-only "Editable on the Trade
-                    tab" restriction is removed. */}
+                    authoritative controls as the Trade tab, stored in Bubble
+                    Lab's OWN independent configuration. */}
                 <DurationFields context={context} idPrefix='bl-settings-duration' />
             </div>
             <p className='bl-note' role='note'>
-                These are the Trade Settings the lab itself uses — every edit here updates the same stored configuration
-                the Trading Lab card applies, with its existing validation and persistence. Entry-point, scanner and
-                tool-specific options stay in their Trading Lab cards.
+                These are Bubble Lab&apos;s own trade settings (MASTER PRECISION AUDIT §1) — stored independently of the
+                Trading Lab, applied exactly as configured when Bubble Lab runs. Entry-point, scanner and tool-specific
+                options stay in their Trading Lab cards.
             </p>
 
             {/* ── Premium settlement sounds (follow-up §4; correction 6
@@ -1151,14 +1233,51 @@ const StatsSummarySubview: React.FC<{
     </div>
 );
 
+const SELL_REQUEST_TIMEOUT_MS = 10000;
+
+/**
+ * MASTER PRECISION AUDIT §5 — functional contract resale, driven by the
+ * broker's OWN eligibility answer:
+ *   • Sell renders ONLY for an entered, open contract the broker reports as
+ *     resale-eligible (is_valid_to_sell) — the EXACT predicates the drawer's
+ *     own contract card uses.
+ *   • One in-flight request per contract (duplicate submissions impossible);
+ *     the guard clears on the authoritative sold/completed update, or after
+ *     a bounded timeout, so a lost response can never wedge the button.
+ *   • Non-eligible open contracts show the same "Resale not offered" state
+ *     as the drawer — no fabricated sale, no silent fallback.
+ *   • The sell itself reuses the lab's proven path ({ sell: <contract_id>,
+ *     price: 0 } via run-panel onClickSell); rejections are journal-logged
+ *     there and settlement/sale updates converge through the canonical
+ *     records.
+ */
 const StatsTransactionsSubview: React.FC<{ rows: TStatsTransactionRow[]; currency: string }> = ({ rows, currency }) => {
+    const [sellingIds, setSellingIds] = useState<string[]>([]);
+
+    // The authoritative sold/completed update clears the in-flight guard;
+    // a safety timeout bounds the wait so the action can never wedge.
+    useEffect(() => {
+        const completed = rows.filter(row => row.isCompleted).map(row => row.key);
+        if (!completed.length) return;
+        setSellingIds(previous => previous.filter(id => !completed.includes(id)));
+    }, [rows]);
+
+    const handleSell = (row: TStatsTransactionRow) => {
+        if (!row.canSell || sellingIds.includes(row.key)) return; // duplicate submission guard
+        setSellingIds(previous => [...previous, row.key]);
+        window.setTimeout(() => {
+            setSellingIds(previous => previous.filter(id => id !== row.key));
+        }, SELL_REQUEST_TIMEOUT_MS);
+        getBubbleLabActions()?.sell(row.reference);
+    };
+
     const visible = rows.slice(0, STATS_TRANSACTION_LIMIT);
     return (
         <div className='bl-transactions'>
             {rows.length === 0 ? (
                 <p className='bl-card__empty'>
-                    No transactions yet. Every purchased contract is listed here — open contracts first, then final
-                    results.
+                    No transactions yet. Every contract purchased by Bubble Lab is listed here — open contracts first,
+                    then final results.
                 </p>
             ) : (
                 <>
@@ -1181,6 +1300,23 @@ const StatsTransactionsSubview: React.FC<{ rows: TStatsTransactionRow[]; currenc
                                         {row.market ? ` · ${row.market}` : ''}
                                         {row.purchaseTime ? ` · ${row.purchaseTime}` : ''}
                                     </span>
+                                    {!row.isCompleted && row.hasEntered && (
+                                        <span className='bl-transaction__sell'>
+                                            {row.canSell ? (
+                                                <button
+                                                    type='button'
+                                                    className='bl-btn bl-btn--ghost bl-btn--small'
+                                                    disabled={sellingIds.includes(row.key)}
+                                                    onClick={() => handleSell(row)}
+                                                    title={`Sell contract #${row.reference} at market`}
+                                                >
+                                                    {sellingIds.includes(row.key) ? 'Selling…' : 'Sell'}
+                                                </button>
+                                            ) : (
+                                                <span className='bl-transaction__no-sell'>Resale not offered</span>
+                                            )}
+                                        </span>
+                                    )}
                                 </span>
                                 <span className='bl-transaction__spots'>
                                     {row.entrySpot}
@@ -1357,18 +1493,27 @@ const StatsTab: React.FC<{
     const store = useStore();
     const transactions = store?.transactions;
     const journal = store?.journal;
+    // Bubble Lab's INDEPENDENT history scope (MASTER PRECISION AUDIT §4):
+    // Stats present the contracts Bubble Lab's own runs purchased. The scope
+    // filters the SAME authoritative records (no second accounting model);
+    // unsettled obligations always stay visible, "Clear Bubble Lab history"
+    // resets the scope, and Trading Lab records are never touched.
+    const ownedIds = getBubbleLabConfigState().ownedContractIds;
+    const ownedSet = useMemo(() => new Set(ownedIds), [ownedIds]);
+    const isBubbleScoped = (entry: { type: string; data?: unknown }) =>
+        entry.type === transaction_elements.CONTRACT &&
+        typeof entry.data === 'object' &&
+        Boolean(entry.data) &&
+        isBubbleLabOwnedContract(getTransactionIdentity(entry.data as TContractInfo));
     // Correction 3: Bubble Lab renders ONLY records inside its presentation
     // scope (post-"Clear Bubble Lab history"). The scope filters the SAME
     // authoritative records; unsettled obligations always stay visible.
-    const scopedTransactions = historyBoundary
-        ? ((transactions?.transactions || []) as Array<{ type: string; data?: unknown }>).filter(
-              entry =>
-                  entry.type === transaction_elements.CONTRACT &&
-                  typeof entry.data === 'object' &&
-                  Boolean(entry.data) &&
-                  isContractInBubbleLabScope(entry.data as TContractInfo, historyBoundary)
-          )
-        : ((transactions?.transactions || []) as Array<{ type: string; data?: unknown }>);
+    const scopedTransactions = ((transactions?.transactions || []) as Array<{ type: string; data?: unknown }>).filter(
+        entry =>
+            ownedSet.size > 0 &&
+            isBubbleScoped(entry) &&
+            (!historyBoundary || isContractInBubbleLabScope(entry.data as TContractInfo, historyBoundary))
+    );
     // The drawer's own six mandatory metrics — computed by THE SAME
     // reduction the drawer's `statistics` getter renders (one shared
     // implementation in the transactions store), applied to the scoped
@@ -1384,6 +1529,26 @@ const StatsTab: React.FC<{
         total_profit: statistics?.total_profit ?? 0,
     };
     const transactionRows = buildStatsTransactionRows(scopedTransactions as never);
+    // MASTER PRECISION AUDIT §5 — resale eligibility refresh: the lab's
+    // purchase emissions do not carry the broker's is_valid_to_sell flag, so
+    // open scoped contracts are refreshed through the broker's OWN
+    // proposal_open_contract answer, routed through the canonical
+    // transactions store (identity-based in-place replace — the SAME record
+    // the drawer reads; no second accounting model). Bounded + throttled.
+    const eligibilityRefreshAtRef = useRef(0);
+    useEffect(() => {
+        if (subview !== 'transactions' || !transactions || !ownedSet.size) return;
+        const openRows = transactionRows.filter(row => !row.isCompleted).slice(0, 5);
+        if (!openRows.length) return;
+        const now = Date.now();
+        if (now - eligibilityRefreshAtRef.current < 8000) return;
+        eligibilityRefreshAtRef.current = now;
+        openRows.forEach(row => {
+            const contractId = Number(row.reference);
+            if (!Number.isFinite(contractId) || contractId <= 0) return;
+            void Promise.resolve(transactions.refreshContractEligibility(contractId)).catch(() => undefined);
+        });
+    }, [subview, transactionRows, transactions, ownedSet]);
     const journalMessages: TJournalMessage[] = ((journal?.unfiltered_messages || []) as Array<Record<string, unknown>>)
         .filter(
             item =>
@@ -1458,7 +1623,10 @@ const AlertsTab: React.FC<{
     onFilterChange: (filter: TAlertFilter) => void;
     onClear: () => void;
     clearNote: boolean;
-}> = ({ context, events, journalMessages, filter, onFilterChange, onClear, clearNote }) => {
+    /** MASTER PRECISION AUDIT §6.1 — a running bot's history is protected:
+     *  the Clear control is disabled and the underlying handler rejects. */
+    clearLocked: boolean;
+}> = ({ context, events, journalMessages, filter, onFilterChange, onClear, clearNote, clearLocked }) => {
     const rows = useMemo(() => {
         const eventRows = events.map(event => ({
             key: event.id,
@@ -1523,7 +1691,21 @@ const AlertsTab: React.FC<{
                         </button>
                     ))}
                 </div>
-                <button type='button' className='bl-btn bl-btn--ghost bl-btn--small' onClick={onClear}>
+                {/* MASTER PRECISION AUDIT §6.1/§6.2 — Clear Bubble Lab History
+                    is a complete history reset, available ONLY while the bot
+                    is stopped. Disabled while running/waiting; the handler
+                    rejects direct attempts as well. */}
+                <button
+                    type='button'
+                    className='bl-btn bl-btn--ghost bl-btn--small'
+                    disabled={clearLocked}
+                    title={
+                        clearLocked
+                            ? 'Stop the running session first — a running bot’s history cannot be cleared.'
+                            : 'Reset Bubble Lab’s history, alerts and statistics (broker records stay untouched).'
+                    }
+                    onClick={onClear}
+                >
                     Clear Bubble Lab history
                 </button>
             </div>
@@ -1638,6 +1820,11 @@ const BubblePanel: React.FC<{
     onFilterChange: (filter: TAlertFilter) => void;
     onClearEvents: () => void;
     clearNote: boolean;
+    clearLocked: boolean;
+    /** Addendum — panel-width state (normal | narrow | tiny) driving the
+     *  compact/adaptive layout classes. Pure presentation: it never resets
+     *  configuration, trades, statistics or alerts. */
+    panelWidthState: 'normal' | 'narrow' | 'tiny';
     isDragging: boolean;
     reducedMotion: boolean;
     keyboardMove: (dx: number, dy: number) => void;
@@ -1667,6 +1854,8 @@ const BubblePanel: React.FC<{
     onFilterChange,
     onClearEvents,
     clearNote,
+    clearLocked,
+    panelWidthState,
     isDragging,
     reducedMotion,
     keyboardMove,
@@ -1680,7 +1869,7 @@ const BubblePanel: React.FC<{
 
     return (
         <section
-            className={`bl-panel ${maximized ? 'bl-panel--max' : ''} ${isDragging ? 'bl-panel--dragging' : ''} ${reducedMotion ? 'bl-panel--reduced' : ''}`}
+            className={`bl-panel ${maximized ? 'bl-panel--max' : ''} ${panelWidthState === 'narrow' ? 'bl-panel--narrow' : ''} ${panelWidthState === 'tiny' ? 'bl-panel--tiny' : ''} ${isDragging ? 'bl-panel--dragging' : ''} ${reducedMotion ? 'bl-panel--reduced' : ''}`}
             role='dialog'
             aria-label='Bubble Lab trading assistant'
         >
@@ -1809,11 +1998,16 @@ const BubblePanel: React.FC<{
                             type='button'
                             role='tab'
                             aria-selected={tab === item.id}
+                            title={item.label}
                             className={`bl-panel__tab ${tab === item.id ? 'bl-panel__tab--active' : ''}`}
                             onClick={() => onTabChange(item.id)}
                         >
                             <span className='bl-panel__tab-icon'>{TAB_ICONS[item.id]}</span>
-                            {item.label}
+                            {/* Addendum: the label collapses to icon-only at very
+                                small panel widths (CSS) — every section (Trade
+                                Settings, Stats, Alerts) stays reachable at any
+                                usable size. */}
+                            <span className='bl-panel__tab-label'>{item.label}</span>
                         </button>
                     ))}
                 </div>
@@ -1847,6 +2041,7 @@ const BubblePanel: React.FC<{
                                     onFilterChange={onFilterChange}
                                     onClear={onClearEvents}
                                     clearNote={clearNote}
+                                    clearLocked={clearLocked}
                                 />
                             )}
                         </>
@@ -1964,6 +2159,18 @@ const BubbleLabOverlay: React.FC = observer(() => {
     }));
     const context = useSyncExternalStore(subscribeBubbleLab, getBubbleLabContext, () => null);
     const events = useSyncExternalStore(subscribeBubbleLab, getBubbleLabEvents, () => []);
+    // Bubble Lab's OWN independent configuration state (MASTER PRECISION
+    // AUDIT §1) — subscribing keeps the overlay reactive to owned-history
+    // changes (Stats scope, Clear history) without re-rendering on every
+    // unrelated store update.
+    const blConfigState = useSyncExternalStore(
+        subscribeBubbleLabConfig,
+        getBubbleLabConfigState,
+        getEmptyBubbleLabConfigState
+    );
+    // The independent history scope lives in the store's state — referencing
+    // it here keeps every scope consumer reactive to purchases and clears.
+    void blConfigState.ownedContractIds.length;
 
     const [surface, setSurface] = useState<TSurface>('collapsed');
     const [tab, setTab] = useState<TTab>((prefs.lastTab as TTab) || 'trade');
@@ -2258,24 +2465,47 @@ const BubbleLabOverlay: React.FC = observer(() => {
         }
     }, [context, tab]);
 
-    // ── Correction 3: clear Bubble Lab's PRESENTATION history. ──
-    // The boundary marker is persisted with Bubble Lab's own preferences, so
-    // the cleared state survives navigation AND reload. Canonical broker
-    // transactions, journal records, audit information and the original
-    // Trading Lab drawer are NEVER touched; unsettled contracts keep their
-    // live monitoring (they remain visible and reconcile into the new scope
-    // when they settle). Alerts, unread badge and the scoped metrics reset
-    // immediately.
+    // ── MASTER PRECISION AUDIT §6: Clear Bubble Lab History — a complete
+    // reset of Bubble Lab's recorded working history. ──
+    // §6.1 RUNNING-STATE PROTECTION: while a bubble session is running or
+    // waiting for settlement the control is disabled AND the underlying
+    // handler rejects — a running bot's operational history can never be
+    // cleared accidentally. Clearing becomes available once stopped.
+    // §6.2 FULL RESET: alerts feed, presentation boundary (Stats summary,
+    // transactions and journal scope), the independent history scope
+    // (owned contracts) and the unread marker reset together — Bubble Lab
+    // appears as a fresh session with zero historical results.
+    // §6.4 SAFETY: canonical broker transactions, journal records, audit
+    // information, the Trading Lab drawer, other bots and open-contract
+    // tracking are NEVER touched; the user's configuration is preserved.
     const [clearNoteVisible, setClearNoteVisible] = useState(false);
     const clearNoteTimerRef = useRef<number | null>(null);
     const clearPresentationHistory = useCallback(() => {
+        const live = getBubbleLabContext();
+        if (live?.session.isRunning || live?.session.isWaitingForSettlement) {
+            // Handler-level rejection (§6.1) — the disabled button is not the
+            // only guard. No success note, nothing cleared.
+            return;
+        }
         clearBubbleLabEvents();
+        // §6.4: open (unsettled) contracts keep their live tracking — their
+        // identities survive the clear so the settlement reconciles into the
+        // new scope. Settled history scope is dropped entirely.
+        const unsettledOwned: string[] = [];
+        ((store?.transactions?.transactions || []) as Array<{ type: string; data?: unknown }>).forEach(entry => {
+            if (entry.type !== transaction_elements.CONTRACT || typeof entry.data !== 'object' || !entry.data) return;
+            const contract = entry.data as TContractInfo;
+            if (contract.is_completed) return;
+            const identity = getTransactionIdentity(contract);
+            if (identity && isBubbleLabOwnedContract(identity)) unsettledOwned.push(identity);
+        });
+        clearBubbleLabHistoryScope(unsettledOwned);
         const now = Date.now();
         updateBubbleLabPrefs({ historyResetAt: now, lastReadEventTime: now });
         setClearNoteVisible(true);
         if (clearNoteTimerRef.current) window.clearTimeout(clearNoteTimerRef.current);
         clearNoteTimerRef.current = window.setTimeout(() => setClearNoteVisible(false), 4000);
-    }, []);
+    }, [store?.transactions?.transactions]);
     useEffect(
         () => () => {
             if (clearNoteTimerRef.current) window.clearTimeout(clearNoteTimerRef.current);
@@ -2283,6 +2513,7 @@ const BubbleLabOverlay: React.FC = observer(() => {
         []
     );
     const historyBoundary = prefs.historyResetAt || 0;
+    const clearLocked = Boolean(context?.session.isRunning || context?.session.isWaitingForSettlement);
 
     // ── Unread badge: events arriving while collapsed or on other tabs ──
     const unread = useMemo(() => {
@@ -2302,25 +2533,44 @@ const BubbleLabOverlay: React.FC = observer(() => {
     }, [surface, tab, markEventsRead]);
 
     // ── Journal messages (canonical stream, read-only) ──
+    // §6.3: the feed is scoped to Bubble Lab's presentation boundary — after
+    // "Clear Bubble Lab history", stale journal messages from the previous
+    // session can never reappear in Alerts.
     const journalMessages = useMemo(() => {
         const raw = (journal?.unfiltered_messages || []) as Array<{
             unique_id?: string;
             message?: unknown;
             message_type?: string;
             time?: string;
+            date?: unknown;
         }>;
-        return raw.slice(0, 60).map(item => ({
-            id: String(item.unique_id || `${item.time}-${Math.random()}`),
-            message:
-                typeof item.message === 'string'
-                    ? item.message
-                    : item.message instanceof Error
-                      ? item.message.message
-                      : String(item.message ?? ''),
-            messageType: String(item.message_type || 'success'),
-            time: String(item.time || ''),
-        }));
-    }, [journal?.unfiltered_messages]);
+        return raw
+            .filter(
+                item =>
+                    !historyBoundary ||
+                    !getJournalBoundaryEpoch(item) ||
+                    getJournalBoundaryEpoch(item) >= historyBoundary
+            )
+            .slice(0, 60)
+            .map(item => ({
+                id: String(item.unique_id || `${item.time}-${Math.random()}`),
+                message:
+                    typeof item.message === 'string'
+                        ? item.message
+                        : item.message instanceof Error
+                          ? item.message.message
+                          : String(item.message ?? ''),
+                messageType: String(item.message_type || 'success'),
+                time: String(item.time || ''),
+            }));
+    }, [journal?.unfiltered_messages, historyBoundary]);
+
+    // ── Addendum — panel-width state for the adaptive compact layout. ──
+    // Pure presentation: derived from the panel's own width (any viewport),
+    // it drives the CSS classes for wrapping/stacked content and icon-only
+    // tabs so every section stays reachable at the smallest usable size.
+    const panelWidthState: 'normal' | 'narrow' | 'tiny' =
+        panelSize.width < 330 ? 'tiny' : panelSize.width < 500 ? 'narrow' : 'normal';
 
     // ── Drag logic (pointer capture + movement threshold distinguishes tap from drag) ──
     const beginDrag = (target: 'mascot' | 'panel') => (event: React.PointerEvent) => {
@@ -2626,6 +2876,8 @@ const BubbleLabOverlay: React.FC = observer(() => {
                         onFilterChange={setFilter}
                         onClearEvents={clearPresentationHistory}
                         clearNote={clearNoteVisible}
+                        clearLocked={clearLocked}
+                        panelWidthState={panelWidthState}
                         isDragging={isDragging}
                         reducedMotion={reducedMotion}
                         keyboardMove={panelKeyboardMove}

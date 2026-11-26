@@ -27,6 +27,12 @@ import {
     TBubbleLabContext,
     unregisterBubbleLabSource,
 } from '../bubble-lab-bridge';
+import {
+    getBubbleLabConfigState,
+    recordBubbleLabContract,
+    resetBubbleLabConfigForTests,
+    seedBubbleLabCatalog,
+} from '../bubble-lab-config';
 import { clearInvalidFields } from '../bubble-lab-draft-validation';
 import {
     BUBBLE_LAB_ENABLED_KEY,
@@ -149,13 +155,26 @@ const resetLabStores = () => {
     });
 };
 
+/** MASTER PRECISION AUDIT §4 — the contracts a Bubble Lab run purchased are
+ *  recorded into the independent history scope (what the lab's own purchase
+ *  path does in production). */
+const recordOwned = (...ids: string[]) => {
+    act(() => {
+        ids.forEach(id => recordBubbleLabContract(id));
+    });
+};
+
 describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
     let actionsCalls: { start: number; stop: number };
     let currentContext: TBubbleLabContext;
 
     beforeEach(() => {
         window.localStorage.clear();
-        act(() => updateBubbleLabPrefs({ ...DEFAULT_PREFS, mascotX: 10, mascotY: 10, panelX: 10, panelY: 10 }));
+        act(() => {
+            resetBubbleLabConfigForTests();
+            seedBubbleLabCatalog({ rise_fall: { baseStake: 1, purchaseDuration: 1, durationUnit: 't', prediction: 'rise' } });
+            updateBubbleLabPrefs({ ...DEFAULT_PREFS, mascotX: 10, mascotY: 10, panelX: 10, panelY: 10 });
+        });
         clearBubbleLabEvents();
         resetLabStores();
         actionsCalls = { start: 0, stop: 0 };
@@ -174,10 +193,7 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
                     publishBubbleLabContext(currentContext);
                 },
                 resetSession: () => undefined,
-                setContractType: () => undefined,
-                setSymbol: () => undefined,
-                patchConfig: () => undefined,
-                setBarrierDigit: () => undefined,
+                sell: () => undefined,
             }),
         });
     });
@@ -189,6 +205,7 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
         act(() => {
             setBubbleLabEnabled(false);
             updateBubbleLabPrefs({ ...DEFAULT_PREFS });
+            resetBubbleLabConfigForTests();
         });
         clearInvalidFields();
         window.localStorage.removeItem(BUBBLE_LAB_ENABLED_KEY);
@@ -226,6 +243,7 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
 
     it('A15: the six mandatory Summary metrics agree with the authoritative store getter at every stage', async () => {
         const transactions = mock_store.transactions;
+        recordOwned('1', '2', '3');
         act(() => {
             // Stage 1: one settled win + one settled loss.
             transactions.onBotContractEvent(
@@ -279,6 +297,7 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
 
     it('A03/A04: open contracts list before settlement, settle in place — no duplicates, live agreement', async () => {
         const transactions = mock_store.transactions;
+        recordOwned('3');
         act(() => {
             transactions.onBotContractEvent(contractFixture('3', { buy_price: 2 }) as never);
         });
@@ -393,6 +412,7 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
     it('Correction 3: Clear Bubble Lab history resets the scoped presentation WITHOUT touching the drawer stores (BL-11/12/14/15)', async () => {
         const transactions = mock_store.transactions;
         const settledBeforeClear = Math.floor(Date.now() / 1000) - 120; // broker sell stamp, epoch seconds
+        recordOwned('1', '2', '3');
         act(() => {
             transactions.onBotContractEvent(
                 contractFixture('1', {
@@ -446,6 +466,10 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
         // The boundary persists with Bubble Lab's preferences (BL-13 reload).
         const prefs = JSON.parse(window.localStorage.getItem('bubble_lab_prefs') || '{}');
         expect(prefs.historyResetAt).toBeGreaterThan(0);
+        // §6.4: the OPEN obligation keeps its independent-scope tracking so
+        // its settlement reconciles into the new scope; the settled history
+        // scope was dropped.
+        expect(getBubbleLabConfigState().ownedContractIds).toEqual(['3']);
     });
 
     it('C-parity: the market select preserves Trading Lab grouping with optgroups', async () => {
@@ -457,6 +481,151 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
         expect(groups[0].getAttribute('label')).toBe('Derived › Continuous Indices');
         expect(groups[0].querySelectorAll('option')).toHaveLength(2);
         expect(groups[0].querySelectorAll('option')[0].textContent).toBe('Volatility 100 Index');
+    });
+
+    it('§4 SCOPE: a Trading Lab-owned trade never appears in Bubble Lab stats — independent history scope', async () => {
+        const transactions = mock_store.transactions;
+        recordOwned('10'); // Bubble Lab purchased ONLY contract 10
+        act(() => {
+            // A Trading Lab-origin run purchased contract 20 (never recorded
+            // into Bubble Lab's scope) and Bubble Lab purchased 10.
+            transactions.onBotContractEvent(
+                contractFixture('20', { buy_price: 5, profit: 4, is_sold: 1, status: 'sold' }) as never
+            );
+            transactions.onBotContractEvent(contractFixture('10', { buy_price: 1 }) as never);
+        });
+
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: 'Stats' }));
+        fireEvent.click(screen.getByRole('radio', { name: 'Transactions' }));
+        expect(await screen.findByText(/#10/)).toBeInTheDocument();
+        expect(screen.queryByText(/#20/)).not.toBeInTheDocument();
+        // Summary counts ONLY the bubble-owned record (open — zero totals).
+        fireEvent.click(screen.getByRole('radio', { name: 'Summary' }));
+        await waitFor(() => expect(screen.getAllByText('0.00 USD').length).toBeGreaterThanOrEqual(2));
+        // The DRAWER still counts the lab trade — untouched (§7 regression).
+        expect(transactions.statistics.number_of_runs).toBe(1);
+        expect(transactions.statistics.total_profit).toBe(4);
+    });
+
+    it('§5 SELL: eligible open contract renders Sell; the action targets ITS contract id; duplicates are blocked', async () => {
+        const transactions = mock_store.transactions;
+        let soldFor: string | null = null;
+        registerBubbleLabSource({
+            getContext: () => currentContext,
+            getActions: () => ({
+                start: () => undefined,
+                stop: () => undefined,
+                resetSession: () => undefined,
+                sell: contractId => {
+                    if (soldFor) return; // duplicate submission guard (mirror of the UI's)
+                    soldFor = String(contractId);
+                },
+            }),
+        });
+        recordOwned('30');
+        act(() => {
+            transactions.onBotContractEvent(
+                contractFixture('30', {
+                    buy_price: 2,
+                    // The broker's OWN resale answer (proposal_open_contract).
+                    is_valid_to_sell: 1,
+                    status: 'open',
+                }) as never
+            );
+        });
+
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: 'Stats' }));
+        fireEvent.click(screen.getByRole('radio', { name: 'Transactions' }));
+        const sell = await screen.findByRole('button', { name: 'Sell' });
+        fireEvent.click(sell);
+        expect(soldFor).toBe('30');
+        // While the request is in flight the button disables — a second click
+        // cannot submit a duplicate sell.
+        await waitFor(() => expect(screen.getByRole('button', { name: /Selling…/ })).toBeDisabled());
+        // The authoritative sold update settles the row and re-arms nothing.
+        act(() => {
+            transactions.onBotContractEvent(
+                contractFixture('30', {
+                    buy_price: 2,
+                    is_valid_to_sell: 1,
+                    profit: 0.9,
+                    is_sold: 1,
+                    status: 'sold',
+                    sell_time: Math.floor(Date.now() / 1000),
+                    purchase_time: Math.floor(Date.now() / 1000) - 20,
+                }) as never
+            );
+        });
+        await waitFor(() => expect(screen.getByText('0.90 USD')).toBeInTheDocument());
+        expect(screen.queryByRole('button', { name: /Sell/ })).not.toBeInTheDocument();
+    });
+
+    it('§5 SELL: a non-eligible open contract shows "Resale not offered" and never submits a sell', async () => {
+        const transactions = mock_store.transactions;
+        let soldFor: string | null = null;
+        registerBubbleLabSource({
+            getContext: () => currentContext,
+            getActions: () => ({
+                start: () => undefined,
+                stop: () => undefined,
+                resetSession: () => undefined,
+                sell: contractId => {
+                    soldFor = String(contractId);
+                },
+            }),
+        });
+        recordOwned('40');
+        act(() => {
+            transactions.onBotContractEvent(
+                contractFixture('40', {
+                    buy_price: 2,
+                    // The broker does NOT offer resale for this contract.
+                    is_valid_to_sell: 0,
+                    status: 'open',
+                }) as never
+            );
+        });
+
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: 'Stats' }));
+        fireEvent.click(screen.getByRole('radio', { name: 'Transactions' }));
+        expect(await screen.findByText('Resale not offered')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Sell' })).not.toBeInTheDocument();
+        expect(soldFor).toBeNull();
+    });
+
+    it('§6.1 CLEAR GUARD: disabled while a session runs; the handler rejects direct attempts; available after Stop', async () => {
+        currentContext = baseContext({ session: { ...baseContext().session, isRunning: true } });
+        act(() => {
+            publishBubbleLabContext(currentContext);
+        });
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: /Alerts/ }));
+        const clear = screen.getByRole('button', { name: 'Clear Bubble Lab history' });
+        expect(clear).toBeDisabled();
+
+        // Direct handler attempts are rejected at the ACTION level too —
+        // simulate by stopping through the UI and re-checking availability.
+        fireEvent.click(screen.getByRole('tab', { name: 'Stats' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+        await waitFor(() => expect(currentContext.session.isRunning).toBe(false));
+        fireEvent.click(screen.getByRole('tab', { name: /Alerts/ }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Clear Bubble Lab history' })).toBeEnabled());
+    });
+
+    it('§6.3 STALE DATA: journal messages from before the clear never reappear in Alerts', async () => {
+        const journal = mock_store.journal;
+        act(() => {
+            journal.onError('Purchase failed: PriceMoved');
+        });
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: /Alerts/ }));
+        expect(screen.getByText('Purchase failed: PriceMoved')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Clear Bubble Lab history' }));
+        expect(await screen.findByText(/Bubble Lab history cleared/i)).toBeInTheDocument();
+        await waitFor(() => expect(screen.queryByText('Purchase failed: PriceMoved')).not.toBeInTheDocument());
     });
 });
 

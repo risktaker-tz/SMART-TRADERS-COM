@@ -94,15 +94,20 @@ export type TBubbleLabContext = {
     loginid: string;
     isVirtual: boolean;
     currency: string;
+    /** The BUBBLE Lab's own selected contract family (composed by the lab
+     *  from bubble-lab-config — MASTER PRECISION AUDIT §1). */
     contractType: string;
     contractLabel: string;
     contractOptions: TBubbleLabContractOption[];
+    /** The BUBBLE Lab's own selected market. */
     symbol: string;
     symbolName: string;
     marketOptions: TBubbleLabMarketOption[];
+    /** Bubble Lab's own digit barrier (Over/Under). */
     barrierDigit: number;
     /** Direction choices for the CURRENT tool, built by the lab from its own option sets. */
     predictionOptions: TBubbleLabPredictionOption[];
+    /** Bubble Lab's own configuration snapshot (from bubble-lab-config). */
     config: TBubbleLabConfigSnapshot;
     session: TBubbleLabSessionSnapshot;
     /** Same gating the lab's own Start button uses; null when start is allowed. */
@@ -110,6 +115,15 @@ export type TBubbleLabContext = {
     /** Duration capability of the selected contract/market (optional only for
      *  backwards-compatible test fixtures; the lab always publishes it). */
     durationSupport?: TBubbleLabDurationSupport;
+    /** One-time seed catalog: the LAB's own per-family configurations,
+     *  published so bubble-lab-config can take its independent starting
+     *  values. Read ONCE (guarded by the store's seeded flag) — afterwards
+     *  the two surfaces are independent and this field is ignored. */
+    configByContract?: Record<string, Record<string, unknown>>;
+    /** True while a Bubble Lab-origin run is active: contract/market
+     *  selection is locked so the running session's target can never be
+     *  switched underneath it (the Start/Stop controls keep working). */
+    selectionLocked?: boolean;
 };
 
 export type TBubbleLabEventKind = 'settlement' | 'started' | 'stopped' | 'error' | 'info';
@@ -124,16 +138,17 @@ export type TBubbleLabEvent = {
 };
 
 export type TBubbleLabActions = {
-    /** Starts the lab's own run. `origin: 'bubble_lab'` lets the lab record
-     *  which surface initiated the run (audio routing — Bubble Lab premium
-     *  audio follow-up §6); the execution path is IDENTICAL either way. */
+    /** Starts the lab's own run for Bubble Lab's OWN selected contract,
+     *  passing the explicit frozen Bubble Lab run configuration (MASTER
+     *  PRECISION AUDIT §1.7). `origin: 'bubble_lab'` lets the lab record
+     *  which surface initiated the run; the execution path is IDENTICAL. */
     start: (origin?: 'bubble_lab') => void;
     stop: () => void;
     resetSession: () => void;
-    setContractType: (contract_type: string) => void;
-    setSymbol: (symbol: string) => void;
-    patchConfig: (patch: Partial<TBubbleLabConfigSnapshot>) => void;
-    setBarrierDigit: (digit: number) => void;
+    /** Sells an open contract through the proven direct sell path
+     *  ({ sell: <contract_id>, price: 0 } — run-panel sellContractById).
+     *  MASTER PRECISION AUDIT §5. */
+    sell: (contractId: number | string) => void;
 };
 
 export type TBubbleLabSource = {
@@ -185,10 +200,7 @@ export const getBubbleLabActions = (): TBubbleLabActions | null =>
               start: origin => source?.getActions().start(origin),
               stop: () => source?.getActions().stop(),
               resetSession: () => source?.getActions().resetSession(),
-              setContractType: contract_type => source?.getActions().setContractType(contract_type),
-              setSymbol: symbol => source?.getActions().setSymbol(symbol),
-              patchConfig: patch => source?.getActions().patchConfig(patch),
-              setBarrierDigit: digit => source?.getActions().setBarrierDigit(digit),
+              sell: contractId => source?.getActions().sell(contractId),
           }
         : null;
 
@@ -255,12 +267,17 @@ const isSameContext = (a: TBubbleLabContext, b: TBubbleLabContext) =>
     a.symbolName === b.symbolName &&
     a.barrierDigit === b.barrierDigit &&
     a.startBlockReason === b.startBlockReason &&
+    Boolean(a.selectionLocked) === Boolean(b.selectionLocked) &&
     shallowEqual(a.config, b.config) &&
     shallowEqual(a.session, b.session) &&
     jsonEqual(a.contractOptions, b.contractOptions) &&
     jsonEqual(a.predictionOptions, b.predictionOptions) &&
     jsonEqual(a.marketOptions, b.marketOptions) &&
-    jsonEqual(a.durationSupport ?? null, b.durationSupport ?? null);
+    jsonEqual(a.durationSupport ?? null, b.durationSupport ?? null) &&
+    // Seed catalog: compared by the lab's own config identity (stable per
+    // edit) — a deep JSON compare of 24 full configs on every publish would
+    // be wasteful, and the store reads this ONCE anyway.
+    a.configByContract === b.configByContract;
 
 /**
  * Push one real event into Bubble Lab's alert feed. Called by the lab at the

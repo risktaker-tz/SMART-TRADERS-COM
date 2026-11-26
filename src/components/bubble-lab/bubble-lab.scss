@@ -1177,3 +1177,192 @@
         transition: none !important;
     }
 }
+
+/* ─── MASTER PRECISION AUDIT §5 — contract resale row affordances ─── */
+
+.bl-transaction__sell {
+    display: inline-flex;
+    margin-top: 4px;
+    min-width: 0;
+}
+
+.bl-transaction__no-sell {
+    color: #7c8db0;
+    font-size: 10px;
+    white-space: nowrap;
+}
+
+/* ─── ADDENDUM — adaptive compact layout (panel-width states) ───
+   The floating panel is resizable to very small sizes on ANY viewport, so
+   the breakpoints are the PANEL's own width (bl-panel--narrow < 500px,
+   bl-panel--tiny < 330px), not the window's. Pure presentation: resizing
+   and navigating never touches trades, configuration, statistics or
+   alerts (zero regression). */
+
+.bl-panel--narrow {
+    .bl-panel__tabs {
+        flex-wrap: wrap;
+        gap: 2px;
+        padding: 4px 8px 0;
+    }
+
+    .bl-panel__tab {
+        padding: 8px 10px;
+        font-size: 12.5px;
+        gap: 5px;
+        min-width: 0;
+    }
+
+    .bl-panel__main {
+        padding: 10px 12px;
+    }
+
+    /* Single-column fields regardless of the viewport media query — the
+       panel's width is what matters here. */
+    .bl-grid--two {
+        grid-template-columns: 1fr;
+    }
+
+    .bl-stats-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+
+    .bl-direction-btn {
+        min-width: 72px;
+        height: 38px;
+        padding: 0 12px;
+        font-size: 13px;
+    }
+
+    .bl-digit-btn {
+        width: 34px;
+        height: 34px;
+        font-size: 14px;
+    }
+
+    .bl-duration-row .bl-field {
+        width: 72px;
+    }
+
+    .bl-transaction,
+    .bl-transactions__head {
+        gap: 6px;
+        grid-template-columns: minmax(0, 1.7fr) minmax(0, 1.1fr) minmax(0, 0.9fr) minmax(0, 0.9fr);
+    }
+
+    .bl-panel__rail {
+        display: none !important;
+    }
+}
+
+.bl-panel--tiny {
+    .bl-panel__header {
+        min-height: 46px;
+        padding: 4px 8px;
+        gap: 6px;
+    }
+
+    .bl-panel__title {
+        font-size: 12px;
+    }
+
+    .bl-panel__status {
+        font-size: 9.5px;
+    }
+
+    .bl-panel__control {
+        width: 26px;
+        height: 26px;
+    }
+
+    /* Icon-only tabs: the label is visually hidden but still announced to
+       screen readers — every section (Trade Settings, Stats, Alerts) stays
+       reachable and labeled at the smallest usable width. */
+    .bl-panel__tabs {
+        flex-wrap: nowrap;
+        padding: 3px 6px 0;
+    }
+
+    .bl-panel__tab {
+        flex: 1 1 0;
+        justify-content: center;
+        padding: 8px 0;
+        gap: 0;
+        min-width: 0;
+    }
+
+    .bl-panel__tab-label {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+        border: 0;
+    }
+
+    .bl-panel__main {
+        padding: 8px 10px;
+    }
+
+    /* Transactions collapse to a stacked card: identity row, then the
+       numbers row — readable at ~240px without horizontal clipping. */
+    .bl-transactions__head {
+        display: none;
+    }
+
+    .bl-transaction {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            'type   stake'
+            'spots  pl';
+        row-gap: 4px;
+    }
+
+    .bl-transaction__type {
+        grid-area: type;
+    }
+
+    .bl-transaction__spots {
+        grid-area: spots;
+    }
+
+    .bl-transaction__stake {
+        grid-area: stake;
+    }
+
+    .bl-transaction__pl {
+        grid-area: pl;
+    }
+
+    .bl-duration-row {
+        flex-direction: column;
+
+        .bl-field {
+            width: 100%;
+        }
+    }
+
+    .bl-stats-grid {
+        gap: 6px;
+    }
+
+    .bl-stat-card {
+        padding: 8px;
+    }
+
+    .bl-event {
+        grid-template-columns: 48px minmax(0, 1fr);
+    }
+
+    .bl-actions {
+        flex-wrap: wrap;
+    }
+
+    .bl-btn--small {
+        padding: 6px 10px;
+        font-size: 11px;
+    }
+}

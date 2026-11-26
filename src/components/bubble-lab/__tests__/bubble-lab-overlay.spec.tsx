@@ -14,6 +14,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { SETTLEMENT_LOSS_SOUNDS, SETTLEMENT_WIN_SOUNDS } from '../bubble-lab-audio';
 import {
     clearBubbleLabEvents,
+    getBubbleLabActions,
     getBubbleLabContext,
     isBubbleLabMounted,
     pushBubbleLabEvent,
@@ -23,6 +24,12 @@ import {
     unregisterBubbleLabSource,
 } from '../bubble-lab-bridge';
 import { clearInvalidFields } from '../bubble-lab-draft-validation';
+import {
+    getBubbleLabConfigState,
+    resetBubbleLabConfigForTests,
+    seedBubbleLabCatalog,
+    subscribeBubbleLabConfig,
+} from '../bubble-lab-config';
 import {
     BUBBLE_LAB_ENABLED_KEY,
     BUBBLE_LAB_PREFS_KEY,
@@ -88,8 +95,45 @@ const baseContext = (overrides: Partial<TBubbleLabContext> = {}): TBubbleLabCont
     ...overrides,
 });
 
+/**
+ * MASTER PRECISION AUDIT §1 — configuration edits land in Bubble Lab's OWN
+ * independent store (never the lab's shared actions). This recorder captures
+ * the per-family DIFF on every store change, so the historical one-patch
+ * assertions keep proving exactly the same behavior.
+ */
+const watchFamilyConfigPatches = (family: string) => {
+    const patches: Record<string, unknown>[] = [];
+    const readConfig = () =>
+        ((getBubbleLabConfigState().configs as unknown as Record<string, Record<string, unknown>>) || {})[family] ||
+        null;
+    let previous = readConfig();
+    subscribeBubbleLabConfig(() => {
+        const next = readConfig();
+        if (next && next !== previous) {
+            const changed: Record<string, unknown> = {};
+            Object.keys(next).forEach(key => {
+                if (!previous || next[key] !== previous[key]) changed[key] = next[key];
+            });
+            patches.push(changed);
+            previous = next;
+        }
+    });
+    return patches;
+};
+
+/** Seeds the independent store (once) with the fixture family so overlay
+ *  edits have the same starting state the live lab publishes. */
+const seedIndependentStore = (family = 'over_under') => {
+    act(() => {
+        seedBubbleLabCatalog(
+            { [family]: { baseStake: 1, purchaseDuration: 1, durationUnit: 't', prediction: 'over' } },
+            { contractType: family, symbol: 'R_100', barrierDigit: 5 }
+        );
+    });
+};
+
 const actionsSpy = () => {
-    const calls = { start: 0, stop: 0, resetSession: 0, patches: [] as Record<string, unknown>[] };
+    const calls = { start: 0, stop: 0, resetSession: 0, sellTargets: [] as string[] };
     // A FRESH snapshot on every registration — never the retained module state,
     // so one test's leftover context cannot leak into the next.
     registerBubbleLabSource({
@@ -104,12 +148,9 @@ const actionsSpy = () => {
             resetSession: () => {
                 calls.resetSession += 1;
             },
-            setContractType: () => undefined,
-            setSymbol: () => undefined,
-            patchConfig: patch => {
-                calls.patches.push(patch as Record<string, unknown>);
+            sell: contractId => {
+                calls.sellTargets.push(String(contractId));
             },
-            setBarrierDigit: () => undefined,
         }),
     });
     return calls;
@@ -252,10 +293,7 @@ describe('Bubble Lab overlay lifecycle', () => {
                     start: () => undefined,
                     stop: () => undefined,
                     resetSession: () => undefined,
-                    setContractType: () => undefined,
-                    setSymbol: () => undefined,
-                    patchConfig: () => undefined,
-                    setBarrierDigit: () => undefined,
+                    sell: () => undefined,
                 }),
             });
             setBubbleLabEnabled(true);
@@ -293,10 +331,7 @@ describe('Bubble Lab overlay lifecycle', () => {
                     start: () => calls.start++,
                     stop: () => calls.stop++,
                     resetSession: () => undefined,
-                    setContractType: () => undefined,
-                    setSymbol: () => undefined,
-                    patchConfig: () => undefined,
-                    setBarrierDigit: () => undefined,
+                    sell: () => undefined,
                 }),
             });
         });
@@ -561,27 +596,14 @@ describe('Bubble Lab geometry (drag / resize / pin / maximize)', () => {
 });
 
 describe('Bubble Lab editable numeric drafts (master repair §8)', () => {
-    const patchSpy = () => {
-        const patches: Record<string, unknown>[] = [];
-        registerBubbleLabSource({
-            // Fresh snapshot — never the retained module state.
-            getContext: () => baseContext(),
-            getActions: () => ({
-                start: () => undefined,
-                stop: () => undefined,
-                resetSession: () => undefined,
-                setContractType: () => undefined,
-                setSymbol: () => undefined,
-                patchConfig: patch => patches.push(patch as Record<string, unknown>),
-                setBarrierDigit: () => undefined,
-            }),
-        });
-        return patches;
-    };
-
     beforeEach(() => {
         window.localStorage.clear();
-        act(() => updateBubbleLabPrefs({ ...DEFAULT_PREFS, mascotX: 10, mascotY: 10, panelX: 10, panelY: 10 }));
+        actionsSpy(); // the execution actions must exist for the tab body to render
+        act(() => {
+            resetBubbleLabConfigForTests();
+            seedIndependentStore();
+            updateBubbleLabPrefs({ ...DEFAULT_PREFS, mascotX: 10, mascotY: 10, panelX: 10, panelY: 10 });
+        });
     });
 
     afterEach(() => {
@@ -590,6 +612,7 @@ describe('Bubble Lab editable numeric drafts (master repair §8)', () => {
         act(() => {
             setBubbleLabEnabled(false);
             updateBubbleLabPrefs({ ...DEFAULT_PREFS });
+            resetBubbleLabConfigForTests();
         });
         clearInvalidFields();
         window.localStorage.removeItem(BUBBLE_LAB_ENABLED_KEY);
@@ -597,7 +620,7 @@ describe('Bubble Lab editable numeric drafts (master repair §8)', () => {
     });
 
     it('I01: deleting the whole draft leaves it EMPTY — no forced zero, nothing committed', async () => {
-        const patches = patchSpy();
+        const patches = watchFamilyConfigPatches('over_under');
         await enableAndExpand();
         const stake = screen.getByLabelText('Stake (USD)') as HTMLInputElement;
         expect(stake.value).toBe('1');
@@ -613,7 +636,7 @@ describe('Bubble Lab editable numeric drafts (master repair §8)', () => {
     });
 
     it('I03: an invalid committed draft blocks Start with a clear error; fixing it re-enables', async () => {
-        const patches = patchSpy();
+        const patches = watchFamilyConfigPatches('over_under');
         await enableAndExpand();
         const stake = screen.getByLabelText('Stake (USD)') as HTMLInputElement;
         fireEvent.focus(stake);
@@ -624,7 +647,8 @@ describe('Bubble Lab editable numeric drafts (master repair §8)', () => {
         const startButton = screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement;
         expect(startButton).toBeDisabled();
         expect(startButton.title).toContain('required');
-        // Fixing the draft commits exactly one canonical patch.
+        // Fixing the draft commits exactly one canonical patch — into Bubble
+        // Lab's OWN independent configuration (MASTER PRECISION AUDIT §1).
         fireEvent.focus(stake);
         fireEvent.change(stake, { target: { value: '2.5' } });
         fireEvent.blur(stake);
@@ -633,7 +657,7 @@ describe('Bubble Lab editable numeric drafts (master repair §8)', () => {
     });
 
     it('I02: decimal and intermediate drafts are preserved until commit; out-of-range blocks', async () => {
-        const patches = patchSpy();
+        const patches = watchFamilyConfigPatches('over_under');
         await enableAndExpand();
         fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
         const tp = screen.getByLabelText('Take profit (USD, 0 = off)') as HTMLInputElement;
@@ -653,7 +677,7 @@ describe('Bubble Lab editable numeric drafts (master repair §8)', () => {
     });
 
     it('I04: live committed-value updates never clobber an actively edited draft', async () => {
-        const patches = patchSpy();
+        const patches = watchFamilyConfigPatches('over_under');
         await enableAndExpand();
         const stake = screen.getByLabelText('Stake (USD)') as HTMLInputElement;
         fireEvent.focus(stake);
@@ -665,12 +689,34 @@ describe('Bubble Lab editable numeric drafts (master repair §8)', () => {
         expect(patches).toEqual([{ baseStake: 12 }]);
         expect(stake.value).toBe('12');
     });
+
+    it('§1 INDEPENDENCE: a draft commit lands in Bubble Lab’s OWN store and NEVER in the lab’s shared actions', async () => {
+        const calls = actionsSpy();
+        seedIndependentStore();
+        await enableAndExpand();
+        const stake = screen.getByLabelText('Stake (USD)') as HTMLInputElement;
+        fireEvent.focus(stake);
+        fireEvent.change(stake, { target: { value: '3.25' } });
+        fireEvent.blur(stake);
+        const familyConfig = (
+            getBubbleLabConfigState().configs as unknown as Record<string, Record<string, unknown>>
+        ).over_under;
+        expect(familyConfig.baseStake).toBe(3.25);
+        // The lab bridge exposes NO configuration action at all — the shared
+        // Trading Lab state is structurally unreachable from Bubble Lab.
+        expect(calls.start).toBe(0);
+        expect(calls.stop).toBe(0);
+    });
 });
 
 describe('Bubble Lab panel sizing containment', () => {
     beforeEach(() => {
         window.localStorage.clear();
-        act(() => updateBubbleLabPrefs({ ...DEFAULT_PREFS, mascotX: 10, mascotY: 10, panelX: 10, panelY: 10 }));
+        act(() => {
+            resetBubbleLabConfigForTests();
+            seedIndependentStore();
+            updateBubbleLabPrefs({ ...DEFAULT_PREFS, mascotX: 10, mascotY: 10, panelX: 10, panelY: 10 });
+        });
     });
 
     afterEach(() => {
@@ -679,6 +725,7 @@ describe('Bubble Lab panel sizing containment', () => {
         act(() => {
             setBubbleLabEnabled(false);
             updateBubbleLabPrefs({ ...DEFAULT_PREFS });
+            resetBubbleLabConfigForTests();
         });
         clearInvalidFields();
         window.localStorage.removeItem(BUBBLE_LAB_ENABLED_KEY);
@@ -753,25 +800,30 @@ describe('Bubble Lab panel sizing containment', () => {
     });
 
     it('Addendum: duration offers ONLY the units the contract supports, with the verified bounds', async () => {
-        const patches = actionsSpy();
+        const patches = watchFamilyConfigPatches('over_under');
+        actionsSpy();
         await enableAndExpand();
         fireEvent.click(screen.getByRole('tab', { name: 'Trade' }));
         const unitSelect = screen.getByLabelText('Duration unit') as HTMLSelectElement;
         const valueInput = screen.getByLabelText('Duration value') as HTMLInputElement;
-        // rise_fall publishes the DURATION_UNIT_OPTIONS bounds for ticks.
+        // The fixture context carries no durationSupport, so the legacy static
+        // table applies — all five units with their historical bounds.
         expect([...unitSelect.options].map(option => option.value)).toEqual(['t', 's', 'm', 'h', 'd']);
         expect(valueInput.min).toBe('1');
-        expect(valueInput.max).toBe('10'); // getDurationLimits('rise_fall', 't') === DURATION_UNIT_OPTIONS t
+        expect(valueInput.max).toBe('10');
         expect(screen.queryByText('Editable on the Trade tab.')).not.toBeInTheDocument();
 
-        // Switching the unit patches BOTH the unit and a compliant value.
+        // Switching the unit patches BOTH the unit (and a compliant value when
+        // needed) — into Bubble Lab's OWN independent configuration.
         fireEvent.change(unitSelect, { target: { value: 's' } });
-        const unitPatch = patches.patches.find(patch => 'durationUnit' in patch) as Record<string, unknown>;
+        await waitFor(() => expect(patches.some(patch => 'durationUnit' in patch)).toBe(true));
+        const unitPatch = patches.find(patch => 'durationUnit' in patch) as Record<string, unknown>;
         expect(unitPatch.durationUnit).toBe('s');
     });
 
     it('Addendum: duration is editable on Settings too (restriction removed)', async () => {
-        const patches = actionsSpy();
+        const patches = watchFamilyConfigPatches('over_under');
+        actionsSpy();
         await enableAndExpand();
         fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
         const valueInput = screen.getByLabelText('Duration value') as HTMLInputElement;
@@ -779,6 +831,16 @@ describe('Bubble Lab panel sizing containment', () => {
         fireEvent.focus(valueInput);
         fireEvent.change(valueInput, { target: { value: '5' } });
         fireEvent.keyDown(valueInput, { key: 'Enter' });
-        expect(patches.patches).toEqual([{ purchaseDuration: 5 }]);
+        await waitFor(() => expect(patches).toEqual([{ purchaseDuration: 5 }]));
+    });
+
+    it('§1 INDEPENDENCE: the lab bridge exposes only execution actions (no config/selection path)', () => {
+        // The bridge's action surface is execution-only: start/stop/resetSession/sell.
+        // Configuration and selection flow exclusively through Bubble Lab's own
+        // store — the Trading Lab's shared state is structurally unreachable.
+        actionsSpy();
+        const actions = getBubbleLabActions();
+        expect(Object.keys(actions ?? {}).sort()).toEqual(['resetSession', 'sell', 'start', 'stop']);
+        unregisterBubbleLabSource();
     });
 });
