@@ -17,14 +17,17 @@ import {
     getBubbleLabActions,
     getBubbleLabContext,
     isBubbleLabMounted,
+    publishBubbleLabContext,
     pushBubbleLabEvent,
     registerBubbleLabSource,
     subscribeBubbleLab,
     TBubbleLabContext,
+    TBubbleLabDurationSupport,
     unregisterBubbleLabSource,
 } from '../bubble-lab-bridge';
 import {
     getBubbleLabConfigState,
+    patchBubbleLabConfig,
     resetBubbleLabConfigForTests,
     seedBubbleLabCatalog,
     subscribeBubbleLabConfig,
@@ -1022,5 +1025,206 @@ describe('Bubble Lab adaptive resizing (mobile resizing addendum)', () => {
         fireEvent.click(within(menu).getByRole('button', { name: 'Minimize to mascot' }));
         expect(screen.getByRole('button', { name: /Bubble Lab/ })).toBeInTheDocument();
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+});
+
+// ─── Contract ⇄ market ⇄ duration adaptation (Trading Lab parity) ─────────
+// The reported defect: selecting Rise/Fall Boom and Crash Indices in Bubble
+// Lab kept a foreign market and an unsupported duration, surfacing as
+// "Rise/Fall Boom and Crash Indices does not support this duration: the
+// duration must be between 1 and 10". These specs prove the overlay applies
+// the lab's own policy: the market moves onto the contract's scoped list,
+// the duration re-aligns to the market's advertised minimum WITH a visible
+// notice, Boom/Crash runs get their market stamp, a locked run is never
+// retargeted, and a user-committed invalid duration is never rewritten.
+describe('Bubble Lab contract ⇄ market ⇄ duration adaptation', () => {
+    const BC_LIST = [
+        { symbol: 'JD10', name: 'Boom 1000 Index', status: 'open' as const },
+        { symbol: 'JCR10', name: 'Crash 1000 Index', status: 'open' as const },
+    ];
+    const TICKS_SUPPORT: TBubbleLabDurationSupport = {
+        hidden: false,
+        units: [{ value: 't', label: 'Ticks' }],
+        limits: { t: { min: 1, max: 10 } },
+        allowed: { t: [{ min: 1, max: 10 }] },
+    };
+    const PENDING_SUPPORT: TBubbleLabDurationSupport = { hidden: false, units: [], limits: {}, allowed: null };
+
+    const bcContext = (overrides: Partial<TBubbleLabContext> = {}): TBubbleLabContext => {
+        // The lab composes ctx.config from Bubble Lab's OWN stored family
+        // configuration — mirror that exactly.
+        const storeFamily = ((getBubbleLabConfigState().configs as unknown as Record<string, Record<string, unknown>>)
+            .rise_fall_boom_crash ?? {}) as Record<string, unknown>;
+        return baseContext({
+            contractType: 'rise_fall_boom_crash',
+            contractLabel: 'Rise/Fall Boom and Crash Indices',
+            contractOptions: [
+                {
+                    value: 'rise_fall_boom_crash',
+                    label: 'Rise/Fall Boom and Crash Indices',
+                    uses_prediction: true,
+                    uses_digit_barrier: false,
+                    has_dedicated_controls: false,
+                },
+            ],
+            predictionOptions: [
+                { value: 'rise', label: 'Rise' },
+                { value: 'fall', label: 'Fall' },
+            ],
+            marketListScopedToContract: true,
+            marketOptions: BC_LIST,
+            durationSupport: PENDING_SUPPORT,
+            config: {
+                ...baseContext().config,
+                ...(storeFamily as unknown as TBubbleLabContext['config']),
+            },
+            ...overrides,
+        });
+    };
+
+    const seedBoomCrashStore = () => {
+        act(() => {
+            resetBubbleLabConfigForTests();
+            seedBubbleLabCatalog(
+                {
+                    rise_fall_boom_crash: {
+                        baseStake: 1,
+                        purchaseDuration: 30,
+                        durationUnit: 'm',
+                        prediction: 'rise',
+                    },
+                },
+                { contractType: 'rise_fall_boom_crash', symbol: 'R_100', barrierDigit: 0 }
+            );
+        });
+    };
+
+    beforeEach(() => {
+        window.localStorage.clear();
+        act(() => updateBubbleLabPrefs({ ...DEFAULT_PREFS, mascotX: 10, mascotY: 10, panelX: 10, panelY: 10 }));
+    });
+
+    afterEach(() => {
+        unregisterBubbleLabSource();
+        clearBubbleLabEvents();
+        act(() => {
+            setBubbleLabEnabled(false);
+            updateBubbleLabPrefs({ ...DEFAULT_PREFS });
+        });
+        clearInvalidFields();
+        resetBubbleLabConfigForTests();
+        window.localStorage.removeItem(BUBBLE_LAB_ENABLED_KEY);
+        window.localStorage.removeItem(BUBBLE_LAB_PREFS_KEY);
+    });
+
+    it('moves a foreign market onto the contract list, then re-aligns the duration with a notice', async () => {
+        seedBoomCrashStore();
+        registerBubbleLabSource({
+            getContext: () =>
+                bcContext({
+                    // The lab publishes the capability of the CURRENT bubble
+                    // market: pending until the selection is a Boom/Crash
+                    // market, then the provider's ticks ranges.
+                    ...(getBubbleLabConfigState().symbol === 'JD10'
+                        ? { symbol: 'JD10', symbolName: 'Boom 1000 Index', durationSupport: TICKS_SUPPORT }
+                        : { symbol: 'R_100', symbolName: 'Volatility 100 Index' }),
+                }),
+            getActions: () => ({}) as never,
+        });
+        act(() => setBubbleLabEnabled(true));
+        render(<BubbleLabOverlay />);
+
+        // Pass 1 — the market adaptation fires without any user interaction.
+        expect(getBubbleLabConfigState().symbol).toBe('JD10');
+
+        // Pass 2 — the lab publishes the new market's capability; the stored
+        // 30 Minutes is re-aligned to the market minimum (1 tick) and the
+        // Boom/Crash execution stamp follows the market.
+        act(() => {
+            publishBubbleLabContext(
+                bcContext({ symbol: 'JD10', symbolName: 'Boom 1000 Index', durationSupport: TICKS_SUPPORT })
+            );
+        });
+        const config = ((getBubbleLabConfigState().configs as unknown as Record<string, Record<string, unknown>>)
+            .rise_fall_boom_crash ?? {}) as Record<string, unknown>;
+        expect(config.purchaseDuration).toBe(1);
+        expect(config.durationUnit).toBe('t');
+        expect(config.boomCrashDurationMarketSymbol).toBe('JD10');
+
+        // The adaptation is announced — never silent (Trading Lab parity with
+        // reconcileBoomCrashDuration's ui.log.notify).
+        act(() => setBubbleLabEnabled(true));
+        const mascot = screen.getByRole('button', { name: /Bubble Lab/ });
+        fireEvent.pointerDown(mascot, { button: 0, pointerId: 9, clientX: 20, clientY: 20 });
+        fireEvent.pointerUp(mascot, { pointerId: 9 });
+        fireEvent.click(mascot);
+        await screen.findByRole('dialog', { name: 'Bubble Lab trading assistant' });
+        expect(
+            await screen.findByText(/Market changed to Boom 1000 Index; duration set to its minimum of 1 Ticks\./)
+        ).toBeInTheDocument();
+    });
+
+    it('never adapts while a run holds the selection lock', () => {
+        seedBoomCrashStore();
+        registerBubbleLabSource({
+            getContext: () => bcContext({ symbol: 'R_100', selectionLocked: true }),
+            getActions: () => ({}) as never,
+        });
+        act(() => setBubbleLabEnabled(true));
+        render(<BubbleLabOverlay />);
+        expect(getBubbleLabConfigState().symbol).toBe('R_100');
+        const config = ((getBubbleLabConfigState().configs as unknown as Record<string, Record<string, unknown>>)
+            .rise_fall_boom_crash ?? {}) as Record<string, unknown>;
+        expect(config.purchaseDuration).toBe(30);
+        expect(config.durationUnit).toBe('m');
+    });
+
+    it('keeps a valid duration and does not rewrite a later user-committed value', () => {
+        act(() => {
+            resetBubbleLabConfigForTests();
+            seedBubbleLabCatalog(
+                {
+                    rise_fall_boom_crash: {
+                        baseStake: 1,
+                        purchaseDuration: 5,
+                        durationUnit: 't',
+                        prediction: 'rise',
+                        boomCrashDurationMarketSymbol: 'JD10',
+                    },
+                },
+                { contractType: 'rise_fall_boom_crash', symbol: 'JD10', barrierDigit: 0 }
+            );
+        });
+        registerBubbleLabSource({
+            getContext: () =>
+                bcContext({ symbol: 'JD10', symbolName: 'Boom 1000 Index', durationSupport: TICKS_SUPPORT }),
+            getActions: () => ({}) as never,
+        });
+        act(() => setBubbleLabEnabled(true));
+        render(<BubbleLabOverlay />);
+        // Valid duration + fresh stamp: nothing is patched (no adaptation loop).
+        const config = () =>
+            ((getBubbleLabConfigState().configs as unknown as Record<string, Record<string, unknown>>)
+                .rise_fall_boom_crash ?? {}) as Record<string, unknown>;
+        expect(config().purchaseDuration).toBe(5);
+        expect(config().boomCrashDurationMarketSymbol).toBe('JD10');
+        // A later USER-COMMITTED edit (store patch through the draft-validation
+        // commit boundary) is NEVER rewritten by the adaptation: the
+        // selection/capability key did not change, so only the Start gate and
+        // the draft validation block — the user's value stays canonical.
+        act(() => {
+            patchBubbleLabConfig('rise_fall_boom_crash', { purchaseDuration: 30, durationUnit: 'm' });
+        });
+        act(() => {
+            publishBubbleLabContext(
+                bcContext({
+                    symbol: 'JD10',
+                    symbolName: 'Boom 1000 Index',
+                    durationSupport: TICKS_SUPPORT,
+                })
+            );
+        });
+        expect(config().purchaseDuration).toBe(30);
+        expect(config().durationUnit).toBe('m');
     });
 });

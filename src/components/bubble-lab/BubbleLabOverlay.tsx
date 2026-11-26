@@ -23,6 +23,11 @@ import { getTransactionIdentity } from '@/stores/transaction-identity';
 import { computeTransactionStatistics } from '@/stores/transactions-store';
 import { getSymbolDisplayNameSync } from '@/utils/symbol-display-name';
 import {
+    adaptBubbleLabMarketToContract,
+    describeDurationValidity,
+    reconcileBubbleLabDuration,
+} from './bubble-lab-adaptation';
+import {
     playBubbleLabPreview,
     SETTLEMENT_LOSS_SOUNDS,
     SETTLEMENT_WIN_SOUNDS,
@@ -138,36 +143,11 @@ const resolveDurationSupport = (context: TBubbleLabContext): TResolvedDurationSu
  * Reports the SAME verdict the lab's own purchase gate enforces (the gate
  * remains authoritative — an out-of-range value is visible but can never
  * reach a proposal).
+ *
+ * Implementation lives in bubble-lab-adaptation (shared with the contract ⇄
+ * market ⇄ duration reconciliation — ONE verdict source for render, gate
+ * notice and adaptation).
  */
-const describeDurationValidity = (
-    value: number,
-    unit: string,
-    limitsFor: (unit: string) => { min: number; max: number },
-    allowed: TBubbleLabDurationSupport['allowed']
-): { ok: boolean; reason: string } => {
-    const limits = limitsFor(unit);
-    if (!Number.isSafeInteger(value) || value < 1) {
-        return { ok: false, reason: 'the duration must be a whole number of at least 1' };
-    }
-    const ranges = allowed?.[unit];
-    if (ranges && ranges.length) {
-        const inside = ranges.some(range => value >= range.min && value <= range.max);
-        if (!inside) {
-            const bounds = ranges
-                .map(range => (range.min === range.max ? `${range.min}` : `${range.min}-${range.max}`))
-                .join(', ');
-            return {
-                ok: false,
-                reason: `the duration must be ${ranges.length === 1 ? `between ${ranges[0].min} and ${ranges[0].max}` : `one of: ${bounds}`}`,
-            };
-        }
-        return { ok: true, reason: '' };
-    }
-    if (value < limits.min || value > limits.max) {
-        return { ok: false, reason: `the duration must be between ${limits.min} and ${limits.max}` };
-    }
-    return { ok: true, reason: '' };
-};
 
 const MM_OPTIONS = [
     { value: 'none', label: 'None' },
@@ -722,7 +702,11 @@ const DurationFields: React.FC<{ context: TBubbleLabContext; idPrefix?: string }
 
 // ─── Trade tab ──────────────────────────────────────────────────────────
 
-const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void }> = ({ context, onStartIntent }) => {
+const TradeTab: React.FC<{
+    context: TBubbleLabContext;
+    onStartIntent: () => void;
+    adaptationNotice?: string | null;
+}> = ({ context, onStartIntent, adaptationNotice }) => {
     const actions = getBubbleLabActions();
     const config = context.config;
     // MASTER PRECISION AUDIT §1 — Bubble Lab's OWN selection controls. Edits
@@ -798,6 +782,15 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
                             <option value={context.symbol}>{context.symbolName || context.symbol}</option>
                         )}
                     </select>
+                    {/* Contract-scoped catalog (Trading Lab parity): while the
+                        provider discovery is in flight the list is empty — the
+                        reason is shown instead of an apparently broken select. */}
+                    {context.marketListScopedToContract && context.marketOptions.length === 0 && (
+                        <span className='bl-field__hint'>
+                            Discovering the markets this contract trades — the list appears as soon as the provider
+                            answers.
+                        </span>
+                    )}
                 </label>
                 <label className='bl-field'>
                     <FieldLabel>Contract / tool</FieldLabel>
@@ -919,14 +912,16 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
                     </button>
                 )}
             </div>
-            {invalidMessages.length > 0 && !context.session.isRunning && (
+            {(invalidMessages.length > 0 || durationBlocked) && !context.session.isRunning && (
                 <p className='bl-note bl-note--warn' role='alert'>
-                    Fix the highlighted fields — a trade cannot start with an invalid configuration.
+                    {invalidMessages.length > 0
+                        ? 'Fix the highlighted fields — a trade cannot start with an invalid configuration.'
+                        : `${context.contractLabel} does not support this duration: ${durationValidity.reason}. Adjust it — Bubble Lab never silently changes your selection.`}
                 </p>
             )}
-            {durationBlocked && !context.session.isRunning && (
-                <p className='bl-note bl-note--warn' role='status'>
-                    {`${context.contractLabel} does not support this duration: ${durationValidity.reason}. Adjust it — Bubble Lab never silently changes your selection.`}
+            {adaptationNotice && !context.session.isRunning && (
+                <p className='bl-note' role='status'>
+                    {adaptationNotice}
                 </p>
             )}
             {selectionLocked && (
@@ -946,7 +941,11 @@ const TradeTab: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void
 
 // ─── Settings tab ───────────────────────────────────────────────────────
 
-const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs }> = ({ context, prefs }) => {
+const SettingsTab: React.FC<{
+    context: TBubbleLabContext;
+    prefs: TBubbleLabPrefs;
+    adaptationNotice?: string | null;
+}> = ({ context, prefs, adaptationNotice }) => {
     const actions = getBubbleLabActions();
     const config = context.config;
     // MASTER PRECISION AUDIT §1 — edits land in Bubble Lab's OWN independent
@@ -968,6 +967,11 @@ const SettingsTab: React.FC<{ context: TBubbleLabContext; prefs: TBubbleLabPrefs
 
     return (
         <div className='bl-tab-body'>
+            {adaptationNotice && !context.session.isRunning && (
+                <p className='bl-note' role='status'>
+                    {adaptationNotice}
+                </p>
+            )}
             <div className='bl-grid bl-grid--two'>
                 <SelectInput
                     label='Stake basis'
@@ -1830,6 +1834,11 @@ const BubblePanel: React.FC<{
     onClearEvents: () => void;
     clearNote: boolean;
     clearLocked: boolean;
+    /** Contract ⇄ market ⇄ duration adaptation notice (Trading Lab parity):
+     *  the visible record of an automatic adaptation — market moved onto the
+     *  contract's own list, duration re-aligned to the market's capability.
+     *  Null when nothing was adapted. */
+    adaptationNotice: string | null;
     /** MOBILE RESIZING ADDENDUM — the panel's live adaptive layout tiers
      *  (width: normal | narrow | tiny | micro, height: comfortable | short |
      *  mini) driving the compact/adaptive layout classes. Pure presentation:
@@ -1867,6 +1876,7 @@ const BubblePanel: React.FC<{
     onClearEvents,
     clearNote,
     clearLocked,
+    adaptationNotice,
     widthTier,
     heightTier,
     isDragging,
@@ -2146,8 +2156,16 @@ const BubblePanel: React.FC<{
                         </p>
                     ) : (
                         <>
-                            {tab === 'trade' && <TradeTab context={context} onStartIntent={onStartIntent} />}
-                            {tab === 'settings' && <SettingsTab context={context} prefs={prefs} />}
+                            {tab === 'trade' && (
+                                <TradeTab
+                                    context={context}
+                                    onStartIntent={onStartIntent}
+                                    adaptationNotice={adaptationNotice}
+                                />
+                            )}
+                            {tab === 'settings' && (
+                                <SettingsTab context={context} prefs={prefs} adaptationNotice={adaptationNotice} />
+                            )}
                             {tab === 'stats' && (
                                 <StatsTab
                                     context={context}
@@ -2312,6 +2330,98 @@ const BubbleLabOverlay: React.FC = observer(() => {
     // The independent history scope lives in the store's state — referencing
     // it here keeps every scope consumer reactive to purchases and clears.
     void blConfigState.ownedContractIds.length;
+
+    // ── Contract ⇄ market ⇄ duration adaptation (Trading Lab parity) ──
+    // The lab card reconciles its own selection whenever the contract or
+    // market changes: the market list is the contract's own scoped list, and
+    // the duration is re-aligned to the market's advertised capability WITH A
+    // VISIBLE notice (reconcileBoomCrashDuration). Bubble Lab's independent
+    // selection now applies the SAME policy through the pure adaptation
+    // decisions, driven by the lab's published context:
+    //
+    //   • marketListScopedToContract + marketOptions → the market moves onto
+    //     the contract's own list when the current selection is not on it
+    //     (never while a run has the selection locked);
+    //   • durationSupport → the committed duration is re-aligned when it is
+    //     not valid for the current contract + market (unit still offered →
+    //     nearest valid value; unit gone → the market's advertised minimum);
+    //   • Boom/Crash executions additionally get the market identity stamped
+    //     (boomCrashDurationMarketSymbol) exactly like the lab's own patch.
+    //
+    // The reconciliation fires ONLY on selection/capability changes — a
+    // user-committed invalid duration is never rewritten under the user (the
+    // draft-validation gate still blocks Start until it is corrected). Every
+    // adaptation is announced through `adaptationNotice` — nothing is silent.
+    const [adaptationNotice, setAdaptationNotice] = useState<string | null>(null);
+    const adaptationContextRef = useRef<TBubbleLabContext | null>(null);
+    adaptationContextRef.current = context;
+    const adaptationConfigRef = useRef(blConfigState);
+    adaptationConfigRef.current = blConfigState;
+    const adaptationKey = useMemo(() => {
+        if (!context || context.selectionLocked) return null;
+        return JSON.stringify([
+            context.contractType,
+            context.symbol,
+            context.marketListScopedToContract
+                ? (context.marketOptions || []).map(option => `${option.symbol}:${option.status || ''}`)
+                : null,
+            context.durationSupport ?? null,
+        ]);
+    }, [context]);
+    const lastAdaptationKeyRef = useRef<string | null>(null);
+    const lastAdaptedSymbolRef = useRef<string | null>(null);
+    useEffect(() => {
+        if (!adaptationKey) return; // locked run or no context — never adapt underneath a session
+        if (lastAdaptationKeyRef.current === adaptationKey) return; // selection/capability unchanged
+        lastAdaptationKeyRef.current = adaptationKey;
+        const ctx = adaptationContextRef.current;
+        if (!ctx) return;
+        const notices: string[] = [];
+        // 1) Contract-scoped market list: a selection outside the contract's
+        //    own markets moves onto the list's first tradable market.
+        let marketAdapted = false;
+        if (ctx.marketListScopedToContract) {
+            const adaptation = adaptBubbleLabMarketToContract({
+                scopedList: ctx.marketOptions || [],
+                currentSymbol: ctx.symbol,
+                contractLabel: ctx.contractLabel,
+            });
+            if (adaptation.kind === 'update') {
+                setBubbleLabSymbol(adaptation.symbol);
+                notices.push(adaptation.notice);
+                marketAdapted = true;
+            }
+        }
+        // 2) Duration reconciliation — skipped in the pass that moved the
+        //    market: the next publish carries the NEW market's capability,
+        //    and the reconciliation must judge against that one.
+        if (!marketAdapted) {
+            const support = ctx.durationSupport;
+            if (support && !support.hidden && (support.units || []).length) {
+                const family = ctx.contractType as DigitContractType;
+                const familyConfig = adaptationConfigRef.current.configs[family];
+                const reconciliation = reconcileBubbleLabDuration({
+                    support,
+                    value: ctx.config.purchaseDuration,
+                    unit: ctx.config.durationUnit,
+                    stampSymbol: ctx.marketListScopedToContract ? ctx.symbol : undefined,
+                    currentStamp: familyConfig?.boomCrashDurationMarketSymbol,
+                    selectionChanged:
+                        lastAdaptedSymbolRef.current !== null && lastAdaptedSymbolRef.current !== ctx.symbol,
+                    marketName: ctx.symbolName,
+                });
+                if (reconciliation.kind === 'update') {
+                    // The adaptation units/values come from the lab's own
+                    // published capability (valid DurationUnits); the patch
+                    // shape mirrors the lab's reconcileBoomCrashDuration patch.
+                    patchBubbleLabConfig(family, reconciliation.patch as unknown as Partial<ContractTypeConfig>);
+                    if (reconciliation.notice) notices.push(reconciliation.notice);
+                }
+            }
+        }
+        lastAdaptedSymbolRef.current = ctx.symbol;
+        setAdaptationNotice(notices.length ? notices.join(' ') : null);
+    }, [adaptationKey]);
 
     const [surface, setSurface] = useState<TSurface>('collapsed');
     const [tab, setTab] = useState<TTab>((prefs.lastTab as TTab) || 'trade');
@@ -3043,6 +3153,7 @@ const BubbleLabOverlay: React.FC = observer(() => {
                         onClearEvents={clearPresentationHistory}
                         clearNote={clearNoteVisible}
                         clearLocked={clearLocked}
+                        adaptationNotice={adaptationNotice}
                         widthTier={widthTier}
                         heightTier={heightTier}
                         isDragging={isDragging}

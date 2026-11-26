@@ -124,6 +124,12 @@ export type TBubbleLabContext = {
      *  selection is locked so the running session's target can never be
      *  switched underneath it (the Start/Stop controls keep working). */
     selectionLocked?: boolean;
+    /** True when marketOptions is the CONTRACT'S OWN scoped list (e.g.
+     *  Rise/Fall Boom & Crash Indices → the discovered Boom/Crash indices),
+     *  not the shared full catalog. Bubble Lab applies the lab's contract
+     *  ⇄ market policy against a scoped list: a selection outside the list
+     *  adapts to the list's first tradable market (Trading Lab parity). */
+    marketListScopedToContract?: boolean;
 };
 
 export type TBubbleLabEventKind = 'settlement' | 'started' | 'stopped' | 'error' | 'info';
@@ -268,6 +274,7 @@ const isSameContext = (a: TBubbleLabContext, b: TBubbleLabContext) =>
     a.barrierDigit === b.barrierDigit &&
     a.startBlockReason === b.startBlockReason &&
     Boolean(a.selectionLocked) === Boolean(b.selectionLocked) &&
+    Boolean(a.marketListScopedToContract) === Boolean(b.marketListScopedToContract) &&
     shallowEqual(a.config, b.config) &&
     shallowEqual(a.session, b.session) &&
     jsonEqual(a.contractOptions, b.contractOptions) &&

@@ -5563,10 +5563,21 @@ const DigitTradingLabInner = () => {
     // stream on entry and restores the previous market on leave. It never
     // changes the active market while any strategy is running.
     const boomCrashConfig = configs[RISE_FALL_BOOM_CRASH];
-    const boomCrashDiscoveryState = useBoomCrashDiscovery(
-        contractType === RISE_FALL_BOOM_CRASH || sessions[RISE_FALL_BOOM_CRASH].isRunning,
-        client.loginid
+    // Bubble Lab's OWN selection can trade Rise/Fall Boom & Crash
+    // independently of this page's card (MASTER PRECISION AUDIT §1). The
+    // provider capability list is the same public discovery the card uses —
+    // run it whenever EITHER surface selects the contract (or its run is
+    // active), so Bubble Lab's market list and duration capability stay
+    // live even when this page shows another tool.
+    const bubbleSelectedContractForDiscovery = useSyncExternalStore(
+        subscribeBubbleLabConfig,
+        () => getBubbleLabConfigState().contractType
     );
+    const boomCrashDiscoveryActive =
+        contractType === RISE_FALL_BOOM_CRASH ||
+        bubbleSelectedContractForDiscovery === RISE_FALL_BOOM_CRASH ||
+        sessions[RISE_FALL_BOOM_CRASH].isRunning;
+    const boomCrashDiscoveryState = useBoomCrashDiscovery(boomCrashDiscoveryActive, client.loginid);
     const boomCrashDiscoveryRef = useRef(boomCrashDiscoveryState);
     boomCrashDiscoveryRef.current = boomCrashDiscoveryState;
     // The run that already got the "waiting for verification" note.
@@ -14669,6 +14680,11 @@ const DigitTradingLabInner = () => {
             configByContract: configs as unknown as Record<string, Record<string, unknown>>,
             // A bubble-origin run is active: selection is locked to the run.
             selectionLocked: bubbleSelectionLocked,
+            // Contract-scoped market catalog flag (Trading Lab parity): the
+            // published list is the CONTRACT'S OWN markets — Bubble Lab keeps
+            // its selection on that list and re-aligns its duration with the
+            // selected market's capability, exactly like this page's card.
+            marketListScopedToContract: blContractType === RISE_FALL_BOOM_CRASH,
         };
     }, [
         blBarrier,
