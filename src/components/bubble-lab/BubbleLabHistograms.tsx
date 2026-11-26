@@ -24,6 +24,19 @@
 //
 // Contracts WITHOUT an existing Trading Lab histogram render an accurate
 // unavailable state (§5.5) — nothing is fabricated.
+//
+// BYTE-TO-BYTE DISPLAY PARITY: the reused cards receive the Trading Lab's
+// OWN persistenceKey per contract family (HISTOGRAM_OPEN_STORAGE_PREFIX +
+// the family the lab itself keys by). The expanded/collapsed state and every
+// per-section window preference therefore read and write THE SAME storage
+// the Trading Lab reads and writes — a card expanded in the lab is expanded
+// here, a card collapsed there is collapsed here, identical for each
+// specified contract. No Bubble Lab namespace, no drift, no duplication.
+//
+// NO EXIT CHROME: the established section tabs (Trade / Settings / Stats /
+// Alerts / Histograms) are the navigation — an in-section Exit row would
+// only consume vertical space that belongs to the charts. The Histograms
+// section renders the histograms and nothing else.
 
 import React, { useMemo, useSyncExternalStore } from 'react';
 import {
@@ -34,6 +47,7 @@ import type { DigitContractType } from '@/pages/digit-trading-lab/digit-trading-
 import {
     type DistributionSnapshotLike,
     EvenOddHistogramCard,
+    HISTOGRAM_OPEN_STORAGE_PREFIX,
     MatchDiffersHistogramCard,
     OverUnderBarrierHistogramCard,
     OverUnderHistogramCard,
@@ -43,12 +57,6 @@ import { createMatchesDistribution } from '@/pages/digit-trading-lab/matches-too
 import type { PercentageRank } from '@/pages/digit-trading-lab/strategy-builder-engine';
 import type { TBubbleLabContext } from './bubble-lab-bridge';
 import { getBubbleLabConfigState, getEmptyBubbleLabConfigState, subscribeBubbleLabConfig } from './bubble-lab-config';
-
-// ─── Histogram-focused view chrome (Phase 7) ────────────────────────────
-// A minimal, always-reachable Exit control above the charts: returns to the
-// previous Bubble Lab section (pure tab switch — configuration, subscriptions
-// and any active trading state are untouched). No large section headings; the
-// visualization itself is the content.
 
 // ─── Contract → histogram coverage (§5.4/§5.5) ─────────────────────────
 
@@ -148,7 +156,7 @@ const BubbleLabDistributionPanel: React.FC<{
             sections={sections}
             distribution={hasData ? distribution : undefined}
             tickCount={ticks}
-            persistenceKey={`bubble_lab_histogram_open.${context.contractType}`}
+            persistenceKey={`${HISTOGRAM_OPEN_STORAGE_PREFIX}${context.contractType}`}
         />
     );
 };
@@ -180,7 +188,7 @@ const BubbleLabHistogramPanel: React.FC<{ context: TBubbleLabContext }> = ({ con
                               ? 'over'
                               : null
                     }
-                    persistenceKey='bubble_lab_histogram_open.over_under'
+                    persistenceKey={`${HISTOGRAM_OPEN_STORAGE_PREFIX}over_under`}
                 />
             );
         case 'ou_barrier':
@@ -207,12 +215,14 @@ const BubbleLabHistogramPanel: React.FC<{ context: TBubbleLabContext }> = ({ con
                 />
             );
         case 'even_odd':
-            return <EvenOddHistogramCard tickCount={ticks} persistenceKey='bubble_lab_histogram_open.even_odd' />;
+            return (
+                <EvenOddHistogramCard tickCount={ticks} persistenceKey={`${HISTOGRAM_OPEN_STORAGE_PREFIX}even_odd`} />
+            );
         case 'matches_differs':
             return (
                 <MatchDiffersHistogramCard
                     tickCount={ticks}
-                    persistenceKey='bubble_lab_histogram_open.matches_differs'
+                    persistenceKey={`${HISTOGRAM_OPEN_STORAGE_PREFIX}matches_differs`}
                 />
             );
         case 'rise_fall':
@@ -220,7 +230,7 @@ const BubbleLabHistogramPanel: React.FC<{ context: TBubbleLabContext }> = ({ con
                 <RiseFallHistogramCard
                     quotes={analysis.quotes}
                     tickCount={ticks}
-                    persistenceKey={`bubble_lab_histogram_open.${context.contractType}`}
+                    persistenceKey={`${HISTOGRAM_OPEN_STORAGE_PREFIX}${context.contractType}`}
                 />
             );
         default:
@@ -233,34 +243,8 @@ const BubbleLabHistogramPanel: React.FC<{ context: TBubbleLabContext }> = ({ con
  * ONLY while displayed (the section renders only when its tab is active) and
  * streams EXACTLY Bubble Lab's selected market.
  */
-export const BubbleLabHistograms: React.FC<{ context: TBubbleLabContext; onExit?: () => void }> = ({
-    context,
-    onExit,
-}) => (
+export const BubbleLabHistograms: React.FC<{ context: TBubbleLabContext }> = ({ context }) => (
     <div className='bl-histograms'>
-        {onExit && (
-            <div className='bl-histograms__chrome'>
-                <button
-                    type='button'
-                    className='bl-btn bl-btn--ghost bl-btn--small bl-histograms__exit'
-                    onClick={onExit}
-                    title='Exit Histograms — return to the previous section'
-                >
-                    <svg viewBox='0 0 24 24' aria-hidden='true'>
-                        <path
-                            d='M14.5 6 8.5 12l6 6'
-                            fill='none'
-                            stroke='currentColor'
-                            strokeWidth='1.8'
-                            strokeLinecap='round'
-                            strokeLinejoin='round'
-                        />
-                    </svg>
-                    Exit
-                </button>
-                <span className='bl-histograms__market'>{context.symbolName || context.symbol}</span>
-            </div>
-        )}
         <DigitAnalysisProvider symbol={context.symbol}>
             <BubbleLabHistogramPanel context={context} />
         </DigitAnalysisProvider>

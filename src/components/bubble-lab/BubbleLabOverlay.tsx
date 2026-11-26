@@ -1927,9 +1927,6 @@ const BubblePanel: React.FC<{
     isDragging: boolean;
     reducedMotion: boolean;
     keyboardMove: (dx: number, dy: number) => void;
-    /** PHASE 7 — compact Exit control target: returns to the section the
-     *  user was on before opening Histograms (config/session untouched). */
-    onExitHistograms: () => void;
 }> = ({
     context,
     expression,
@@ -1963,7 +1960,6 @@ const BubblePanel: React.FC<{
     isDragging,
     reducedMotion,
     keyboardMove,
-    onExitHistograms,
 }) => {
     const tabs: { id: TTab; label: string }[] = [
         { id: 'trade', label: 'Trade' },
@@ -2274,16 +2270,15 @@ const BubblePanel: React.FC<{
                                     clearLocked={clearLocked}
                                 />
                             )}
-                            {tab === 'histograms' && (
-                                <BubbleLabHistograms context={context} onExit={onExitHistograms} />
-                            )}
+                            {tab === 'histograms' && <BubbleLabHistograms context={context} />}
                         </>
                     )}
                 </div>
-                {/* PHASE 7 — histogram-focused view: on the Histograms tab
-                    the rail steps aside so the Major/Mirror histograms get the
-                    ENTIRE viewing area (pure presentation — no data, session
-                    or configuration impact). */}
+                {/* HISTOGRAM-FOCUSED VIEW — on the Histograms tab the rail
+                    steps aside so the histograms get the ENTIRE viewing area;
+                    the section tabs above remain the navigation in and out
+                    (pure presentation — no data, session or configuration
+                    impact). */}
                 {context && tab !== 'histograms' && (
                     <aside className='bl-panel__rail' aria-label='Live performance and recent events'>
                         <div className='bl-card'>
@@ -2592,17 +2587,6 @@ const BubbleLabOverlay: React.FC = observer(() => {
 
     const [surface, setSurface] = useState<TSurface>('collapsed');
     const [tab, setTab] = useState<TTab>((prefs.lastTab as TTab) || 'trade');
-    // PHASE 7 — the Histograms Exit control returns to the section the user
-    // came from (a pure tab switch: no remount, no data or session change).
-    const lastNonHistogramTabRef = useRef<TTab>('trade');
-    useEffect(() => {
-        if (tab !== 'histograms') lastNonHistogramTabRef.current = tab;
-    }, [tab]);
-    const exitHistograms = useCallback(() => {
-        const target = lastNonHistogramTabRef.current === 'histograms' ? 'trade' : lastNonHistogramTabRef.current;
-        setTab(target);
-        updateBubbleLabPrefs({ lastTab: target });
-    }, []);
     const [statsSubview, setStatsSubview] = useState<TStatsSubview>('summary');
     const [filter, setFilter] = useState<TAlertFilter>('all');
     const [expression, setExpression] = useState<TExpression>('idle');
@@ -3337,7 +3321,6 @@ const BubbleLabOverlay: React.FC = observer(() => {
                         isDragging={isDragging}
                         reducedMotion={reducedMotion}
                         keyboardMove={panelKeyboardMove}
-                        onExitHistograms={exitHistograms}
                     />
                 </div>
             )}

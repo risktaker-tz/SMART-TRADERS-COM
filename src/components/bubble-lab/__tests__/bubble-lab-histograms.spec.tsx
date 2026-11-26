@@ -17,7 +17,7 @@ import {
 } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import { createMatchesDistribution } from '@/pages/digit-trading-lab/matches-tool-engine';
 import { render, screen } from '@testing-library/react';
-import { act } from '@testing-library/react';
+import { act, fireEvent } from '@testing-library/react';
 import type { TBubbleLabContext } from '../bubble-lab-bridge';
 import { getBubbleLabConfigState, resetBubbleLabConfigForTests, seedBubbleLabCatalog } from '../bubble-lab-config';
 import {
@@ -224,6 +224,55 @@ describe('Histograms — live section rendering', () => {
         );
         // The mocked provider is the one the section mounts (socket-free).
         expect(rendered).toBe(true);
+    });
+});
+
+describe('Histograms — byte-to-byte display parity with the Trading Lab', () => {
+    // The reused cards MUST consume the Trading Lab's OWN storage keys per
+    // contract family (HISTOGRAM_OPEN_STORAGE_PREFIX + family): a card
+    // expanded in the lab is expanded here, a card collapsed there is
+    // collapsed here, and a toggle in either place writes the SAME key.
+    const RF_KEY = 'digit_trading_lab_histogram_open.rise_fall';
+
+    const renderSection = () =>
+        render(
+            <BubbleLabHistograms context={contextFixture({ contractType: 'rise_fall', contractLabel: 'Rise/Fall' })} />
+        );
+
+    beforeEach(() => {
+        window.localStorage.clear();
+    });
+
+    afterEach(() => {
+        window.localStorage.clear();
+    });
+
+    it('expanded exactly as the lab left it: the stored lab key renders the full chart body', () => {
+        window.localStorage.setItem(RF_KEY, '1'); // what an expanded lab card stores
+        const { container } = renderSection();
+        expect(screen.getByText('Rise/Fall Histogram')).toBeInTheDocument();
+        // The lab card's dual PRIMARY/CONFIRMATION body — not just the title.
+        expect(container.querySelector('.dtl__histogram-dual')).not.toBeNull();
+        expect(screen.getByText('PRIMARY / MAJOR DISTRIBUTION')).toBeInTheDocument();
+        expect(screen.getByText('CONFIRMATION DISTRIBUTION')).toBeInTheDocument();
+    });
+
+    it('collapsed exactly as the lab left it: no stored value keeps the lab default (collapsed)', () => {
+        const { container } = renderSection();
+        expect(screen.getByText('Rise/Fall Histogram')).toBeInTheDocument();
+        expect(container.querySelector('.dtl__histogram-dual')).toBeNull();
+    });
+
+    it('a Bubble Lab toggle writes the SAME storage key the Trading Lab reads', () => {
+        window.localStorage.setItem(RF_KEY, '1');
+        const { unmount } = renderSection();
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse Rise/Fall Histogram' }));
+        expect(window.localStorage.getItem(RF_KEY)).toBe('0');
+        unmount();
+        // And the lab's own reading convention ('1' = open) restores it.
+        window.localStorage.setItem(RF_KEY, '1');
+        renderSection();
+        expect(screen.getByText('PRIMARY / MAJOR DISTRIBUTION')).toBeInTheDocument();
     });
 });
 

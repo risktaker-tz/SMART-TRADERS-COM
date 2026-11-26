@@ -1,12 +1,14 @@
-// PHASE 8 — TRADE AREA STAKE MODES + PHASE 7 — HISTOGRAM-FOCUSED VIEW.
+// PHASE 8 — TRADE AREA STAKE MODES + HISTOGRAM-FOCUSED VIEW.
 //
 // Trade Area must support BOTH stake modes (fixed / balance percentage)
 // directly, bound to the SAME authoritative model Trade Settings edits (the
 // two areas can never diverge), with the percentage mode showing the
 // effective monetary stake computed by THE ONE execution formula. The
 // Histograms section must give the charts the whole viewing area (the side
-// rail steps aside) and provide a compact Exit control back to the previous
-// section — pure presentation, zero data or session impact.
+// rail steps aside) — and the established section tabs (Trade / Settings /
+// Stats / Alerts / Histograms) are the ONLY navigation in and out: no
+// in-section Exit control consuming chart space — pure presentation, zero
+// data or session impact.
 
 import { mockStore, StoreProvider } from '@/hooks/useStore';
 import { mock_ws } from '@/utils/mock';
@@ -264,8 +266,7 @@ describe('Histogram-focused view (Phase 7)', () => {
         window.localStorage.removeItem(BUBBLE_LAB_PREFS_KEY);
     });
 
-    it('the rail steps aside on Histograms and the compact Exit returns to the previous section', async () => {
-        // Enter from Settings so the Exit target is verifiable.
+    it('the rail steps aside on Histograms and the section tabs are the navigation in and out', async () => {
         await enableAndExpand();
         fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
 
@@ -274,13 +275,14 @@ describe('Histogram-focused view (Phase 7)', () => {
 
         fireEvent.click(screen.getByRole('tab', { name: 'Histograms' }));
 
-        // PHASE 7 — the histogram owns the viewing area: no rail beside it,
-        // and the compact Exit control + market identity are visible.
+        // The histogram owns the viewing area: no rail beside it, and NO
+        // Exit control — the tabs above are the escape routes, the freed
+        // row's space belongs to the charts.
         expect(screen.queryByLabelText('Live performance and recent events')).not.toBeInTheDocument();
-        const exit = screen.getByRole('button', { name: /Exit/ });
-        expect(exit).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Exit/i })).not.toBeInTheDocument();
 
-        fireEvent.click(exit);
+        // A section tab returns — the established navigation, unchanged.
+        fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
         expect(screen.getByRole('tab', { name: 'Settings' })).toHaveAttribute('aria-selected', 'true');
         expect(screen.getByLabelText('Live performance and recent events')).toBeInTheDocument();
 
