@@ -48,6 +48,15 @@ export type TBubbleLabConfigState = {
     configs: Partial<Record<DigitContractType, ContractTypeConfig>>;
     /** Contracts purchased by Bubble Lab-origin runs (independent history scope). */
     ownedContractIds: string[];
+    /** BIDIRECTIONAL SYNC (MASTER INTEGRATION §3) — which surface produced
+     *  the latest configuration change. 'bubble' = a Bubble Lab edit (the lab
+     *  mirrors it); 'lab' = a lab-side edit or reconciliation propagated here
+     *  (the lab never mirrors it back — loop guard). Selection APIs do not
+     *  touch this tag. Not persisted-relevant: consumed within the session. */
+    lastEditor: 'bubble' | 'lab' | null;
+    /** Monotonic configuration-change counter (event-driven sync: consumers
+     *  process each revision exactly once). */
+    revision: number;
 };
 
 const EMPTY_STATE: TBubbleLabConfigState = {
@@ -57,6 +66,8 @@ const EMPTY_STATE: TBubbleLabConfigState = {
     barrierDigit: 0,
     configs: {},
     ownedContractIds: [],
+    lastEditor: null,
+    revision: 0,
 };
 
 let state: TBubbleLabConfigState = loadState();
@@ -89,6 +100,10 @@ function loadState(): TBubbleLabConfigState {
             ownedContractIds: Array.isArray(parsed.ownedContractIds)
                 ? parsed.ownedContractIds.filter(id => typeof id === 'string' && id).slice(-OWNED_CONTRACT_IDS_LIMIT)
                 : [],
+            // Editor tag / revision are session-scoped sync metadata — never
+            // restored from storage (a stale tag must not gate fresh syncs).
+            lastEditor: null,
+            revision: 0,
         };
     } catch {
         return { ...EMPTY_STATE };
@@ -97,7 +112,10 @@ function loadState(): TBubbleLabConfigState {
 
 const persist = () => {
     try {
-        window.localStorage?.setItem(BUBBLE_LAB_CONFIG_STORAGE_KEY, JSON.stringify(state));
+        // Sync metadata (lastEditor/revision) is session-scoped — stripped
+        // from the persisted snapshot.
+        const { lastEditor: _lastEditor, revision: _revision, ...persistent } = state;
+        window.localStorage?.setItem(BUBBLE_LAB_CONFIG_STORAGE_KEY, JSON.stringify(persistent));
     } catch {
         /* session-only fallback — configuration still applies for this session */
     }
@@ -124,10 +142,11 @@ export const getEmptyBubbleLabConfigState = (): TBubbleLabConfigState => EMPTY_S
 /**
  * ONE-TIME seed from the Trading Lab's published per-family catalog. The
  * lab's CURRENT selection (contract/market/barrier) materializes as Bubble
- * Lab's own starting selection — a one-time snapshot, never a live link.
- * Later calls are ignored: after this moment the two surfaces are
- * independent — Trading Lab edits never propagate and Bubble Lab edits
- * never leak back.
+ * Lab's own starting selection — a one-time snapshot that establishes the
+ * per-family configuration BASE. Afterwards the surfaces stay independent in
+ * SELECTION (each keeps its own contract/market/barrier), while family
+ * configuration EDITS propagate bidirectionally with explicit source tags
+ * (patchBubbleLabConfig / applyLabFamilyPatch — MASTER INTEGRATION §3).
  */
 export const seedBubbleLabCatalog = (
     catalog: Record<string, Partial<ContractTypeConfig>>,
@@ -150,6 +169,8 @@ export const seedBubbleLabCatalog = (
             null,
         symbol: selection?.symbol || null,
         barrierDigit: Number.isFinite(selection?.barrierDigit) ? Number(selection?.barrierDigit) : 0,
+        lastEditor: null,
+        revision: state.revision + 1,
     });
     return true;
 };
@@ -191,16 +212,67 @@ export const setBubbleLabBarrierDigit = (digit: number) => {
 };
 
 /**
- * Patches Bubble Lab's OWN configuration for its selected family. Never
- * reaches the Trading Lab's stored configuration.
+ * Patches Bubble Lab's configuration for `family`, tagged as a BUBBLE edit.
+ * BIDIRECTIONAL SYNC (MASTER INTEGRATION §3): the Trading Lab mirrors
+ * bubble-tagged changes into its own per-family configuration; this tag is
+ * the loop guard — a lab-side propagation (applyLabFamilyPatch) is never
+ * mirrored back.
  */
 export const patchBubbleLabConfig = (family: DigitContractType, patch: Partial<ContractTypeConfig>) => {
     if (!family || !patch || typeof patch !== 'object') return;
     const current = state.configs[family] ?? DEFAULT_CONFIG;
+    if (!configPatchChangesValue(current, patch)) return;
     setState({
         ...state,
         configs: { ...state.configs, [family]: { ...current, ...patch } },
+        lastEditor: 'bubble',
+        revision: state.revision + 1,
     });
+};
+
+/** Deep-enough equality for config values (arrays/objects compared by JSON). */
+const configValueEqual = (left: unknown, right: unknown): boolean => {
+    if (left === right) return true;
+    if (typeof left === 'object' && typeof right === 'object' && left !== null && right !== null) {
+        try {
+            return JSON.stringify(left) === JSON.stringify(right);
+        } catch {
+            return false;
+        }
+    }
+    return false;
+};
+
+/** True when at least one patch key differs from the current value. */
+const configPatchChangesValue = (
+    current: ContractTypeConfig,
+    patch: Partial<ContractTypeConfig>
+): boolean =>
+    (Object.keys(patch) as Array<keyof ContractTypeConfig>).some(
+        key => !configValueEqual(current[key], patch[key])
+    );
+
+/**
+ * BIDIRECTIONAL SYNC (MASTER INTEGRATION §3.2) — merges a LAB-side family
+ * configuration change into this store, tagged 'lab'. Value-equal calls are
+ * a strict no-op (an echoed patch can never bump the revision or flip the
+ * editor tag), so lab→bubble→lab propagation always terminates.
+ * Returns true when the store actually changed. Selection (contract/market/
+ * barrier) is NEVER touched here — the frozen run snapshot and the user's
+ * selection stay authoritative (§3.4 active-execution separation).
+ */
+export const applyLabFamilyPatch = (family: DigitContractType, patch: Partial<ContractTypeConfig>): boolean => {
+    if (!family || !patch || typeof patch !== 'object') return false;
+    const current = state.configs[family];
+    if (!current) return false; // unknown family — the one-time seed owns first materialization
+    if (!configPatchChangesValue(current, patch)) return false;
+    setState({
+        ...state,
+        configs: { ...state.configs, [family]: { ...current, ...patch } },
+        lastEditor: 'lab',
+        revision: state.revision + 1,
+    });
+    return true;
 };
 
 /** Records a contract purchased by a Bubble Lab-origin run (history scope). */

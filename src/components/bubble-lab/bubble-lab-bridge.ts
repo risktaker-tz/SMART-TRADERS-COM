@@ -89,6 +89,25 @@ export type TBubbleLabDurationSupport = {
     allowed: Record<string, TBubbleLabDurationRange[]> | null;
 };
 
+export type TBubbleLabLabSelection = {
+    /** The Trading Lab's OWN active card contract family. */
+    contractType: string;
+    /** The Trading Lab page's selected market. */
+    symbol: string;
+    /** The Trading Lab's shared digit barrier. */
+    barrierDigit: number;
+};
+
+export type TBubbleLabLabAnalysis = {
+    /** The lab's general "Ticks to Analyse" configuration (histogram fidelity:
+     *  PRIMARY sections resolve from it exactly like the lab's own cards). */
+    tickCount: number;
+    /** The lab's O/U barrier mode ('manual' | 'ranked'). */
+    barrierMode: string;
+    /** The lab's ranked-barrier selection ('most_1' … 'least_3'). */
+    barrierRank: string;
+};
+
 export type TBubbleLabContext = {
     /** Canonical identity of the account the context belongs to. */
     loginid: string;
@@ -130,6 +149,17 @@ export type TBubbleLabContext = {
      *  ⇄ market policy against a scoped list: a selection outside the list
      *  adapts to the list's first tradable market (Trading Lab parity). */
     marketListScopedToContract?: boolean;
+    /** The Trading Lab's OWN selection (active card + page market + shared
+     *  digit barrier). BIDIRECTIONAL SYNC §3.2: when the lab user CHANGES it,
+     *  Bubble Lab's unlocked selection follows (change-event driven — the
+     *  overlay never retro-applies a first observation, and a locked run is
+     *  never retargeted). Selection never flows bubble→lab (§3.3 reflects
+     *  configuration, not the lab's active card). */
+    labSelection?: TBubbleLabLabSelection;
+    /** The lab's shared analysis settings (Ticks to Analyse, O/U barrier
+     *  mode/rank) — published so the Histograms section resolves its windows
+     *  from the SAME configuration the lab's own cards render (§5.6). */
+    labAnalysis?: TBubbleLabLabAnalysis;
 };
 
 export type TBubbleLabEventKind = 'settlement' | 'started' | 'stopped' | 'error' | 'info';
@@ -275,6 +305,8 @@ const isSameContext = (a: TBubbleLabContext, b: TBubbleLabContext) =>
     a.startBlockReason === b.startBlockReason &&
     Boolean(a.selectionLocked) === Boolean(b.selectionLocked) &&
     Boolean(a.marketListScopedToContract) === Boolean(b.marketListScopedToContract) &&
+    jsonEqual(a.labSelection ?? null, b.labSelection ?? null) &&
+    jsonEqual(a.labAnalysis ?? null, b.labAnalysis ?? null) &&
     shallowEqual(a.config, b.config) &&
     shallowEqual(a.session, b.session) &&
     jsonEqual(a.contractOptions, b.contractOptions) &&

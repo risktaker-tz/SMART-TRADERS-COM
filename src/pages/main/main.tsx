@@ -1,9 +1,9 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
 import classNames from 'classnames';
+import { CreditCard, FlaskConical, Radar, Trophy } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
+import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
-import { applyScopedThemePreset } from '@/utils/theme-presets';
 import ChunkLoader from '@/components/loader/chunk-loader';
 import DesktopWrapper from '@/components/shared_ui/desktop-wrapper';
 import Dialog from '@/components/shared_ui/dialog';
@@ -23,6 +23,8 @@ import {
     enableUrlParameterApplication,
     setupTradeTypeChangeListener,
 } from '@/utils/blockly-url-param-handler';
+import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
+import { applyScopedThemePreset } from '@/utils/theme-presets';
 import {
     checkAndShowTradeTypeModal,
     getModalState,
@@ -35,20 +37,19 @@ import {
     LabelPairedChartLineCaptionRegularIcon,
     LabelPairedChartMixedCaptionRegularIcon,
     LabelPairedChartTradingviewMdRegularIcon,
-    LabelPairedObjectsColumnCaptionRegularIcon,
-    LabelPairedPuzzlePieceTwoCaptionBoldIcon,
     LabelPairedCircleStarCaptionRegularIcon,
     LabelPairedCopySmRegularIcon,
+    LabelPairedObjectsColumnCaptionRegularIcon,
+    LabelPairedPuzzlePieceTwoCaptionBoldIcon,
 } from '@deriv/quill-icons/LabelPaired';
-import { CreditCard, Trophy, FlaskConical, Radar } from 'lucide-react';
 import { LegacyHomeNewIcon } from '@deriv/quill-icons/Legacy';
 import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
 import RunPanel from '../../components/run-panel';
 import ChartModal from '../chart/chart-modal';
 import Dashboard from '../dashboard';
-import Home from '../home';
 import RunStrategy from '../dashboard/run-strategy';
+import Home from '../home';
 import { RENDERED_TAB_ORDER } from './navigation-tabs';
 import './main.scss';
 
@@ -121,6 +122,39 @@ const AppWrapper = observer(() => {
     const is_home_focused = active_tab === HOME;
     const is_dashboard_focused = active_tab === DASHBOARD;
     const is_payments_focused = active_tab === DBOT_TABS.PAYMENTS;
+
+    // ── Trading Lab keep-alive mount (MASTER INTEGRATION §6.6 — global
+    // session ownership) ──
+    // The shared Tabs host UNMOUNTS the inactive tab's content
+    // (shared_ui/tabs renders only the active child). For the Trading Lab
+    // that unmount previously stopped every Bubble Lab-origin session, tore
+    // down the bubble-lab bridge, its tick stream and its scanner effects —
+    // exactly the "trading stops because a route changed" behavior §6.6
+    // forbids.
+    //
+    // Once the lab tab is activated for the first time, the lab is mounted
+    // PERSISTENTLY through a portal whose target follows the tab pane:
+    //
+    //   • lab tab active   → target is the anchor div INSIDE the tab pane
+    //     (the lab occupies exactly the pane it always did);
+    //   • any other tab    → target is a hidden host (display:none) — the
+    //     component tree stays MOUNTED, so its execution sessions, scanner
+    //     subscriptions, settlement tracking, tick stream and Bubble Lab's
+    //     bridge keep running across navigation (§6.4), and returning to
+    //     the tab neither duplicates nor restarts anything.
+    //
+    // React 18 portals RE-PARENT the existing DOM on a container change —
+    // the component instance and all its state survive. This is a mount
+    // LIFETIME change only: the lab's own semantics (start/stop, layout,
+    // execution) are untouched.
+    const [labKeepAliveAnchor, setLabKeepAliveAnchor] = useState<HTMLElement | null>(null);
+    const [isLabKeepAliveMounted, setIsLabKeepAliveMounted] = useState(false);
+    const [labKeepAliveHost, setLabKeepAliveHost] = useState<HTMLDivElement | null>(null);
+    const isLabTabActive = active_tab === DBOT_TABS.DIGIT_TRADING_LAB;
+    useEffect(() => {
+        if (isLabTabActive) setIsLabKeepAliveMounted(true);
+    }, [isLabTabActive]);
+    const labKeepAliveTarget = isLabTabActive ? labKeepAliveAnchor : labKeepAliveHost;
 
     const getSafeHomeSearch = () => {
         const params = new URLSearchParams(window.location.search);
@@ -582,11 +616,16 @@ const AppWrapper = observer(() => {
                                 }
                                 id='id-digit-trading-lab'
                             >
-                                <Suspense
-                                    fallback={<ChunkLoader message={localize('Please wait, loading trading lab...')} />}
-                                >
-                                    <DigitTradingLab />
-                                </Suspense>
+                                {/* Keep-alive anchor (MASTER INTEGRATION §6.6): the
+                                    lab renders INTO this pane through the persistent
+                                    portal below. This div carries no lab state —
+                                    switching tabs merely moves the existing DOM back
+                                    into the hidden host; the session never stops. */}
+                                <div
+                                    ref={setLabKeepAliveAnchor}
+                                    className='main__lab-keepalive-anchor'
+                                    aria-hidden={!isLabTabActive || undefined}
+                                />
                             </div>
                             <div
                                 label={
@@ -722,7 +761,31 @@ const AppWrapper = observer(() => {
                                 ) : null}
                             </div>
                         </Tabs>
+                        {/* Trading Lab keep-alive portal — rendered once the lab tab
+                            has been activated; lives in the tab pane while that tab
+                            is active and in the hidden host otherwise (state and DOM
+                            preserved across the move — MASTER INTEGRATION §6.6). */}
+                        {isLabKeepAliveMounted &&
+                            labKeepAliveTarget &&
+                            createPortal(
+                                <Suspense
+                                    fallback={
+                                        <ChunkLoader message={localize('Please wait, loading trading lab...')} />
+                                    }
+                                >
+                                    <DigitTradingLab />
+                                </Suspense>,
+                                labKeepAliveTarget
+                            )}
                     </div>
+                    {/* Persistent hidden host for the keep-alive portal — keeps the
+                        Trading Lab fully mounted (sessions, scanners, Bubble Lab
+                        bridge, live statistics) while any OTHER tab is displayed. */}
+                    <div
+                        ref={setLabKeepAliveHost}
+                        className='main__lab-keepalive-host'
+                        aria-hidden='true'
+                    />
                 </div>
             </div>
             <DesktopWrapper>

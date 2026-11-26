@@ -894,6 +894,19 @@ body.bl-resizing {
         }
     }
 
+    /* MASTER INTEGRATION §2 — break-even settlements are NEUTRAL: neither
+       the win (green) nor the loss (red) treatment may claim them. */
+    &--neutral {
+        .bl-event__title {
+            color: #aabbd2;
+        }
+
+        .bl-event__detail {
+            color: #aabbd2;
+            font-weight: 600;
+        }
+    }
+
     &--error {
         border-color: rgba(255, 65, 101, 0.45);
 
@@ -1104,6 +1117,13 @@ body.bl-resizing {
 
     &--loss .bl-transaction__pl {
         color: #ff4165;
+    }
+
+    /* MASTER INTEGRATION §2 — break-even settlements are NEUTRAL (the
+       default text color; never green, never red). */
+    &--neutral .bl-transaction__pl {
+        color: #aabbd2;
+        font-weight: 600;
     }
 
     &--open {
@@ -1798,4 +1818,78 @@ body.bl-resizing {
     .bl-card__title {
         margin-bottom: 4px;
     }
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   Histograms section (MASTER INTEGRATION §5)
+   The Trading Lab's own histogram cards render inside this container
+   UNMODIFIED — the card internals keep their `dtl__histogram-*`
+   styling. Only the Bubble Lab container is styled here: it must fit
+   the floating window at ANY size (§7) without forcing maximization,
+   blocking the resize handle or hiding the navigation — the section
+   scrolls inside .bl-panel__main like every other section.
+   ═══════════════════════════════════════════════════════════════════ */
+
+.bl-histograms {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.bl-histograms__unavailable {
+    background: #111b2d;
+    border: 1px solid #2a3d5c;
+    border-radius: 10px;
+    padding: 12px;
+
+    .bl-card__title {
+        margin-bottom: 6px;
+    }
+
+    .bl-card__empty {
+        margin: 0;
+    }
+}
+
+/* The reused Trading Lab cards are block elements sized by their own
+   layout; inside Bubble Lab they fill the available width, their
+   histogram rows wrap naturally, and long labels ellipsize instead of
+   stretching the floating window. */
+.bl-histograms .dtl__collapsible-card,
+.bl-histograms .dtl__histogram-dual {
+    max-width: 100%;
+}
+
+.bl-histograms .dtl__histogram-bar {
+    min-width: 0;
+}
+
+/* Compact tiers (inclusive: micro ⊃ tiny ⊃ narrow) — the same
+   progressive-compaction policy as the other sections. Values are
+   never distorted: only spacing and typography adapt. */
+.bl-panel--narrow .bl-histograms {
+    gap: 8px;
+}
+
+.bl-panel--tiny .bl-histograms {
+    gap: 6px;
+}
+
+.bl-panel--tiny .bl-histograms__unavailable {
+    padding: 8px;
+}
+
+.bl-panel--micro .bl-histograms__unavailable {
+    padding: 6px;
+}
+
+.bl-panel--short .bl-histograms .dtl__histogram-chart {
+    /* Vertical compaction: the chart area yields height first; calculated
+       percentages and labels are untouched. */
+    min-height: 110px;
+}
+
+.bl-panel--mini .bl-histograms .dtl__histogram-chart {
+    min-height: 90px;
 }

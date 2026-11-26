@@ -27,6 +27,7 @@ import {
     describeDurationValidity,
     reconcileBubbleLabDuration,
 } from './bubble-lab-adaptation';
+import { BubbleLabHistograms } from './BubbleLabHistograms';
 import {
     playBubbleLabPreview,
     SETTLEMENT_LOSS_SOUNDS,
@@ -178,7 +179,7 @@ const TICK_SPEED_OPTIONS = [
 
 type TSurface = 'collapsed' | 'expanded';
 type TExpression = 'idle' | 'thinking' | 'trading' | 'win' | 'loss';
-type TTab = 'trade' | 'settings' | 'stats' | 'alerts';
+type TTab = 'trade' | 'settings' | 'stats' | 'alerts' | 'histograms';
 type TAlertFilter = 'all' | 'trades' | 'warnings';
 type TStatsSubview = 'summary' | 'transactions' | 'journal';
 
@@ -251,7 +252,15 @@ const formatClockTime = (time: number) => {
 
 const getEventSeverityClass = (event: TBubbleLabEvent) => {
     if (event.kind === 'error') return 'bl-event--error';
-    if (event.kind === 'settlement') return (event.profit ?? 0) > 0 ? 'bl-event--win' : 'bl-event--loss';
+    if (event.kind === 'settlement') {
+        // SIGNED transaction results (MASTER INTEGRATION §2): a settlement's
+        // styling follows its ACTUAL signed profit — a break-even settlement
+        // (profit 0) is neutral, never forced into the loss bucket.
+        const profit = event.profit ?? 0;
+        if (profit > 0) return 'bl-event--win';
+        if (profit < 0) return 'bl-event--loss';
+        return 'bl-event--neutral';
+    }
     return 'bl-event--info';
 };
 
@@ -1304,7 +1313,18 @@ const StatsTransactionsSubview: React.FC<{ rows: TStatsTransactionRow[]; currenc
                         {visible.map(row => (
                             <li
                                 key={row.key}
-                                className={`bl-transaction ${row.isCompleted ? (row.isWin ? 'bl-transaction--win' : 'bl-transaction--loss') : 'bl-transaction--open'}`}
+                                className={`bl-transaction ${
+                                    row.isCompleted
+                                        ? // SIGNED results (MASTER INTEGRATION §2): the row class follows the
+                                          // ACTUAL signed settlement profit — wins green, losses red,
+                                          // break-even neutral (never rendered as a loss or a win).
+                                          row.profit > 0
+                                            ? 'bl-transaction--win'
+                                            : row.profit < 0
+                                              ? 'bl-transaction--loss'
+                                              : 'bl-transaction--neutral'
+                                        : 'bl-transaction--open'
+                                }`}
                             >
                                 <span className='bl-transaction__type'>
                                     <span className='bl-transaction__name'>{row.typeName}</span>
@@ -1341,8 +1361,12 @@ const StatsTransactionsSubview: React.FC<{ rows: TStatsTransactionRow[]; currenc
                                 </span>
                                 <span className='bl-transaction__pl'>
                                     {row.isCompleted ? (
+                                        // The broker's authoritative SIGNED settlement profit is passed
+                                        // through as-is: Money renders '+' for a win, '−' for a loss and
+                                        // no sign for break-even. Passing Math.abs() here would flip
+                                        // every loss into a positive-looking amount (MASTER INTEGRATION §2).
                                         <Money
-                                            amount={Math.abs(row.profit)}
+                                            amount={row.profit}
                                             currency={currency}
                                             has_sign={row.profit !== 0}
                                             show_currency
@@ -1800,6 +1824,17 @@ const TAB_ICONS: Record<TTab, React.ReactNode> = {
             <path d='M10 21a2 2 0 0 0 4 0' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' />
         </svg>
     ),
+    histograms: (
+        <svg viewBox='0 0 24 24' aria-hidden='true'>
+            <path
+                d='M4 20V12m5.3 8V6m5.4 14v-6m5.3 6V9'
+                fill='none'
+                stroke='currentColor'
+                strokeWidth='1.8'
+                strokeLinecap='round'
+            />
+        </svg>
+    ),
 };
 
 const BubblePanel: React.FC<{
@@ -1888,6 +1923,10 @@ const BubblePanel: React.FC<{
         { id: 'settings', label: 'Settings' },
         { id: 'stats', label: 'Stats' },
         { id: 'alerts', label: `Alerts${unread > 0 ? ` (${unread})` : ''}` },
+        // MASTER INTEGRATION §5.1 — the Histograms section sits immediately
+        // AFTER Alerts (final order: Trade · Settings · Stats · Alerts ·
+        // Histograms); same visual treatment as the established sections.
+        { id: 'histograms', label: 'Histograms' },
     ];
 
     // ── Compact navigation (micro width tier, MOBILE RESIZING ADDENDUM) ──
@@ -2187,6 +2226,7 @@ const BubblePanel: React.FC<{
                                     clearLocked={clearLocked}
                                 />
                             )}
+                            {tab === 'histograms' && <BubbleLabHistograms context={context} />}
                         </>
                     )}
                 </div>
@@ -2422,6 +2462,41 @@ const BubbleLabOverlay: React.FC = observer(() => {
         lastAdaptedSymbolRef.current = ctx.symbol;
         setAdaptationNotice(notices.length ? notices.join(' ') : null);
     }, [adaptationKey]);
+
+    // ── BIDIRECTIONAL SYNC §3.2 — Trading Lab → Bubble Lab SELECTION ──
+    // When the lab user changes the Trading Lab's own selection (active card,
+    // page market or shared digit barrier), Bubble Lab's UNLOCKED editable
+    // selection follows the change. Strictly change-event driven: the FIRST
+    // observed labSelection is only remembered (never retro-applied — an
+    // existing Bubble Lab selection is not yanked on mount), and a selection
+    // locked by a bubble-origin run is NEVER retargeted (§3.4). A change
+    // observed WHILE locked stays PENDING: the remembered key is not
+    // consumed, so the next unlocked publish (which still carries the lab's
+    // selection) applies it — the run keeps its target until it stops, then
+    // the recorded change lands. Contract-scoped lists and duration
+    // capability are reconciled by the established adaptation effect above —
+    // exactly like a manual selection inside Bubble Lab. Selection never
+    // flows bubble→lab (§3.3: Bubble Lab edits reflect configuration, not
+    // the lab's active card).
+    const lastLabSelectionKeyRef = useRef<string | null>(null);
+    const labSelection = context?.labSelection;
+    const selectionLocked = Boolean(context?.selectionLocked);
+    useEffect(() => {
+        if (!labSelection) return;
+        const key = JSON.stringify(labSelection);
+        if (lastLabSelectionKeyRef.current === null) {
+            // First observation after mount — remembered, never applied.
+            lastLabSelectionKeyRef.current = key;
+            return;
+        }
+        if (lastLabSelectionKeyRef.current === key) return;
+        if (selectionLocked) return; // pending — re-evaluated on the next unlocked publish
+        lastLabSelectionKeyRef.current = key;
+        const family = labSelection.contractType as DigitContractType;
+        if (family) setBubbleLabContract(family);
+        if (labSelection.symbol) setBubbleLabSymbol(labSelection.symbol);
+        setBubbleLabBarrierDigit(labSelection.barrierDigit);
+    }, [labSelection, selectionLocked]);
 
     const [surface, setSurface] = useState<TSurface>('collapsed');
     const [tab, setTab] = useState<TTab>((prefs.lastTab as TTab) || 'trade');

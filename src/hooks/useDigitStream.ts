@@ -106,9 +106,14 @@ const extractDigitFromFormatted = (formatted: string): number | null => {
     return null;
 };
 
-export const useDigitStream = (enabled = true) => {
+// `symbolOverride` pins the stream to an EXPLICIT market (Bubble Lab's
+// Histograms section). When provided, the MobX chart_store.symbol reaction is
+// SKIPPED — the stream follows the override only and can never silently mix
+// another market's ticks into the analysis (§8.3 market-data accuracy).
+// Undefined keeps the established chart_store-driven behavior unchanged.
+export const useDigitStream = (enabled = true, symbolOverride?: string) => {
     const { chart_store } = useStore() ?? {};
-    const [symbol, setSymbol] = useState<string | undefined>(() => chart_store?.symbol);
+    const [symbol, setSymbol] = useState<string | undefined>(() => symbolOverride ?? chart_store?.symbol);
     const [dataSymbol, setDataSymbol] = useState<string | undefined>();
 
     const [digits, setDigits] = useState<number[]>([]);
@@ -128,13 +133,21 @@ export const useDigitStream = (enabled = true) => {
     const recoveryPendingRef = useRef(false);
 
     useEffect(() => {
-        if (!chart_store) return;
+        if (!chart_store || symbolOverride !== undefined) return;
         return reaction(
             () => chart_store.symbol,
             nextSymbol => setSymbol(nextSymbol || undefined),
             { fireImmediately: true },
         );
-    }, [chart_store]);
+    }, [chart_store, symbolOverride]);
+
+    // Explicit override: the symbol state follows the override's identity;
+    // the [enabled, recoveryRevision, symbol] data effect below handles the
+    // teardown + re-subscription exactly like any other symbol change.
+    useEffect(() => {
+        if (symbolOverride === undefined) return;
+        setSymbol(symbolOverride || undefined);
+    }, [symbolOverride]);
 
     useEffect(() => {
         let isMounted = true;

@@ -7,6 +7,7 @@ import {
     isBubbleLabSettlementAudioEnabled,
 } from '@/components/bubble-lab/bubble-lab-audio';
 import {
+    applyLabFamilyPatch,
     buildFrozenBubbleLabRun,
     ensureBubbleLabFamilyConfig,
     getBubbleLabConfigState,
@@ -5046,6 +5047,12 @@ const DigitTradingLabInner = () => {
 
     // Config updater — updates BOTH state AND ref immediately so fireTrade
     // always reads the latest config on the next tick, even mid-session.
+    // BIDIRECTIONAL SYNC (MASTER INTEGRATION §3.2): every lab-side family
+    // configuration edit also propagates into bubble-lab-config (tagged
+    // 'lab'). Value-equal echoes are a no-op inside the store, so the
+    // lab→bubble→lab chain always terminates; active runs are unaffected —
+    // bubble-origin runs read their FROZEN snapshot and lab-origin runs keep
+    // the established live-config edit semantics.
     const updateConfig = useCallback((ct: DigitContractType, patch: Partial<ContractTypeConfig>) => {
         setConfigs(prev => {
             const next = { ...prev, [ct]: { ...prev[ct], ...patch } };
@@ -5054,6 +5061,11 @@ const DigitTradingLabInner = () => {
             configsRef.current = next;
             return next;
         });
+        try {
+            applyLabFamilyPatch(ct, patch);
+        } catch {
+            /* configuration sync is best-effort — the lab's own edit stands */
+        }
     }, []);
 
     // ── Step Index Hedging Automation bridge (Rise/Fall contract) ──
@@ -14404,19 +14416,60 @@ const DigitTradingLabInner = () => {
     // ── Bubble Lab bridge (MASTER PRECISION AUDIT §1 — independent configuration) ──
     // Bubble Lab maintains its OWN authoritative configuration state
     // (bubble-lab-config): its own contract family, market, digit barrier and
-    // per-family trade settings. This page still owns the authoritative
+    // the per-family trade configuration. The SELECTIONS of the two surfaces
+    // are independent (each keeps its own contract/market/barrier; lab-side
+    // selection CHANGES propagate to an unlocked Bubble Lab via labSelection
+    // below), while family configuration EDITS propagate bidirectionally
+    // through the tagged patch APIs. This page still owns the authoritative
     // CATALOGS (market availability, contract options, direction choices,
     // per-contract duration capability) and the per-tool SESSIONS, and the
     // context below is composed for BUBBLE Lab's selection — never for this
     // page's card selection. Purchases started from Bubble Lab run on the
-    // store's FROZEN run configuration (see startTrading); selections and
-    // edits made inside Bubble Lab mutate ONLY the bubble store, and edits
-    // made on this page never touch it.
+    // store's FROZEN run configuration (see startTrading); pending purchases
+    // are immune to configuration changes on either surface.
     const bubbleLabConfigState = useSyncExternalStore(
         subscribeBubbleLabConfig,
         getBubbleLabConfigState,
         getEmptyBubbleLabConfigState
     );
+
+    // BIDIRECTIONAL SYNC (MASTER INTEGRATION §3.3) — Bubble Lab → Trading Lab.
+    // A bubble-tagged store change is diffed against this page's per-family
+    // configurations and the differing fields are applied through the EXISTING
+    // updateConfig path (same persistence, same UI reflection, identical
+    // semantics to the user editing the card directly). The echo inside
+    // updateConfig (applyLabFamilyPatch) is value-equal → strict no-op, so
+    // the propagation never loops. Each revision is processed exactly once.
+    const syncedBubbleConfigRevisionRef = useRef(-1);
+    useEffect(() => {
+        if (!bubbleLabConfigState.seeded) return;
+        if (bubbleLabConfigState.lastEditor !== 'bubble') return;
+        if (bubbleLabConfigState.revision === syncedBubbleConfigRevisionRef.current) return;
+        syncedBubbleConfigRevisionRef.current = bubbleLabConfigState.revision;
+        const storeConfigs = bubbleLabConfigState.configs || {};
+        (Object.keys(storeConfigs) as DigitContractType[]).forEach(family => {
+            const storeConfig = storeConfigs[family];
+            const labConfig = configsRef.current[family];
+            if (!storeConfig || !labConfig) return;
+            const diff: Partial<ContractTypeConfig> = {};
+            (Object.keys(storeConfig) as Array<keyof ContractTypeConfig>).forEach(key => {
+                const storeValue = storeConfig[key];
+                const labValue = labConfig[key];
+                if (storeValue === labValue) return;
+                if (
+                    typeof storeValue === 'object' &&
+                    typeof labValue === 'object' &&
+                    storeValue !== null &&
+                    labValue !== null &&
+                    JSON.stringify(storeValue) === JSON.stringify(labValue)
+                ) {
+                    return;
+                }
+                (diff as Record<string, unknown>)[key as string] = storeValue;
+            });
+            if (Object.keys(diff).length) updateConfig(family, diff);
+        });
+    }, [bubbleLabConfigState, updateConfig]);
     // A Bubble Lab-origin run in flight: the displayed session and the
     // Stop/Reset targets follow THE RUN (never a re-selection), and further
     // contract/market switches inside Bubble Lab are locked until it stops.
@@ -14675,8 +14728,10 @@ const DigitTradingLabInner = () => {
                     : null
             ),
             // One-time seed catalog (the LAB's own per-family configurations).
-            // The store reads this ONCE; afterwards the surfaces are
-            // independent and this field is never re-read.
+            // The store reads this ONCE to establish the configuration base;
+            // afterwards family EDITS propagate bidirectionally through the
+            // tagged patch APIs (applyLabFamilyPatch / patchBubbleLabConfig),
+            // while each surface keeps its OWN selection.
             configByContract: configs as unknown as Record<string, Record<string, unknown>>,
             // A bubble-origin run is active: selection is locked to the run.
             selectionLocked: bubbleSelectionLocked,
@@ -14685,6 +14740,23 @@ const DigitTradingLabInner = () => {
             // its selection on that list and re-aligns its duration with the
             // selected market's capability, exactly like this page's card.
             marketListScopedToContract: blContractType === RISE_FALL_BOOM_CRASH,
+            // BIDIRECTIONAL SYNC §3.2 — this page's OWN selection, published
+            // so the overlay follows lab-side CHANGES (change-event driven,
+            // never retro-applied, never applied while a run locks Bubble
+            // Lab's selection).
+            labSelection: {
+                contractType,
+                symbol: selectedMarketSymbol || chart_store?.symbol || '',
+                barrierDigit: barrier,
+            },
+            // §5.6 histogram fidelity — the SAME analysis configuration the
+            // lab's own histogram cards render (Ticks to Analyse + O/U
+            // barrier mode/rank).
+            labAnalysis: {
+                tickCount,
+                barrierMode,
+                barrierRank,
+            },
         };
     }, [
         blBarrier,
@@ -14702,6 +14774,13 @@ const DigitTradingLabInner = () => {
         client.loginid,
         client.is_virtual,
         boomCrashDiscoveryState,
+        contractType,
+        selectedMarketSymbol,
+        chart_store,
+        barrier,
+        tickCount,
+        barrierMode,
+        barrierRank,
     ]);
 
     // Stable action wrappers: the overlay always reaches the LATEST closures.
