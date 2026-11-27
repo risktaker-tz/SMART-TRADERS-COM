@@ -447,6 +447,7 @@ import {
     DTV2_HISTORY_REQUEST_SHAPE,
     dtv2MergeHistoryWithLive,
     dtv2NeedsFreshnessReown,
+    dtv2NeedsOwnershipRescue,
     DTV2_STALE_MS,
     normalizeDtv2Sequence,
     observeDtv2Tick,
@@ -3268,6 +3269,18 @@ const DigitTradingLabInner = () => {
     // trackers + signal machines) and republishes the monitor rows. The
     // monitor lists EVERY category market — disabled ones as
     // `Disabled / Not monitored`, never hidden.
+    /** False once the lab unmounts — lets the monitor cleanup distinguish
+     * an intra-V2 effect re-run (KEEP healthy feeds) from a tool switch or
+     * unmount (release every subscription). Defined BEFORE the monitor
+     * effect: unmount cleanups run in definition order, so the flag is
+     * already false when the monitor cleanup reads it. */
+    const dtv2MonitorMountedRef = useRef(true);
+    useEffect(
+        () => () => {
+            dtv2MonitorMountedRef.current = false;
+        },
+        []
+    );
     useEffect(() => {
         if (contractType !== 'digit_trading_automation_v2') return;
         const eligible = getDtv2EligibleMarkets();
@@ -3281,6 +3294,34 @@ const DigitTradingLabInner = () => {
             const view = readDtv2Config(configsRef.current.digit_trading_automation_v2);
             return { patterns: view.patterns, over: view.over, under: view.under };
         };
+        // Adopt feeds kept alive by the previous run (same tool; healthy
+        // subscriptions survive the re-run — see the cleanup): trim their
+        // digit windows to the CURRENT tick count and rebuild any tracker
+        // whose windowLimit no longer matches. Kept feeds are never
+        // re-fetched from history — the existing window IS the data (no
+        // per-Start subscribe/history burst tripping the API's rate
+        // limits into 'Insufficient Data' / 'Disconnected' flapping).
+        for (const [symbol, feed] of feeds) {
+            if (!eligible.some(market => market.symbol === symbol)) continue;
+            if (feed.digits.length > windowSize) feed.digits = feed.digits.slice(-windowSize);
+            const tracker = trackers.get(symbol);
+            if (tracker && tracker.windowLimit !== windowSize) {
+                const detection = configuredDetection();
+                let rebuilt = createDtv2MarketTracker(
+                    symbol,
+                    windowSize,
+                    detection.patterns,
+                    detection.over,
+                    detection.under
+                );
+                let cursor = -feed.digits.length;
+                for (const digit of feed.digits) {
+                    rebuilt = observeDtv2Tick(rebuilt, digit, cursor, feed.observedAt).tracker;
+                    cursor += 1;
+                }
+                trackers.set(symbol, rebuilt);
+            }
+        }
         const publishMonitor = (force = false): void => {
             const now = Date.now();
             if (!force && now - dtv2MonitorPublishAtRef.current < 250) return;
@@ -3365,6 +3406,11 @@ const DigitTradingLabInner = () => {
                         void Promise.resolve()
                             .then(() => api.send({ forget: subscription?.subscription?.id }))
                             .catch(() => undefined);
+                        // Release the optimistic ownership so the running
+                        // effect's ensure loop re-owns this feed on its next
+                        // pass (a re-run racing this in-flight own must not
+                        // strand it owned-but-unsubscribed).
+                        feed.owned = false;
                         return;
                     }
                     const subscriptionId = subscription?.subscription?.id ?? null;
@@ -3516,6 +3562,10 @@ const DigitTradingLabInner = () => {
             if (!feed.owned) {
                 if (feed.initPromise && Date.now() < feed.ownNextAt) return feed.initPromise;
                 feed.owned = true;
+                // Stamp the ownership attempt: the watchdog's rescue
+                // predicate measures the age of an owned-but-unsubscribed
+                // feed from this moment (orphaned in-flight own detection).
+                feed.reownedAt = Date.now();
                 feed.initPromise = ownTicks(symbol, feed);
                 return feed.initPromise;
             }
@@ -3639,6 +3689,22 @@ const DigitTradingLabInner = () => {
             const now = Date.now();
             for (const market of eligible) {
                 const feed = feeds.get(market.symbol);
+                if (feed && dtv2NeedsOwnershipRescue(feed, now)) {
+                    // Owned but never subscribed: the in-flight own was
+                    // orphaned (connection swap mid-own / an effect re-run
+                    // racing the epoch bump) — a state ensureFeed cannot
+                    // recover on its own (it only owns feeds whose `owned`
+                    // flag is false) and the freshness re-own cannot see
+                    // (it requires a subscriptionId). Drop ownership; the
+                    // ensure loop below re-subscribes under the existing
+                    // bounded backoff — no storm, no frozen market.
+                    feed.owned = false;
+                    feed.probePending = false;
+                    publishMonitor(true);
+                }
+            }
+            for (const market of eligible) {
+                const feed = feeds.get(market.symbol);
                 if (feed && dtv2NeedsFreshnessReown(feed, now)) {
                     for (const listener of feed.listeners) listener({ type: 'stale' });
                     void Promise.resolve()
@@ -3688,6 +3754,15 @@ const DigitTradingLabInner = () => {
             } catch {
                 /* best-effort */
             }
+            // Intra-V2 re-runs (Start/Reset bump the feed epoch; tick-count
+            // or market-list changes) KEEP healthy feeds: the next effect
+            // instance adopts them through the SAME registry without
+            // re-subscribing or re-fetching history. The old unconditional
+            // forget + re-own burst re-issued 2×N API requests on EVERY
+            // Start, tripped the API's rate limits, and starved markets
+            // into 'Insufficient Data' / 'Disconnected' flapping. Tool
+            // switches and unmount still release everything.
+            if (dtv2MonitorMountedRef.current && contractTypeRef.current === 'digit_trading_automation_v2') return;
             for (const feed of feeds.values()) {
                 if (feed.subscriptionId)
                     void Promise.resolve()

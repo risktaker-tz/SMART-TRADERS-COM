@@ -19,10 +19,12 @@ import {
     describeDtv2SequenceEntry,
     DTV2_DEFAULT_SEQUENCE,
     DTV2_OVER_DETECTION_DEFAULT,
+    DTV2_OWNERSHIP_RESCUE_MS,
     DTV2_UNDER_DETECTION_DEFAULT,
     dtv2CandidateFor,
     dtv2DetectionProblems,
     type Dtv2MarketTracker,
+    dtv2NeedsOwnershipRescue,
     dtv2RecoveryDecision,
     type Dtv2SequenceEntry,
     normalizeDtv2Detection,
@@ -759,5 +761,69 @@ describe('Digit Trading Automation V2 — shared Start gate (execution regressio
                 oupScannerAutoExecute: false,
             })
         ).toBe(true);
+    });
+});
+
+describe('Digit Trading Automation V2 — feed ownership rescue (monitor regression guard)', () => {
+    const now = 1_000_000;
+    it('RESCUE — an owned feed that never got its subscription id is rescued after the grace window', () => {
+        // The orphaned in-flight own (connection swap mid-own / effect
+        // re-run racing the epoch bump): owned=true, subscriptionId=null.
+        // Without a rescue this feed has NO recovery path — frozen digits,
+        // 'missing live updates' forever.
+        const feed = {
+            owned: true,
+            subscriptionId: null,
+            seq: 5,
+            observedAt: now - 1000,
+            reownedAt: now - (DTV2_OWNERSHIP_RESCUE_MS + 1),
+            ticksSinceReown: 0,
+        };
+        expect(dtv2NeedsOwnershipRescue(feed, now)).toBe(true);
+    });
+
+    it('no rescue within the grace window — a slow in-flight own is left alone', () => {
+        const feed = {
+            owned: true,
+            subscriptionId: null,
+            seq: 0,
+            observedAt: 0,
+            reownedAt: now - (DTV2_OWNERSHIP_RESCUE_MS - 1000),
+            ticksSinceReown: 0,
+        };
+        expect(dtv2NeedsOwnershipRescue(feed, now)).toBe(false);
+    });
+
+    it('no rescue for feeds WITH a subscription (the freshness re-own owns that case)', () => {
+        const feed = {
+            owned: true,
+            subscriptionId: 'sub-1',
+            seq: 5,
+            observedAt: now - 1000,
+            reownedAt: now - DTV2_OWNERSHIP_RESCUE_MS * 10,
+            ticksSinceReown: 0,
+        };
+        expect(dtv2NeedsOwnershipRescue(feed, now)).toBe(false);
+    });
+
+    it('no rescue for unowned feeds or feeds never stamped with an ownership attempt', () => {
+        const unowned = {
+            owned: false,
+            subscriptionId: null,
+            seq: 0,
+            observedAt: 0,
+            reownedAt: now - DTV2_OWNERSHIP_RESCUE_MS * 10,
+            ticksSinceReown: 0,
+        };
+        const unstamped = {
+            owned: true,
+            subscriptionId: null,
+            seq: 0,
+            observedAt: 0,
+            reownedAt: 0,
+            ticksSinceReown: 0,
+        };
+        expect(dtv2NeedsOwnershipRescue(unowned, now)).toBe(false);
+        expect(dtv2NeedsOwnershipRescue(unstamped, now)).toBe(false);
     });
 });

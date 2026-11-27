@@ -907,6 +907,19 @@ export const dtv2NeedsFreshnessReown = (feed: Dtv2FeedFreshness, now: number): b
     now - feed.observedAt > DTV2_STALE_MS &&
     (feed.reownedAt === 0 || feed.ticksSinceReown > 0 || now - feed.reownedAt > DTV2_REOWN_REARM_MS);
 
+/** Ownership-rescue grace: how long an owned-but-still-unsubscribed feed
+ * is left alone before the watchdog assumes its in-flight own is orphaned
+ * (connection swap mid-own, an effect re-run racing the epoch bump) and
+ * drops ownership so ensureFeed re-subscribes under the SAME bounded
+ * backoff as any first own. Without this rescue the feed has NO recovery
+ * path at all — ensureFeed only owns feeds whose `owned` flag is false,
+ * and the freshness re-own above requires a subscriptionId — so the
+ * market would keep frozen digits forever ("missing live updates"). */
+export const DTV2_OWNERSHIP_RESCUE_MS = 15_000;
+
+export const dtv2NeedsOwnershipRescue = (feed: Dtv2FeedFreshness, now: number): boolean =>
+    feed.owned && !feed.subscriptionId && feed.reownedAt > 0 && now - feed.reownedAt > DTV2_OWNERSHIP_RESCUE_MS;
+
 /** Merge authoritative history with live ticks accepted during
  * initialization WITHOUT losing updates (the existing convention). */
 export interface Dtv2PendingLiveTick {
