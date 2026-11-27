@@ -77,6 +77,7 @@ import {
     updateBubbleLabPrefs,
 } from './bubble-lab-preference';
 import { useBubbleLabStandaloneContext } from './bubble-lab-standalone-context';
+import { BubbleLabDigitHelper } from './BubbleLabDigitHelper';
 import { BubbleLabHistograms } from './BubbleLabHistograms';
 import './bubble-lab.scss';
 
@@ -182,7 +183,10 @@ const TICK_SPEED_OPTIONS = [
 
 type TSurface = 'collapsed' | 'expanded';
 type TExpression = 'idle' | 'thinking' | 'trading' | 'win' | 'loss';
-type TTab = 'trade' | 'settings' | 'stats' | 'alerts' | 'histograms';
+// DIGIT HELPER ADDENDUM — the tab id joins the canonical union; every tab
+// consumer below (icons, tab row, compact menu, body switch) is typed against
+// this union, so the compiler pins the new section into each surface.
+type TTab = 'trade' | 'settings' | 'stats' | 'alerts' | 'histograms' | 'digit_helper';
 type TAlertFilter = 'all' | 'trades' | 'warnings';
 type TStatsSubview = 'summary' | 'transactions' | 'journal';
 
@@ -1905,6 +1909,14 @@ const TAB_ICONS: Record<TTab, React.ReactNode> = {
             />
         </svg>
     ),
+    // Digit Helper — a distribution ring: the digit-circle motif of the
+    // section it opens (same line-icon language as the other tabs).
+    digit_helper: (
+        <svg viewBox='0 0 24 24' aria-hidden='true'>
+            <circle cx='12' cy='12' r='8.2' fill='none' stroke='currentColor' strokeWidth='1.8' />
+            <circle cx='12' cy='12' r='3.2' fill='none' stroke='currentColor' strokeWidth='1.8' />
+        </svg>
+    ),
 };
 
 const BubblePanel: React.FC<{
@@ -1997,6 +2009,12 @@ const BubblePanel: React.FC<{
         // AFTER Alerts (final order: Trade · Settings · Stats · Alerts ·
         // Histograms); same visual treatment as the established sections.
         { id: 'histograms', label: 'Histograms' },
+        // DIGIT HELPER ADDENDUM — immediately AFTER Histograms, exactly the
+        // arrangement the Digit Helper brief fixes (Trade · Settings · Stats
+        // · Alerts · Histograms · Digit Helper). Same tab row, same active
+        // behavior, same compact-menu mapping — nothing about the existing
+        // navigation changes.
+        { id: 'digit_helper', label: 'Digit Helper' },
     ];
 
     // ── Compact navigation (micro width tier, MOBILE RESIZING ADDENDUM) ──
@@ -2328,6 +2346,15 @@ const BubblePanel: React.FC<{
                                     />
                                 </>
                             )}
+                            {tab === 'digit_helper' && (
+                                // DIGIT HELPER ADDENDUM — the dedicated Live
+                                // Digit Distribution view. Self-contained:
+                                // eligibility gate + market-keyed stream
+                                // provider live inside BubbleLabDigitHelper;
+                                // the section owns no trade logic and never
+                                // touches the user's selection.
+                                <BubbleLabDigitHelper context={context} />
+                            )}
                         </>
                     )}
                 </div>
@@ -2335,8 +2362,10 @@ const BubblePanel: React.FC<{
                     steps aside so the histograms get the ENTIRE viewing area;
                     the section tabs above remain the navigation in and out
                     (pure presentation — no data, session or configuration
-                    impact). */}
-                {context && tab !== 'histograms' && (
+                    impact). The Digit Helper tab receives the same
+                    presentation-only treatment: its ten digit circles are a
+                    focused live view of the same kind. */}
+                {context && tab !== 'histograms' && tab !== 'digit_helper' && (
                     <aside className='bl-panel__rail' aria-label='Live performance and recent events'>
                         <div className='bl-card'>
                             <h3 className='bl-card__title'>Live performance</h3>

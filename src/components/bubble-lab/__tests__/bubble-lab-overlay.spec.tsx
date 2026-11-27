@@ -56,6 +56,21 @@ jest.mock('@/components/shared_ui/digit-analyzer/digit-analysis-context', () => 
         useDigitAnalysisContext: () => fixture,
     };
 });
+// DIGIT HELPER ADDENDUM — the section's eligibility gate resolves through the
+// SHARED cached contract-capability service; these specs pin it (never the
+// network): the fixture market R_100 supports Over/Under, everything else is
+// decided per test via the same mock instance.
+jest.mock('@/pages/digit-trading-lab/digit-trading-engine', () => {
+    const actual = jest.requireActual<typeof import('@/pages/digit-trading-lab/digit-trading-engine')>(
+        '@/pages/digit-trading-lab/digit-trading-engine'
+    );
+    return {
+        ...actual,
+        getMarketContractTypes: jest.fn(async (symbol: string) =>
+            symbol === 'R_100' ? ['DIGITOVER', 'DIGITUNDER', 'DIGITEVEN', 'DIGITODD'] : []
+        ),
+    };
+});
 import {
     clearBubbleLabEvents,
     getBubbleLabActions,
@@ -321,6 +336,42 @@ describe('Bubble Lab overlay lifecycle', () => {
         expect(screen.getByRole('tab', { name: 'Stats' })).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: /Alerts/ })).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: 'Histograms' })).toBeInTheDocument();
+        // DIGIT HELPER ADDENDUM — the new section joins the SAME row,
+        // immediately AFTER Histograms.
+        expect(screen.getByRole('tab', { name: 'Digit Helper' })).toBeInTheDocument();
+    });
+
+    it('DIGIT HELPER: the tab renders the dedicated Live Digit Distribution view for the selected market', async () => {
+        actionsSpy();
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: 'Digit Helper' }));
+        // The dedicated view (its own section — never merged into Histogram);
+        // the head renders immediately, the stream panel mounts once the
+        // eligibility gate confirms the market (awaited via findBy).
+        expect(screen.getByText('Live Digit Distribution')).toBeInTheDocument();
+        expect(await screen.findByText('Volatility 100 Index')).toBeInTheDocument();
+        // The eligibility gate confirmed the fixture market supports
+        // Over/Under; the ten digit circles streamed from the socket-free
+        // fixture render.
+        const grid = document.querySelector('.bl-digit-helper__grid') as HTMLElement | null;
+        expect(grid).not.toBeNull();
+        expect(grid!.querySelectorAll('.bl-digit-helper__circle')).toHaveLength(10);
+    });
+
+    it('DIGIT HELPER: navigating in and out never disturbs the other tabs or the session state', async () => {
+        const calls = actionsSpy();
+        await enableAndExpand();
+        // Trade → Digit Helper → Histograms → back: every surface still
+        // reachable, and the section switch dispatches NOTHING (a
+        // presentation-only navigation — no start/stop/reset ever fires).
+        fireEvent.click(screen.getByRole('tab', { name: 'Digit Helper' }));
+        expect(screen.getByText('Live Digit Distribution')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('tab', { name: 'Histograms' }));
+        expect(screen.getByRole('tab', { name: 'Histograms', selected: true })).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('tab', { name: 'Trade' }));
+        expect(screen.getByText('Ready')).toBeInTheDocument();
+        expect(calls.start).toBe(0);
+        expect(calls.stop).toBe(0);
     });
 
     it('nav row parity with the app header: clicking a tab exposes it in place (scrollIntoView) — the row never wraps/pushes content down', async () => {
@@ -1109,6 +1160,10 @@ describe('Bubble Lab adaptive resizing (mobile resizing addendum)', () => {
         expect(within(menu).getByRole('button', { name: 'Settings' })).toBeInTheDocument();
         expect(within(menu).getByRole('button', { name: 'Stats' })).toBeInTheDocument();
         expect(within(menu).getByRole('button', { name: /Alerts/ })).toBeInTheDocument();
+        // DIGIT HELPER ADDENDUM — the compact menu maps the SAME tab list, so
+        // the new section stays reachable at micro width too.
+        expect(within(menu).getByRole('button', { name: 'Histograms' })).toBeInTheDocument();
+        expect(within(menu).getByRole('button', { name: 'Digit Helper' })).toBeInTheDocument();
         fireEvent.click(within(menu).getByRole('button', { name: 'Stats' }));
         // Menu retired, entry point shows the active section, Stats rendered.
         const toggle = screen.getByRole('button', { name: 'Show sections menu' });
