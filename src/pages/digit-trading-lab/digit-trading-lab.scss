@@ -6397,3 +6397,23 @@ body.dtl-card-dragging--active .dtl__sortable {
         margin-top: -72px;
     }
 }
+
+// While the full view is open (the layer toggles `dtl-tv-view-open` on
+// <body>), the app header is raised ABOVE the layer. The layer's top edge
+// is exactly the header's bottom (measured at runtime), so this changes
+// nothing for the bar itself — but the header's dropdowns (the account
+// switcher above all) open DOWNWARD into the layer's region and must float
+// over the chart instead of being buried behind it: the header is otherwise
+// unpositioned (static), so its dropdown menus (z-index 200/201) lose to
+// this layer's 4000 and switching accounts while the view is open becomes
+// impossible. `position: relative` is layout-neutral for the in-flow header
+// and makes the z-index apply; the app's own stacking is restored untouched
+// when the class is removed on close. App-level dialogs (≥ 9998) still
+// surface above both.
+body.dtl-tv-view-open {
+    .app-header,
+    .deriv-header {
+        position: relative;
+        z-index: 4001;
+    }
+}

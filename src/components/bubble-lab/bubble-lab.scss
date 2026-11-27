@@ -1930,13 +1930,15 @@ body.bl-resizing {
 /* ═══════════════════════════════════════════════════════════════════
    Digit Helper section (navigation addendum — immediately AFTER
    Histograms). A dedicated Live Digit Distribution view for digits
-   0–9, streamed from Bubble Lab's own selected market. Presentation
+   0–9 with the section's own market + ticks controls. Presentation
    only: scoped bl- classes, the panel's own palette, no application
-   tokens touched. The ten digit circles carry DISTINCTIVE identity
-   hues (ten spaced hues complementing the panel); the Advanced O/U
-   Pro functional highlighting keeps its MEANING — the rank chip
-   preserves the rank ordering, the coral pointer/ring preserves the
-   latest-tick emphasis. Identity hues describe, they never predict.
+   tokens touched. Circle colors are keyed to RANK so every circle
+   is instantly tellable apart — rank 1 (most appearing) GREEN,
+   rank 2 BLUE, rank 10 (least appearing) RED, every rank between
+   its own maximally-distinct hue; the Advanced O/U Pro functional
+   highlighting keeps its MEANING — the rank chip preserves the rank
+   ordering, the coral pointer/ring preserves the latest-tick
+   emphasis. Colors describe, they never predict.
    ═══════════════════════════════════════════════════════════════════ */
 
 .bl-digit-helper {
@@ -1949,13 +1951,6 @@ body.bl-resizing {
 .bl-digit-helper__head {
     padding-bottom: 8px;
     border-bottom: 1px solid #2a3d5c;
-}
-
-.bl-digit-helper__subtitle {
-    margin: 4px 0 0;
-    font-size: 12px;
-    line-height: 1.4;
-    color: rgb(255 255 255 / 55%);
 }
 
 .bl-digit-helper__unavailable {
@@ -1976,24 +1971,63 @@ body.bl-resizing {
     gap: 10px;
 }
 
+/* The section's own analysis controls — market selector + ticks window,
+   rendered in every section state (they are the way out of an unsupported
+   market and the way to any other analysis window). The market select
+   reuses the panel's own field chrome (the Trade tab's select classes);
+   the ticks input is the Trading Lab's "Ticks to Analyse" editing
+   convention (1–20,000, resynced on blur). */
 .bl-digit-helper__meta {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
+    align-items: flex-end;
     justify-content: space-between;
-    gap: 4px 12px;
+    gap: 8px 12px;
 }
 
-.bl-digit-helper__meta-market {
-    font-size: 13px;
+.bl-digit-helper__control {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+
+    &--market {
+        flex: 1 1 220px;
+    }
+
+    &--ticks {
+        flex: 0 0 auto;
+        width: 132px;
+    }
+}
+
+.bl-digit-helper__control-label {
+    font-size: 10.5px;
     font-weight: 700;
-    color: #fff;
+    letter-spacing: 0.04em;
+    color: rgb(255 255 255 / 50%);
 }
 
-.bl-digit-helper__meta-window {
-    font-size: 11px;
-    font-weight: 600;
-    color: rgb(255 255 255 / 50%);
+.bl-digit-helper__market-select,
+.bl-digit-helper__ticks-input {
+    height: 34px;
+    padding: 0 10px;
+    font-size: 12.5px;
+}
+
+.bl-digit-helper__market-select {
+    flex: 1;
+    min-width: 0;
+
+    // Room for the select chrome's chevron (right 8px) without the
+    // option text running under it.
+    padding-right: 28px;
+    background-position: right 8px center;
+}
+
+.bl-digit-helper__ticks-input {
+    width: 100%;
+    font-variant-numeric: tabular-nums;
 }
 
 .bl-digit-helper__sample {
@@ -2087,59 +2121,64 @@ body.bl-resizing {
     min-width: 0;
 }
 
-/* TEN DISTINCT IDENTITY HUES — evenly spaced around the wheel, chosen to
-   complement the panel's deep-blue palette (cyan → blue → violet →
-   magenta → pink across the cool band, green → lime for balance). Each
-   hue ships as a pair: the solid border color and its translucent tint
-   (fill + glow). Descriptive identity only — never a signal. */
-.bl-digit-helper__circle--digit-0 {
-    --dh-hue: #16dfee;
-    --dh-tint: rgb(22 223 238 / 13%);
+/* TEN RANK-KEYED COLORS — every circle instantly tellable apart. The
+   ordering the user specified: rank 1 (the MOST appearing digit) is
+   GREEN, rank 2 is BLUE, rank 10 (the LEAST appearing) is RED, and
+   every rank between carries its own maximally-distinct hue — the ten
+   colors are separated across hue AND lightness (green, blue, orange,
+   yellow, violet, cyan, hot pink, silver, bronze, red) so no two can
+   be confused, on this panel or any screen. Each color ships as a
+   pair: the solid border color and its translucent tint (fill + glow).
+   Colors follow the ranking as it re-sorts live — they describe the
+   distribution's order, they never predict. */
+.bl-digit-helper__circle--rank-1 {
+    --dh-hue: #00c853;
+    --dh-tint: rgb(0 200 83 / 13%);
 }
 
-.bl-digit-helper__circle--digit-1 {
-    --dh-hue: #2fb1f5;
-    --dh-tint: rgb(47 177 245 / 13%);
+.bl-digit-helper__circle--rank-2 {
+    --dh-hue: #2979ff;
+    --dh-tint: rgb(41 121 255 / 14%);
 }
 
-.bl-digit-helper__circle--digit-2 {
-    --dh-hue: #467aff;
-    --dh-tint: rgb(70 122 255 / 14%);
+.bl-digit-helper__circle--rank-3 {
+    --dh-hue: #ff9100;
+    --dh-tint: rgb(255 145 0 / 13%);
 }
 
-.bl-digit-helper__circle--digit-3 {
-    --dh-hue: #6f6bff;
-    --dh-tint: rgb(111 107 255 / 14%);
+.bl-digit-helper__circle--rank-4 {
+    --dh-hue: #ffe500;
+    --dh-tint: rgb(255 229 0 / 12%);
 }
 
-.bl-digit-helper__circle--digit-4 {
-    --dh-hue: #a86cff;
-    --dh-tint: rgb(168 108 255 / 13%);
+.bl-digit-helper__circle--rank-5 {
+    --dh-hue: #9d5cff;
+    --dh-tint: rgb(157 92 255 / 13%);
 }
 
-.bl-digit-helper__circle--digit-5 {
-    --dh-hue: #cb6cf9;
-    --dh-tint: rgb(203 108 249 / 13%);
+.bl-digit-helper__circle--rank-6 {
+    --dh-hue: #00e5ff;
+    --dh-tint: rgb(0 229 255 / 13%);
 }
 
-.bl-digit-helper__circle--digit-6 {
-    --dh-hue: #ea5cd8;
-    --dh-tint: rgb(234 92 216 / 12%);
+.bl-digit-helper__circle--rank-7 {
+    --dh-hue: #ff4fd8;
+    --dh-tint: rgb(255 79 216 / 12%);
 }
 
-.bl-digit-helper__circle--digit-7 {
-    --dh-hue: #ff5ca8;
-    --dh-tint: rgb(255 92 168 / 12%);
+.bl-digit-helper__circle--rank-8 {
+    --dh-hue: #e3ecf5;
+    --dh-tint: rgb(227 236 245 / 10%);
 }
 
-.bl-digit-helper__circle--digit-8 {
-    --dh-hue: #2ee6a8;
-    --dh-tint: rgb(46 230 168 / 12%);
+.bl-digit-helper__circle--rank-9 {
+    --dh-hue: #d9a05b;
+    --dh-tint: rgb(217 160 91 / 12%);
 }
 
-.bl-digit-helper__circle--digit-9 {
-    --dh-hue: #a3e635;
-    --dh-tint: rgb(163 230 53 / 11%);
+.bl-digit-helper__circle--rank-10 {
+    --dh-hue: #ff444f;
+    --dh-tint: rgb(255 68 79 / 12%);
 }
 
 /* Latest-tick emphasis — the ADVANCED O/U PRO semantics preserved: the
@@ -2167,13 +2206,6 @@ body.bl-resizing {
     line-height: 1;
     color: var(--dh-hue);
     font-variant-numeric: tabular-nums;
-}
-
-.bl-digit-helper__legend {
-    margin: 0;
-    font-size: 10.5px;
-    line-height: 1.45;
-    color: rgb(255 255 255 / 40%);
 }
 
 /* Compact tiers (inclusive: micro ⊃ tiny ⊃ narrow) — the same
@@ -2206,13 +2238,14 @@ body.bl-resizing {
 
 .bl-panel--tiny .bl-digit-helper__rank,
 .bl-panel--tiny .bl-digit-helper__sample,
-.bl-panel--tiny .bl-digit-helper__meta-window {
+.bl-panel--tiny .bl-digit-helper__control-label {
     font-size: 9.5px;
 }
 
-.bl-panel--tiny .bl-digit-helper__subtitle,
-.bl-panel--tiny .bl-digit-helper__legend {
-    font-size: 10px;
+.bl-panel--tiny .bl-digit-helper__market-select,
+.bl-panel--tiny .bl-digit-helper__ticks-input {
+    height: 30px;
+    font-size: 11.5px;
 }
 
 .bl-panel--micro .bl-digit-helper__digit {
@@ -2225,7 +2258,7 @@ body.bl-resizing {
 
 .bl-panel--micro .bl-digit-helper__rank,
 .bl-panel--micro .bl-digit-helper__sample,
-.bl-panel--micro .bl-digit-helper__meta-window {
+.bl-panel--micro .bl-digit-helper__control-label {
     font-size: 8.5px;
 }
 

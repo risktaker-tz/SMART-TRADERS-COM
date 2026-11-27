@@ -10,15 +10,25 @@
 // embed is shifted up behind the layer's top edge (overflow hidden), which
 // is exactly the vertical space the chart gains. Escape routes: the header
 // button and the Escape key.
+//
+// THE HEADER STAYS REACHABLE: while the layer is open it toggles a
+// `dtl-tv-view-open` class on <body>; the stylesheet raises the app header
+// above the layer (the layer's top edge is the header's bottom, so the bar
+// itself never covers the chart) — the header's dropdowns (the account
+// switcher above all) open DOWNWARD into the layer's region and must float
+// over the chart instead of being buried behind it. Without this, switching
+// accounts while the full view is open is impossible.
 import { useEffect, useRef } from 'react';
-import { createPortal } from 'react-dom';
 import { useSyncExternalStore } from 'react';
-import TradingViewComponent from '@/components/trading-view-chart/trading-view';
+import { createPortal } from 'react-dom';
 import {
     isTradingViewFullViewOpen,
     setTradingViewFullViewOpen,
     subscribeTradingViewFullViewOpen,
 } from '@/components/trading-view-chart/full-view-bus';
+import TradingViewComponent from '@/components/trading-view-chart/trading-view';
+
+const TV_VIEW_OPEN_CLASS = 'dtl-tv-view-open';
 
 const TradingViewFullView = () => {
     const isOpen = useSyncExternalStore(subscribeTradingViewFullViewOpen, isTradingViewFullViewOpen);
@@ -36,9 +46,13 @@ const TradingViewFullView = () => {
 
     // The layer starts exactly where the app header ends (measured at
     // runtime, so it follows the header height on every breakpoint) and
-    // fills the rest of the viewport.
+    // fills the rest of the viewport. While the layer is open the header is
+    // raised above it (body class — see the stylesheet) so every header
+    // dropdown stays reachable; the class is removed on close so the app's
+    // own stacking is restored byte-for-byte.
     useEffect(() => {
         if (!isOpen) return undefined;
+        document.body.classList.add(TV_VIEW_OPEN_CLASS);
         const positionBelowHeader = () => {
             const header = document.querySelector('.app-header, .deriv-header');
             const top = header ? header.getBoundingClientRect().bottom : 78;
@@ -46,7 +60,10 @@ const TradingViewFullView = () => {
         };
         positionBelowHeader();
         window.addEventListener('resize', positionBelowHeader);
-        return () => window.removeEventListener('resize', positionBelowHeader);
+        return () => {
+            document.body.classList.remove(TV_VIEW_OPEN_CLASS);
+            window.removeEventListener('resize', positionBelowHeader);
+        };
     }, [isOpen]);
 
     if (!isOpen) return null;
