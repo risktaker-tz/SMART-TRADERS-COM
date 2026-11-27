@@ -126,7 +126,7 @@ export interface DtaRuntimeSnapshot {
     lastUpdated: number;
 }
 
-export type DtaJournalKind = 'purchase' | 'profit' | 'lost';
+export type DtaJournalKind = 'purchase' | 'profit' | 'lost' | 'start' | 'stop' | 'status';
 
 export interface DtaRuntimeDependencies {
     /** The live trading symbol (the standard Trading Lab market selector). */
@@ -478,6 +478,9 @@ export class DigitTradingAutomationRuntime {
         this.publishSession();
         this.tickStream.start(this.activeSymbol, this.deps.getTickCount());
         this.publishSnapshot();
+        // Journal: register the running session immediately so the drawer's
+        // running indicator and message stream reflect the automation.
+        this.deps.onJournal('start', { details: this.buildStartDetails(sequence) });
         await this.executeNormal();
     }
 
@@ -497,6 +500,13 @@ export class DigitTradingAutomationRuntime {
         this.sessionRef = { ...this.sessionRef, isRunning: false, isWaitingForSettlement: false };
         this.publishSession();
         this.publishSnapshot();
+        // Journal: the session ended — stop requested through any surface
+        // (original card, floating control or the Journal's own Stop).
+        this.deps.onJournal('stop', {
+            details: `${reason ? reason : 'Requested by user'} · ${this.sessionRef.totalTrades} trade(s) · P/L ${roundStake(
+                this.sessionRef.sessionPnl
+            )} ${this.deps.getCurrency()}`,
+        });
     }
 
     /** Reset the run-scoped statistics (the lab's Reset button semantics). */
@@ -634,6 +644,21 @@ export class DigitTradingAutomationRuntime {
         this.recent = [trade, ...this.recent].slice(0, DTA_RECENT_LIMIT);
     }
 
+    private buildStartDetails(sequence: DtaSequenceEntry[]): string {
+        const config = this.deps.getConfig();
+        const method = normalizeDtaRecoveryMethod(config.dtaRecoveryMethod);
+        const analysisOn = Boolean(config.dtaRecoveryAnalysis);
+        const side = analysisOn
+            ? 'analysis-driven'
+            : describeDtaRecoverySide(
+                  normalizeDtaRecoverySide(normalizeDtaRecoveryMethod(config.dtaRecoveryMethod), config.dtaRecoverySide)
+              );
+        const sequenceSummary = sequence.map(entry => describeDtaSequenceEntry(entry)).join(' → ');
+        return `Digit Trading Automation · ${this.activeSymbol} · ${sequenceSummary} · recovery ${describeDtaRecoveryMethodLabel(
+            method
+        )} (${side})`;
+    }
+
     /** Safe-boundary application of a pending market switch (spec §13.5/§15):
      * restart the owned stream on the new market and reset every
      * market-specific entry signal. */
@@ -646,6 +671,9 @@ export class DigitTradingAutomationRuntime {
         this.dominanceInfo = null;
         this.breakoutInfo = null;
         this.lastConsumedBreakoutRevision = this.tickStream.getRevision();
+        this.deps.onJournal('status', {
+            message: `Market switched to ${this.activeSymbol} at a safe trade boundary`,
+        });
         this.publishSnapshot();
     }
 
@@ -688,6 +716,20 @@ export class DigitTradingAutomationRuntime {
         this.breakoutInfo = null;
         this.lastConsumedBreakoutRevision = this.tickStream.getRevision();
         this.transition('recovery_analyzing');
+        const losingLabel = sequence[this.sequenceIndex]
+            ? describeDtaSequenceEntry(sequence[this.sequenceIndex])
+            : 'contract';
+        const config = this.deps.getConfig();
+        const method = normalizeDtaRecoveryMethod(config.dtaRecoveryMethod);
+        const analysisOn = Boolean(config.dtaRecoveryAnalysis);
+        const side = analysisOn
+            ? 'signal-based'
+            : describeDtaRecoverySide(normalizeDtaRecoverySide(method, config.dtaRecoverySide));
+        this.deps.onJournal('status', {
+            message: `${losingLabel} lost — Comeback Recovery active (${describeDtaRecoveryMethodLabel(method)} · ${side}${
+                analysisOn ? ' · waiting for qualifying signal' : ''
+            })`,
+        });
         this.scheduleRecoveryEvaluation(DTA_SETTLEMENT_PAUSE_MS);
     }
 
@@ -866,6 +908,13 @@ export class DigitTradingAutomationRuntime {
             duration: Math.min(10, Math.max(1, Math.round(config.purchaseDuration) || 1)),
             durationUnit: 't' as const,
         };
+        // Journal: purchase REQUESTED (actual state — the proposal/buy has
+        // not been confirmed yet; the confirmed entry follows on buy).
+        this.deps.onJournal('status', {
+            message: `Purchase requested: ${purchase.label} · ${this.activeSymbol} · stake ${stake.toFixed(2)} ${this.deps.getCurrency()} · ${params.duration} tick(s)${
+                purchase.barrier !== null && purchase.barrier !== undefined ? ` · barrier ${purchase.barrier}` : ''
+            }`,
+        });
         let result = null;
         try {
             result = await purchaseDigitContract(params, {
@@ -892,6 +941,7 @@ export class DigitTradingAutomationRuntime {
                 return;
             }
             this.consecutivePurchaseFailures += 1;
+            this.deps.onNotify(`Purchase rejected (attempt ${this.consecutivePurchaseFailures}): ${message}`, 'error');
             if (this.consecutivePurchaseFailures >= DTA_MAX_CONSECUTIVE_PURCHASE_FAILURES) {
                 this.fail(`Purchase failed repeatedly: ${message}`);
                 return;
@@ -914,9 +964,12 @@ export class DigitTradingAutomationRuntime {
         this.transition(purchase.phase === 'normal' ? 'normal_settling' : 'recovery_settling');
         this.sessionRef = { ...this.sessionRef, isWaitingForSettlement: true };
         this.publishSession();
+        // Journal PURCHASE convention (format-message expects a longcode
+        // string + transaction id): the confirmed contract's description.
         this.deps.onJournal('purchase', {
-            contract_type: purchase.label,
+            longcode: `${purchase.label}${purchase.barrier !== null && purchase.barrier !== undefined ? ` ${purchase.barrier}` : ''} on ${this.activeSymbol} · payout ${result.payout} ${params.currency} · ${params.duration} tick(s)`,
             transaction_id: result.transaction_ids?.buy,
+            contract_type: purchase.derivType,
         });
         const settlePhase = purchase.phase;
         const settleLabel = purchase.label;
@@ -1074,6 +1127,14 @@ export class DigitTradingAutomationRuntime {
             this.dominanceInfo = null;
             this.breakoutInfo = null;
             this.lastConsumedBreakoutRevision = this.tickStream.getRevision();
+            const resumedLabel = sequence[this.sequenceIndex]
+                ? describeDtaSequenceEntry(sequence[this.sequenceIndex])
+                : null;
+            this.deps.onJournal('status', {
+                message: `Recovery won after ${this.recoveryAttempts} attempt(s) — resuming the normal sequence${
+                    resumedLabel ? ` at ${resumedLabel}` : ''
+                }`,
+            });
             this.transition('normal_ready');
             this.nextTimer = setTimeout(() => {
                 this.nextTimer = null;
@@ -1085,6 +1146,12 @@ export class DigitTradingAutomationRuntime {
             this.recoveryTargetSide = null;
             this.breakoutInfo = null;
             this.lastConsumedBreakoutRevision = this.tickStream.getRevision();
+            const config = this.deps.getConfig();
+            this.deps.onJournal('status', {
+                message: `Recovery attempt ${this.recoveryAttempts} lost — continuing recovery until the first win${
+                    Boolean(config.dtaRecoveryAnalysis) ? ' · waiting for the next qualifying signal' : ''
+                }`,
+            });
             this.transition('recovery_analyzing');
             this.scheduleRecoveryEvaluation(DTA_SETTLEMENT_PAUSE_MS);
         }
@@ -1143,6 +1210,10 @@ export class DigitTradingAutomationRuntime {
         }
     }
 }
+
+/** One-line human summary for the automation-start journal entry. */
+const describeDtaRecoveryMethodLabel = (method: DtaRecoveryMethod): string =>
+    method === 'even_odd' ? 'Even/Odd' : 'Rise/Fall';
 
 // Small display helpers for the dominance strip (pure, display-only).
 const evenPctOf = (digits: number[]): number => {

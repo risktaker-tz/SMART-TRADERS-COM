@@ -291,6 +291,14 @@ export default class RunPanelStore {
 
         this.dbot.stopBot();
 
+        // Trading Lab automation tools (Over/Under Automation, Hybrid
+        // Automation, Digit Trading Automation, ...) run OUTSIDE the Blockly
+        // engine, so `dbot.stopBot()` above cannot stop them. This additive
+        // event lets the active surface (e.g. the Digit Trading Lab) stop
+        // ITS running tool through its own established lifecycle, while
+        // Blockly bots are unaffected (no other listener exists).
+        observer.emit('bot.stop_requested');
+
         ui.setPromptHandler(false);
 
         if (this.error_type) {

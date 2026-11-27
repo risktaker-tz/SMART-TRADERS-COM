@@ -418,6 +418,9 @@ import DigitTradingAutomationMonitorCard from './digit-trading-automation-monito
 import { ComebackRecoveryCard, DigitTradingSequenceCard } from './digit-trading-automation-card';
 import { DigitTradingAutomationRuntime, type DtaRuntimeSnapshot } from './digit-trading-automation-runtime';
 import { normalizeDtaSequence, type DtaSequenceEntry } from './digit-trading-automation-engine';
+// Floating Start/Stop (Phase 3) — the optional draggable button rendered
+// through a body portal; it shares the current tool's exact handlers.
+import FloatingStartStop from './floating-start-stop';
 // Signal Seeker — the rotation + four-state sequencer tool directly below
 // the Differs Tool. The pure strategy/rotation/monitor logic and the
 // isolated controller live in their own modules; this file only wires
@@ -14451,15 +14454,91 @@ const DigitTradingLabInner = () => {
         [getDtaRuntime]
     );
     const startDigitTradingAutomation = useCallback(() => {
+        // ── Drawer integration — the EXISTING lab convention (the same
+        // block the generic startTrading runs): register the running
+        // session with the run-panel store (Journal/stop button), open the
+        // drawer, and freeze the symbol against Blockly clobber.
+        try {
+            manualSymbolRef.current = selectedMarketSymbolRef.current || chart_store?.symbol;
+            chart_store?.setIgnoreBlocklySymbol(true);
+            run_panel?.setIsRunning(true);
+            run_panel?.setHasOpenContract(false);
+            run_panel?.setContractStage(contract_stages.RUNNING);
+            run_panel?.toggleDrawer(true);
+        } catch {
+            /* non-critical */
+        }
         void getDtaRuntime().start();
-    }, [getDtaRuntime]);
+    }, [getDtaRuntime, run_panel, chart_store]);
     const stopDigitTradingAutomation = useCallback(() => {
         getDtaRuntime().stop();
-    }, [getDtaRuntime]);
+        // Drawer sync: stopping is reflected immediately on both surfaces.
+        // An already-open contract still settles through the standard
+        // lifecycle — the snapshot effect below clears the open-contract
+        // flag the moment it settles.
+        try {
+            const hasOpen = Boolean(getDtaRuntime().getSnapshot().openContractId);
+            run_panel?.setIsRunning(false);
+            run_panel?.setHasOpenContract(hasOpen);
+            run_panel?.setContractStage(hasOpen ? contract_stages.IS_STOPPING : (contract_stages.NOT_RUNNING as any));
+        } catch {
+            /* non-critical */
+        }
+    }, [getDtaRuntime, run_panel]);
     const resetDigitTradingAutomation = useCallback(() => {
         getDtaRuntime().reset();
         updateSession('digit_trading_automation', { ...DEFAULT_SESSION });
-    }, [getDtaRuntime, updateSession]);
+        try {
+            run_panel?.setIsRunning(false);
+            run_panel?.setHasOpenContract(false);
+            run_panel?.setContractStage(contract_stages.NOT_RUNNING as any);
+        } catch {
+            /* non-critical */
+        }
+    }, [getDtaRuntime, updateSession, run_panel]);
+    // ── Drawer state follows the runtime snapshot (ONE authoritative
+    // source): the running indicator, the open-contract flag (kept true
+    // until an in-flight contract settles) and the stop-button state all
+    // mirror the actual execution — and stopping from the ORIGINAL card
+    // updates the Journal exactly as stopping from the Journal updates
+    // the card, because both surfaces drive the same snapshot.
+    useEffect(() => {
+        if (!dtaSnapshot) return;
+        try {
+            if (dtaSnapshot.running) {
+                if (!run_panel?.is_running) run_panel?.setIsRunning(true);
+                if (dtaSnapshot.openContractId && !run_panel?.has_open_contract) run_panel?.setHasOpenContract(true);
+                if (!dtaSnapshot.openContractId && run_panel?.has_open_contract) run_panel?.setHasOpenContract(false);
+            } else {
+                run_panel?.setIsRunning(false);
+                run_panel?.setHasOpenContract(false);
+                run_panel?.setContractStage(contract_stages.NOT_RUNNING as any);
+            }
+        } catch {
+            /* non-critical */
+        }
+    }, [dtaSnapshot, run_panel]);
+    // ── Journal Stop → the ACTIVE lab tool. run_panel.stopBot() emits
+    // 'bot.stop_requested' (additive event); the lab routes it to the
+    // running tool's ESTABLISHED stop path. Preferred order: the currently
+    // selected tool, then any other running lab tool. Repeated requests
+    // are harmless — a stopped tool has nothing to stop.
+    const dtaJournalStopRef = useRef<() => void>(() => undefined);
+    dtaJournalStopRef.current = () => {
+        const runningSessions = sessionsRef.current;
+        const preferred = contractTypeRef.current;
+        const target =
+            (preferred && runningSessions[preferred]?.isRunning && preferred) ||
+            (Object.keys(runningSessions) as DigitContractType[]).find(ct => runningSessions[ct]?.isRunning);
+        if (!target) return;
+        if (target === 'digit_trading_automation') stopDigitTradingAutomation();
+        else stopTrading(target);
+    };
+    useEffect(() => {
+        const handler = () => dtaJournalStopRef.current();
+        observer.register('bot.stop_requested', handler);
+        return () => observer.unregister('bot.stop_requested', handler);
+    }, []);
     const updateDtaSequence = useCallback(
         (sequence: DtaSequenceEntry[]) => {
             updateConfig('digit_trading_automation', { dtaSequence: normalizeDtaSequence(sequence) });
@@ -14880,6 +14959,19 @@ const DigitTradingLabInner = () => {
     const dtaFoldBase =
         contractType === 'digit_trading_automation' ? `dtl_dta_fold::${client.loginid || 'anon'}` : null;
     const dtaFoldKey = (card: string) => (dtaFoldBase ? `${dtaFoldBase}::${card}` : undefined);
+    // ── Floating Start/Stop (Phase 3) — ONE shared toggle for the CURRENT
+    // tool. Default OFF; ANY tool switch resets it to OFF (floating mode is
+    // never transferred across tools and never auto-restored — the user
+    // enables it again manually). Disabling performs NO trading action:
+    // no Stop, Start, Reset or purchase can result from the reset itself.
+    const [floatingStartStopEnabled, setFloatingStartStopEnabled] = useState(false);
+    useEffect(() => {
+        setFloatingStartStopEnabled(false);
+    }, [contractType]);
+    const floatingToggle = useMemo(
+        () => ({ enabled: floatingStartStopEnabled, onToggle: setFloatingStartStopEnabled }),
+        [floatingStartStopEnabled]
+    );
     const cardOrder = useCardOrder(
         contractType === 'signal_seeker'
             ? `signal_seeker::${client.loginid || 'anon'}`
@@ -14980,6 +15072,7 @@ const DigitTradingLabInner = () => {
                             below, just after the histogram card. */}
                                 <SortableCard id='trading' title='Over/Under Trading'>
                                     <TradingPanel
+                                        floatingToggle={floatingToggle}
                                         contractType='over_under'
                                         config={configs.over_under}
                                         session={sessions.over_under}
@@ -15048,6 +15141,7 @@ const DigitTradingLabInner = () => {
                                     />
                                 </SortableCard>
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='over_under'
                                     config={configs.over_under}
                                     session={sessions.over_under}
@@ -15283,6 +15377,7 @@ const DigitTradingLabInner = () => {
                                         {/* Start/Stop Control + Trade Settings — the exact
                             existing cards, wrapped individually. */}
                                         <TradingPanel
+                                            floatingToggle={floatingToggle}
                                             contractType='over_under_automation'
                                             config={configs.over_under_automation}
                                             session={sessions.over_under_automation}
@@ -15411,6 +15506,7 @@ const DigitTradingLabInner = () => {
                             below, just after the histogram card. */}
                                 <SortableCard id='trading' title='Even/Odd Trading'>
                                     <TradingPanel
+                                        floatingToggle={floatingToggle}
                                         contractType='even_odd'
                                         config={configs.even_odd}
                                         session={sessions.even_odd}
@@ -15459,6 +15555,7 @@ const DigitTradingLabInner = () => {
                                     />
                                 </SortableCard>
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='even_odd'
                                     config={configs.even_odd}
                                     session={sessions.even_odd}
@@ -15514,6 +15611,7 @@ const DigitTradingLabInner = () => {
                                     no outer grouping wrapper, matching the other
                                     tool workspaces. */}
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='matches_differs'
                                     config={configs.matches_differs}
                                     session={sessions.matches_differs}
@@ -15558,6 +15656,7 @@ const DigitTradingLabInner = () => {
                                     wrapCard={toolCardWrapper}
                                 />
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='matches_tool'
                                     config={configs.matches_tool}
                                     session={sessions.matches_tool}
@@ -15599,6 +15698,7 @@ const DigitTradingLabInner = () => {
                                     wrapCard={toolCardWrapper}
                                 />
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='differs_tool'
                                     config={configs.differs_tool}
                                     session={sessions.differs_tool}
@@ -15670,6 +15770,7 @@ const DigitTradingLabInner = () => {
                                 management selection defaults to Martingale
                                 for this tool only. */}
                                         <TradingPanel
+                                            floatingToggle={floatingToggle}
                                             contractType='hybrid_automation'
                                             config={hyConfig}
                                             session={sessions.hybrid_automation}
@@ -15904,6 +16005,7 @@ const DigitTradingLabInner = () => {
                                 generic loop); the session stats bar stays
                                 the shared component's. */}
                                         <TradingPanel
+                                            floatingToggle={floatingToggle}
                                             contractType='digit_trading_automation'
                                             config={dtaConfig}
                                             session={dtaSession}
@@ -15964,6 +16066,21 @@ const DigitTradingLabInner = () => {
                                                 tickCount={tickCount}
                                                 persistenceKey={
                                                     dtaFoldKey('even_odd_distribution') ?? 'dtl_dta_even_odd'
+                                                }
+                                            />
+                                        </SortableCard>
+                                        {/* Phase 2 — the Rise/Fall histogram:
+                                the EXISTING shared component fed by the
+                                lab's shared quote stream (real live
+                                ticks; rise/fall/equal definitions match
+                                the lab's Rise/Fall tool). The Even/Odd
+                                histograms above are untouched. */}
+                                        <SortableCard id='rise_fall_distribution' title='Rise/Fall Distribution'>
+                                            <RiseFallHistogramCard
+                                                quotes={quotes}
+                                                tickCount={tickCount}
+                                                persistenceKey={
+                                                    dtaFoldKey('rise_fall_distribution') ?? 'dtl_dta_rise_fall'
                                                 }
                                             />
                                         </SortableCard>
@@ -16077,6 +16194,7 @@ const DigitTradingLabInner = () => {
                                 duration, speed) wired to the tool's own
                                 config and session — unchanged. */}
                                         <TradingPanel
+                                            floatingToggle={floatingToggle}
                                             contractType='signal_seeker'
                                             config={configs.signal_seeker}
                                             session={sessions.signal_seeker}
@@ -16332,6 +16450,7 @@ const DigitTradingLabInner = () => {
                                     wrapCard={toolCardWrapper}
                                 />
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='advanced_over_under_pro'
                                     config={configs.advanced_over_under_pro}
                                     session={sessions.advanced_over_under_pro}
@@ -16369,6 +16488,7 @@ const DigitTradingLabInner = () => {
                             below, just after the histogram card. */}
                                 <SortableCard id='trading' title='Rise/Fall Trading'>
                                     <TradingPanel
+                                        floatingToggle={floatingToggle}
                                         contractType='rise_fall'
                                         config={configs.rise_fall}
                                         session={sessions.rise_fall}
@@ -16433,6 +16553,7 @@ const DigitTradingLabInner = () => {
                                     />
                                 </SortableCard>
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='rise_fall'
                                     config={configs.rise_fall}
                                     session={sessions.rise_fall}
@@ -16488,6 +16609,7 @@ const DigitTradingLabInner = () => {
                                 chosen in the Trading Lab card above. */}
                                 <SortableCard id='trading' title='Rise/Fall Trading'>
                                     <TradingPanel
+                                        floatingToggle={floatingToggle}
                                         contractType={RISE_FALL_BOOM_CRASH}
                                         config={configs.rise_fall_boom_crash}
                                         session={sessions.rise_fall_boom_crash}
@@ -16550,6 +16672,7 @@ const DigitTradingLabInner = () => {
                                     />
                                 </SortableCard>
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType={RISE_FALL_BOOM_CRASH}
                                     config={configs.rise_fall_boom_crash}
                                     session={sessions.rise_fall_boom_crash}
@@ -16598,6 +16721,7 @@ const DigitTradingLabInner = () => {
                                 {/* The TradingPanel cards are each their own movable
                             card via wrapCard — no outer grouping wrapper. */}
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='rise_fall_tool'
                                     config={configs.rise_fall_tool}
                                     session={sessions.rise_fall_tool}
@@ -16708,6 +16832,7 @@ const DigitTradingLabInner = () => {
                                 {/* The TradingPanel cards are each their own movable
                             card via wrapCard — no outer grouping wrapper. */}
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='only_ups_downs'
                                     config={configs.only_ups_downs}
                                     session={sessions.only_ups_downs}
@@ -16774,6 +16899,7 @@ const DigitTradingLabInner = () => {
                             each their own movable card via wrapCard — no
                             outer grouping wrapper. */}
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='high_low_tick'
                                     config={configs.high_low_tick}
                                     session={sessions.high_low_tick}
@@ -16891,6 +17017,7 @@ const DigitTradingLabInner = () => {
                                             title={`${NEW_CONTRACT_FAMILY_LABELS[family]} Trading`}
                                         >
                                             <TradingPanel
+                                                floatingToggle={floatingToggle}
                                                 contractType={family}
                                                 config={familyConfig}
                                                 session={familySession}
@@ -16970,6 +17097,7 @@ const DigitTradingLabInner = () => {
                                             </SortableCard>
                                         )}
                                         <TradingPanel
+                                            floatingToggle={floatingToggle}
                                             contractType={family}
                                             config={familyConfig}
                                             session={familySession}
@@ -17071,6 +17199,7 @@ const DigitTradingLabInner = () => {
                                     }
                                 />
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='strategy_builder'
                                     config={configs.strategy_builder}
                                     session={sessions.strategy_builder}
@@ -26070,6 +26199,19 @@ interface TradingPanelProps {
         node: React.ReactNode,
         slot: 'trading' | 'start_control' | 'hedging' | 'extra' | 'trade_settings'
     ) => React.ReactNode;
+    /**
+     * Phase 3 — the optional "Floating Start/Stop" toggle state for the
+     * CURRENT tool. The lab owns the state (default OFF, reset on every
+     * tool switch); when enabled, TradingPanel renders the draggable
+     * floating button through a body portal, bound to the SAME
+     * startTrading/stopTrading handlers and the SAME session state as the
+     * original buttons — one authoritative execution state, no separate
+     * engine. Omitted = no toggle rendered (call sites unchanged).
+     */
+    floatingToggle?: {
+        enabled: boolean;
+        onToggle: (enabled: boolean) => void;
+    };
 }
 
 const TradingPanel: React.FC<TradingPanelProps> = ({
@@ -26097,6 +26239,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     wrapCard,
     foldPersistenceKeyPrefix,
     foldDefaultOpen,
+    floatingToggle,
 }) => {
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDesc = getMmDescription(config.mmType);
@@ -27038,6 +27181,34 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 <button className='dtl__reset-btn' onClick={() => resetSession(contractType)}>
                     Reset
                 </button>
+            )}
+            {/* Phase 3 — Floating Start/Stop toggle, placed IMMEDIATELY after
+                the Reset action. Default OFF; the lab resets it on every
+                tool switch; disabling only hides the button (no trade
+                action). Only the BUTTON floats (portal) — never this card. */}
+            {floatingToggle && (
+                <label
+                    className='dtl__floating-toggle'
+                    title='Show a draggable floating Start/Stop button for the current tool'
+                >
+                    <input
+                        type='checkbox'
+                        checked={floatingToggle.enabled}
+                        onChange={event => floatingToggle.onToggle(event.target.checked)}
+                    />
+                    <span>Floating Start/Stop</span>
+                </label>
+            )}
+            {/* The floating button itself — a body portal bound to the SAME
+                handlers and the SAME session state as the buttons above. */}
+            {floatingToggle?.enabled && (
+                <FloatingStartStop
+                    isRunning={session.isRunning}
+                    isDisabled={!session.isRunning && !startEnabled}
+                    startHint={startHint}
+                    onStart={() => startTrading(contractType)}
+                    onStop={() => stopTrading(contractType)}
+                />
             )}
         </div>
     );

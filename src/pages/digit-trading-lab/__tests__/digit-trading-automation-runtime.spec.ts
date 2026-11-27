@@ -143,7 +143,13 @@ beforeEach(() => {
     contractBroadcasts = [];
     (purchaseDigitContract as jest.Mock).mockImplementation(async () => {
         purchaseCounter += 1;
-        return { contract_id: `c${purchaseCounter}`, buy_price: 1, payout: 2, balance_after: 999 };
+        return {
+            contract_id: `c${purchaseCounter}`,
+            buy_price: 1,
+            payout: 2,
+            balance_after: 999,
+            transaction_ids: { buy: `tx-${purchaseCounter}` },
+        };
     });
     (subscribeToContractSettlement as jest.Mock).mockImplementation(
         (contractId: string, onSettled: SettlementCapture['onSettled']) => {
@@ -322,7 +328,7 @@ describe('Digit Trading Automation runtime — comeback recovery', () => {
             processTradeResult: jest.Mock;
         };
         processTradeResult.mockImplementationOnce(
-            (profit: number, _c: unknown, session: Record<string, number | boolean>) => ({
+            (_profit: number, _c: unknown, session: Record<string, number | boolean>) => ({
                 session: { ...session },
                 shouldStop: true,
                 stopReason: 'Stop Loss reached',
@@ -337,6 +343,71 @@ describe('Digit Trading Automation runtime — comeback recovery', () => {
         const snapshot = runtime.getSnapshot();
         expect(snapshot.running).toBe(false);
         expect(purchaseDigitContract).toHaveBeenCalledTimes(1); // no recovery purchase
+        runtime.dispose();
+    });
+});
+
+describe('Digit Trading Automation runtime — Journal lifecycle events', () => {
+    const collectJournal = () => {
+        const events: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+        const deps = buildDeps({ onJournal: (kind, payload) => events.push({ kind, payload }) });
+        return { events, deps };
+    };
+
+    it('start registers the automation in the Journal (tool, market, sequence, recovery)', async () => {
+        const { events, deps } = collectJournal();
+        const runtime = new DigitTradingAutomationRuntime(deps);
+        await runtime.start();
+        const startEvent = events.find(event => event.kind === 'start');
+        expect(startEvent).toBeTruthy();
+        expect(String(startEvent!.payload.details)).toContain('Digit Trading Automation');
+        expect(String(startEvent!.payload.details)).toContain('R_100');
+        expect(String(startEvent!.payload.details)).toContain('Differs 9');
+        runtime.dispose();
+    });
+
+    it('stop is reported with outcome summary; purchase entries carry a longcode for the drawer', async () => {
+        const { events, deps } = collectJournal();
+        const runtime = new DigitTradingAutomationRuntime(deps);
+        await runtime.start();
+        settleHandlers.get('c1')!.onSettled(1, { contract_id: 'c1' });
+        await flush(1300);
+        runtime.stop();
+        const stopEvent = events.find(event => event.kind === 'stop');
+        expect(stopEvent).toBeTruthy();
+        // Purchase request + confirmation both appear, confirmation with a longcode.
+        expect(
+            events.some(
+                event => event.kind === 'status' && String(event.payload.message).includes('Purchase requested')
+            )
+        ).toBe(true);
+        const purchase = events.find(event => event.kind === 'purchase');
+        expect(purchase).toBeTruthy();
+        expect(String(purchase!.payload.longcode)).toContain('Differs 9');
+        expect(String(purchase!.payload.longcode)).toContain('R_100');
+        expect(purchase!.payload.transaction_id).toBeTruthy();
+        runtime.dispose();
+    });
+
+    it('a settled loss reports the recovery handover; a recovery win reports the resume point', async () => {
+        const { events, deps } = collectJournal();
+        const runtime = new DigitTradingAutomationRuntime(deps);
+        await runtime.start();
+        settleHandlers.get('c1')!.onSettled(-1, null); // Differs 9 loses
+        await flush(1300);
+        expect(
+            events.some(
+                event => event.kind === 'status' && String(event.payload.message).includes('Comeback Recovery active')
+            )
+        ).toBe(true);
+        settleHandlers.get('c2')!.onSettled(1.5, null); // recovery PUT wins
+        await flush(1300);
+        expect(
+            events.some(
+                event =>
+                    event.kind === 'status' && String(event.payload.message).includes('resuming the normal sequence')
+            )
+        ).toBe(true);
         runtime.dispose();
     });
 });

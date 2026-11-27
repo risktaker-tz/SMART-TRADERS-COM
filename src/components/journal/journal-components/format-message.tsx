@@ -86,6 +86,36 @@ const FormatMessage = ({ logType, className, extra }: TFormatMessageProps) => {
                     );
                 break;
             }
+            case LogTypes.BOT_START: {
+                const { details } = extra as { details?: string };
+                return (
+                    <Localize
+                        i18n_default_text='<0>Automation started</0>{{details}}'
+                        values={{ details: details ? `: ${details}` : '' }}
+                        components={[<Text key={0} size='xxs' styles={{ color: 'var(--status-success)' }} />]}
+                        options={{ interpolation: { escapeValue: false } }}
+                    />
+                );
+            }
+            case LogTypes.BOT_STOP: {
+                const { details } = extra as { details?: string };
+                return (
+                    <Localize
+                        i18n_default_text='<0>Automation stopped</0>{{details}}'
+                        values={{ details: details ? `: ${details}` : '' }}
+                        components={[<Text key={0} size='xxs' styles={{ color: 'var(--status-info)' }} />]}
+                        options={{ interpolation: { escapeValue: false } }}
+                    />
+                );
+            }
+            case LogTypes.BOT_STATUS: {
+                const { message } = extra as { message?: string };
+                return message ? (
+                    <Text size='xxs' styles={{ color: 'var(--text-general)' }}>
+                        {message}
+                    </Text>
+                ) : null;
+            }
             default:
                 return null;
         }

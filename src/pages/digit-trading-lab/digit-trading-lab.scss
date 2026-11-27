@@ -6658,3 +6658,65 @@ body.dtl-tv-view-open {
         flex: 1 1 100%;
     }
 }
+
+// ─── Floating Start/Stop (Phase 3) ──────────────────────────────────────
+// Only the BUTTON floats (portal to body); the toggle lives in the
+// Start/Stop Control card right after Reset. Pointer Events drive mouse
+// AND touch dragging; touch-action:none keeps the gesture ours.
+
+.dtl__floating-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: var(--text-size-xxs, 1.1rem);
+    color: var(--text-general);
+    cursor: pointer;
+    white-space: nowrap;
+
+    input {
+        accent-color: var(--brand-red-coral);
+        cursor: pointer;
+    }
+}
+
+.dtl__floating-start-stop {
+    position: fixed;
+    z-index: 3000;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 6.5rem;
+    height: 2.75rem;
+    padding: 0 1.1rem;
+    border: none;
+    border-radius: 999px;
+    background: var(--brand-red-coral, #ff444f);
+    color: #fff;
+    font-weight: bold;
+    font-size: 1.2rem;
+    cursor: grab;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+    touch-action: none;
+    user-select: none;
+
+    &:active {
+        cursor: grabbing;
+    }
+
+    &--running {
+        background: #b91c1c;
+    }
+
+    &--dragging {
+        cursor: grabbing;
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
+        opacity: 0.92;
+    }
+}
+
+@media (max-width: 768px) {
+    .dtl__floating-start-stop {
+        min-width: 5.5rem;
+        height: 2.5rem;
+    }
+}
