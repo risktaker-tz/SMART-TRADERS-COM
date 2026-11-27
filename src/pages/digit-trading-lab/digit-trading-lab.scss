@@ -6674,12 +6674,21 @@ body.dtl-tv-view-open {
     white-space: nowrap;
 
     input {
-        accent-color: var(--brand-red-coral);
+        // GREEN while unchecked — the "Floating Start/Stop" control is off;
+        // BLUE once checked — the floating button is visible ("the control
+        // turns blue when clicked").
+        accent-color: #22c55e;
         cursor: pointer;
+
+        &:checked {
+            accent-color: #3b82f6;
+        }
     }
 }
 
-// The floating GROUP: [ START / STOP ] [ RESET ] — one draggable unit.
+// The floating BUTTON: Start/Stop only — one draggable control. Reset is
+// NOT part of it: it stays the card's static control (immediately before
+// this toggle) and never follows a drag.
 .dtl__floating-controls {
     position: fixed;
     z-index: 3000;
@@ -6740,38 +6749,6 @@ body.dtl-tv-view-open {
     }
 }
 
-.dtl__floating-reset {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    height: 2.75rem;
-    padding: 0 1rem;
-    border: 1.5px solid var(--border-normal, #d6d6d6);
-    border-radius: 999px;
-    background-color: var(--general-main-2, #fff);
-    color: var(--text-less-prominent, #6b6b6b);
-    font-size: 1.1rem;
-    font-weight: 600;
-    cursor: grab;
-    touch-action: none;
-    user-select: none;
-
-    &:active {
-        cursor: grabbing;
-    }
-
-    &:hover:not(:disabled) {
-        border-color: var(--brand-red-coral, #ff444f);
-        color: var(--text-prominent, #333);
-    }
-
-    &--disabled,
-    &:disabled {
-        opacity: 0.45;
-        cursor: default;
-    }
-}
-
 @keyframes dtl-floating-running {
     0%,
     100% {
@@ -6783,12 +6760,8 @@ body.dtl-tv-view-open {
 }
 
 @media (max-width: 768px) {
-    .dtl__floating-start-stop,
-    .dtl__floating-reset {
-        height: 2.5rem;
-    }
-
     .dtl__floating-start-stop {
+        height: 2.5rem;
         min-width: 6rem;
     }
 }

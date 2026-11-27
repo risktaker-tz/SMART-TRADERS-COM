@@ -12843,6 +12843,24 @@ const DigitTradingLabInner = () => {
                 stepIndexHedgingArmedRef.current = null;
                 stepIndexExecutionSymbolRef.current = null;
             }
+            if (ct === 'rise_fall_tool') {
+                // The dedicated Rise/Fall tool shares the hedge-leg ref
+                // (riseFallLegSessionsRefFor maps BOTH Rise/Fall interfaces to
+                // it) and runs the SAME Step Index Hedging Automation overlay.
+                // A Stop/Reset on the tool must therefore drop the per-leg
+                // money-management state and close any open automation cycle
+                // exactly like a Stop on the Rise/Fall interface does —
+                // otherwise Reset on the tool leaves stale per-leg stakes and
+                // a stale continuation behind (Reset felt nonfunctional on
+                // Rise/Fall contract types).
+                riseFallHedgeLegSessionsRef.current = null;
+                stepIndexImmediateRemainingRef.current = 0;
+                stepIndexRecoveryRemainingRef.current = 0;
+                stepIndexContinuationPendingRef.current = false;
+                stepIndexSkipNoteShownRef.current = false;
+                stepIndexHedgingArmedRef.current = null;
+                stepIndexExecutionSymbolRef.current = null;
+            }
             if (ct === RISE_FALL_BOOM_CRASH) {
                 // Its own hedge-leg state only — the Step Index cleanup above
                 // belongs to the original Rise/Fall interface.
@@ -26340,6 +26358,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDesc = getMmDescription(config.mmType);
     const startEnabled = canStart ?? Boolean(config.prediction);
+    // The tool's own Start button — the anchor for the floating button's
+    // FIRST-EVER position: the floating control appears just before this
+    // button (easy to find); once dragged, the chosen position persists.
+    const startButtonRef = useRef<HTMLButtonElement | null>(null);
 
     // The three basic contracts — Over/Under, Even/Odd and Rise/Fall —
     // use the split card layout: their trading card keeps only its
@@ -27261,6 +27283,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
             )}
             {!session.isRunning ? (
                 <button
+                    ref={startButtonRef}
                     className='dtl__start-btn'
                     disabled={!startEnabled}
                     onClick={() => startTrading(contractType)}
@@ -27296,7 +27319,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 </label>
             )}
             {/* The floating button itself — a body portal bound to the SAME
-                handlers and the SAME session state as the buttons above. */}
+                handlers and the SAME session state as the buttons above.
+                ONLY Start/Stop floats: Reset stays the card's static control
+                immediately before the "Floating Start/Stop" toggle — it
+                never rides, follows or renders inside the floating button. */}
             {floatingToggle?.enabled && (
                 <FloatingStartStop
                     isRunning={session.isRunning}
@@ -27304,8 +27330,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     startHint={startHint}
                     onStart={() => startTrading(contractType)}
                     onStop={() => stopTrading(contractType)}
-                    onReset={() => resetSession(contractType)}
-                    canReset={session.totalTrades > 0}
+                    defaultAnchorRef={startButtonRef}
                 />
             )}
         </div>
