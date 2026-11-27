@@ -3109,14 +3109,13 @@ const DigitTradingLabInner = () => {
     // detection. The controller consumes the SAME feeds through
     // `subscribeMarket` — never a duplicate subscription.
     const dtv2ControllerRef = useRef<Dtv2Controller | null>(null);
-    const dtv2StartRunRef = useRef<() => void>(() => {});
+    const dtv2StartRunRef = useRef<(generation: number) => void>(() => {});
     const dtv2StopRunRef = useRef<() => void>(() => {});
     const [dtv2Snapshot, setDtv2Snapshot] = useState<Dtv2ControllerSnapshot | null>(null);
     const [dtv2MonitorEntries, setDtv2MonitorEntries] = useState<Dtv2MonitorEntry[]>([]);
     const [dtv2MonitorStatus, setDtv2MonitorStatus] = useState('Monitoring enabled markets…');
     const [dtv2FeedEpoch, setDtv2FeedEpoch] = useState(0);
     const [dtv2ResetEpoch, setDtv2ResetEpoch] = useState(0);
-    const dtv2RunActiveRef = useRef(false);
     const dtv2FeedsRef = useRef<
         Map<
             string,
@@ -13346,6 +13345,16 @@ const DigitTradingLabInner = () => {
                 hybridStartRunRef.current(generation);
                 return;
             }
+            if (ct === 'digit_trading_automation_v2') {
+                // Digit Trading Automation V2: the isolated controller owns
+                // the cadence exactly like Hybrid (signal-qualified,
+                // rotation-checked, strictly after confirmed settlement).
+                // The generic block above already created the run context,
+                // reset the session (isRunning), integrated the drawer and
+                // registered the bot.contract listeners.
+                dtv2StartRunRef.current(generation);
+                return;
+            }
             scheduleFastTrade(ct, generation);
         },
         [client.balance, client.loginid, run_panel, scheduleFastTrade, summary_card, transactions]
@@ -13493,6 +13502,16 @@ const DigitTradingLabInner = () => {
                 // subscription) are released here; the paused backoff timer is
                 // cancelled.
                 signalSeekerStopRunRef.current();
+            }
+            if (ct === 'digit_trading_automation_v2') {
+                // Manual Stop / drawer Stop / global Stop / override: the
+                // abort above already invalidated the shared run context;
+                // this stops the controller immediately (no queued signal,
+                // no recovery continuation, no pending candidate can fire)
+                // and journals BOT_STOP. An already-purchased contract
+                // keeps its settlement subscription and still reports its
+                // real result — but nothing can initiate another trade.
+                dtv2StopRunRef.current();
             }
             if (ct === 'high_low_tick') {
                 // Manual Stop / cycle end: reset the hedge-run counter so
@@ -15275,10 +15294,10 @@ const DigitTradingLabInner = () => {
     useEffect(() => {
         (Object.keys(sessions) as DigitContractType[]).forEach(ct => {
             const session = sessionsRef.current[ct];
-            // DTA and V2 are excluded: their runtime snapshots already
-            // drive their sessions.
-            if (!session?.isRunning || ct === 'digit_trading_automation' || ct === 'digit_trading_automation_v2')
-                return;
+            // DTA is excluded: its runtime snapshot already drives its
+            // session. V2 participates like every other tool (its run
+            // lives in the shared runContextRef).
+            if (!session?.isRunning || ct === 'digit_trading_automation') return;
             if (
                 runContextRef.current[ct] ||
                 runningLoopRef.current[ct] ||
@@ -15326,7 +15345,9 @@ const DigitTradingLabInner = () => {
             (Object.keys(runningSessions) as DigitContractType[]).find(ct => runningSessions[ct]?.isRunning);
         if (!target) return;
         if (target === 'digit_trading_automation') stopDigitTradingAutomation();
-        else if (target === 'digit_trading_automation_v2') dtv2StopRunRef.current();
+        // Every other tool — including Digit Trading Automation V2 — stops
+        // through the SHARED stopTrading (run-context abort + drawer +
+        // session isRunning + journal), exactly like the rest of the lab.
         else stopTrading(target);
     };
     useEffect(() => {
@@ -15342,55 +15363,51 @@ const DigitTradingLabInner = () => {
     );
 
     // ── Digit Trading Automation V2 — controller wiring ──
-    // The EXACT sibling architecture of the Hybrid controller: the
-    // coordinator runs on the REAL shared services (purchase/settlement/
-    // MM/journal) through deps, with V2's own ids, session and market
-    // selection. Start/Stop are dedicated handlers routed from the tool's
-    // cards, the floating control and the Journal stop — never the
-    // generic loop. NOTE: V2's autonomous market selection is
-    // deliberately INDEPENDENT of the shared Trading Lab market selector
-    // — the selector never overrides V2's eligible-market scanning
-    // (V2 spec §3). Plain per-render assignments (the Hybrid pattern)
-    // keep every closure fresh without dependency juggling.
+    // The EXACT sibling architecture of the Hybrid controller, wired into
+    // the SAME shared lifecycle: Start/Stop arrive through the GENERIC
+    // startTrading/stopTrading (runContextRef + AbortController + session
+    // isRunning + drawer block + bot.contract listener registration +
+    // Bubble Lab origin), and the generic stop cancels this controller
+    // through its signal — the application's authoritative cancellation.
+    // V2's autonomous market selection stays deliberately INDEPENDENT of
+    // the shared Trading Lab market selector (V2 spec §3). Plain
+    // per-render assignments (the Hybrid pattern) keep every closure
+    // fresh without dependency juggling.
     dtv2StopRunRef.current = () => {
-        dtv2RunActiveRef.current = false;
+        // Authoritative stop: the controller gates every continuation on
+        // its stopped flag AND the shared abort signal; an open contract
+        // keeps its settlement subscription and still reports (no trade
+        // is abandoned), but nothing can start a new one. Drawer/session
+        // state is owned by the generic stopTrading — poking run_panel
+        // here could clobber ANOTHER tool's running state.
         dtv2ControllerRef.current?.stop();
-        // Drawer sync: stopping is reflected immediately on both surfaces.
-        // An already-open contract still settles through the standard
-        // lifecycle — the snapshot effect below clears the open-contract
-        // flag the moment it settles.
-        try {
-            const hasOpen = Boolean(dtv2ControllerRef.current?.getSnapshot().waitingForSettlement);
-            run_panel?.setIsRunning(false);
-            run_panel?.setHasOpenContract(hasOpen);
-            run_panel?.setContractStage(
-                hasOpen ? (contract_stages.IS_STOPPING as any) : (contract_stages.NOT_RUNNING as any)
-            );
-        } catch {
-            /* non-critical */
-        }
     };
 
-    dtv2StartRunRef.current = () => {
-        if (dtv2ControllerRef.current) return; // duplicate-Start protection — one loop only
-        primeSettlementAudio();
-        dtv2RunActiveRef.current = true;
+    dtv2StartRunRef.current = (generation: number) => {
+        const context = runContextRef.current.digit_trading_automation_v2;
+        if (!context) return;
         // Re-run the feed scanner so every eligible market's window is
         // owned and seeded before the controller's first scan pass.
         setDtv2FeedEpoch(epoch => epoch + 1);
-        // Drawer integration — the EXISTING lab convention.
-        try {
-            run_panel?.setIsRunning(true);
-            run_panel?.setHasOpenContract(false);
-            run_panel?.setContractStage(contract_stages.RUNNING);
-            run_panel?.toggleDrawer(true);
-        } catch {
-            /* non-critical */
-        }
+        // RESTART ISOLATION: any previous controller instance is torn
+        // down first — a fresh Start never reuses stale loops, queued
+        // signals or trackers from the previous session, and rapid
+        // Start/Stop interaction can never duplicate runners.
+        dtv2ControllerRef.current?.destroy();
+        dtv2ControllerRef.current = null;
         const controller = createDtv2AutomationController(
             {
-                isRunActive: () => dtv2RunActiveRef.current,
-                getConfig: () => configsRef.current.digit_trading_automation_v2,
+                generation,
+                signal: context.controller.signal,
+                // The shared liveness predicate — generation, run id, the
+                // abort signal, the lab loop flag AND the session's
+                // isRunning all gate this run (the generic stopTrading
+                // invalidates every one of them).
+                isRunActive: () => isRunActive('digit_trading_automation_v2', generation, context.id),
+                // A Bubble Lab-origin run reads its FROZEN run
+                // configuration (MASTER PRECISION AUDIT §1.7); lab-origin
+                // runs keep the live shared config.
+                getConfig: () => context.runConfig?.config ?? configsRef.current.digit_trading_automation_v2,
                 getSession: () => sessionsRef.current.digit_trading_automation_v2,
                 commitSession: session => updateSession('digit_trading_automation_v2', session),
                 getBalance: () => parseFloat(client.balance) || 0,
@@ -15415,6 +15432,14 @@ const DigitTradingLabInner = () => {
                         balance_after: 0,
                         error: 'No purchase response',
                     };
+                    // Bubble Lab independent history scope (MASTER
+                    // PRECISION AUDIT §4): contracts purchased by a
+                    // bubble-origin run are recorded for Bubble Lab's
+                    // Stats; lab-origin runs record nothing.
+                    recordBubbleOwnedContracts('digit_trading_automation_v2', [
+                        purchaseResult.contract_id,
+                        purchaseResult.transaction_ids?.buy,
+                    ]);
                     return purchaseResult;
                 },
                 waitForRetry: waitForPurchaseRetry,
@@ -15468,7 +15493,8 @@ const DigitTradingLabInner = () => {
                 },
                 publishSettledContract: settledPayload => {
                     // The canonical settled record — the SAME bot.contract
-                    // event every other tool emits.
+                    // event every other tool emits (Summary, Transactions
+                    // and P/L all consume it).
                     emitContract({
                         ...settledPayload,
                         accountID: client.loginid,
@@ -15481,13 +15507,21 @@ const DigitTradingLabInner = () => {
                         currency: client.currency || 'USD',
                         profit,
                     }),
+                journalStart: details => emitToJournal(LogTypes.BOT_START, { details }),
+                journalStop: details => emitToJournal(LogTypes.BOT_STOP, { details }),
                 journalStatus: message => emitToJournal(LogTypes.BOT_STATUS, { message }),
                 playSettlementSound: profit =>
-                    playSettlementSound(profit, settlementSoundsEnabledRef.current, { dedupeKey: undefined }),
+                    playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                        dedupeKey: undefined,
+                        // Bubble Lab-owned runs route the (optional,
+                        // default-OFF) premium settlement cue instead of
+                        // the ordinary alert — the shared convention.
+                        bubbleOwned: Boolean(bubbleOwnedRunRef.current.digit_trading_automation_v2),
+                    }),
                 reportError: message => emitError(message),
                 notify: (message, replaceKey) =>
                     safeEmit('ui.log.notify', replaceKey ? { message, replace_key: replaceKey } : { message }),
-                requestStop: () => dtv2StopRunRef.current(),
+                requestStop: () => stopTrading('digit_trading_automation_v2'),
                 onSnapshot: snapshot => {
                     // Only the CURRENT controller instance may drive the UI.
                     if (dtv2ControllerRef.current?.id === controller.id) setDtv2Snapshot(snapshot);
@@ -15498,26 +15532,6 @@ const DigitTradingLabInner = () => {
         controller.start();
     };
 
-    const startDtv2Automation = useCallback(() => {
-        dtv2StartRunRef.current();
-    }, []);
-
-    const stopDtv2Automation = useCallback(() => {
-        dtv2StopRunRef.current();
-    }, []);
-
-    const resetDtv2Session = useCallback(() => {
-        dtv2StopRunRef.current();
-        updateSession('digit_trading_automation_v2', { ...DEFAULT_SESSION });
-        try {
-            run_panel?.setIsRunning(false);
-            run_panel?.setHasOpenContract(false);
-            run_panel?.setContractStage(contract_stages.NOT_RUNNING as any);
-        } catch {
-            /* non-critical */
-        }
-    }, [updateSession, run_panel]);
-
     // The V2 workspace card's Reset: restore THIS tool's factory config,
     // fold states and card order only — never V1, Hybrid, or global keys.
     const handleDtv2Reset = useCallback(() => {
@@ -15527,26 +15541,6 @@ const DigitTradingLabInner = () => {
         resetDtv2CardOrder(client.loginid || null);
         setDtv2ResetEpoch(epoch => epoch + 1);
     }, [updateConfig, client.loginid, dtv2Snapshot]);
-
-    // Drawer state follows the V2 snapshot (ONE authoritative source) —
-    // the same mirror the DTA runtime drives.
-    useEffect(() => {
-        if (!dtv2Snapshot) return;
-        try {
-            if (dtv2Snapshot.running) {
-                if (!run_panel?.is_running) run_panel?.setIsRunning(true);
-                const open = dtv2Snapshot.waitingForSettlement;
-                if (open && !run_panel?.has_open_contract) run_panel?.setHasOpenContract(true);
-                if (!open && run_panel?.has_open_contract) run_panel?.setHasOpenContract(false);
-            } else {
-                run_panel?.setIsRunning(false);
-                run_panel?.setHasOpenContract(false);
-                run_panel?.setContractStage(contract_stages.NOT_RUNNING as any);
-            }
-        } catch {
-            /* non-critical */
-        }
-    }, [dtv2Snapshot, run_panel]);
 
     // Dispose on real unmount (the keep-alive host keeps the lab mounted
     // across tab switches, so this fires only when the page truly leaves).
@@ -17201,9 +17195,17 @@ const DigitTradingLabInner = () => {
                                             config={dtv2Config}
                                             session={sessions.digit_trading_automation_v2}
                                             updateConfig={updateConfig}
-                                            startTrading={startDtv2Automation}
-                                            stopTrading={stopDtv2Automation}
-                                            resetSession={resetDtv2Session}
+                                            // The GENERIC shared lifecycle — the same
+                                            // callbacks Hybrid Automation's view
+                                            // passes: Start/Stop run through the
+                                            // run-context machinery (abort signal,
+                                            // session isRunning, drawer block,
+                                            // bot.contract listeners, Bubble Lab
+                                            // origin) and dispatch into V2's own
+                                            // controller.
+                                            startTrading={startTrading}
+                                            stopTrading={stopTrading}
+                                            resetSession={resetSession}
                                             panelLabel='Digit Trading Automation V2'
                                             panelColor='#f59e0b'
                                             contractInfo={

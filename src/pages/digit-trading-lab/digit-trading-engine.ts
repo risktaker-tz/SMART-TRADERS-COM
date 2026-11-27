@@ -5332,6 +5332,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 // MARTINGALE for THIS tool only (V2 spec §4.3; a stored
                 // user choice still wins through the merge order).
                 digit_trading_automation_v2: mergeStoredConfig(undefined, {
+                    prediction: 'differs',
                     executionMode: 'continuous',
                     mmType: 'martingale',
                 }),
@@ -5394,6 +5395,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             // by the merge order (sanitized dtv2* fields); the factory
             // MM default is martingale for THIS tool only.
             digit_trading_automation_v2: mergeStoredConfig(parsed.digit_trading_automation_v2, {
+                prediction: 'differs',
                 executionMode: 'continuous',
                 mmType: 'martingale',
             }),
@@ -5445,6 +5447,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             }),
             digit_trading_automation: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
             digit_trading_automation_v2: mergeStoredConfig(undefined, {
+                prediction: 'differs',
                 executionMode: 'continuous',
                 mmType: 'martingale',
             }),

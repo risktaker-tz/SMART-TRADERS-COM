@@ -97,6 +97,12 @@ export type Dtv2MarketEvent =
     | { type: 'unavailable' };
 
 export interface Dtv2EngineDeps {
+    /** The shared lab run generation (runContextRef) this run belongs to. */
+    generation: number;
+    /** The shared lab run AbortController's signal — the application's
+     * authoritative cancellation mechanism (drawer Stop, global Stop,
+     * overrides all abort it). A settled abort can never be un-aborted. */
+    signal: AbortSignal;
     isRunActive(): boolean;
     getConfig(): ContractTypeConfig;
     getSession(): SessionState;
@@ -196,6 +202,12 @@ export interface Dtv2Callbacks {
     publishSettledContract(contract: Record<string, unknown>): void;
     journalPurchase(payload: { longcode: string; transaction_id: string | number | undefined }): void;
     journalResult(profit: number): void;
+    /** BOT_START journal entry (the shared 'Automation started' format). */
+    journalStart(details: string): void;
+    /** BOT_STOP journal entry (the shared 'Automation stopped' format). */
+    journalStop(details: string): void;
+    /** BOT_STATUS journal entry — recovery transitions, risk stops,
+     * rejections and other lifecycle statuses. */
     journalStatus(message: string): void;
     playSettlementSound(profit: number): void;
     reportError(message: string): void;
@@ -231,6 +243,12 @@ const isDefinitiveDtv2PurchaseError = (message: string): boolean =>
     message.includes('Authorization required');
 
 let controllerSequence = 0;
+
+/** Human duration suffix for journal longcodes ('2 tick(s)', '30 s'). */
+const durationUnitForLabel = (unit: DurationUnit | undefined): string => {
+    if (!unit || unit === 't') return ' tick(s)';
+    return ` ${unit}`;
+};
 
 /** The V2-relevant slice of the live ContractTypeConfig, normalized. */
 export const readDtv2Config = (
@@ -293,7 +311,15 @@ export const createDtv2AutomationController = (engine: Dtv2EngineDeps, callbacks
     let wakeScan: (() => void) | undefined;
     let settlementUnsubscribe: (() => void) | null = null;
 
-    const canRun = (): boolean => !destroyed && !stopRequested && active && engine.isRunActive();
+    // Authoritative execution gate. EVERY layer checks it immediately
+    // before any purchase submission: the loop condition, the candidate
+    // selection, the per-attempt retry guard, and the purchase control's
+    // shouldContinue (the shared purchase path consults it as well). The
+    // shared run AbortController's signal is part of the gate — the
+    // application's drawer Stop, global Stop and every trading override
+    // cancel runs through it, and an aborted signal never un-aborts.
+    const canRun = (): boolean =>
+        !destroyed && !stopRequested && active && !engine.signal.aborted && engine.isRunActive();
 
     const trackerFor = (symbol: string): ReturnType<typeof createDtv2MarketTracker> => {
         let tracker = trackers.get(symbol);
@@ -442,6 +468,9 @@ export const createDtv2AutomationController = (engine: Dtv2EngineDeps, callbacks
     // older one. While a contract is OPEN the coordinator is busy — new
     // signals EXPIRE (never a stale replay after settlement, spec §9).
     const queuedSignals = new Map<string, { signal: Dtv2Signal; queuedAt: number }>();
+    /** Exactly-once settlement ledger (the DTA convention) — a settlement
+     * callback for an already-recorded contract is dropped. */
+    const settledContractIds = new Set<string>();
     const queueSignal = (signal: Dtv2Signal): void => {
         if (waitingForSettlement || purchaseInFlight) return;
         // Seeds never reach this path; negative ids are history cursors.
@@ -585,6 +614,7 @@ export const createDtv2AutomationController = (engine: Dtv2EngineDeps, callbacks
     // ── Purchase + settlement ──
     const purchaseControl = (): Dtv2PurchaseControl => ({
         shouldContinue: () => canRun(),
+        signal: engine.signal,
         useHotProposal: true,
     });
 
@@ -692,6 +722,9 @@ export const createDtv2AutomationController = (engine: Dtv2EngineDeps, callbacks
             currentStake = null;
             currentMarketSymbol = null;
             callbacks.reportError(`Digit Trading Automation V2 purchase failed on ${signal.symbol}: ${lastError}`);
+            callbacks.journalStatus(
+                `Digit Trading Automation V2 — purchase rejected on ${signal.symbol}: ${lastError}`
+            );
             if (isDefinitiveDtv2PurchaseError(lastError)) {
                 callbacks.requestStop(`Purchase rejected: ${lastError}`);
                 stopRequested = true;
@@ -710,16 +743,23 @@ export const createDtv2AutomationController = (engine: Dtv2EngineDeps, callbacks
             (config.durationUnit || 't') === 't',
             duration
         );
+        // Journal PURCHASE convention (the shared format-message contract:
+        // a descriptive longcode + the buy transaction id) — the same
+        // shape DTA and Hybrid publish.
         callbacks.journalPurchase({
-            longcode: `${contractType} ${barrier} — Digit Trading Automation V2 (${rowLabel}) on ${signal.symbol}`,
+            longcode: `${rowLabel} (${contractType} ${barrier}) on ${signal.symbol} · payout ${result.payout} ${engine.getCurrency()} · ${duration}${durationUnitForLabel(config.durationUnit)}`,
             transaction_id: result.transaction_ids?.buy ?? result.contract_id,
         });
         callbacks.publishLiveContract({
             ...result,
+            id: result.contract_id,
             symbol: signal.symbol,
+            underlying_symbol: signal.symbol,
             contract_type: contractType,
+            shortcode: contractType,
             barrier,
             stake,
+            currency: engine.getCurrency(),
         } as unknown as Record<string, unknown>);
         emit(true);
 
@@ -739,7 +779,9 @@ export const createDtv2AutomationController = (engine: Dtv2EngineDeps, callbacks
             // The standard Over/Under tool's settlement tuning: the
             // speed-adaptive lab poll interval for tick contracts, the
             // expiry-anchor backstop and the is_expired push completion —
-            // the SAME transport every other tool uses (spec §9).
+            // the SAME transport every other tool uses (spec §9). The
+            // settlement watcher stays alive until the contract settles
+            // even after a Stop (the in-flight trade still reports).
             const durationUnit = config.durationUnit || 't';
             const settlementPollMs =
                 durationUnit === 't' ? getSettlementPollInterval(config.tickSpeed) : TIME_CONTRACT_SETTLEMENT_POLL_MS;
@@ -751,7 +793,13 @@ export const createDtv2AutomationController = (engine: Dtv2EngineDeps, callbacks
                     finish();
                 },
                 settlementPollMs,
-                contract => callbacks.publishLiveContract(contract),
+                contract => {
+                    // Live open-contract updates feed the shared summary
+                    // card — only while the run is actually active (the
+                    // DTA convention: a stopped run's stale live updates
+                    // are not published; the settlement itself still is).
+                    if (canRun() && contract) callbacks.publishLiveContract(contract);
+                },
                 expectedSettleEpoch,
                 {
                     completeOnExpiry: true,
@@ -778,6 +826,16 @@ export const createDtv2AutomationController = (engine: Dtv2EngineDeps, callbacks
         settledContract: Record<string, unknown> | null,
         executedEntryId: string | null
     ): void => {
+        // Exactly-once settlement processing (the DTA convention): a
+        // duplicate settlement callback for an already-recorded contract
+        // is dropped — no duplicated journal entries, MM updates or
+        // transaction records can ever result from it.
+        if (settledContractIds.has(result.contract_id)) return;
+        settledContractIds.add(result.contract_id);
+        if (settledContractIds.size > 200) {
+            const first = settledContractIds.values().next().value;
+            if (first) settledContractIds.delete(first);
+        }
         const config = engine.getConfig();
         const view = readDtv2Config(config);
         // Zero-profit outcomes follow the existing settlement policy: a
@@ -791,18 +849,29 @@ export const createDtv2AutomationController = (engine: Dtv2EngineDeps, callbacks
         // The rotation invariant commits from the ACTUAL settled trade.
         lastSettledMarket = record.symbol;
         // Shared money management — the SAME engine every tool uses, ONE
-        // update per confirmed settlement.
+        // update per confirmed settlement. Recorded even after a Stop:
+        // the trade already ran and its result is real.
         const processed = engine.processResult(profit, config, engine.getSession(), engine.getBalance());
         engine.commitSession(processed.session);
+        // The canonical settled record — the SAME shape every tool
+        // publishes (id/contract_id/shortcode/underlying_symbol/currency/
+        // buy_price/payout/profit + is_sold/is_completed) so the drawer's
+        // Summary, Transactions and P/L surfaces recognize it.
         callbacks.publishSettledContract({
             ...(settledContract ?? {}),
+            id: result.contract_id,
             contract_id: result.contract_id,
-            symbol: record.symbol,
             contract_type: record.contractType,
+            shortcode: record.contractType,
+            underlying_symbol: record.symbol,
+            currency: engine.getCurrency(),
+            buy_price: result.buy_price,
+            payout: result.payout,
             barrier: record.barrier,
             stake: record.stake,
             profit,
             is_sold: true,
+            is_completed: true,
         } as unknown as Record<string, unknown>);
         callbacks.journalResult(profit);
         callbacks.playSettlementSound(profit);
@@ -885,6 +954,12 @@ export const createDtv2AutomationController = (engine: Dtv2EngineDeps, callbacks
             phase === 'SCANNING_DIFFERS' ? 'returning to Differs scanning' : 'recovery continues on a different market'
         }`;
         if (processed.shouldStop) {
+            // Take-profit / stop-loss / trade-limit — journal the override
+            // so the shared Journal records WHY the session ended (the
+            // risk reason text comes from the shared risk engine).
+            callbacks.journalStatus(
+                `Digit Trading Automation V2 — ${processed.stopReason ?? 'risk limit reached'}; stopping.`
+            );
             callbacks.requestStop(processed.stopReason ?? 'Risk limit reached');
             stopRequested = true;
         }
@@ -1018,6 +1093,12 @@ export const createDtv2AutomationController = (engine: Dtv2EngineDeps, callbacks
         differsRowIndex = 0;
         phase = 'SCANNING_DIFFERS';
         lastReason = 'Scanning Differs — monitoring enabled markets for a qualified breakout.';
+        // Journal BOT_START: the run is registered in the shared Journal
+        // immediately (the drawer's running indicator + message stream),
+        // with V2 strategy context in the established details format.
+        callbacks.journalStart(
+            `Digit Trading Automation V2 · ${engine.getEligibleMarkets().length} market(s) monitored · ${engine.getCurrency()}`
+        );
         emit(true);
         void runLoop();
     };
@@ -1027,8 +1108,21 @@ export const createDtv2AutomationController = (engine: Dtv2EngineDeps, callbacks
         stopRequested = true;
         wakeScan?.();
         contractSupport.clear();
+        queuedSignals.clear();
+        // Journal BOT_STOP: the session ended — requested through ANY
+        // surface (tool card, floating control, drawer Stop, global Stop,
+        // Journal Stop or a Bubble Lab stop) and through the shared
+        // abort as well (guarded by the still-active flag so stop is
+        // journaled exactly once per run).
+        const session = engine.getSession();
+        callbacks.journalStop(
+            `Digit Trading Automation V2 · ${session.totalTrades} trade(s) · P/L ${session.sessionPnl.toFixed(2)} ${engine.getCurrency()}${waitingForSettlement ? ' · open contract still settling' : ''}`
+        );
         // An open contract still settles through its subscription; the
-        // settlement callback records it before the loop exits.
+        // settlement callback records it before the loop exits. NO
+        // settlement callback can restart the run: every post-settlement
+        // continuation re-enters the loop, whose condition re-checks the
+        // stopped state first.
     };
 
     const destroy = (): void => {

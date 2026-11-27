@@ -79,9 +79,13 @@ describe('Digit Trading Automation V2 controller', () => {
         marketsSeed: Record<string, number[]>;
         patchContractTypes: (map: Record<string, string[]>) => void;
         running: boolean;
+        abortController: AbortController;
         settlements: SettlementEntry[];
         purchases: Dtv2PurchaseParams[];
         purchaseError: string | null;
+        purchaseEntered: boolean;
+        armPurchaseGate: () => void;
+        releasePurchaseGate: () => void;
         emitTick: (symbol: string, digit: number) => void;
         reseed: (symbol: string, digits: number[]) => void;
         lastSnapshot: Dtv2ControllerSnapshot | null;
@@ -119,6 +123,11 @@ describe('Digit Trading Automation V2 controller', () => {
         const feedSeq = new Map<string, number>();
         let contractTypes: Record<string, string[]> = {};
         let purchaseError: string | null = null;
+        let purchaseEntered = false;
+        const purchaseGateRef: { promise: Promise<void> | null; release: (() => void) | null } = {
+            promise: null,
+            release: null,
+        };
         const seedBySymbol: Record<string, number[]> = {};
 
         const callbacks: jest.Mocked<Dtv2Callbacks> = {
@@ -129,6 +138,8 @@ describe('Digit Trading Automation V2 controller', () => {
             publishSettledContract: jest.fn(),
             journalPurchase: jest.fn(),
             journalResult: jest.fn(),
+            journalStart: jest.fn(),
+            journalStop: jest.fn(),
             journalStatus: jest.fn(),
             playSettlementSound: jest.fn(),
             reportError: jest.fn(),
@@ -139,7 +150,10 @@ describe('Digit Trading Automation V2 controller', () => {
             }),
         };
 
+        const abort = new AbortController();
         const deps: Dtv2EngineDeps = {
+            generation: 1,
+            signal: abort.signal,
             isRunActive: () => harnessLocal.running,
             getConfig: () => harnessLocal.config,
             getSession: () => harnessLocal.session,
@@ -164,7 +178,23 @@ describe('Digit Trading Automation V2 controller', () => {
             processResult: processTradeResult,
             evaluateStops: evaluateSessionRiskStops,
             isPurchaseBlocked,
-            purchase: jest.fn(async (params: Dtv2PurchaseParams, _control?: Dtv2PurchaseControl) => {
+            purchase: jest.fn(async (params: Dtv2PurchaseParams, control?: Dtv2PurchaseControl) => {
+                purchaseEntered = true;
+                // Optional gate INSIDE the shared purchase path (Test C):
+                // mirrors the real purchaseDigitContract, which consults
+                // the control immediately before submitting the buy.
+                if (purchaseGateRef.promise) await purchaseGateRef.promise;
+                // The authoritative pre-buy gate — the shared path's own
+                // execution-state check.
+                if (control?.shouldContinue && !control.shouldContinue()) {
+                    return {
+                        contract_id: '',
+                        buy_price: 0,
+                        payout: 0,
+                        balance_after: 0,
+                        error: 'Cancelled before buy',
+                    };
+                }
                 if (purchaseError) {
                     return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: purchaseError };
                 }
@@ -210,6 +240,7 @@ describe('Digit Trading Automation V2 controller', () => {
             },
             markets: marketList,
             marketsSeed: seedBySymbol as Record<string, number[]>,
+            abortController: abort,
             patchContractTypes: (map: Record<string, string[]>) => {
                 contractTypes = { ...contractTypes, ...map };
             },
@@ -218,6 +249,18 @@ describe('Digit Trading Automation V2 controller', () => {
             purchases,
             set purchaseError(next: string | null) {
                 purchaseError = next;
+            },
+            get purchaseEntered() {
+                return purchaseEntered;
+            },
+            armPurchaseGate: () => {
+                purchaseGateRef.promise = new Promise<void>(resolve => {
+                    purchaseGateRef.release = resolve;
+                });
+            },
+            releasePurchaseGate: () => {
+                purchaseGateRef.release?.();
+                purchaseGateRef.promise = null;
             },
             emitTick: (symbol: string, digit: number) => {
                 const seq = (feedSeq.get(symbol) ?? 0) + 1;
@@ -271,17 +314,17 @@ describe('Digit Trading Automation V2 controller', () => {
         }
     });
 
-    const fireDiffersSignal = (symbol: string): void => {
-        local.emitTick(symbol, DIFFERS_SIGNAL_TICKS[0]);
-        local.emitTick(symbol, DIFFERS_SIGNAL_TICKS[1]);
+    const fireDiffersSignal = (symbol: string, target: typeof local = local): void => {
+        target.emitTick(symbol, DIFFERS_SIGNAL_TICKS[0]);
+        target.emitTick(symbol, DIFFERS_SIGNAL_TICKS[1]);
     };
 
-    const fireRecoveryOverSignal = (symbol: string): void => {
-        for (const digit of RECOVERY_OVER_TICKS) local.emitTick(symbol, digit);
+    const fireRecoveryOverSignal = (symbol: string, target: typeof local = local): void => {
+        for (const digit of RECOVERY_OVER_TICKS) target.emitTick(symbol, digit);
     };
 
-    const fireRecoveryUnderSignal = (symbol: string): void => {
-        for (const digit of RECOVERY_UNDER_TICKS) local.emitTick(symbol, digit);
+    const fireRecoveryUnderSignal = (symbol: string, target: typeof local = local): void => {
+        for (const digit of RECOVERY_UNDER_TICKS) target.emitTick(symbol, digit);
     };
 
     it('purchases a signal-qualified DIGITDIFF on the captured least digit and returns to Scanning Differs after a win (SIG/REC-03)', async () => {
@@ -549,5 +592,168 @@ describe('Digit Trading Automation V2 controller', () => {
         fireDiffersSignal('R_20');
         await local.waitForPurchases(1);
         expect(local.purchases[0].symbol).toBe('R_20');
+    });
+
+    it('Test B — Stop while scanning: a later qualifying signal can never purchase', async () => {
+        local.controller.stop();
+        expect(local.callbacks.journalStop).toHaveBeenCalledTimes(1);
+        expect(local.callbacks.journalStop.mock.calls[0][0]).toMatch(/Automation stopped|0 trade\(s\)/);
+        // A fully-qualified Differs signal arrives AFTER the stop.
+        fireDiffersSignal('R_10');
+        await local.flush();
+        fireDiffersSignal('R_20');
+        await local.flush();
+        expect(local.purchases).toHaveLength(0);
+        expect(local.settlements).toHaveLength(0);
+    });
+
+    it('Test C — Stop during purchase preparation: the authoritative pre-buy gate cancels the purchase', async () => {
+        // Arm a gate INSIDE the purchase path (the real purchaseDigitContract
+        // consults the control right before submitting the buy).
+        local.armPurchaseGate();
+        fireDiffersSignal('R_10');
+        await local.waitForCondition(() => local.purchaseEntered, 4000);
+        // Stop lands while the buy request is being prepared.
+        local.controller.stop();
+        local.releasePurchaseGate();
+        await local.flush();
+        // The pre-buy gate rejected the submission: NO contract, NO
+        // settlement subscription, NO money-management update — and the
+        // failure is reported (never synthesized into a loss).
+        expect(local.purchases).toHaveLength(0);
+        expect(local.settlements).toHaveLength(0);
+        expect(local.callbacks.journalResult).not.toHaveBeenCalled();
+        expect(local.callbacks.reportError).toHaveBeenCalled();
+        // The loop re-checks the authoritative gate after the failed
+        // attempt and parks in the STOPPED state — nothing scans anymore.
+        expect(local.lastSnapshot?.phase).toBe('STOPPED');
+    });
+
+    it('Test C2 — Stop before the buy is submitted: no contract, no settlement, scanning exits', async () => {
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        await local.settleLast(1); // win → excluded R_10; scanning continues
+        local.controller.stop();
+        const purchasesAfterStop = local.purchases.length;
+        fireDiffersSignal('R_20');
+        await local.flush();
+        expect(local.purchases).toHaveLength(purchasesAfterStop);
+        expect(local.settlements).toHaveLength(1);
+        expect(local.callbacks.journalResult).toHaveBeenCalledTimes(1); // no MM update for a non-trade
+    });
+
+    it('Test D — Stop during an active contract: settlement is recorded, no subsequent purchase', async () => {
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        expect(local.settlements).toHaveLength(1);
+        local.controller.stop(); // stop while the contract is open
+        await local.settleLast(2.5); // the in-flight trade still settles
+        // Recorded accurately — journal, settled publish, MM update.
+        expect(local.callbacks.journalResult).toHaveBeenCalledWith(2.5);
+        expect(local.callbacks.publishSettledContract).toHaveBeenCalledTimes(1);
+        const settledPayload = local.callbacks.publishSettledContract.mock.calls[0][0] as Record<string, unknown>;
+        expect(settledPayload).toMatchObject({
+            contract_id: 'C1',
+            contract_type: 'DIGITDIFF',
+            underlying_symbol: 'R_10',
+            currency: 'USD',
+            profit: 2.5,
+            is_sold: true,
+            is_completed: true,
+        });
+        expect(local.session.totalTrades).toBe(1);
+        // And nothing trades afterwards.
+        fireDiffersSignal('R_20');
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+    });
+
+    it('Test E — Stop during recovery: a valid recovery signal can never purchase', async () => {
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        await local.settleLast(-1); // Differs loss → recovery phase
+        expect(local.lastSnapshot?.phase).toBe('SCANNING_RECOVERY');
+        local.controller.stop();
+        fireRecoveryOverSignal('R_20');
+        fireRecoveryUnderSignal('R_30');
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+        expect(local.settlements).toHaveLength(1);
+    });
+
+    it('Test F — the shared abort signal (global Stop / override) halts execution', async () => {
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        await local.settleLast(1);
+        // The generic stop path aborts the run context's AbortController.
+        local.abortController.abort();
+        fireDiffersSignal('R_20');
+        await local.flush();
+        fireDiffersSignal('R_30');
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+        // The signal is checked as part of every continuation gate.
+        expect(local.controller.getSnapshot().eligibleCount).toBe(3);
+    });
+
+    it('Test I — restart isolation: a fresh Start works after Stop and duplicate Start is impossible', async () => {
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        await local.settleLast(1);
+        local.controller.stop();
+        // The lab creates a NEW controller per Start (the old one is
+        // destroyed) — mirror that exactly at the controller level.
+        local.controller.destroy();
+        const rebuilt = buildHarness();
+        rebuilt.controller.start();
+        expect(rebuilt.callbacks.journalStart).toHaveBeenCalledTimes(1);
+        fireDiffersSignal('R_10', rebuilt);
+        await rebuilt.waitForPurchases(1);
+        expect(rebuilt.purchases).toHaveLength(1);
+        await rebuilt.settleLast(1); // settle before the next trade (one live execution)
+        // Rapid double-Start on the SAME instance is a no-op.
+        rebuilt.controller.start();
+        fireDiffersSignal('R_20', rebuilt);
+        await rebuilt.waitForPurchases(2);
+        expect(rebuilt.purchases).toHaveLength(2); // one purchase per signal — never two runners
+        rebuilt.controller.destroy();
+    });
+
+    it('Test J — stop-loss and trade-limit terminations cannot be overridden by settlements', async () => {
+        // STOP-LOSS: a large loss trips the shared risk stop.
+        local.patchConfig({ stopLoss: 1 });
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        await local.settleLast(-5);
+        expect(local.callbacks.requestStop).toHaveBeenCalledWith(expect.stringMatching(/Stop Loss|stop loss|loss/i));
+        fireDiffersSignal('R_20');
+        await local.flush();
+        expect(local.purchases).toHaveLength(1);
+
+        // TRADE LIMIT: rebuilt session, one trade ends the run.
+        const limited = buildHarness();
+        limited.patchConfig({ tradeLimit: 1 });
+        limited.controller.start();
+        fireDiffersSignal('R_10', limited);
+        await limited.waitForPurchases(1);
+        await limited.settleLast(1);
+        fireDiffersSignal('R_20');
+        await limited.flush();
+        expect(limited.purchases).toHaveLength(1);
+        limited.controller.destroy();
+    });
+
+    it('settlement events are processed exactly once per contract — no duplicated journal/MM records (RUN-03)', async () => {
+        fireDiffersSignal('R_10');
+        await local.waitForPurchases(1);
+        const entry = local.settlements[local.settlements.length - 1];
+        entry.onSettled(1.25, { contract_id: entry.contractId, profit: 1.25, is_sold: 1 });
+        await local.flush();
+        // A duplicate settlement callback for the SAME contract arrives.
+        entry.onSettled(1.25, { contract_id: entry.contractId, profit: 1.25, is_sold: 1 });
+        await local.flush();
+        expect(local.callbacks.journalResult).toHaveBeenCalledTimes(1);
+        expect(local.callbacks.publishSettledContract).toHaveBeenCalledTimes(1);
+        expect(local.session.totalTrades).toBe(1);
     });
 });
