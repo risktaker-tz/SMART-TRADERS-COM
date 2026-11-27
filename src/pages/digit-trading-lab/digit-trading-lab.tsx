@@ -419,6 +419,44 @@ import DigitTradingAutomationMonitorCard from './digit-trading-automation-monito
 import { ComebackRecoveryCard, DigitTradingSequenceCard } from './digit-trading-automation-card';
 import { DigitTradingAutomationRuntime, type DtaRuntimeSnapshot } from './digit-trading-automation-runtime';
 import { normalizeDtaSequence, type DtaSequenceEntry } from './digit-trading-automation-engine';
+// Digit Trading Automation V2 — the independently configurable Hybrid
+// strategy tool (V2 master spec) in the EXACT sibling architecture the
+// Hybrid controller established: pure engine + deps-injected controller
+// + presentation cards, reusing the shared purchase/settlement/MM/
+// journal services. The V1 tool, Hybrid Automation and every other tool
+// stay untouched — V2 owns its own `dtv2*` state namespace.
+import {
+    Dtv2HelpControl,
+    Dtv2MonitorCard,
+    Dtv2SequenceCard,
+    Dtv2StatusWorkspace,
+    Dtv2StrategyConfigCard,
+} from './digit-trading-automation-v2-card';
+import {
+    createDtv2AutomationController,
+    readDtv2Config,
+    type Dtv2Controller,
+    type Dtv2ControllerSnapshot,
+    type Dtv2MarketEvent,
+} from './digit-trading-automation-v2-controller';
+import {
+    analyzeDtv2Window,
+    buildDtv2MonitorEntry,
+    createDtv2MarketTracker,
+    dtv2InitBackoffMs,
+    DTV2_HISTORY_REQUEST_SHAPE,
+    dtv2MergeHistoryWithLive,
+    dtv2NeedsFreshnessReown,
+    DTV2_STALE_MS,
+    normalizeDtv2Sequence,
+    observeDtv2Tick,
+    setDtv2TrackerDetection,
+    sortDtv2MonitorEntries,
+    validateDtv2Sequence,
+    type Dtv2MonitorEntry,
+    type Dtv2SequenceEntry,
+} from './digit-trading-automation-v2-engine';
+import { buildDtv2DefaultConfig, resetDtv2CardOrder, resetDtv2FoldStates } from './digit-trading-automation-v2-reset';
 // Floating Start/Stop (Phase 3) — the optional draggable button rendered
 // through a body portal; it shares the current tool's exact handlers.
 import FloatingStartStop from './floating-start-stop';
@@ -1088,6 +1126,7 @@ const DigitTradingLabInner = () => {
         differs_tool: { expiryEpoch: null, isTicks: true },
         hybrid_automation: { expiryEpoch: null, isTicks: true },
         digit_trading_automation: { expiryEpoch: null, isTicks: true },
+        digit_trading_automation_v2: { expiryEpoch: null, isTicks: true },
         signal_seeker: { expiryEpoch: null, isTicks: true },
         rise_fall: { expiryEpoch: null, isTicks: true },
         rise_fall_boom_crash: { expiryEpoch: null, isTicks: true },
@@ -1198,6 +1237,7 @@ const DigitTradingLabInner = () => {
     const [sessions, setSessions] = useState<Record<DigitContractType, SessionState>>({
         hybrid_automation: { ...DEFAULT_SESSION },
         digit_trading_automation: { ...DEFAULT_SESSION },
+        digit_trading_automation_v2: { ...DEFAULT_SESSION },
         over_under: { ...DEFAULT_SESSION },
         over_under_automation: { ...DEFAULT_SESSION },
         even_odd: { ...DEFAULT_SESSION },
@@ -1306,6 +1346,7 @@ const DigitTradingLabInner = () => {
     const fastTradeRevisionRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: -1,
         digit_trading_automation: -1,
+        digit_trading_automation_v2: -1,
         over_under: -1,
         over_under_automation: -1,
         even_odd: -1,
@@ -1333,6 +1374,7 @@ const DigitTradingLabInner = () => {
     const fastTriggerRevisionRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: 0,
         digit_trading_automation: 0,
+        digit_trading_automation_v2: 0,
         over_under: 0,
         over_under_automation: 0,
         even_odd: 0,
@@ -1393,6 +1435,7 @@ const DigitTradingLabInner = () => {
     const continuousExecutionReadyRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
         digit_trading_automation: false,
+        digit_trading_automation_v2: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1420,6 +1463,7 @@ const DigitTradingLabInner = () => {
     const continuousRecoveryAnalysisPendingRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
         digit_trading_automation: false,
+        digit_trading_automation_v2: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1447,6 +1491,7 @@ const DigitTradingLabInner = () => {
     const continuousRecoveryAnalysisRevisionRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: -1,
         digit_trading_automation: -1,
+        digit_trading_automation_v2: -1,
         over_under: -1,
         over_under_automation: -1,
         even_odd: -1,
@@ -1488,6 +1533,7 @@ const DigitTradingLabInner = () => {
     const openContractCountRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: 0,
         digit_trading_automation: 0,
+        digit_trading_automation_v2: 0,
         over_under: 0,
         over_under_automation: 0,
         even_odd: 0,
@@ -1664,6 +1710,7 @@ const DigitTradingLabInner = () => {
     const unsubRefs = useRef<Record<DigitContractType, (() => void) | null>>({
         hybrid_automation: null,
         digit_trading_automation: null,
+        digit_trading_automation_v2: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1693,6 +1740,7 @@ const DigitTradingLabInner = () => {
     const runningLoopRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
         digit_trading_automation: false,
+        digit_trading_automation_v2: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1721,6 +1769,7 @@ const DigitTradingLabInner = () => {
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: 0,
         digit_trading_automation: 0,
+        digit_trading_automation_v2: 0,
         over_under: 0,
         over_under_automation: 0,
         even_odd: 0,
@@ -1749,6 +1798,7 @@ const DigitTradingLabInner = () => {
     const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
         hybrid_automation: null,
         digit_trading_automation: null,
+        digit_trading_automation_v2: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1780,6 +1830,7 @@ const DigitTradingLabInner = () => {
     const bubbleOwnedRunRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
         digit_trading_automation: false,
+        digit_trading_automation_v2: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1833,6 +1884,7 @@ const DigitTradingLabInner = () => {
     const nextTradeTimerRef = useRef<Record<DigitContractType, ReturnType<typeof setTimeout> | null>>({
         hybrid_automation: null,
         digit_trading_automation: null,
+        digit_trading_automation_v2: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1860,6 +1912,7 @@ const DigitTradingLabInner = () => {
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
         hybrid_automation: null,
         digit_trading_automation: null,
+        digit_trading_automation_v2: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1887,6 +1940,7 @@ const DigitTradingLabInner = () => {
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
         hybrid_automation: new Set(),
         digit_trading_automation: new Set(),
+        digit_trading_automation_v2: new Set(),
         over_under: new Set(),
         over_under_automation: new Set(),
         even_odd: new Set(),
@@ -1966,6 +2020,7 @@ const DigitTradingLabInner = () => {
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
         digit_trading_automation: false,
+        digit_trading_automation_v2: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1993,6 +2048,7 @@ const DigitTradingLabInner = () => {
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
         hybrid_automation: null,
         digit_trading_automation: null,
+        digit_trading_automation_v2: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -2154,6 +2210,7 @@ const DigitTradingLabInner = () => {
     const conditionSnapshotRef = useRef<Record<DigitContractType, DigitDistributionSnapshot | null>>({
         hybrid_automation: null,
         digit_trading_automation: null,
+        digit_trading_automation_v2: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -3040,6 +3097,626 @@ const DigitTradingLabInner = () => {
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [contractType, tickCount, hybridFeedEpoch, digitMarkets, getHybridEligibleMarkets]);
+
+    // ── Digit Trading Automation V2 — feed registry + live scanner ──
+    // The tool owns its own state namespace (`dtv2*`): V1's runtime, the
+    // Hybrid controller and every other tool are never read or written
+    // here. The EXACT feed discipline of the Hybrid scanner above is
+    // reused (one live subscription per market, batched history seeds,
+    // bounded backoff, freshness probes, forget-on-cleanup) with V2's
+    // OWN trackers: per-market rolling windows + incremental counts +
+    // captured-snapshot Differs arms + the editable Over/Under streak
+    // detection. The controller consumes the SAME feeds through
+    // `subscribeMarket` — never a duplicate subscription.
+    const dtv2ControllerRef = useRef<Dtv2Controller | null>(null);
+    const dtv2StartRunRef = useRef<() => void>(() => {});
+    const dtv2StopRunRef = useRef<() => void>(() => {});
+    const [dtv2Snapshot, setDtv2Snapshot] = useState<Dtv2ControllerSnapshot | null>(null);
+    const [dtv2MonitorEntries, setDtv2MonitorEntries] = useState<Dtv2MonitorEntry[]>([]);
+    const [dtv2MonitorStatus, setDtv2MonitorStatus] = useState('Monitoring enabled markets…');
+    const [dtv2FeedEpoch, setDtv2FeedEpoch] = useState(0);
+    const [dtv2ResetEpoch, setDtv2ResetEpoch] = useState(0);
+    const dtv2RunActiveRef = useRef(false);
+    const dtv2FeedsRef = useRef<
+        Map<
+            string,
+            {
+                digits: number[];
+                observedAt: number;
+                precision: number;
+                lastEpoch: number | null;
+                seq: number;
+                owned: boolean;
+                subscriptionId: string | null;
+                listeners: Set<(event: Dtv2MarketEvent) => void>;
+                close: () => void;
+                historyOk: boolean;
+                historyAttempts: number;
+                historyNextAt: number;
+                ownAttempts: number;
+                ownNextAt: number;
+                pendingLive: Array<{ digit: number; epoch: number }>;
+                initPromise: Promise<void> | null;
+                reownedAt: number;
+                ticksSinceReown: number;
+                probePending: boolean;
+                firstTickAt: number;
+            }
+        >
+    >(new Map());
+    /** Lab-side trackers for the MONITOR rows (the controller keeps its
+     * own trackers from the same events). */
+    const dtv2TrackersRef = useRef<Map<string, ReturnType<typeof createDtv2MarketTracker>>>(new Map());
+    const dtv2PublishMonitorRef = useRef<((force?: boolean) => void) | null>(null);
+    const dtv2MonitorPublishAtRef = useRef(0);
+    const dtv2PrecisionRef = useRef<Map<string, number>>(new Map());
+
+    const getDtv2EligibleMarkets = useCallback((): { symbol: string; displayName: string }[] => {
+        const config = configsRef.current.digit_trading_automation_v2;
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        return digitMarketsRef.current
+            .filter(market => {
+                const metadata =
+                    activeSymbols.find(symbol => symbol.symbol === market.symbol) ||
+                    (market as unknown as Record<string, unknown>);
+                const group = getOverUnderMarketGroup(metadata);
+                // Group enabled AND symbol not explicitly disabled — the
+                // Market Category card's selection IS this tool's
+                // eligibility (empty selections default to every market
+                // enabled), exactly the shared scanner semantics.
+                if (config.dtv2MarketGroups[group] === false) return false;
+                return config.dtv2Markets[market.symbol] !== false;
+            })
+            .map(market => ({ symbol: market.symbol, displayName: market.display_name }));
+    }, []);
+
+    const fetchDtv2RecentDigits = useCallback(async (symbol: string, count: number): Promise<number[]> => {
+        if (!api_base?.api || !symbol) return [];
+        try {
+            const response: {
+                error?: unknown;
+                pip_size?: number;
+                history?: { pip_size?: number; prices?: Array<number | string>; times?: Array<number | string> };
+            } = await api_base.api.send({
+                ticks_history: symbol,
+                count: Math.max(1, Math.round(count)),
+                end: 'latest',
+                style: 'ticks',
+            });
+            const prices: Array<number | string> = response?.history?.prices || [];
+            const precision = Number(
+                response?.pip_size ??
+                    response?.history?.pip_size ??
+                    (api_base.pip_sizes as Record<string, number> | undefined)?.[symbol] ??
+                    -1
+            );
+            if (!Number.isFinite(precision) || precision < 0) return [];
+            dtv2PrecisionRef.current.set(symbol, precision);
+            return prices
+                .map(price => extractRawDigit(price, precision))
+                .filter((digit): digit is number => digit !== null);
+        } catch {
+            return [];
+        }
+    }, []);
+
+    /** The V2 controller's `subscribeMarket` dep — attaches a listener to
+     * the shared feed registry (the scanner effect owns the underlying
+     * API subscriptions; nothing is duplicated). Seeds the listener with
+     * the current window immediately. */
+    const subscribeDtv2MarketFeed = useCallback(
+        (symbol: string, count: number, onEvent: (event: Dtv2MarketEvent) => void): (() => void) => {
+            const feeds = dtv2FeedsRef.current;
+            let feed = feeds.get(symbol);
+            if (!feed) {
+                feed = {
+                    digits: [],
+                    observedAt: 0,
+                    precision: -1,
+                    lastEpoch: null,
+                    seq: 0,
+                    owned: false,
+                    subscriptionId: null,
+                    listeners: new Set(),
+                    close: () => {},
+                    historyOk: false,
+                    historyAttempts: 0,
+                    historyNextAt: 0,
+                    ownAttempts: 0,
+                    ownNextAt: 0,
+                    pendingLive: [],
+                    initPromise: null,
+                    reownedAt: 0,
+                    ticksSinceReown: 0,
+                    probePending: false,
+                    firstTickAt: 0,
+                };
+                feeds.set(symbol, feed);
+            }
+            const listener = (event: Dtv2MarketEvent): void => {
+                try {
+                    onEvent(event);
+                } catch {
+                    /* a listener fault must never break the feed */
+                }
+            };
+            feed.listeners.add(listener);
+            // Immediate seed from whatever the feed already holds.
+            if (feed.digits.length) listener({ type: 'seed', digits: [...feed.digits], observedAt: feed.observedAt });
+            else
+                void (async () => {
+                    const seeded = await fetchDtv2RecentDigits(symbol, count);
+                    if (seeded.length && feeds.get(symbol) === feed && !feed.owned) {
+                        feed.digits = seeded.slice(-Math.max(1, Math.round(count)));
+                        feed.observedAt = Date.now();
+                        listener({ type: 'seed', digits: [...feed.digits], observedAt: feed.observedAt });
+                    }
+                })();
+            return () => {
+                feed.listeners.delete(listener);
+            };
+        },
+        [fetchDtv2RecentDigits]
+    );
+
+    // Digit Trading Automation V2 live scanner — ONE effect owning every
+    // eligible market's history seed + ticks subscription (the
+    // established per-market discipline: no parallel history bursts, no
+    // duplicate subscriptions, forget on cleanup). Every accepted tick
+    // updates the market's OWN tracker (window, incremental counts,
+    // Differs arm, Over/Under streaks under the LIVE configured
+    // detection), fans out to the feed listeners (the controller's
+    // trackers + signal machines) and republishes the monitor rows. The
+    // monitor lists EVERY category market — disabled ones as
+    // `Disabled / Not monitored`, never hidden.
+    useEffect(() => {
+        if (contractType !== 'digit_trading_automation_v2') return;
+        const eligible = getDtv2EligibleMarkets();
+        const windowSize = Math.max(1, Math.round(tickCount || 1000));
+        const feeds = dtv2FeedsRef.current;
+        const trackers = dtv2TrackersRef.current;
+        let cancelled = false;
+        // The tracker-creation detection comes from the LIVE config ref —
+        // never from stale defaults.
+        const configuredDetection = () => {
+            const view = readDtv2Config(configsRef.current.digit_trading_automation_v2);
+            return { patterns: view.patterns, over: view.over, under: view.under };
+        };
+        const publishMonitor = (force = false): void => {
+            const now = Date.now();
+            if (!force && now - dtv2MonitorPublishAtRef.current < 250) return;
+            dtv2MonitorPublishAtRef.current = now;
+            const enabledSymbols = new Set(eligible.map(market => market.symbol));
+            const rows: Dtv2MonitorEntry[] = digitMarketsRef.current.map(market => {
+                const enabled = enabledSymbols.has(market.symbol);
+                const tracker = trackers.get(market.symbol);
+                const distribution =
+                    tracker && tracker.window.length ? analyzeDtv2Window(tracker.window, tracker.counts) : undefined;
+                const feed = feeds.get(market.symbol);
+                return buildDtv2MonitorEntry(
+                    market.symbol,
+                    market.display_name,
+                    enabled,
+                    tracker,
+                    distribution,
+                    feed
+                        ? {
+                              everLive: feed.seq > 0,
+                              loading: !feed.historyOk,
+                              owned: feed.owned,
+                              subscribed: !!feed.subscriptionId,
+                              ownAttempts: feed.ownAttempts,
+                              probePending: feed.probePending,
+                          }
+                        : undefined
+                );
+            });
+            setDtv2MonitorEntries(sortDtv2MonitorEntries(rows));
+            const readyCount = rows.filter(row => row.enabled && row.ready).length;
+            setDtv2MonitorStatus(
+                `${readyCount}/${enabledSymbols.size} enabled markets streaming — ${windowSize}-tick windows`
+            );
+        };
+        const acceptTick = (symbol: string, quote: number | string, epoch: number): void => {
+            const feed = feeds.get(symbol);
+            if (!feed) return;
+            if (feed.lastEpoch !== null && epoch <= feed.lastEpoch) return;
+            const precision = feed.precision;
+            const digit = extractRawDigit(quote, precision);
+            if (digit === null) return;
+            feed.lastEpoch = epoch;
+            feed.seq += 1;
+            feed.digits = [...feed.digits.slice(Math.max(0, feed.digits.length - windowSize + 1)), digit];
+            feed.observedAt = epoch * 1000;
+            if (!feed.historyOk) {
+                // Held for the history merge — bounded to the tail the
+                // window can ever need.
+                feed.pendingLive = [...feed.pendingLive.slice(-64), { digit, epoch }];
+            }
+            feed.ticksSinceReown += 1;
+            const tracker = trackers.get(symbol);
+            if (tracker) {
+                // Adopt the CURRENT configured detection before observing
+                // (no-op when unchanged) — a settings change retunes the
+                // monitor's trackers exactly like the controller's.
+                const detection = configuredDetection();
+                const retunedTracker = setDtv2TrackerDetection(
+                    tracker,
+                    detection.patterns,
+                    detection.over,
+                    detection.under
+                );
+                trackers.set(symbol, observeDtv2Tick(retunedTracker, digit, feed.seq, feed.observedAt).tracker);
+            }
+            for (const listener of feed.listeners) {
+                listener({ type: 'tick', digit, tickId: feed.seq, observedAt: feed.observedAt });
+            }
+            publishMonitor();
+        };
+        type Dtv2Feed = NonNullable<ReturnType<typeof feeds.get>>;
+        /** Ticks ownership: one subscription per market; failures back
+         * off; the optimistic `owned` guard prevents duplicates. */
+        const ownTicks = (symbol: string, feed: Dtv2Feed): Promise<void> => {
+            const api = api_base.api;
+            if (!api) return Promise.resolve();
+            return (async () => {
+                try {
+                    const subscription = await api.send({ ticks: symbol, subscribe: 1 });
+                    if (cancelled || api_base.api !== api) {
+                        void Promise.resolve()
+                            .then(() => api.send({ forget: subscription?.subscription?.id }))
+                            .catch(() => undefined);
+                        return;
+                    }
+                    const subscriptionId = subscription?.subscription?.id ?? null;
+                    if (!subscriptionId || subscription.error) throw new Error('subscribe');
+                    feed.subscriptionId = subscriptionId;
+                    feed.ownAttempts = 0;
+                    feed.ownNextAt = 0;
+                    feed.probePending = false;
+                    const first = readOuaOwnedTick(subscription, symbol, subscriptionId, feed.lastEpoch);
+                    if (first) acceptTick(symbol, first.quote, first.epoch);
+                    await loadHistory(symbol, feed);
+                } catch {
+                    if (cancelled || api_base.api !== api) return;
+                    feed.probePending = false;
+                    feed.owned = false;
+                    feed.ownAttempts += 1;
+                    feed.ownNextAt = Date.now() + dtv2InitBackoffMs(feed.ownAttempts);
+                }
+            })();
+        };
+        /** Authoritative history: pip-size fallback FIRST so live ticks
+         * are never rejected while history retries; the response merges
+         * with live ticks accepted during initialization. */
+        const loadHistory = (symbol: string, feed: Dtv2Feed): Promise<void> => {
+            const api = api_base.api;
+            if (!api) return Promise.resolve();
+            return (async () => {
+                try {
+                    const response: {
+                        error?: unknown;
+                        pip_size?: number;
+                        history?: {
+                            pip_size?: number;
+                            prices?: Array<number | string>;
+                            times?: Array<number | string>;
+                        };
+                    } = await api.send({
+                        ticks_history: symbol,
+                        count: windowSize,
+                        ...DTV2_HISTORY_REQUEST_SHAPE,
+                    });
+                    if (cancelled || api_base.api !== api) return;
+                    if (response?.error || !response?.history) throw new Error('history');
+                    const rawPrecision =
+                        response.pip_size ??
+                        response.history.pip_size ??
+                        dtv2PrecisionRef.current.get(symbol) ??
+                        (api_base.pip_sizes as Record<string, number> | undefined)?.[symbol];
+                    const precision = Number(rawPrecision);
+                    if (!Number.isInteger(precision) || precision < 0 || precision > 100) throw new Error('precision');
+                    const { digits, lastEpoch } = readOuaHistory(
+                        response.history.prices ?? [],
+                        response.history.times ?? [],
+                        windowSize,
+                        quote => extractRawDigit(quote, precision)
+                    );
+                    feed.precision = precision;
+                    dtv2PrecisionRef.current.set(symbol, precision);
+                    // Merge WITHOUT losing live ticks accepted during
+                    // initialization — chronological, deduped by epoch,
+                    // bounded to the window (the shared helper).
+                    const merged = dtv2MergeHistoryWithLive(digits, lastEpoch, feed.pendingLive, windowSize).digits;
+                    const mergedLastEpoch = dtv2MergeHistoryWithLive(
+                        digits,
+                        lastEpoch,
+                        feed.pendingLive,
+                        windowSize
+                    ).lastEpoch;
+                    feed.digits = merged;
+                    feed.lastEpoch = mergedLastEpoch;
+                    if (mergedLastEpoch !== null) feed.observedAt = Math.max(feed.observedAt, mergedLastEpoch * 1000);
+                    feed.historyOk = true;
+                    feed.historyAttempts = 0;
+                    feed.historyNextAt = 0;
+                    feed.pendingLive = [];
+                    // Seed the tracker (history context — no signals) with
+                    // the CONFIGURED detection.
+                    const detection = configuredDetection();
+                    trackers.set(
+                        symbol,
+                        createDtv2MarketTracker(symbol, windowSize, detection.patterns, detection.over, detection.under)
+                    );
+                    const tracker = trackers.get(symbol);
+                    if (tracker) {
+                        let cursor = -merged.length;
+                        let next = tracker;
+                        for (const digit of merged) {
+                            next = observeDtv2Tick(next, digit, cursor, feed.observedAt).tracker;
+                            cursor += 1;
+                        }
+                        trackers.set(symbol, next);
+                    }
+                    for (const listener of feed.listeners) {
+                        listener({ type: 'seed', digits: [...merged], observedAt: feed.observedAt });
+                    }
+                    publishMonitor(true);
+                } catch {
+                    if (cancelled || api_base.api !== api) return;
+                    feed.historyAttempts += 1;
+                    feed.historyNextAt = Date.now() + dtv2InitBackoffMs(feed.historyAttempts);
+                }
+            })();
+        };
+        const ensureFeed = (symbol: string): Promise<void> => {
+            let feed = feeds.get(symbol);
+            if (!feed) {
+                feed = {
+                    digits: [],
+                    observedAt: 0,
+                    precision: -1,
+                    lastEpoch: null,
+                    seq: 0,
+                    owned: false,
+                    subscriptionId: null,
+                    listeners: new Set(),
+                    close: () => {},
+                    historyOk: false,
+                    historyAttempts: 0,
+                    historyNextAt: 0,
+                    ownAttempts: 0,
+                    ownNextAt: 0,
+                    pendingLive: [],
+                    initPromise: null,
+                    reownedAt: 0,
+                    ticksSinceReown: 0,
+                    probePending: false,
+                    firstTickAt: 0,
+                };
+                feeds.set(symbol, feed);
+            }
+            if (!trackers.has(symbol)) {
+                const detection = configuredDetection();
+                trackers.set(
+                    symbol,
+                    createDtv2MarketTracker(symbol, windowSize, detection.patterns, detection.over, detection.under)
+                );
+            }
+            // Precision fallback: the app's authoritative pip-size map
+            // applies IMMEDIATELY — live ticks are never rejected while
+            // history is in flight or retrying.
+            if (feed.precision < 0) {
+                const known = dtv2PrecisionRef.current.get(symbol);
+                if (known !== undefined) feed.precision = known;
+                else {
+                    const pip = Number((api_base.pip_sizes as Record<string, number> | undefined)?.[symbol]);
+                    if (Number.isInteger(pip) && pip >= 0 && pip <= 100) feed.precision = pip;
+                }
+            }
+            if (!feed.owned) {
+                if (feed.initPromise && Date.now() < feed.ownNextAt) return feed.initPromise;
+                feed.owned = true;
+                feed.initPromise = ownTicks(symbol, feed);
+                return feed.initPromise;
+            }
+            if (!feed.historyOk && Date.now() >= feed.historyNextAt) {
+                feed.initPromise = loadHistory(symbol, feed);
+                return feed.initPromise;
+            }
+            return feed.initPromise ?? Promise.resolve();
+        };
+        dtv2PublishMonitorRef.current = publishMonitor;
+        // Bounded initialization concurrency: ticks + history start in
+        // small overlapping groups with a short stagger — no unbounded
+        // burst, no head-of-line blocking.
+        const INIT_CONCURRENCY = 3;
+        const INIT_STAGGER_MS = 150;
+        const initQueue = eligible.map(market => market.symbol);
+        let activeInits = 0;
+        let initTimer: ReturnType<typeof setTimeout> | null = null;
+        const pumpInits = (): void => {
+            while (activeInits < INIT_CONCURRENCY && initQueue.length) {
+                const symbol = initQueue.shift() as string;
+                activeInits += 1;
+                void Promise.resolve()
+                    .then(() => ensureFeed(symbol))
+                    .catch(() => undefined)
+                    .finally(() => {
+                        activeInits -= 1;
+                        if (initQueue.length && !cancelled) initTimer = setTimeout(pumpInits, INIT_STAGGER_MS);
+                    });
+            }
+        };
+        pumpInits();
+        for (const symbol of [...feeds.keys()]) {
+            if (!eligible.some(market => market.symbol === symbol)) {
+                const feed = feeds.get(symbol);
+                if (feed?.subscriptionId)
+                    void Promise.resolve()
+                        .then(() => api_base.api?.send({ forget: feed.subscriptionId }))
+                        .catch(() => undefined);
+                feeds.delete(symbol);
+                trackers.delete(symbol);
+            }
+        }
+        publishMonitor(true);
+        const messageSubscription = api_base.api
+            ?.onMessage?.()
+            .subscribe(({ data }: { data: { subscription?: { id?: string }; error?: unknown; forget?: unknown } }) => {
+                if (cancelled) return;
+                if (data?.forget || data?.error) {
+                    for (const feed of feeds.values()) {
+                        if (feed.subscriptionId && data.subscription?.id === feed.subscriptionId) {
+                            for (const listener of feed.listeners) listener({ type: 'stale' });
+                            // Drop ownership so the watchdog RE-SUBSCRIBES
+                            // — with a short backoff, never a storm.
+                            feed.probePending = false;
+                            feed.owned = false;
+                            feed.subscriptionId = null;
+                            feed.ownAttempts += 1;
+                            feed.ownNextAt = Date.now() + dtv2InitBackoffMs(feed.ownAttempts);
+                            publishMonitor(true);
+                        }
+                    }
+                    return;
+                }
+                // The FULL message must reach readOuaOwnedTick — it
+                // verifies the subscription id (the existing scanner
+                // convention; see the Hybrid scanner's note above).
+                const tick = data as unknown as {
+                    subscription?: { id?: string };
+                    tick?: { symbol?: string; quote?: number | string; epoch?: number };
+                };
+                const symbol = tick?.tick?.symbol;
+                if (!symbol) return;
+                const feed = feeds.get(symbol);
+                if (!feed?.subscriptionId) return;
+                const owned = readOuaOwnedTick(
+                    data as unknown as Parameters<typeof readOuaOwnedTick>[0],
+                    symbol,
+                    feed.subscriptionId,
+                    feed.lastEpoch
+                );
+                if (owned) acceptTick(symbol, owned.quote, owned.epoch);
+            });
+        // Subscription watchdog — every 5s: freshness probes for silently
+        // dead owned streams + bounded ensureFeed retries, and the
+        // reconnect listener restoration (a replaced shared socket loses
+        // every server-side subscription; ownership drops and a bounded
+        // stagger re-subscribes — the SAME discipline as the Hybrid
+        // scanner above).
+        let wiredConnection: EventTarget | null = null;
+        const onSocketOpen = (): void => {
+            if (cancelled) return;
+            let index = 0;
+            for (const market of eligible) {
+                const feed = feeds.get(market.symbol);
+                if (!feed?.owned) continue;
+                feed.owned = false;
+                feed.subscriptionId = null;
+                feed.reownedAt = 0;
+                feed.ticksSinceReown = 0;
+                feed.probePending = false;
+                feed.ownNextAt = Date.now() + index * 200;
+                index += 1;
+            }
+            if (index > 0) publishMonitor(true);
+        };
+        const watchdog = setInterval(() => {
+            if (cancelled) return;
+            const currentConnection = (api_base.api?.connection ?? null) as EventTarget | null;
+            if (currentConnection && currentConnection !== wiredConnection) {
+                if (wiredConnection) {
+                    for (const market of eligible) {
+                        const feed = feeds.get(market.symbol);
+                        if (feed?.owned) for (const listener of feed.listeners) listener({ type: 'stale' });
+                    }
+                    onSocketOpen();
+                }
+                currentConnection.addEventListener('open', onSocketOpen);
+                wiredConnection = currentConnection;
+            }
+            const now = Date.now();
+            for (const market of eligible) {
+                const feed = feeds.get(market.symbol);
+                if (feed && dtv2NeedsFreshnessReown(feed, now)) {
+                    for (const listener of feed.listeners) listener({ type: 'stale' });
+                    void Promise.resolve()
+                        .then(() => api_base.api?.send({ forget: feed.subscriptionId }))
+                        .catch(() => undefined);
+                    feed.owned = false;
+                    feed.subscriptionId = null;
+                    feed.probePending = true;
+                    feed.ownNextAt = now;
+                    feed.reownedAt = now;
+                    feed.ticksSinceReown = 0;
+                    publishMonitor(true);
+                    void ensureFeed(market.symbol).catch(() => undefined);
+                }
+            }
+            for (const market of eligible) void ensureFeed(market.symbol).catch(() => undefined);
+        }, 5_000);
+        // Staleness-driven monitor refresh: publish ONLY when some
+        // enabled market's stale flag changed — zero render churn while
+        // nothing changes.
+        let lastStaleKey = '';
+        const stalenessPublisher = setInterval(() => {
+            if (cancelled) return;
+            const now = Date.now();
+            const enabledSymbols = new Set(eligible.map(market => market.symbol));
+            const parts: string[] = [];
+            for (const [symbol, tracker] of trackers) {
+                if (!enabledSymbols.has(symbol)) continue;
+                const stale = (tracker.observedAt ?? 0) > 0 && now - tracker.observedAt > DTV2_STALE_MS;
+                parts.push(`${symbol}:${stale ? 1 : 0}`);
+            }
+            const key = parts.sort().join('|');
+            if (key !== lastStaleKey) {
+                lastStaleKey = key;
+                publishMonitor(true);
+            }
+        }, 1_000);
+        return () => {
+            cancelled = true;
+            clearInterval(watchdog);
+            clearInterval(stalenessPublisher);
+            wiredConnection?.removeEventListener('open', onSocketOpen);
+            if (initTimer) clearTimeout(initTimer);
+            if (dtv2PublishMonitorRef.current === publishMonitor) dtv2PublishMonitorRef.current = null;
+            try {
+                messageSubscription?.unsubscribe?.();
+            } catch {
+                /* best-effort */
+            }
+            for (const feed of feeds.values()) {
+                if (feed.subscriptionId)
+                    void Promise.resolve()
+                        .then(() => api_base.api?.send({ forget: feed.subscriptionId }))
+                        .catch(() => undefined);
+                feed.owned = false;
+                feed.subscriptionId = null;
+            }
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [contractType, tickCount, dtv2FeedEpoch, digitMarkets, getDtv2EligibleMarkets]);
+
+    // Digit Trading Automation V2 — detection retune + monitor republish.
+    // When the user edits the patterns or the Over/Under digit sets, the
+    // lab-side monitor trackers adopt the new detection IMMEDIATELY (the
+    // streak counters recompute from each market's own window; a disabled
+    // pattern invalidates an arm captured under it) and the rows publish
+    // at once — no wait for the next tick.
+    useEffect(() => {
+        if (contractType !== 'digit_trading_automation_v2') return;
+        const detection = readDtv2Config(configsRef.current.digit_trading_automation_v2);
+        const trackers = dtv2TrackersRef.current;
+        for (const [symbol, tracker] of [...trackers]) {
+            trackers.set(symbol, setDtv2TrackerDetection(tracker, detection.patterns, detection.over, detection.under));
+        }
+        dtv2PublishMonitorRef.current?.(true);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [contractType, configs.digit_trading_automation_v2]);
 
     // Prediction settings → detection retune. When the user changes
     // either prediction, EVERY market's tracker adopts the new ranges
@@ -14598,7 +15275,10 @@ const DigitTradingLabInner = () => {
     useEffect(() => {
         (Object.keys(sessions) as DigitContractType[]).forEach(ct => {
             const session = sessionsRef.current[ct];
-            if (!session?.isRunning || ct === 'digit_trading_automation') return;
+            // DTA and V2 are excluded: their runtime snapshots already
+            // drive their sessions.
+            if (!session?.isRunning || ct === 'digit_trading_automation' || ct === 'digit_trading_automation_v2')
+                return;
             if (
                 runContextRef.current[ct] ||
                 runningLoopRef.current[ct] ||
@@ -14646,6 +15326,7 @@ const DigitTradingLabInner = () => {
             (Object.keys(runningSessions) as DigitContractType[]).find(ct => runningSessions[ct]?.isRunning);
         if (!target) return;
         if (target === 'digit_trading_automation') stopDigitTradingAutomation();
+        else if (target === 'digit_trading_automation_v2') dtv2StopRunRef.current();
         else stopTrading(target);
     };
     useEffect(() => {
@@ -14656,6 +15337,230 @@ const DigitTradingLabInner = () => {
     const updateDtaSequence = useCallback(
         (sequence: DtaSequenceEntry[]) => {
             updateConfig('digit_trading_automation', { dtaSequence: normalizeDtaSequence(sequence) });
+        },
+        [updateConfig]
+    );
+
+    // ── Digit Trading Automation V2 — controller wiring ──
+    // The EXACT sibling architecture of the Hybrid controller: the
+    // coordinator runs on the REAL shared services (purchase/settlement/
+    // MM/journal) through deps, with V2's own ids, session and market
+    // selection. Start/Stop are dedicated handlers routed from the tool's
+    // cards, the floating control and the Journal stop — never the
+    // generic loop. NOTE: V2's autonomous market selection is
+    // deliberately INDEPENDENT of the shared Trading Lab market selector
+    // — the selector never overrides V2's eligible-market scanning
+    // (V2 spec §3). Plain per-render assignments (the Hybrid pattern)
+    // keep every closure fresh without dependency juggling.
+    dtv2StopRunRef.current = () => {
+        dtv2RunActiveRef.current = false;
+        dtv2ControllerRef.current?.stop();
+        // Drawer sync: stopping is reflected immediately on both surfaces.
+        // An already-open contract still settles through the standard
+        // lifecycle — the snapshot effect below clears the open-contract
+        // flag the moment it settles.
+        try {
+            const hasOpen = Boolean(dtv2ControllerRef.current?.getSnapshot().waitingForSettlement);
+            run_panel?.setIsRunning(false);
+            run_panel?.setHasOpenContract(hasOpen);
+            run_panel?.setContractStage(
+                hasOpen ? (contract_stages.IS_STOPPING as any) : (contract_stages.NOT_RUNNING as any)
+            );
+        } catch {
+            /* non-critical */
+        }
+    };
+
+    dtv2StartRunRef.current = () => {
+        if (dtv2ControllerRef.current) return; // duplicate-Start protection — one loop only
+        primeSettlementAudio();
+        dtv2RunActiveRef.current = true;
+        // Re-run the feed scanner so every eligible market's window is
+        // owned and seeded before the controller's first scan pass.
+        setDtv2FeedEpoch(epoch => epoch + 1);
+        // Drawer integration — the EXISTING lab convention.
+        try {
+            run_panel?.setIsRunning(true);
+            run_panel?.setHasOpenContract(false);
+            run_panel?.setContractStage(contract_stages.RUNNING);
+            run_panel?.toggleDrawer(true);
+        } catch {
+            /* non-critical */
+        }
+        const controller = createDtv2AutomationController(
+            {
+                isRunActive: () => dtv2RunActiveRef.current,
+                getConfig: () => configsRef.current.digit_trading_automation_v2,
+                getSession: () => sessionsRef.current.digit_trading_automation_v2,
+                commitSession: session => updateSession('digit_trading_automation_v2', session),
+                getBalance: () => parseFloat(client.balance) || 0,
+                getCurrency: () => client.currency || 'USD',
+                getTickWindow: () => tickCount,
+                getEligibleMarkets: getDtv2EligibleMarkets,
+                getMarketContractTypes,
+                subscribeMarket: subscribeDtv2MarketFeed,
+                fetchRecentDigits: fetchDtv2RecentDigits,
+                calculateStake: calculateNextStake,
+                processResult: processTradeResult,
+                evaluateStops: evaluateSessionRiskStops,
+                isPurchaseBlocked,
+                purchase: async (params, control) => {
+                    // The shared purchase path — the controller's error-
+                    // as-value shape never synthesizes a loss from a
+                    // technical fault.
+                    const purchaseResult = (await purchaseDigitContract(params, control)) ?? {
+                        contract_id: '',
+                        buy_price: 0,
+                        payout: 0,
+                        balance_after: 0,
+                        error: 'No purchase response',
+                    };
+                    return purchaseResult;
+                },
+                waitForRetry: waitForPurchaseRetry,
+                shouldRetryPurchase: shouldRetryPurchaseAttempt,
+                computeExpiry: computeExpiryEpoch,
+                subscribeSettlement: subscribeToContractSettlement,
+                reviveConnection: reason => {
+                    // The app's standard reconnect path — the SAME
+                    // mechanism the other controllers use.
+                    try {
+                        console.warn(
+                            `[DigitLab] Digit Trading Automation V2 revival — re-initializing the connection (${reason}).`
+                        );
+                        void Promise.resolve(api_base.init(true)).catch(() => undefined);
+                    } catch {
+                        /* best-effort */
+                    }
+                },
+                traceSettlementTiming:
+                    !!client.is_virtual &&
+                    new URLSearchParams(window.location.search).get('lab_settlement_timing') === '1',
+            },
+            {
+                setPurchaseInFlight: inFlight => {
+                    purchaseInFlightRef.current.digit_trading_automation_v2 = inFlight;
+                },
+                markOpenContract: open => {
+                    openContractCountRef.current.digit_trading_automation_v2 = Math.max(
+                        0,
+                        openContractCountRef.current.digit_trading_automation_v2 + (open ? 1 : -1)
+                    );
+                    try {
+                        run_panel?.setHasOpenContract(open);
+                    } catch {
+                        /* non-critical */
+                    }
+                },
+                setActiveContract: (expiryEpoch, isTicks, tickCountValue) => {
+                    activeContractRef.current.digit_trading_automation_v2 = {
+                        expiryEpoch,
+                        isTicks,
+                        tickCount: tickCountValue,
+                    };
+                },
+                publishLiveContract: contractPayload => {
+                    emitContract({
+                        ...contractPayload,
+                        accountID: client.loginid,
+                        currency: client.currency || 'USD',
+                    });
+                },
+                publishSettledContract: settledPayload => {
+                    // The canonical settled record — the SAME bot.contract
+                    // event every other tool emits.
+                    emitContract({
+                        ...settledPayload,
+                        accountID: client.loginid,
+                        currency: client.currency || 'USD',
+                    });
+                },
+                journalPurchase: payload => emitToJournal(LogTypes.PURCHASE, payload),
+                journalResult: profit =>
+                    emitToJournal(profit > 0 ? LogTypes.PROFIT : LogTypes.LOST, {
+                        currency: client.currency || 'USD',
+                        profit,
+                    }),
+                journalStatus: message => emitToJournal(LogTypes.BOT_STATUS, { message }),
+                playSettlementSound: profit =>
+                    playSettlementSound(profit, settlementSoundsEnabledRef.current, { dedupeKey: undefined }),
+                reportError: message => emitError(message),
+                notify: (message, replaceKey) =>
+                    safeEmit('ui.log.notify', replaceKey ? { message, replace_key: replaceKey } : { message }),
+                requestStop: () => dtv2StopRunRef.current(),
+                onSnapshot: snapshot => {
+                    // Only the CURRENT controller instance may drive the UI.
+                    if (dtv2ControllerRef.current?.id === controller.id) setDtv2Snapshot(snapshot);
+                },
+            }
+        );
+        dtv2ControllerRef.current = controller;
+        controller.start();
+    };
+
+    const startDtv2Automation = useCallback(() => {
+        dtv2StartRunRef.current();
+    }, []);
+
+    const stopDtv2Automation = useCallback(() => {
+        dtv2StopRunRef.current();
+    }, []);
+
+    const resetDtv2Session = useCallback(() => {
+        dtv2StopRunRef.current();
+        updateSession('digit_trading_automation_v2', { ...DEFAULT_SESSION });
+        try {
+            run_panel?.setIsRunning(false);
+            run_panel?.setHasOpenContract(false);
+            run_panel?.setContractStage(contract_stages.NOT_RUNNING as any);
+        } catch {
+            /* non-critical */
+        }
+    }, [updateSession, run_panel]);
+
+    // The V2 workspace card's Reset: restore THIS tool's factory config,
+    // fold states and card order only — never V1, Hybrid, or global keys.
+    const handleDtv2Reset = useCallback(() => {
+        if (dtv2Snapshot?.running || dtv2Snapshot?.purchaseInFlight) return;
+        updateConfig('digit_trading_automation_v2', buildDtv2DefaultConfig());
+        resetDtv2FoldStates(`dtl_dtv2_fold::${client.loginid || 'anon'}`);
+        resetDtv2CardOrder(client.loginid || null);
+        setDtv2ResetEpoch(epoch => epoch + 1);
+    }, [updateConfig, client.loginid, dtv2Snapshot]);
+
+    // Drawer state follows the V2 snapshot (ONE authoritative source) —
+    // the same mirror the DTA runtime drives.
+    useEffect(() => {
+        if (!dtv2Snapshot) return;
+        try {
+            if (dtv2Snapshot.running) {
+                if (!run_panel?.is_running) run_panel?.setIsRunning(true);
+                const open = dtv2Snapshot.waitingForSettlement;
+                if (open && !run_panel?.has_open_contract) run_panel?.setHasOpenContract(true);
+                if (!open && run_panel?.has_open_contract) run_panel?.setHasOpenContract(false);
+            } else {
+                run_panel?.setIsRunning(false);
+                run_panel?.setHasOpenContract(false);
+                run_panel?.setContractStage(contract_stages.NOT_RUNNING as any);
+            }
+        } catch {
+            /* non-critical */
+        }
+    }, [dtv2Snapshot, run_panel]);
+
+    // Dispose on real unmount (the keep-alive host keeps the lab mounted
+    // across tab switches, so this fires only when the page truly leaves).
+    useEffect(
+        () => () => {
+            dtv2ControllerRef.current?.destroy();
+            dtv2ControllerRef.current = null;
+        },
+        []
+    );
+
+    const updateDtv2Sequence = useCallback(
+        (sequence: Dtv2SequenceEntry[]) => {
+            updateConfig('digit_trading_automation_v2', { dtv2Sequence: normalizeDtv2Sequence(sequence) });
         },
         [updateConfig]
     );
@@ -15073,6 +15978,9 @@ const DigitTradingLabInner = () => {
     const dtaFoldBase =
         contractType === 'digit_trading_automation' ? `dtl_dta_fold::${client.loginid || 'anon'}` : null;
     const dtaFoldKey = (card: string) => (dtaFoldBase ? `${dtaFoldBase}::${card}` : undefined);
+    const dtv2FoldBase =
+        contractType === 'digit_trading_automation_v2' ? `dtl_dtv2_fold::${client.loginid || 'anon'}` : null;
+    const dtv2FoldKey = (card: string) => (dtv2FoldBase ? `${dtv2FoldBase}::${card}` : undefined);
     // ── Floating Start/Stop (Phase 3) — ONE shared toggle for the CURRENT
     // tool. Default OFF; ANY tool switch resets it to OFF (floating mode is
     // never transferred across tools and never auto-restored — the user
@@ -16255,6 +17163,212 @@ const DigitTradingLabInner = () => {
                                                 foldPersistenceKey={dtaFoldKey('auto_market_monitor')}
                                             />
                                         </SortableCard>
+                                    </React.Fragment>
+                                );
+                            })()}
+                        {/* Digit Trading Automation V2 — IMMEDIATELY below
+                    Digit Trading Automation and directly above the Strategy
+                    Builder (V2 master spec §3). Card layout: the shared
+                    Trade Settings + Start/Stop Control cards → the V2
+                    status workspace → the reused Market Category card →
+                    the editable Digit Trading sequence → Strategy
+                    Configuration (V2-only rules) → the Auto Market Monitor
+                    — with the small question-mark help control BELOW the
+                    last card (it is not a card and never joins the drag
+                    order). Start/Stop route to V2's own controller; the
+                    shared market selector never overrides V2's autonomous
+                    scanning. */}
+                        {contractType === 'digit_trading_automation_v2' &&
+                            (() => {
+                                const dtv2Config = configs.digit_trading_automation_v2;
+                                const dtv2View = readDtv2Config(dtv2Config);
+                                const dtv2Validation = validateDtv2Sequence(dtv2View.sequence);
+                                const dtv2Eligible = getDtv2EligibleMarkets();
+                                const dtv2Running =
+                                    dtv2Snapshot?.running ?? sessions.digit_trading_automation_v2.isRunning;
+                                const dtv2ResetBlocked = dtv2Running || Boolean(dtv2Snapshot?.purchaseInFlight);
+                                return (
+                                    <React.Fragment key={`dtv2-view-${dtv2ResetEpoch}`}>
+                                        {/* Cards 2+3 — the EXISTING shared Trade
+                                Settings and Start/Stop Control cards wired to
+                                V2's own config and session (Martingale is the
+                                V2 factory MM default). Start/Stop route to V2's
+                                controller; the session stats bar stays the
+                                shared component's. */}
+                                        <TradingPanel
+                                            floatingToggle={floatingToggle}
+                                            contractType='digit_trading_automation_v2'
+                                            config={dtv2Config}
+                                            session={sessions.digit_trading_automation_v2}
+                                            updateConfig={updateConfig}
+                                            startTrading={startDtv2Automation}
+                                            stopTrading={stopDtv2Automation}
+                                            resetSession={resetDtv2Session}
+                                            panelLabel='Digit Trading Automation V2'
+                                            panelColor='#f59e0b'
+                                            contractInfo={
+                                                activeContractRef.current.digit_trading_automation_v2 ?? {
+                                                    expiryEpoch: null,
+                                                    isTicks: true,
+                                                }
+                                            }
+                                            serverTimeEpoch={serverTimeEpoch}
+                                            canStart={dtv2Validation.valid && dtv2Eligible.length > 0}
+                                            startHint={
+                                                dtv2Validation.valid
+                                                    ? 'Select at least one market below — V2 scans every enabled market autonomously and rotates across them.'
+                                                    : 'Fix the invalid or unsupported sequence rows (Digit Trading card) before starting.'
+                                            }
+                                            renderSection='start-control'
+                                            wrapCard={tradingPanelCardWrapper}
+                                            foldPersistenceKeyPrefix={dtv2FoldBase ?? undefined}
+                                        />
+                                        {/* Card 4 — V2 status workspace: run state,
+                                current market/contract, rotation exclusion,
+                                recovery policy state, signal evidence, trade
+                                log and the tool-scoped Reset to Defaults. */}
+                                        <Dtv2StatusWorkspace
+                                            snapshot={dtv2Snapshot}
+                                            currency={client.currency || 'USD'}
+                                            onReset={handleDtv2Reset}
+                                            resetBlocked={dtv2ResetBlocked}
+                                            foldPersistenceKey={dtv2FoldKey('dtv2_status')}
+                                            foldDefaultOpen={false}
+                                            wrapCard={toolCardWrapper}
+                                        />
+                                        {/* Card 5 — Market Category: the SAME shared
+                                category-selection component the Hybrid tool
+                                uses, bound to V2's OWN selection fields
+                                (dtv2MarketGroups/dtv2Markets) — V2's
+                                eligibility is fully independent. */}
+                                        <SortableCard id='market_category' title='Market Category'>
+                                            <AutoMarketMonitorCard
+                                                mode='category-selection'
+                                                title='Market Category'
+                                                settings={{
+                                                    enabled: dtv2Config.autoMarketMonitorEnabled,
+                                                    sideFilter: dtv2Config.autoMarketMonitorSideFilter,
+                                                    threshold: dtv2Config.autoMarketMonitorThreshold,
+                                                    marketGroups: dtv2Config.dtv2MarketGroups,
+                                                    markets: dtv2Config.dtv2Markets,
+                                                    announceBuffer: dtv2Config.autoMarketMonitorAnnounceBuffer,
+                                                    soundAlerts: dtv2Config.autoMarketMonitorSoundAlerts,
+                                                    foundSound: dtv2Config.autoMarketMonitorFoundSound,
+                                                    disqualifiedSound: dtv2Config.autoMarketMonitorDisqualifiedSound,
+                                                    voiceFound: dtv2Config.autoMarketMonitorVoiceFound,
+                                                    voiceDisqualified: dtv2Config.autoMarketMonitorVoiceDisqualified,
+                                                }}
+                                                onSettingsChange={patch =>
+                                                    updateConfig('digit_trading_automation_v2', {
+                                                        ...(patch.marketGroups !== undefined
+                                                            ? { dtv2MarketGroups: patch.marketGroups }
+                                                            : {}),
+                                                        ...(patch.markets !== undefined
+                                                            ? { dtv2Markets: patch.markets }
+                                                            : {}),
+                                                    })
+                                                }
+                                                markets={digitMarkets}
+                                                tickCount={tickCount}
+                                                selectedMarketSymbol={
+                                                    dtv2Snapshot?.marketSymbol ?? selectedMarketSymbol
+                                                }
+                                                onSelectMarket={symbol => {
+                                                    // Selection ONLY — never trades; while
+                                                    // a run is active the click does nothing.
+                                                    if (!dtv2Running) selectAutoMarketMonitorMarket(symbol);
+                                                }}
+                                                foldPersistenceKey={dtv2FoldKey('market_category')}
+                                                foldLegacyKeys={['digit_trading_lab_auto_market_monitor_open']}
+                                            />
+                                        </SortableCard>
+                                        {/* Card 6 — the Digit Trading sequence editor:
+                                the EDITABLE rows that drive execution (Differs
+                                with the dynamic least-digit prediction; Over /
+                                Under recovery alternatives), stable ids,
+                                reorder + add + remove. */}
+                                        <SortableCard id='dtv2_sequence' title='Digit Trading'>
+                                            <Dtv2SequenceCard
+                                                sequence={dtv2View.sequence}
+                                                onChange={updateDtv2Sequence}
+                                                activeRowLabel={dtv2Snapshot?.rowLabel ?? null}
+                                                running={dtv2Running}
+                                                foldPersistenceKey={dtv2FoldKey('dtv2_sequence')}
+                                            />
+                                        </SortableCard>
+                                        {/* Card 7 — Strategy Configuration: the V2-only
+                                editable Hybrid rules (A/B/C pattern toggles,
+                                Over/Under streak + breakout digit sets and
+                                minima, recovery completion policy). */}
+                                        <SortableCard id='dtv2_strategy' title='Strategy Configuration'>
+                                            <HintsBehindQuestion>
+                                                <Dtv2StrategyConfigCard
+                                                    patterns={dtv2View.patterns}
+                                                    overDetection={dtv2View.over}
+                                                    underDetection={dtv2View.under}
+                                                    recoveryPolicy={dtv2View.policy}
+                                                    recoveryAttempts={dtv2View.attempts}
+                                                    onPatternsChange={patterns =>
+                                                        updateConfig('digit_trading_automation_v2', {
+                                                            dtv2Patterns: patterns,
+                                                        })
+                                                    }
+                                                    onOverDetectionChange={detection =>
+                                                        updateConfig('digit_trading_automation_v2', {
+                                                            dtv2OverDetection: detection,
+                                                        })
+                                                    }
+                                                    onUnderDetectionChange={detection =>
+                                                        updateConfig('digit_trading_automation_v2', {
+                                                            dtv2UnderDetection: detection,
+                                                        })
+                                                    }
+                                                    onRecoveryPolicyChange={policy =>
+                                                        updateConfig('digit_trading_automation_v2', {
+                                                            dtv2RecoveryPolicy: policy,
+                                                        })
+                                                    }
+                                                    onRecoveryAttemptsChange={attempts =>
+                                                        updateConfig('digit_trading_automation_v2', {
+                                                            dtv2RecoveryAttempts: attempts,
+                                                        })
+                                                    }
+                                                    onRestoreFactoryRules={() =>
+                                                        updateConfig('digit_trading_automation_v2', {
+                                                            dtv2Patterns: buildDtv2DefaultConfig().dtv2Patterns,
+                                                            dtv2OverDetection:
+                                                                buildDtv2DefaultConfig().dtv2OverDetection,
+                                                            dtv2UnderDetection:
+                                                                buildDtv2DefaultConfig().dtv2UnderDetection,
+                                                            dtv2RecoveryPolicy:
+                                                                buildDtv2DefaultConfig().dtv2RecoveryPolicy,
+                                                            dtv2RecoveryAttempts:
+                                                                buildDtv2DefaultConfig().dtv2RecoveryAttempts,
+                                                        })
+                                                    }
+                                                    foldPersistenceKey={dtv2FoldKey('dtv2_strategy')}
+                                                />
+                                            </HintsBehindQuestion>
+                                        </SortableCard>
+                                        {/* Card 8 — the Auto Market Monitor: live
+                                per-market qualification rows (status ladder,
+                                top-three, least digit, streaks, waiting /
+                                exclusion reasons) fed by V2's own scanner. */}
+                                        <SortableCard id='dtv2_monitor' title='Auto Market Monitor'>
+                                            <Dtv2MonitorCard
+                                                entries={dtv2MonitorEntries}
+                                                statusText={dtv2MonitorStatus}
+                                                foldPersistenceKey={dtv2FoldKey('dtv2_monitor')}
+                                            />
+                                        </SortableCard>
+                                        {/* The bottom question-mark help control
+                                (V2 spec §12): small, unobtrusive, BELOW the
+                                last card, keyboard + touch accessible with an
+                                accessible name and dismissal. Purely
+                                informational — it can never start/stop trading
+                                or mutate settings. An explicit large CSS order
+                                keeps it last even after card reordering. */}
+                                        <Dtv2HelpControl />
                                     </React.Fragment>
                                 );
                             })()}
@@ -26396,7 +27510,11 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         // Digit Trading Automation splits BOTH shared cards out as well
         // (master spec §4.2/§4.3: Trade Settings + Start/Stop Control as
         // their own cards, Start/Stop routed to the tool's runtime).
-        contractType === 'digit_trading_automation';
+        contractType === 'digit_trading_automation' ||
+        // Digit Trading Automation V2 splits BOTH shared cards out too
+        // (V2 spec §3: the shared cards are reused; Start/Stop route to
+        // V2's own controller).
+        contractType === 'digit_trading_automation_v2';
     // Trade Settings card independence — a GLOBAL requirement: EVERY
     // contract and tool renders Trade Settings as its own independent
     // card (own container, header, fold state and drag identity through

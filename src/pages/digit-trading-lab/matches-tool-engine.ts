@@ -99,6 +99,14 @@ export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     // Rise/Fall & Even/Odd comeback recovery) over the EXISTING contract
     // purchase paths (never a new broker contract code).
     { value: 'digit_trading_automation', label: 'Digit Trading Automation' },
+    // Digit Trading Automation V2 — the independently configurable Hybrid
+    // strategy tool (least-digit Differs with A/B/C equality patterns +
+    // editable Over/Under streak-breakout recovery + strict market
+    // rotation) directly below Digit Trading Automation and above the
+    // Strategy Builder (V2 master spec §3). Purchases the EXISTING
+    // DIGITDIFF / DIGITOVER / DIGITUNDER contracts (never a new code);
+    // V1, Hybrid Automation and every other tool are untouched.
+    { value: 'digit_trading_automation_v2', label: 'Digit Trading Automation V2' },
     { value: 'strategy_builder', label: 'Strategy Builder' },
 ] as const;
 

@@ -6765,3 +6765,177 @@ body.dtl-tv-view-open {
         min-width: 6rem;
     }
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// DIGIT TRADING AUTOMATION V2 — presentation-only additions. Every other
+// tool's styles are untouched; V2 reuses the shared dtl__ss-*, dtl__hy-*
+// and dtl__dta-* conventions and adds ONLY the dtl__dtv2-* classes below
+// (sequence rows, digit-set chips, monitor rows, the bottom help control).
+// ═══════════════════════════════════════════════════════════════════════
+
+.dtl__dtv2-seq-row--invalid {
+    opacity: 0.75;
+    border: 1px solid rgba(239, 68, 68, 0.45);
+    border-radius: 8px;
+}
+
+.dtl__dtv2-seq-prediction {
+    flex: 1 1 9rem;
+    min-width: 0;
+}
+
+.dtl__dtv2-recovery-line {
+    margin-top: 0.35rem;
+}
+
+.dtl__dtv2-config {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.dtl__dtv2-patterns {
+    display: flex;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+
+.dtl__dtv2-digitset {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+
+.dtl__dtv2-digitset-chips {
+    display: flex;
+    gap: 0.25rem;
+    flex-wrap: wrap;
+}
+
+.dtl__dtv2-chip {
+    min-width: 2rem;
+    height: 2rem;
+    padding: 0 0.4rem;
+    border: 1px solid var(--general-form-control-stroke, #d6d9e0);
+    border-radius: 6px;
+    background: transparent;
+    font-size: 0.75rem;
+    cursor: pointer;
+
+    &:hover {
+        border-color: var(--brand-color, #85acf9);
+    }
+
+    &--active {
+        background: var(--brand-color, #85acf9);
+        border-color: var(--brand-color, #85acf9);
+        color: #fff;
+        font-weight: 600;
+    }
+}
+
+.dtl__dtv2-detection {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.6rem;
+    border: 1px solid var(--general-form-control-stroke, #d6d9e0);
+    border-radius: 8px;
+}
+
+.dtl__dtv2-detection-min {
+    max-width: 14rem;
+}
+
+.dtl__dtv2-policy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.dtl__dtv2-policy-attempts {
+    max-width: 14rem;
+}
+
+.dtl__dtv2-config-actions {
+    display: flex;
+    justify-content: flex-end;
+}
+
+.dtl__dtv2-monitor-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: 0.5rem 0;
+}
+
+// The bottom question-mark help control (V2 spec §12): rendered BELOW
+// the last movable card. The flex container orders cards via inline
+// order styles starting at 0, so an explicit large order keeps the help
+// control last even after the user reorders every card.
+.dtl__dtv2-help {
+    order: 9999;
+    position: relative;
+    display: flex;
+    justify-content: flex-end;
+    padding: 0.35rem 0.5rem 0.75rem;
+}
+
+.dtl__dtv2-help-toggle {
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: 50%;
+    border: 1px solid var(--general-form-control-stroke, #d6d9e0);
+    background: transparent;
+    color: var(--text-less-prominent, #6b7280);
+    font-size: 0.85rem;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+
+    &:hover {
+        border-color: var(--brand-color, #85acf9);
+        color: var(--brand-color, #85acf9);
+    }
+}
+
+.dtl__dtv2-help-popover {
+    position: absolute;
+    bottom: 2.4rem;
+    right: 0.5rem;
+    z-index: 30;
+    width: min(26rem, calc(100vw - 2rem));
+    max-height: 60vh;
+    overflow-y: auto;
+    padding: 0.85rem 1rem;
+    border-radius: 10px;
+    background: var(--general-main-1, #fff);
+    border: 1px solid var(--general-form-control-stroke, #d6d9e0);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+
+    p {
+        margin: 0.4rem 0 0.7rem;
+        font-size: 0.78rem;
+        line-height: 1.45;
+        color: var(--text-general, #333);
+    }
+}
+
+.dtl__dtv2-help-title {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--text-prominent, #111);
+}
+
+.dtl__dtv2-help-close {
+    border: none;
+    background: transparent;
+    color: var(--brand-color, #85acf9);
+    font-size: 0.78rem;
+    cursor: pointer;
+    padding: 0;
+
+    &:hover {
+        text-decoration: underline;
+    }
+}

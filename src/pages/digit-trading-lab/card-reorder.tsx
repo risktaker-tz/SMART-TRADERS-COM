@@ -256,6 +256,33 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             auto_market_monitor: 'Auto Market Monitor',
         },
     },
+    digit_trading_automation_v2: {
+        // Digit Trading Automation V2 card layout (V2 master spec §3):
+        // Trade Settings → Start/Stop Control → the V2 status workspace →
+        // the reused Market Category card → the editable Digit Trading
+        // sequence → Strategy Configuration (V2-only Hybrid rules) → the
+        // Auto Market Monitor. The bottom question-mark help control is
+        // NOT a card: it renders below the last movable card and never
+        // participates in the drag order.
+        defaults: [
+            'trade_settings',
+            'start_stop',
+            'dtv2_status',
+            'market_category',
+            'dtv2_sequence',
+            'dtv2_strategy',
+            'dtv2_monitor',
+        ],
+        titles: {
+            trade_settings: 'Trade Settings',
+            start_stop: 'Start/Stop Control',
+            dtv2_status: 'Digit Trading Automation V2',
+            market_category: 'Market Category',
+            dtv2_sequence: 'Digit Trading',
+            dtv2_strategy: 'Strategy Configuration',
+            dtv2_monitor: 'Auto Market Monitor',
+        },
+    },
     signal_seeker: {
         // The Signal Seeker EXACT six-card layout (enhancement spec §1 —
         // the final user decision, top to bottom): the pinned "Trading

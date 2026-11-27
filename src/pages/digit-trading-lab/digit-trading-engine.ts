@@ -75,6 +75,24 @@ import {
     type DtaSequenceEntry,
 } from './digit-trading-automation-engine';
 
+// Digit Trading Automation V2 — pure sequence/detection normalization
+// helpers (zero-dependency module; no import cycle).
+import {
+    DTV2_OVER_DETECTION_DEFAULT,
+    DTV2_PATTERNS_ALL_ENABLED,
+    DTV2_RECOVERY_ATTEMPTS_DEFAULT,
+    DTV2_RECOVERY_POLICY_DEFAULT,
+    DTV2_UNDER_DETECTION_DEFAULT,
+    normalizeDtv2Detection,
+    normalizeDtv2EnabledPatterns,
+    normalizeDtv2RecoveryPolicy,
+    normalizeDtv2Sequence,
+    type Dtv2Detection,
+    type Dtv2EnabledPatterns,
+    type Dtv2RecoveryPolicy,
+    type Dtv2SequenceEntry,
+} from './digit-trading-automation-v2-engine';
+
 // ───────────── Types ─────────────
 export type DigitContractType =
     | 'over_under'
@@ -99,6 +117,15 @@ export type DigitContractType =
     // comeback-recovery engine (CALL / PUT / DIGITEVEN / DIGITODD) —
     // never a new broker code.
     | 'digit_trading_automation'
+    // Digit Trading Automation V2 — the independently configurable Hybrid
+    // strategy tool directly below Digit Trading Automation (V2 master
+    // spec §3). Drives the EXISTING DIGITDIFF / DIGITOVER / DIGITUNDER
+    // contracts through its own sequence-driven coordinator: least-digit
+    // Differs with independently toggleable A/B/C equality patterns,
+    // editable Over/Under streak-breakout recovery digit sets, strict
+    // next-trade market rotation, and a first-recovery-win factory
+    // completion policy — never a new broker code, never V1's state.
+    | 'digit_trading_automation_v2'
     // Signal Seeker — the lab-side rotation+sequencer tool directly below
     // the Differs Tool. Purchases ONLY the existing DIGITOVER /
     // DIGITUNDER contracts with strategy-fixed barriers (Over 1 / Under 6
@@ -767,6 +794,27 @@ export interface ContractTypeConfig {
     dtaMonitorMarketGroups: Record<string, boolean>;
     /** Simplified Auto Market Monitor selection (symbol → enabled). */
     dtaMonitorMarkets: Record<string, boolean>;
+    // ── Digit Trading Automation V2 (isolated `dtv2*` namespace — never
+    // shared with V1's `dta*` fields) ──
+    /** The V2 editable sequence (Differs/Over/Under rows; stable ids;
+     * null Differs barrier = the dynamic least-frequent digit). */
+    dtv2Sequence: Dtv2SequenceEntry[];
+    /** Enabled Differs equality patterns (A/B/C; factory all enabled). */
+    dtv2Patterns: Dtv2EnabledPatterns;
+    /** Over recovery detection rule (factory: streak {0,1,2} ≥3,
+     * breakout {4..8}). Independent of any prediction edit. */
+    dtv2OverDetection: Dtv2Detection;
+    /** Under recovery detection rule (factory: streak {8,9} ≥2,
+     * breakout {1..6}). Independent of any prediction edit. */
+    dtv2UnderDetection: Dtv2Detection;
+    /** Recovery completion policy (factory: first recovery win). */
+    dtv2RecoveryPolicy: Dtv2RecoveryPolicy;
+    /** Manual-policy attempt count (1–20; used only when policy=manual). */
+    dtv2RecoveryAttempts: number;
+    /** V2 Market Category selection (group → enabled). */
+    dtv2MarketGroups: Record<string, boolean>;
+    /** V2 individual market selection (symbol → enabled). */
+    dtv2Markets: Record<string, boolean>;
 }
 
 export interface StrategyMarketSupport {
@@ -1145,6 +1193,17 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     dtaRecoverySide: 'rise',
     dtaMonitorMarketGroups: {},
     dtaMonitorMarkets: {},
+    // Digit Trading Automation V2 — the factory Hybrid strategy (V2 spec
+    // §4): Least Digit Differs → Over 2 → Under 7, patterns A/B+C,
+    // the §7 factory detection rules, first-recovery-win completion.
+    dtv2Sequence: normalizeDtv2Sequence(undefined),
+    dtv2Patterns: { ...DTV2_PATTERNS_ALL_ENABLED },
+    dtv2OverDetection: { ...DTV2_OVER_DETECTION_DEFAULT },
+    dtv2UnderDetection: { ...DTV2_UNDER_DETECTION_DEFAULT },
+    dtv2RecoveryPolicy: DTV2_RECOVERY_POLICY_DEFAULT,
+    dtv2RecoveryAttempts: DTV2_RECOVERY_ATTEMPTS_DEFAULT,
+    dtv2MarketGroups: {},
+    dtv2Markets: {},
 };
 
 // Rise/Fall and its Boom and Crash Indices sibling share the CALL / PUT execution paths.
@@ -4973,6 +5032,21 @@ const mergeStoredConfig = (
         ),
         dtaMonitorMarketGroups: normalizeAutoMarketGroups(stored?.dtaMonitorMarketGroups),
         dtaMonitorMarkets: normalizeAutoMarketMonitorSelection(stored?.dtaMonitorMarkets),
+        // Digit Trading Automation V2 — the isolated dtv2* namespace is
+        // sanitized independently of V1's dta* fields (an invalid stored
+        // sequence falls back to the factory Hybrid rows; detection
+        // rules normalize per side with the factory sets as fallback).
+        dtv2Sequence: normalizeDtv2Sequence(stored?.dtv2Sequence ?? DEFAULT_CONFIG.dtv2Sequence),
+        dtv2Patterns: normalizeDtv2EnabledPatterns(stored?.dtv2Patterns),
+        dtv2OverDetection: normalizeDtv2Detection(stored?.dtv2OverDetection, 'over'),
+        dtv2UnderDetection: normalizeDtv2Detection(stored?.dtv2UnderDetection, 'under'),
+        dtv2RecoveryPolicy: normalizeDtv2RecoveryPolicy(stored?.dtv2RecoveryPolicy),
+        dtv2RecoveryAttempts:
+            typeof stored?.dtv2RecoveryAttempts === 'number' && Number.isFinite(stored.dtv2RecoveryAttempts)
+                ? Math.min(20, Math.max(1, Math.round(stored.dtv2RecoveryAttempts)))
+                : DEFAULT_CONFIG.dtv2RecoveryAttempts,
+        dtv2MarketGroups: normalizeAutoMarketGroups(stored?.dtv2MarketGroups),
+        dtv2Markets: normalizeAutoMarketMonitorSelection(stored?.dtv2Markets),
     };
 };
 
@@ -5254,6 +5328,13 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 // Start is gated by the sequence itself (the runtime owns
                 // the contracts), so no prediction is required.
                 digit_trading_automation: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
+                // Digit Trading Automation V2 — the factory MM is
+                // MARTINGALE for THIS tool only (V2 spec §4.3; a stored
+                // user choice still wins through the merge order).
+                digit_trading_automation_v2: mergeStoredConfig(undefined, {
+                    executionMode: 'continuous',
+                    mmType: 'martingale',
+                }),
                 advanced_over_under_pro: mergeStoredConfig(undefined, {
                     prediction: 'over',
                     executionMode: 'continuous',
@@ -5309,6 +5390,13 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             digit_trading_automation: mergeStoredConfig(parsed.digit_trading_automation, {
                 executionMode: 'continuous',
             }),
+            // Digit Trading Automation V2 — stored user config preserved
+            // by the merge order (sanitized dtv2* fields); the factory
+            // MM default is martingale for THIS tool only.
+            digit_trading_automation_v2: mergeStoredConfig(parsed.digit_trading_automation_v2, {
+                executionMode: 'continuous',
+                mmType: 'martingale',
+            }),
             advanced_over_under_pro: mergeStoredConfig(parsed.advanced_over_under_pro, {
                 prediction: 'over',
                 executionMode: 'continuous',
@@ -5356,6 +5444,10 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 mmType: 'martingale',
             }),
             digit_trading_automation: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
+            digit_trading_automation_v2: mergeStoredConfig(undefined, {
+                executionMode: 'continuous',
+                mmType: 'martingale',
+            }),
             advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' }),
             rise_fall_boom_crash: normalizeBoomCrashConfig(

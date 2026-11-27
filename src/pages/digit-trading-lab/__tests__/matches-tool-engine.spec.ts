@@ -59,18 +59,22 @@ describe('Trading Lab Matches Tool', () => {
             'turbo_options',
             'asian_options',
             'vanilla_options',
-            // Hybrid Automation and Strategy Builder close the list.
+            // Hybrid Automation and Strategy Builder close the list;
+            // Digit Trading Automation V2 sits directly below Digit
+            // Trading Automation and directly above Strategy Builder
+            // (V2 master spec §3).
             'hybrid_automation',
             'digit_trading_automation',
+            'digit_trading_automation_v2',
             'strategy_builder',
         ]);
     });
 
-    it('anchors the exact 25-tool order with stable identifiers and no duplicates', () => {
+    it('anchors the exact 26-tool order with stable identifiers and no duplicates', () => {
         const values: string[] = TRADING_LAB_CONTRACT_TYPE_OPTIONS.map(option => option.value);
         // Every tool appears exactly once.
         expect(new Set(values).size).toBe(values.length);
-        expect(values.length).toBe(25);
+        expect(values.length).toBe(26);
         const indexOf = (value: string) => values.indexOf(value);
         // Advanced Over & Under Pro sits directly below Over/Under;
         // Signal Seeker follows the Over and Under Automation.
@@ -84,11 +88,12 @@ describe('Trading Lab Matches Tool', () => {
         // In/Out precedes Ends Between/Stays Between inside the new
         // contract families block.
         expect(indexOf('between_contracts')).toBe(indexOf('in_out_contracts') + 1);
-        // Hybrid Automation and Strategy Builder close the selector.
-        // Digit Trading Automation sits between Hybrid Automation and
-        // Strategy Builder (master spec §3).
+        // Hybrid Automation, Digit Trading Automation, Digit Trading
+        // Automation V2 and Strategy Builder close the selector in that
+        // exact order (master spec §3 + V2 master spec §3).
         expect(indexOf('digit_trading_automation')).toBe(indexOf('hybrid_automation') + 1);
-        expect(indexOf('strategy_builder')).toBe(indexOf('digit_trading_automation') + 1);
+        expect(indexOf('digit_trading_automation_v2')).toBe(indexOf('digit_trading_automation') + 1);
+        expect(indexOf('strategy_builder')).toBe(indexOf('digit_trading_automation_v2') + 1);
     });
 
     it('resolves deterministic most and least ranks from one distribution snapshot', () => {
