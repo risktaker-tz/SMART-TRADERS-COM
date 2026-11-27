@@ -1429,8 +1429,9 @@ export function getMmDefaultParam(mmType: MmType): number {
 
 // ───────────── Tick Speed helpers ─────────────
 // The three-mode ladder (mirrors the default bot's execution semantics):
-//   Normal    — result-serial: wait for each settlement, pause 1.2 s (the
-//               calibration baseline — NORMAL_POST_SETTLEMENT_DELAY_MS).
+//   Normal    — result-serial: wait for each settlement, pause 1 s
+//               (NORMAL_POST_SETTLEMENT_DELAY_MS — user-approved
+//               calibration baseline).
 //   Medium    — result-serial at TWICE the Normal frequency: each pause is
 //               half of Normal's on measured intervals (total interval =
 //               Normal ÷ 2, derived from the observed processing
@@ -1443,7 +1444,7 @@ export const TICK_SPEED_OPTIONS: { value: TickSpeed; label: string; description:
     {
         value: 'normal',
         label: 'Normal',
-        description: 'Wait for the settlement of each trade, then pause 1.2 seconds before the next execution',
+        description: 'Wait for the settlement of each trade, then pause 1 second before the next execution',
     },
     {
         value: 'medium',
@@ -1525,10 +1526,10 @@ export const getExecutionTimingReport = (): Record<ExecutionTimingKind, Executio
 
 /**
  * Normal speed's calibrated post-settlement pause — THE calibration knob
- * (master prompt §3.2). The user's approved Normal target will replace
- * this single value; until then the shipped baseline stands.
+ * (master prompt §3.2). User-approved calibration: Normal waits 1,000 ms
+ * after each settlement before dispatching the next trade.
  */
-export const NORMAL_POST_SETTLEMENT_DELAY_MS = 1200;
+export const NORMAL_POST_SETTLEMENT_DELAY_MS = 1000;
 
 /**
  * Median observed application overhead (settlement handling + dispatch
@@ -1973,7 +1974,7 @@ export function calculateNextStake(config: ContractTypeConfig, session: SessionS
  * stake until a settlement updates the money-management state).
  *
  * Normal and Medium are result-serial (one trade at a time); their
- * difference is the post-settlement pause (1.2 s vs 0 s). The money-
+ * difference is the post-settlement pause (1 s vs 0 s). The money-
  * management type no longer participates in this decision — it only shapes
  * the stake, never the cadence.
  */

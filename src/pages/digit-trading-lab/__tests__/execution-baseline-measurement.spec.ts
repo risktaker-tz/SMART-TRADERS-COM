@@ -159,7 +159,7 @@ const stats = (samples: number[]) => {
     };
 };
 
-describe('baseline execution cadence — measured (Normal scheduling, DTA state machine)', () => {
+describe('baseline execution cadence — measured (DTA scheduling, DTA state machine)', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         settleHandlers.clear();
@@ -178,7 +178,7 @@ describe('baseline execution cadence — measured (Normal scheduling, DTA state 
         );
     });
 
-    it('measures consecutive-purchase intervals across a full Normal-speed loop', async () => {
+    it('measures consecutive-purchase intervals across a full sequential DTA loop', async () => {
         const runtime = new DigitTradingAutomationRuntime(buildDeps());
         const TRADES = 8;
         await runtime.start();
@@ -194,8 +194,8 @@ describe('baseline execution cadence — measured (Normal scheduling, DTA state 
         expect(purchaseTimes.length).toBeGreaterThanOrEqual(TRADES);
         expect(settleTimes.length).toBe(TRADES);
         // The honest internal cadence: settlement → NEXT purchase dispatch.
-        // = internal processing (state machine + scheduling) + the Normal
-        // post-settlement pause. Zero RTT: network/broker excluded.
+        // = internal processing (state machine + scheduling) + the DTA
+        // runtime's own settlement pause. Zero RTT: network/broker excluded.
         const settleToPurchase: number[] = [];
         for (let index = 0; index < TRADES; index += 1) {
             if (purchaseTimes[index + 1] !== undefined) {
@@ -215,12 +215,14 @@ describe('baseline execution cadence — measured (Normal scheduling, DTA state 
                 settleToNextPurchase: { ...report, samples: settleToPurchase },
                 loopThroughput: stats(purchaseIntervals),
                 schedulingConstantMs: 1200,
-                note: 'settle-to-next-purchase = internal processing + Normal post-settlement pause (1200ms); network/broker latency excluded',
+                note: 'settle-to-next-purchase = internal processing + the DTA runtime\u2019s own settlement pause (DTA_SETTLEMENT_PAUSE_MS = 1200ms, independent of the lab speed ladder); network/broker latency excluded',
             })
         );
-        // The measured cadence must MATCH the shipped scheduling constant
-        // (within timer tolerance) — this constant is exactly what the
-        // user will re-target for Normal-speed calibration.
+        // The measured cadence must MATCH the DTA runtime's shipped scheduling
+        // constant (within timer tolerance). NOTE: this is the DTA tool's own
+        // internal pause — the lab's Normal/Medium/Fast ladder (tickSpeed)
+        // lives in digit-trading-engine.ts and was calibrated separately
+        // (NORMAL_POST_SETTLEMENT_DELAY_MS = 1000ms).
         expect(report.count).toBeGreaterThanOrEqual(TRADES - 1);
         expect(report.averageMs).toBeGreaterThanOrEqual(1200);
         expect(report.averageMs).toBeLessThanOrEqual(1260);

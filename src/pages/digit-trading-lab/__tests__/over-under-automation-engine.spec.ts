@@ -678,7 +678,7 @@ describe('Mounted Automation with a mock broker', () => {
         const view = await setup({ executionMode: 'continuous', tradeLimit: 2, tickSpeed: 'normal' });
         await prepareFirstEntry(view);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(1);
-        // finalize flushes only 200 ms. The old Normal-mode timer waited 1200 ms.
+        // finalize flushes only 200 ms. The old Normal-mode timer waited 1000 ms.
         await finalize(view);
         expect(view.send.mock.calls.filter(([req]) => req.buy)).toHaveLength(2);
         await finalize(view, 987655);

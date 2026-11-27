@@ -47,9 +47,9 @@ describe('speed calibration — Normal baseline, Medium = Normal ÷ 2, Fast pres
         resetExecutionTimingForTests();
     });
 
-    it('Normal keeps its calibrated baseline pause and Fast stays tick-driven', () => {
-        expect(NORMAL_POST_SETTLEMENT_DELAY_MS).toBe(1200);
-        expect(getTickDelay('normal')).toBe(1200);
+    it('Normal keeps its calibrated 1,000 ms pause and Fast stays tick-driven', () => {
+        expect(NORMAL_POST_SETTLEMENT_DELAY_MS).toBe(1000);
+        expect(getTickDelay('normal')).toBe(1000);
         expect(getTickDelay('fast')).toBe(0);
     });
 
@@ -60,7 +60,7 @@ describe('speed calibration — Normal baseline, Medium = Normal ÷ 2, Fast pres
         for (let index = 0; index < 20; index += 1) recordExecutionSample('dispatch_overshoot_ms', 100);
         expect(getObservedProcessingMs()).toBe(300);
         const mediumDelay = getMediumTickDelayMs();
-        expect(mediumDelay).toBe(450); // (1200 − 300) / 2
+        expect(mediumDelay).toBe(350); // (1000 − 300) / 2
         // Medium TOTAL interval = delay + observed overhead = Normal ÷ 2.
         expect(mediumDelay + getObservedProcessingMs()).toBe((getTickDelay('normal') + getObservedProcessingMs()) / 2);
         expect(getTickDelay('medium')).toBe(mediumDelay);
@@ -73,6 +73,6 @@ describe('speed calibration — Normal baseline, Medium = Normal ÷ 2, Fast pres
     });
 
     it('falls back to half the Normal pause before any samples exist', () => {
-        expect(getTickDelay('medium')).toBe(600);
+        expect(getTickDelay('medium')).toBe(500);
     });
 });

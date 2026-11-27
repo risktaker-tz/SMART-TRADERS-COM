@@ -7307,7 +7307,7 @@ const DigitTradingLabInner = () => {
             // per tick in Fast mode, still gated by their own decision logic
             // (scanner locks, sequence plans, entry triggers) inside fireTrade.
             // Normal and Medium are result-serial for every type; their
-            // difference is the post-settlement pause (1.2 s vs 0 s).
+            // difference is the post-settlement pause (1 s vs 0 s).
             const canOverlapContracts = isFast
                 ? true
                 : ct === 'matches_tool' ||
@@ -10714,7 +10714,7 @@ const DigitTradingLabInner = () => {
                         // wait, the engine automatically falls back to the exact
                         // fresh-request path, so this can never stall a purchase.
                         // This is the same mechanism Fast Tick has always used; the
-                        // speed-mode CADENCE (1.2 s / 0.35 s / per-tick) between
+                        // speed-mode CADENCE (1 s / 0.25 s / per-tick) between
                         // executions is unchanged and still owns the pacing.
                         useHotProposal: true,
                     }
