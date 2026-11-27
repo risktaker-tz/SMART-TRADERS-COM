@@ -1429,10 +1429,12 @@ export function getMmDefaultParam(mmType: MmType): number {
 
 // ───────────── Tick Speed helpers ─────────────
 // The three-mode ladder (mirrors the default bot's execution semantics):
-//   Normal    — result-serial: wait for each settlement, pause 1.2 s.
-//   Medium    — result-serial, ZERO pause: re-enter the instant a trade
-//               settles (the balanced middle speed — clearly faster than
-//               Normal, one trade at a time unlike Fast Tick).
+//   Normal    — result-serial: wait for each settlement, pause 1.2 s (the
+//               calibration baseline — NORMAL_POST_SETTLEMENT_DELAY_MS).
+//   Medium    — result-serial at TWICE the Normal frequency: each pause is
+//               half of Normal's on measured intervals (total interval =
+//               Normal ÷ 2, derived from the observed processing
+//               overhead; one trade at a time unlike Fast Tick).
 //   Fast Tick — settlement-independent: one purchase attempt at the
 //               beginning of EVERY new websocket tick; open contracts
 //               settle in the background and never block the next purchase
@@ -1447,7 +1449,7 @@ export const TICK_SPEED_OPTIONS: { value: TickSpeed; label: string; description:
         value: 'medium',
         label: 'Medium',
         description:
-            'Re-enter the instant each trade settles — zero pause, one trade at a time (balanced between Normal and Fast Tick)',
+            'Twice the Normal frequency — each pause is half of Normal\u2019s, one trade at a time (balanced between Normal and Fast Tick)',
     },
     {
         value: 'fast',
@@ -1457,14 +1459,104 @@ export const TICK_SPEED_OPTIONS: { value: TickSpeed; label: string; description:
     },
 ];
 
+// ── Execution timing instrumentation (master prompt Phase 3) ───────────
+// Ring buffers for the lab's OWN (application-controllable) delay
+// components, measured with monotonic wall-clock deltas and kept strictly
+// separate from network / broker latency:
+//   settlement_processing_ms — settlement resolve → next-trade SCHEDULE
+//   dispatch_overshoot_ms    — scheduled due-time → actual fire dispatch
+// Purchase RTT (proposal → buy acknowledgment) is NOT sampled here; the
+// existing traceExecutionTiming events ('proposal-received',
+// 'buy-acknowledged') cover it live when diagnostics are enabled.
+export type ExecutionTimingKind = 'settlement_processing_ms' | 'dispatch_overshoot_ms';
+
+const EXECUTION_TIMING_BUFFER_LIMIT = 200;
+const executionTimingBuffers: Record<ExecutionTimingKind, number[]> = {
+    settlement_processing_ms: [],
+    dispatch_overshoot_ms: [],
+};
+
+export const recordExecutionSample = (kind: ExecutionTimingKind, ms: number): void => {
+    if (!Number.isFinite(ms) || ms < 0) return;
+    const buffer = executionTimingBuffers[kind];
+    buffer.push(Math.round(ms));
+    if (buffer.length > EXECUTION_TIMING_BUFFER_LIMIT) buffer.shift();
+};
+
+export const resetExecutionTimingForTests = (): void => {
+    executionTimingBuffers.settlement_processing_ms = [];
+    executionTimingBuffers.dispatch_overshoot_ms = [];
+};
+
+const percentileOf = (sorted: number[], p: number): number => {
+    if (!sorted.length) return 0;
+    const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+    return sorted[index];
+};
+
+export interface ExecutionTimingReportEntry {
+    count: number;
+    averageMs: number;
+    medianMs: number;
+    minMs: number;
+    maxMs: number;
+    p95Ms: number;
+}
+
+export const getExecutionTimingReport = (): Record<ExecutionTimingKind, ExecutionTimingReportEntry> => {
+    const build = (samples: number[]): ExecutionTimingReportEntry => {
+        if (!samples.length) return { count: 0, averageMs: 0, medianMs: 0, minMs: 0, maxMs: 0, p95Ms: 0 };
+        const sorted = [...samples].sort((a, b) => a - b);
+        const sum = sorted.reduce((total, value) => total + value, 0);
+        return {
+            count: sorted.length,
+            averageMs: Math.round(sum / sorted.length),
+            medianMs: sorted[Math.floor(sorted.length / 2)],
+            minMs: sorted[0],
+            maxMs: sorted[sorted.length - 1],
+            p95Ms: percentileOf(sorted, 95),
+        };
+    };
+    return {
+        settlement_processing_ms: build(executionTimingBuffers.settlement_processing_ms),
+        dispatch_overshoot_ms: build(executionTimingBuffers.dispatch_overshoot_ms),
+    };
+};
+
+/**
+ * Normal speed's calibrated post-settlement pause — THE calibration knob
+ * (master prompt §3.2). The user's approved Normal target will replace
+ * this single value; until then the shipped baseline stands.
+ */
+export const NORMAL_POST_SETTLEMENT_DELAY_MS = 1200;
+
+/**
+ * Median observed application overhead (settlement handling + dispatch
+ * overshoot). Sum-of-medians estimator for the settle→dispatch overhead δ.
+ */
+export const getObservedProcessingMs = (): number => {
+    const report = getExecutionTimingReport();
+    return report.settlement_processing_ms.medianMs + report.dispatch_overshoot_ms.medianMs;
+};
+
+/**
+ * Medium target interval = Normal target interval ÷ 2 (master prompt §3.3).
+ * Normal's interval ≈ D_normal + δ (observed overhead), so Medium's delay
+ * = max(0, (D_normal − δ) / 2) keeps Medium's TOTAL interval at half of
+ * Normal's on measured values. Qualifying conditions, purchase
+ * acknowledgments, risk controls and broker restrictions are untouched.
+ */
+export const getMediumTickDelayMs = (): number =>
+    Math.max(0, Math.round((NORMAL_POST_SETTLEMENT_DELAY_MS - getObservedProcessingMs()) / 2));
+
 export function getTickDelay(speed: TickSpeed): number {
     switch (speed) {
         case 'fast':
-            return 0; // Fast mode is driven by websocket ticks.
+            return 0; // Fast mode is driven by websocket ticks (preserved).
         case 'medium':
-            return 0; // Medium re-enters the instant a trade settles.
+            return getMediumTickDelayMs(); // Medium = Normal ÷ 2 on measured intervals.
         default:
-            return 1200;
+            return NORMAL_POST_SETTLEMENT_DELAY_MS;
     }
 }
 

@@ -6679,23 +6679,14 @@ body.dtl-tv-view-open {
     }
 }
 
-.dtl__floating-start-stop {
+// The floating GROUP: [ START / STOP ] [ RESET ] — one draggable unit.
+.dtl__floating-controls {
     position: fixed;
     z-index: 3000;
     display: inline-flex;
     align-items: center;
-    justify-content: center;
-    min-width: 6.5rem;
-    height: 2.75rem;
-    padding: 0 1.1rem;
-    border: none;
-    border-radius: 999px;
-    background: var(--brand-red-coral, #ff444f);
-    color: #fff;
-    font-weight: bold;
-    font-size: 1.2rem;
+    gap: 0.5rem;
     cursor: grab;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
     touch-action: none;
     user-select: none;
 
@@ -6703,20 +6694,101 @@ body.dtl-tv-view-open {
         cursor: grabbing;
     }
 
+    &--dragging {
+        cursor: grabbing;
+    }
+}
+
+.dtl__floating-start-stop {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 7rem;
+    height: 2.75rem;
+    padding: 0 1.1rem;
+    border: none;
+    border-radius: 999px;
+    // GREEN — the stopped/inactive execution state (matches the card's
+    // own Start palette).
+    background: linear-gradient(135deg, #22c55e, #16a34a);
+    color: #fff;
+    font-weight: 800;
+    font-size: 1.2rem;
+    cursor: grab;
+    letter-spacing: 0.04em;
+    box-shadow: 0 4px 14px rgba(34, 197, 94, 0.35);
+    touch-action: none;
+    user-select: none;
+
+    &:active {
+        cursor: grabbing;
+    }
+
+    // BLUE — the running execution state (reflects the bot's ACTUAL
+    // state, never merely the last button clicked).
     &--running {
-        background: #b91c1c;
+        background: linear-gradient(135deg, #3b82f6, #2563eb);
+        box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
+        animation: dtl-floating-running 2s ease-in-out infinite;
     }
 
     &--dragging {
         cursor: grabbing;
         box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
         opacity: 0.92;
+        animation: none;
+    }
+}
+
+.dtl__floating-reset {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 2.75rem;
+    padding: 0 1rem;
+    border: 1.5px solid var(--border-normal, #d6d6d6);
+    border-radius: 999px;
+    background-color: var(--general-main-2, #fff);
+    color: var(--text-less-prominent, #6b6b6b);
+    font-size: 1.1rem;
+    font-weight: 600;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+
+    &:active {
+        cursor: grabbing;
+    }
+
+    &:hover:not(:disabled) {
+        border-color: var(--brand-red-coral, #ff444f);
+        color: var(--text-prominent, #333);
+    }
+
+    &--disabled,
+    &:disabled {
+        opacity: 0.45;
+        cursor: default;
+    }
+}
+
+@keyframes dtl-floating-running {
+    0%,
+    100% {
+        box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
+    }
+    50% {
+        box-shadow: 0 4px 20px rgba(59, 130, 246, 0.6);
     }
 }
 
 @media (max-width: 768px) {
-    .dtl__floating-start-stop {
-        min-width: 5.5rem;
+    .dtl__floating-start-stop,
+    .dtl__floating-reset {
         height: 2.5rem;
+    }
+
+    .dtl__floating-start-stop {
+        min-width: 6rem;
     }
 }

@@ -131,6 +131,7 @@ const buildDeps = (overrides: Partial<DtaRuntimeDependencies> = {}): DtaRuntimeD
     onContract: jest.fn(contract => contractBroadcasts.push(contract)),
     onJournal: jest.fn(),
     onNotify: jest.fn(),
+    playSettlementSound: jest.fn(),
     ...overrides,
 });
 
@@ -408,6 +409,47 @@ describe('Digit Trading Automation runtime — Journal lifecycle events', () => 
                     event.kind === 'status' && String(event.payload.message).includes('resuming the normal sequence')
             )
         ).toBe(true);
+        runtime.dispose();
+    });
+});
+
+describe('Digit Trading Automation runtime — settlement sounds (Phase 4)', () => {
+    it('plays the settlement cue exactly once per settled contract (win and loss)', async () => {
+        const deps = buildDeps();
+        const runtime = new DigitTradingAutomationRuntime(deps);
+        const playSettlementSound = deps.playSettlementSound as jest.Mock;
+        await runtime.start();
+        settleHandlers.get('c1')!.onSettled(1, { contract_id: 'c1' }); // win
+        expect(playSettlementSound).toHaveBeenCalledTimes(1);
+        expect(playSettlementSound).toHaveBeenLastCalledWith(1);
+        await flush(1300);
+        settleHandlers.get('c2')!.onSettled(-1, null); // loss
+        expect(playSettlementSound).toHaveBeenCalledTimes(2);
+        expect(playSettlementSound).toHaveBeenLastCalledWith(-1);
+        runtime.dispose();
+    });
+
+    it('repeated settlement updates for the SAME contract never duplicate the cue', async () => {
+        const deps = buildDeps();
+        const runtime = new DigitTradingAutomationRuntime(deps);
+        const playSettlementSound = deps.playSettlementSound as jest.Mock;
+        await runtime.start();
+        settleHandlers.get('c1')!.onSettled(1, { contract_id: 'c1' });
+        settleHandlers.get('c1')!.onSettled(1, { contract_id: 'c1' }); // duplicate update
+        settleHandlers.get('c1')!.onSettled(1, { contract_id: 'c1' }); // duplicate update
+        expect(playSettlementSound).toHaveBeenCalledTimes(1);
+        runtime.dispose();
+    });
+
+    it('a settlement arriving AFTER Stop still plays its cue (the result is real)', async () => {
+        const deps = buildDeps();
+        const runtime = new DigitTradingAutomationRuntime(deps);
+        const playSettlementSound = deps.playSettlementSound as jest.Mock;
+        await runtime.start();
+        runtime.stop();
+        settleHandlers.get('c1')!.onSettled(-1, null);
+        expect(playSettlementSound).toHaveBeenCalledTimes(1);
+        expect(playSettlementSound).toHaveBeenLastCalledWith(-1);
         runtime.dispose();
     });
 });

@@ -134,6 +134,7 @@ import {
     getMmParamLabel,
     getPreferredAutoMarketCandidateIndex,
     getSettlementSoundId,
+    recordExecutionSample,
     getSettlementPollInterval,
     getTickDelay,
     isContinuousExecutionMode,
@@ -932,6 +933,51 @@ const emitContractStatus = (data: number | Record<string, unknown>) => {
     safeEmit('contract.status', data);
 };
 
+// ── Settlement audio — serialized, gesture-primed playback ──────────────
+// One <audio> element per cue is shared site-wide. Calling play() while
+// the SAME element's previous play() promise is still pending rejects
+// with AbortError — rapid consecutive settlements then silently LOST
+// their cue (the old code swallowed the rejection). A per-element chain
+// serializes the plays so every settlement gets its cue and none is
+// dropped; playback never blocks settlement processing (the chain runs
+// detached and its failures are contained).
+const settlementAudioChains = new Map<string, Promise<void>>();
+
+// Browser autoplay policy: the first play() must follow a user gesture.
+// Start IS the gesture — prime both settlement cues at zero volume so the
+// first real settlement is not silently blocked (this also satisfies the
+// mobile per-element unlock). Best-effort by design: priming failures are
+// contained and never audible.
+const primeSettlementAudio = (): void => {
+    ['earned-money', 'error'].forEach(id => {
+        const element = document.getElementById(id);
+        if (!(element instanceof HTMLAudioElement)) return;
+        try {
+            const wasMuted = element.muted;
+            const wasVolume = element.volume;
+            element.muted = true;
+            const playback = element.play();
+            if (playback) {
+                void playback
+                    .then(() => {
+                        element.pause();
+                        element.currentTime = 0;
+                        element.muted = wasMuted;
+                        element.volume = wasVolume;
+                    })
+                    .catch(() => {
+                        element.muted = wasMuted;
+                        element.volume = wasVolume;
+                    });
+            } else {
+                element.muted = wasMuted;
+            }
+        } catch {
+            /* priming is optional; settlement processing never depends on it */
+        }
+    });
+};
+
 const playSettlementSound = (
     profit: number,
     enabled: boolean,
@@ -959,16 +1005,29 @@ const playSettlementSound = (
         return;
     }
     const soundId = getSettlementSoundId(profit, enabled);
-    const sound = soundId ? document.getElementById(soundId) : null;
+    if (!soundId) return;
+    const sound = document.getElementById(soundId);
     if (!(sound instanceof HTMLAudioElement)) return;
 
-    sound.currentTime = 0;
-    try {
-        const playback = sound.play();
-        if (playback) void playback.catch(() => undefined);
-    } catch {
-        // Settlement processing must never depend on optional audio playback.
-    }
+    // Serialize per cue: the new play starts only after the previous
+    // play() PROMISE settled (pending-play AbortError can no longer eat
+    // a settlement's cue). A cue that starts while the previous one is
+    // still sounding restarts the shared element — the newest settlement
+    // is the one the user must hear, matching the pre-existing semantics
+    // without the silent loss.
+    const previous = settlementAudioChains.get(soundId) ?? Promise.resolve();
+    const next = previous
+        .then(() => {
+            if (!(document.getElementById(soundId) instanceof HTMLAudioElement)) return;
+            sound.currentTime = 0;
+            return sound.play();
+        })
+        .then(() => undefined)
+        .catch(() => undefined);
+    settlementAudioChains.set(soundId, next);
+    void next.then(() => {
+        if (settlementAudioChains.get(soundId) === next) settlementAudioChains.delete(soundId);
+    });
 };
 
 // Extract last decimal digit from a raw price, matching useDigitStream's logic.
@@ -1887,6 +1946,7 @@ const DigitTradingLabInner = () => {
                         contract_type: ct,
                         dueDelayMs: Math.max(0, Math.round(requestedDueAt - Date.now())),
                     });
+                    recordExecutionSample('dispatch_overshoot_ms', Math.max(0, Date.now() - requestedDueAt));
                     fireTradeRef.current(ct, generation);
                 },
                 Math.max(0, requestedDueAt - Date.now())
@@ -11144,6 +11204,7 @@ const DigitTradingLabInner = () => {
             const { unsubscribe } = subscribeToContractSettlement(
                 result.contract_id,
                 (profit: number, settledContract: Record<string, unknown> | null) => {
+                    const settlementStartedAt = Date.now();
                     strategySettlementUnsubsRef.current.delete(settlementUnsubscribe);
                     // Multiplier deals are open-ended: whenever one settles
                     // (stop-out, limit order, manual sell or cancellation) the
@@ -12176,6 +12237,7 @@ const DigitTradingLabInner = () => {
                             contract_type: ct,
                             delayMs: tickDelay,
                         });
+                        recordExecutionSample('settlement_processing_ms', Date.now() - settlementStartedAt);
                         scheduleTrade(ct, generation, tickDelay);
                     }
                 },
@@ -12300,6 +12362,9 @@ const DigitTradingLabInner = () => {
                 runConfig?: TradingLabRunContext['runConfig'];
             }
         ) => {
+            // Start is a user gesture: unlock the settlement audio elements
+            // (autoplay policy) so the first settlement reliably sounds.
+            primeSettlementAudio();
             const runConfig = options?.runConfig;
             const config = runConfig?.config ?? configsRef.current[ct];
             if (!hasExecutionPrediction(ct, config) || runningLoopRef.current[ct]) return;
@@ -14426,6 +14491,11 @@ const DigitTradingLabInner = () => {
                         payload
                     ),
                 onNotify: message => emitError(message),
+                // Settlement sound: DTA settlements previously NEVER played
+                // a cue (the dep was missing) — every other tool plays one.
+                // The setting is read at settlement time via the ref.
+                playSettlementSound: profit =>
+                    playSettlementSound(profit, settlementSoundsEnabledRef.current, { dedupeKey: undefined }),
             });
         }
         return dtaRuntimeRef.current;
@@ -14454,6 +14524,8 @@ const DigitTradingLabInner = () => {
         [getDtaRuntime]
     );
     const startDigitTradingAutomation = useCallback(() => {
+        // Start is a user gesture: unlock the settlement audio elements.
+        primeSettlementAudio();
         // ── Drawer integration — the EXISTING lab convention (the same
         // block the generic startTrading runs): register the running
         // session with the run-panel store (Journal/stop button), open the
@@ -14496,6 +14568,30 @@ const DigitTradingLabInner = () => {
             /* non-critical */
         }
     }, [getDtaRuntime, updateSession, run_panel]);
+    // ── Session reconciliation (missing-Reset root cause repair) ──
+    // A run that ended without a settlement or Stop (e.g. a hedge run that
+    // exhausts its legs with no risk stop) can leave a tool's session flag
+    // stuck at isRunning=true: the card then shows a dead Stop state and
+    // the Reset button (hidden while isRunning) NEVER appears — reported
+    // on Rise/Fall. When no run object, no running loop, no in-flight
+    // purchase and no open contract exist for a tool, the flag is lying;
+    // flip it so the card matches reality. DTA is excluded: its runtime
+    // snapshot already drives its session.
+    useEffect(() => {
+        (Object.keys(sessions) as DigitContractType[]).forEach(ct => {
+            const session = sessionsRef.current[ct];
+            if (!session?.isRunning || ct === 'digit_trading_automation') return;
+            if (
+                runContextRef.current[ct] ||
+                runningLoopRef.current[ct] ||
+                openContractCountRef.current[ct] ||
+                session.isWaitingForSettlement
+            ) {
+                return;
+            }
+            updateSession(ct, { isRunning: false });
+        });
+    }, [sessions, updateSession]);
     // ── Drawer state follows the runtime snapshot (ONE authoritative
     // source): the running indicator, the open-contract flag (kept true
     // until an in-flight contract settles) and the stop-button state all
@@ -27208,6 +27304,8 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     startHint={startHint}
                     onStart={() => startTrading(contractType)}
                     onStop={() => stopTrading(contractType)}
+                    onReset={() => resetSession(contractType)}
+                    canReset={session.totalTrades > 0}
                 />
             )}
         </div>

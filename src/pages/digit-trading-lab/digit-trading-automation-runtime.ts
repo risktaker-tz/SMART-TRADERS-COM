@@ -148,6 +148,9 @@ export interface DtaRuntimeDependencies {
     onContract: (contract: Record<string, unknown>) => void;
     onJournal: (kind: DtaJournalKind, payload: Record<string, unknown>) => void;
     onNotify: (message: string, kind?: 'error' | 'info') => void;
+    /** Settlement cue (same contract as the other controllers' deps). The
+     * lab reads the CURRENT sound setting at settlement time. */
+    playSettlementSound: (profit: number) => void;
 }
 
 // ───────────── Constants ─────────────
@@ -1057,6 +1060,11 @@ export class DigitTradingAutomationRuntime {
             currency: settlement.currency,
             profit: settlement.profit,
         });
+        // Settlement cue: win → 'earned-money', loss → 'error', zero-profit
+        // outcomes → none (the lab's helper owns the mapping and the
+        // enabled check). Fires exactly once per settled contract and can
+        // never delay settlement processing (playback is fire-and-forget).
+        this.deps.playSettlementSound(settlement.profit);
         this.rememberRecent({
             contractId: settlement.contractId,
             label: settlement.label,

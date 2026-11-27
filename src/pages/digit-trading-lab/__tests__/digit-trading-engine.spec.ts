@@ -622,9 +622,13 @@ describe('Trading Lab purchase serialization', () => {
         expect(isPurchaseBlocked(false, 'fast', true)).toBe(false);
     });
 
-    it('keeps the speed ladder ordered: normal pauses, medium re-enters instantly, fast is tick-driven', () => {
+    it('keeps the speed ladder ordered: normal pauses, medium runs at half the Normal interval, fast is tick-driven', () => {
         expect(getTickDelay('normal')).toBe(1200);
-        expect(getTickDelay('medium')).toBe(0);
+        // Medium = twice the Normal frequency: the delay is derived from the
+        // measured overhead — positive, below Normal's pause, never negative.
+        const mediumDelay = getTickDelay('medium');
+        expect(mediumDelay).toBeGreaterThan(0);
+        expect(mediumDelay).toBeLessThan(getTickDelay('normal'));
         expect(getTickDelay('fast')).toBe(0);
     });
 
