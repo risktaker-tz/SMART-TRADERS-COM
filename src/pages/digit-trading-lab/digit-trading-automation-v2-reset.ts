@@ -35,9 +35,6 @@ import { type ContractTypeConfig, DEFAULT_CONFIG } from './digit-trading-engine'
 export const buildDtv2DefaultConfig = (): ContractTypeConfig => {
     const config = JSON.parse(JSON.stringify(DEFAULT_CONFIG)) as ContractTypeConfig;
     config.mmType = 'martingale';
-    // The prediction flag is the shared Start gate's registration field
-    // (hasExecutionPrediction) — V2's real predictions live in its own
-    // sequence rows; this never renders anywhere.
     config.prediction = 'differs';
     config.executionMode = 'continuous';
     config.dtv2Sequence = [

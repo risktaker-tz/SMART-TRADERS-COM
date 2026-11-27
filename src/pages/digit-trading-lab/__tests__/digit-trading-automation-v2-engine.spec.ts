@@ -38,6 +38,7 @@ import {
     transitionDtv2,
     validateDtv2Sequence,
 } from '../digit-trading-automation-v2-engine';
+import { hasExecutionPrediction } from '../digit-trading-engine';
 
 /** Drive a digit sequence into a tracker tick-by-tick (live ids from 1)
  * and return the FINAL tracker plus every signal fired. Trackers are
@@ -722,5 +723,41 @@ describe('Digit Trading Automation V2 — live retune (CFG-04)', () => {
             DTV2_UNDER_DETECTION_DEFAULT
         );
         expect(withAOff.differsArm).toBeNull();
+    });
+});
+
+describe('Digit Trading Automation V2 — shared Start gate (execution regression guard)', () => {
+    it('REGRESSION — a persisted config with prediction:null still passes hasExecutionPrediction', () => {
+        // c518727b persisted V2 configs with prediction: null (the shared
+        // Start gate never applied to V2 then). mergeStoredConfig lets the
+        // stored value WIN over the loadAllConfigs override object, so the
+        // gate must recognize V2 structurally — otherwise the generic
+        // startTrading's first guard silently returns and Start never
+        // trades (the reported execution regression).
+        expect(
+            hasExecutionPrediction('digit_trading_automation_v2', { prediction: null, oupScannerAutoExecute: false })
+        ).toBe(true);
+    });
+
+    it('the special case is V2-only — other prediction-less tools stay gated', () => {
+        // Negative control: without a prediction and without hedging, the
+        // existing contract types still require a prediction. This proves
+        // the gate relaxation cannot leak to any other tool.
+        expect(hasExecutionPrediction('rise_fall', { prediction: null, oupScannerAutoExecute: false })).toBe(false);
+        expect(hasExecutionPrediction('over_under', { prediction: null, oupScannerAutoExecute: false })).toBe(false);
+        expect(hasExecutionPrediction('matches_differs', { prediction: null, oupScannerAutoExecute: false })).toBe(
+            false
+        );
+        // …while prediction-bearing tools keep working as before.
+        expect(hasExecutionPrediction('matches_differs', { prediction: 'differs', oupScannerAutoExecute: false })).toBe(
+            true
+        );
+        expect(
+            hasExecutionPrediction('rise_fall', {
+                prediction: null,
+                riseFallHedging: true,
+                oupScannerAutoExecute: false,
+            })
+        ).toBe(true);
     });
 });
