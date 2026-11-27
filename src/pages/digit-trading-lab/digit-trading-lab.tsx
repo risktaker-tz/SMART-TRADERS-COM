@@ -409,6 +409,15 @@ import { resolveStepIndexCycleDecision, type TStepIndexSide } from './step-index
 // tool's monitor-row group labels.
 import AutoMarketMonitorCard from './auto-market-monitor-card';
 import { AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS, getOverUnderMarketGroup } from './auto-market-monitor-engine';
+// Digit Trading Automation — the sequential execution engine directly
+// below Hybrid Automation. The pure sequence/recovery logic lives in its
+// engine module, the execution loop in its runtime module (driving the
+// EXISTING purchase/settlement/MM pipeline), and the presentation in the
+// two tool cards + the simplified Auto Market Monitor card.
+import DigitTradingAutomationMonitorCard from './digit-trading-automation-monitor-card';
+import { ComebackRecoveryCard, DigitTradingSequenceCard } from './digit-trading-automation-card';
+import { DigitTradingAutomationRuntime, type DtaRuntimeSnapshot } from './digit-trading-automation-runtime';
+import { normalizeDtaSequence, type DtaSequenceEntry } from './digit-trading-automation-engine';
 // Signal Seeker — the rotation + four-state sequencer tool directly below
 // the Differs Tool. The pure strategy/rotation/monitor logic and the
 // isolated controller live in their own modules; this file only wires
@@ -1016,6 +1025,7 @@ const DigitTradingLabInner = () => {
         matches_tool: { expiryEpoch: null, isTicks: true },
         differs_tool: { expiryEpoch: null, isTicks: true },
         hybrid_automation: { expiryEpoch: null, isTicks: true },
+        digit_trading_automation: { expiryEpoch: null, isTicks: true },
         signal_seeker: { expiryEpoch: null, isTicks: true },
         rise_fall: { expiryEpoch: null, isTicks: true },
         rise_fall_boom_crash: { expiryEpoch: null, isTicks: true },
@@ -1125,6 +1135,7 @@ const DigitTradingLabInner = () => {
     const [oupScannerConnectionRevision] = useState(0);
     const [sessions, setSessions] = useState<Record<DigitContractType, SessionState>>({
         hybrid_automation: { ...DEFAULT_SESSION },
+        digit_trading_automation: { ...DEFAULT_SESSION },
         over_under: { ...DEFAULT_SESSION },
         over_under_automation: { ...DEFAULT_SESSION },
         even_odd: { ...DEFAULT_SESSION },
@@ -1232,6 +1243,7 @@ const DigitTradingLabInner = () => {
     const quoteRevisionRef = useRef(0);
     const fastTradeRevisionRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: -1,
+        digit_trading_automation: -1,
         over_under: -1,
         over_under_automation: -1,
         even_odd: -1,
@@ -1258,6 +1270,7 @@ const DigitTradingLabInner = () => {
     });
     const fastTriggerRevisionRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: 0,
+        digit_trading_automation: 0,
         over_under: 0,
         over_under_automation: 0,
         even_odd: 0,
@@ -1317,6 +1330,7 @@ const DigitTradingLabInner = () => {
     const strategySignalLatchesRef = useRef<Record<string, boolean>>({});
     const continuousExecutionReadyRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
+        digit_trading_automation: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1343,6 +1357,7 @@ const DigitTradingLabInner = () => {
     });
     const continuousRecoveryAnalysisPendingRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
+        digit_trading_automation: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1369,6 +1384,7 @@ const DigitTradingLabInner = () => {
     });
     const continuousRecoveryAnalysisRevisionRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: -1,
+        digit_trading_automation: -1,
         over_under: -1,
         over_under_automation: -1,
         even_odd: -1,
@@ -1409,6 +1425,7 @@ const DigitTradingLabInner = () => {
     const strategyOpenContractCountRef = useRef<Record<string, number>>({});
     const openContractCountRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: 0,
+        digit_trading_automation: 0,
         over_under: 0,
         over_under_automation: 0,
         even_odd: 0,
@@ -1584,6 +1601,7 @@ const DigitTradingLabInner = () => {
     // Unsubscribe refs per contract type
     const unsubRefs = useRef<Record<DigitContractType, (() => void) | null>>({
         hybrid_automation: null,
+        digit_trading_automation: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1612,6 +1630,7 @@ const DigitTradingLabInner = () => {
     // Running loop refs per contract type
     const runningLoopRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
+        digit_trading_automation: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1639,6 +1658,7 @@ const DigitTradingLabInner = () => {
 
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: 0,
+        digit_trading_automation: 0,
         over_under: 0,
         over_under_automation: 0,
         even_odd: 0,
@@ -1666,6 +1686,7 @@ const DigitTradingLabInner = () => {
     const runSequenceRef = useRef(0);
     const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
         hybrid_automation: null,
+        digit_trading_automation: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1696,6 +1717,7 @@ const DigitTradingLabInner = () => {
     // the canonical settlement moment; execution is IDENTICAL either way.
     const bubbleOwnedRunRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
+        digit_trading_automation: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1748,6 +1770,7 @@ const DigitTradingLabInner = () => {
 
     const nextTradeTimerRef = useRef<Record<DigitContractType, ReturnType<typeof setTimeout> | null>>({
         hybrid_automation: null,
+        digit_trading_automation: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1774,6 +1797,7 @@ const DigitTradingLabInner = () => {
     });
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
         hybrid_automation: null,
+        digit_trading_automation: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1800,6 +1824,7 @@ const DigitTradingLabInner = () => {
     });
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
         hybrid_automation: new Set(),
+        digit_trading_automation: new Set(),
         over_under: new Set(),
         over_under_automation: new Set(),
         even_odd: new Set(),
@@ -1877,6 +1902,7 @@ const DigitTradingLabInner = () => {
     // Purchase-in-flight guard per contract type (serializes proposal/buy at every speed)
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
+        digit_trading_automation: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1903,6 +1929,7 @@ const DigitTradingLabInner = () => {
     });
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
         hybrid_automation: null,
+        digit_trading_automation: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -2063,6 +2090,7 @@ const DigitTradingLabInner = () => {
     // Tracks the previous digit count snapshot to detect changes
     const conditionSnapshotRef = useRef<Record<DigitContractType, DigitDistributionSnapshot | null>>({
         hybrid_automation: null,
+        digit_trading_automation: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -14360,6 +14388,85 @@ const DigitTradingLabInner = () => {
         [stopTrading, updateSession]
     );
 
+    // ── Digit Trading Automation — self-contained execution runtime ──
+    // The tool drives the EXISTING pipeline (purchaseDigitContract /
+    // subscribeToContractSettlement / calculateNextStake /
+    // processTradeResult) through its own deterministic state machine —
+    // it never re-enters the lab's generic startTrading loop. Session
+    // state mirrors into the lab's per-tool sessions record so the SHARED
+    // Start/Stop stats bar stays authoritative, and settled contracts
+    // publish through the SAME summary/transaction stores as every other
+    // tool. The lab keeps-alive, so the runtime lives on a ref (one loop
+    // per tool, ever) and disposes only on real unmount.
+    const dtaRuntimeRef = useRef<DigitTradingAutomationRuntime | null>(null);
+    const [dtaSnapshot, setDtaSnapshot] = useState<DtaRuntimeSnapshot | null>(null);
+    const publishHedgeContractRef = useRef(publishHedgeContract);
+    publishHedgeContractRef.current = publishHedgeContract;
+    const dtaTickCountRef = useRef(tickCount);
+    dtaTickCountRef.current = tickCount;
+    const getDtaRuntime = useCallback(() => {
+        if (!dtaRuntimeRef.current) {
+            dtaRuntimeRef.current = new DigitTradingAutomationRuntime({
+                getSymbol: () =>
+                    manualSymbolRef.current || selectedMarketSymbolRef.current || chart_store?.symbol || 'R_100',
+                getCurrency: () => client.currency || 'USD',
+                getBalance: () => parseFloat(client.balance) || 0,
+                getConfig: () => configsRef.current.digit_trading_automation,
+                getTickCount: () => dtaTickCountRef.current,
+                getSession: () => sessionsRef.current.digit_trading_automation,
+                onSession: patch => updateSession('digit_trading_automation', patch),
+                onSnapshot: snapshot => setDtaSnapshot(snapshot),
+                onContract: contract => publishHedgeContractRef.current(contract),
+                onJournal: (kind, payload) =>
+                    emitToJournal(
+                        kind === 'purchase' ? LogTypes.PURCHASE : kind === 'profit' ? LogTypes.PROFIT : LogTypes.LOST,
+                        payload
+                    ),
+                onNotify: message => emitError(message),
+            });
+        }
+        return dtaRuntimeRef.current;
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- refs/stores are live singletons; the runtime is created once
+    }, [chart_store, client, updateSession]);
+    // Dispose on real unmount (the keep-alive host keeps the lab mounted
+    // across tab switches, so this fires only when the page truly leaves).
+    useEffect(
+        () => () => {
+            dtaRuntimeRef.current?.dispose();
+            dtaRuntimeRef.current = null;
+        },
+        []
+    );
+    // Click-to-select market from the monitor / market selector: while
+    // running the runtime applies the switch at the next safe trade
+    // boundary; while idle the standard selector already drives Start.
+    const selectDtaMarket = useCallback(
+        (symbol: string) => {
+            manualSymbolRef.current = symbol;
+            selectedMarketSymbolRef.current = symbol;
+            setSelectedMarketSymbol(symbol);
+            switchMarketProgrammatically(symbol);
+            getDtaRuntime().requestMarketSwitch(symbol);
+        },
+        [getDtaRuntime]
+    );
+    const startDigitTradingAutomation = useCallback(() => {
+        void getDtaRuntime().start();
+    }, [getDtaRuntime]);
+    const stopDigitTradingAutomation = useCallback(() => {
+        getDtaRuntime().stop();
+    }, [getDtaRuntime]);
+    const resetDigitTradingAutomation = useCallback(() => {
+        getDtaRuntime().reset();
+        updateSession('digit_trading_automation', { ...DEFAULT_SESSION });
+    }, [getDtaRuntime, updateSession]);
+    const updateDtaSequence = useCallback(
+        (sequence: DtaSequenceEntry[]) => {
+            updateConfig('digit_trading_automation', { dtaSequence: normalizeDtaSequence(sequence) });
+        },
+        [updateConfig]
+    );
+
     // ── Bubble Lab bridge (MASTER PRECISION AUDIT §1 — independent configuration) ──
     // Bubble Lab maintains its OWN authoritative configuration state
     // (bubble-lab-config): its own contract family, market, digit barrier and
@@ -14770,6 +14877,9 @@ const DigitTradingLabInner = () => {
     const ssFoldKey = (card: string) => (ssFoldBase ? `${ssFoldBase}::${card}` : undefined);
     const hyFoldBase = contractType === 'hybrid_automation' ? `dtl_hybrid_fold::${client.loginid || 'anon'}` : null;
     const hyFoldKey = (card: string) => (hyFoldBase ? `${hyFoldBase}::${card}` : undefined);
+    const dtaFoldBase =
+        contractType === 'digit_trading_automation' ? `dtl_dta_fold::${client.loginid || 'anon'}` : null;
+    const dtaFoldKey = (card: string) => (dtaFoldBase ? `${dtaFoldBase}::${card}` : undefined);
     const cardOrder = useCardOrder(
         contractType === 'signal_seeker'
             ? `signal_seeker::${client.loginid || 'anon'}`
@@ -15729,6 +15839,189 @@ const DigitTradingLabInner = () => {
                                                 emptyMessage='Select markets in the Market Category card — each enabled market streams its own digit distribution here.'
                                                 foldPersistenceKey={hyFoldKey('hybrid_monitor')}
                                                 foldDefaultOpen={false}
+                                            />
+                                        </SortableCard>
+                                    </React.Fragment>
+                                );
+                            })()}
+                        {/* Digit Trading Automation — IMMEDIATELY below
+                    Hybrid Automation (master spec §3). Card layout: the
+                    shared Trade Settings + Start/Stop Control cards → the
+                    Digit Trading sequence editor → Live Digit Distribution
+                    → the Even/Odd Distribution directly below it → Comeback
+                    Recovery → the simplified Auto Market Monitor LAST. The
+                    execution loop is the tool's own runtime over the
+                    EXISTING pipeline; the standard Start/Stop card stays
+                    authoritative. */}
+                        {contractType === 'digit_trading_automation' &&
+                            (() => {
+                                const dtaConfig = configs.digit_trading_automation;
+                                const dtaSession = sessions.digit_trading_automation;
+                                const dtaSequence = normalizeDtaSequence(dtaConfig.dtaSequence);
+                                const dtaRunning = dtaSnapshot?.running ?? dtaSession.isRunning;
+                                const dtaSnapshotForCards: DtaRuntimeSnapshot =
+                                    dtaSnapshot ??
+                                    ({
+                                        state: 'idle',
+                                        stateLabel: 'Idle',
+                                        running: false,
+                                        error: null,
+                                        symbol: null,
+                                        pendingSymbol: null,
+                                        sequencePosition: 0,
+                                        sequenceLength: dtaSequence.length,
+                                        currentEntry: null,
+                                        currentLabel: null,
+                                        currentDerivType: null,
+                                        currentBarrier: null,
+                                        currentStake: null,
+                                        openContractId: null,
+                                        recoveryActive: false,
+                                        recoveryMethod: dtaConfig.dtaRecoveryMethod,
+                                        recoveryAnalysis: dtaConfig.dtaRecoveryAnalysis !== false,
+                                        recoveryTargetSide: null,
+                                        recoveryAttempts: 0,
+                                        recoveryWins: 0,
+                                        recoveryLosses: 0,
+                                        recoveryPnl: 0,
+                                        waitingForSignal: false,
+                                        dominanceInfo: null,
+                                        breakoutInfo: null,
+                                        resumeEntryLabel: null,
+                                        recent: [],
+                                        lastUpdated: 0,
+                                    } as DtaRuntimeSnapshot);
+                                const dtaActiveEntryId =
+                                    dtaRunning && dtaSnapshotForCards.currentEntry
+                                        ? dtaSnapshotForCards.currentEntry.id
+                                        : null;
+                                return (
+                                    <React.Fragment>
+                                        {/* Cards 2+3 — the EXISTING shared Trade
+                                Settings and Start/Stop Control cards wired
+                                to the tool's own config and session. Start/
+                                Stop route to the tool's runtime (never the
+                                generic loop); the session stats bar stays
+                                the shared component's. */}
+                                        <TradingPanel
+                                            contractType='digit_trading_automation'
+                                            config={dtaConfig}
+                                            session={dtaSession}
+                                            updateConfig={updateConfig}
+                                            startTrading={startDigitTradingAutomation}
+                                            stopTrading={stopDigitTradingAutomation}
+                                            resetSession={resetDigitTradingAutomation}
+                                            panelLabel='Digit Trading Automation'
+                                            panelColor='#8b5cf6'
+                                            contractInfo={
+                                                activeContractRef.current.digit_trading_automation ?? {
+                                                    expiryEpoch: null,
+                                                    isTicks: true,
+                                                }
+                                            }
+                                            serverTimeEpoch={serverTimeEpoch}
+                                            canStart={
+                                                dtaSequence.length > 0 &&
+                                                Boolean(selectedMarketSymbol || chart_store?.symbol)
+                                            }
+                                            startHint='Select a market in the Trading Lab card first — the sequence below defines the contracts.'
+                                            renderSection='start-control'
+                                            wrapCard={tradingPanelCardWrapper}
+                                            foldPersistenceKeyPrefix={dtaFoldBase ?? undefined}
+                                        />
+                                        {/* Card 4 — the Digit Trading sequence
+                                editor: the customizable normal contracts
+                                (Matches/Differs/Over/Under), stable ids,
+                                per-row barrier validation, reorder + add +
+                                remove (minimum one entry). */}
+                                        <SortableCard id='digit_trading' title='Digit Trading'>
+                                            <DigitTradingSequenceCard
+                                                sequence={dtaSequence}
+                                                onChange={updateDtaSequence}
+                                                activeEntryId={dtaActiveEntryId}
+                                                running={dtaRunning}
+                                                foldPersistenceKey={dtaFoldKey('digit_trading')}
+                                            />
+                                        </SortableCard>
+                                        {/* Card 5 — the standard Live Digit
+                                Distribution card (the shared component,
+                                fed by the lab's shared digit stream). */}
+                                        <SortableCard id='digit_distribution' title='Live Digit Distribution'>
+                                            <CollapsibleCard
+                                                title='Live Digit Distribution'
+                                                bodyClassName='dtl__collapsible-card-body--digit-cycle'
+                                            >
+                                                <Last10Digits tickCount={tickCount} />
+                                            </CollapsibleCard>
+                                        </SortableCard>
+                                        {/* Card 6 — the EXISTING Even/Odd
+                                distribution histograms DIRECTLY below the
+                                Live Digit Distribution (master spec §4.5):
+                                the major histogram is the recovery
+                                dominance signal's source. */}
+                                        <SortableCard id='even_odd_distribution' title='Even/Odd Distribution'>
+                                            <EvenOddHistogramCard
+                                                tickCount={tickCount}
+                                                persistenceKey={
+                                                    dtaFoldKey('even_odd_distribution') ?? 'dtl_dta_even_odd'
+                                                }
+                                            />
+                                        </SortableCard>
+                                        {/* Card 7 — Comeback Recovery: the
+                                dedicated Rise/Fall (default) / Even/Odd
+                                recovery engine with the Analysis toggle
+                                and live status. */}
+                                        <SortableCard id='comeback_recovery' title='Comeback Recovery'>
+                                            <ComebackRecoveryCard
+                                                method={dtaConfig.dtaRecoveryMethod}
+                                                analysisOn={dtaConfig.dtaRecoveryAnalysis !== false}
+                                                manualSide={dtaConfig.dtaRecoverySide}
+                                                onMethodChange={method =>
+                                                    updateConfig('digit_trading_automation', {
+                                                        dtaRecoveryMethod: method,
+                                                    })
+                                                }
+                                                onAnalysisChange={analysisOn =>
+                                                    updateConfig('digit_trading_automation', {
+                                                        dtaRecoveryAnalysis: analysisOn,
+                                                    })
+                                                }
+                                                onSideChange={side =>
+                                                    updateConfig('digit_trading_automation', { dtaRecoverySide: side })
+                                                }
+                                                snapshot={dtaSnapshotForCards}
+                                                currency={client.currency || 'USD'}
+                                                foldPersistenceKey={dtaFoldKey('comeback_recovery')}
+                                            />
+                                        </SortableCard>
+                                        {/* Card 8 — the simplified Auto Market
+                                Monitor, ALWAYS the LAST card (master spec
+                                §13): four market categories + the live
+                                digit ranking (0/1/8/9 outside the top
+                                three). Clicking a market selects it; it
+                                never purchases. */}
+                                        <SortableCard id='auto_market_monitor' title='Auto Market Monitor'>
+                                            <DigitTradingAutomationMonitorCard
+                                                settings={{
+                                                    marketGroups: dtaConfig.dtaMonitorMarketGroups,
+                                                    markets: dtaConfig.dtaMonitorMarkets,
+                                                }}
+                                                onSettingsChange={patch =>
+                                                    updateConfig('digit_trading_automation', {
+                                                        ...(patch.marketGroups !== undefined
+                                                            ? { dtaMonitorMarketGroups: patch.marketGroups }
+                                                            : {}),
+                                                        ...(patch.markets !== undefined
+                                                            ? { dtaMonitorMarkets: patch.markets }
+                                                            : {}),
+                                                    })
+                                                }
+                                                markets={digitMarkets}
+                                                tickCount={tickCount}
+                                                selectedMarketSymbol={selectedMarketSymbol}
+                                                pendingSymbol={dtaSnapshotForCards.pendingSymbol}
+                                                onSelectMarket={selectDtaMarket}
+                                                foldPersistenceKey={dtaFoldKey('auto_market_monitor')}
                                             />
                                         </SortableCard>
                                     </React.Fragment>
@@ -25838,7 +26131,11 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         // Hybrid Automation splits BOTH shared cards out exactly like the
         // other automation tools (blueprint §2: Trade Settings and
         // Start/Stop Control as their own cards).
-        contractType === 'hybrid_automation';
+        contractType === 'hybrid_automation' ||
+        // Digit Trading Automation splits BOTH shared cards out as well
+        // (master spec §4.2/§4.3: Trade Settings + Start/Stop Control as
+        // their own cards, Start/Stop routed to the tool's runtime).
+        contractType === 'digit_trading_automation';
     // Trade Settings card independence — a GLOBAL requirement: EVERY
     // contract and tool renders Trade Settings as its own independent
     // card (own container, header, fold state and drag identity through

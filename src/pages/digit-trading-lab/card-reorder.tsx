@@ -228,6 +228,32 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             hybrid_monitor: 'Live Market Qualification Monitor',
         },
     },
+    digit_trading_automation: {
+        // Digit Trading Automation card layout (master spec §4/§5/§7/§13):
+        // Trade Settings → Start/Stop Control → the Digit Trading sequence
+        // editor → Live Digit Distribution → the Even/Odd Distribution
+        // DIRECTLY below it → Comeback Recovery → the simplified Auto
+        // Market Monitor LAST. The Trade Settings and Start/Stop cards
+        // arrive as the TradingPanel fragments wrapped by the lab.
+        defaults: [
+            'trade_settings',
+            'start_stop',
+            'digit_trading',
+            'digit_distribution',
+            'even_odd_distribution',
+            'comeback_recovery',
+            'auto_market_monitor',
+        ],
+        titles: {
+            trade_settings: 'Trade Settings',
+            start_stop: 'Start/Stop Control',
+            digit_trading: 'Digit Trading',
+            digit_distribution: 'Live Digit Distribution',
+            even_odd_distribution: 'Even/Odd Distribution',
+            comeback_recovery: 'Comeback Recovery',
+            auto_market_monitor: 'Auto Market Monitor',
+        },
+    },
     signal_seeker: {
         // The Signal Seeker EXACT six-card layout (enhancement spec §1 —
         // the final user decision, top to bottom): the pinned "Trading

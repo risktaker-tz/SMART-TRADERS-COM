@@ -66,6 +66,15 @@ import {
 
 import { normalizeBoomCrashConfig } from './rise-fall-boom-crash-engine';
 
+// Digit Trading Automation — pure sequence/recovery normalization helpers
+// (zero-dependency module; no import cycle).
+import {
+    normalizeDtaRecoveryMethod,
+    normalizeDtaRecoverySide,
+    normalizeDtaSequence,
+    type DtaSequenceEntry,
+} from './digit-trading-automation-engine';
+
 // ───────────── Types ─────────────
 export type DigitContractType =
     | 'over_under'
@@ -83,6 +92,13 @@ export type DigitContractType =
     // equality patterns + streak-breakout recovery) — never a new
     // broker code.
     | 'hybrid_automation'
+    // Digit Trading Automation — the lab-side sequential execution engine
+    // directly below Hybrid Automation. Drives the EXISTING DIGITMATCH /
+    // DIGITDIFF / DIGITOVER / DIGITUNDER contracts through a
+    // user-customizable sequence plus a dedicated Rise/Fall / Even/Odd
+    // comeback-recovery engine (CALL / PUT / DIGITEVEN / DIGITODD) —
+    // never a new broker code.
+    | 'digit_trading_automation'
     // Signal Seeker — the lab-side rotation+sequencer tool directly below
     // the Differs Tool. Purchases ONLY the existing DIGITOVER /
     // DIGITUNDER contracts with strategy-fixed barriers (Over 1 / Under 6
@@ -730,6 +746,27 @@ export interface ContractTypeConfig {
     riseFallTrendIdentifierBbPeriod: number;
     /** Bollinger Bands deviation — user-editable, scanner default 2. */
     riseFallTrendIdentifierBbDeviation: number;
+    // ─── Digit Trading Automation ───
+    // The tool's own configuration, namespaced under `dta*` so nothing is
+    // shared with any other tool. The normal sequence entries carry STABLE
+    // ids (repeated contracts are independent entries; editing one
+    // barrier never affects another). Recovery covers exactly two
+    // families — Rise/Fall (default) and Even/Odd — and is triggered only
+    // by an actual settled normal loss. Money management, limits and
+    // risk stops stay in the SHARED Trade Settings fields above.
+    /** The customizable normal sequence (Matches/Differs/Over/Under). */
+    dtaSequence: DtaSequenceEntry[];
+    /** Recovery family — 'rise_fall' (default) or 'even_odd'. */
+    dtaRecoveryMethod: 'rise_fall' | 'even_odd';
+    /** Recovery Analysis ON: histogram dominance + 3-opposite breakout.
+     * OFF: the explicit manual side below (never a guessed direction). */
+    dtaRecoveryAnalysis: boolean;
+    /** Manual recovery side used when Analysis is OFF. */
+    dtaRecoverySide: 'rise' | 'fall' | 'even' | 'odd';
+    /** Simplified Auto Market Monitor selection (category → enabled). */
+    dtaMonitorMarketGroups: Record<string, boolean>;
+    /** Simplified Auto Market Monitor selection (symbol → enabled). */
+    dtaMonitorMarkets: Record<string, boolean>;
 }
 
 export interface StrategyMarketSupport {
@@ -1097,6 +1134,17 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     riseFallTrendIdentifierEmaPeriod: 14,
     riseFallTrendIdentifierBbPeriod: 20,
     riseFallTrendIdentifierBbDeviation: 2,
+    // Digit Trading Automation — the exact default six-contract sequence
+    // (Differs 9 → Under 9 → Under 8 → Differs 0 → Over 0 → Over 1),
+    // Rise/Fall as the DEFAULT recovery family with Analysis ON (the
+    // intended default recovery strategy), and the monitor's four
+    // categories all selected (absent = enabled).
+    dtaSequence: normalizeDtaSequence(undefined),
+    dtaRecoveryMethod: 'rise_fall',
+    dtaRecoveryAnalysis: true,
+    dtaRecoverySide: 'rise',
+    dtaMonitorMarketGroups: {},
+    dtaMonitorMarkets: {},
 };
 
 // Rise/Fall and its Boom and Crash Indices sibling share the CALL / PUT execution paths.
@@ -1137,7 +1185,11 @@ export const hasExecutionPrediction = (
     // machine owns the contract and the exclusive barrier (Over 1 /
     // Under 6 / Over 2), so Start is gated by the eligible-market
     // selection instead (the TradingPanel canStart prop).
-    contractType === 'signal_seeker';
+    contractType === 'signal_seeker' ||
+    // Digit Trading Automation has no single prediction either — the
+    // sequence/recovery state machine owns every contract and barrier,
+    // so Start is gated by the sequence validity (the runtime).
+    contractType === 'digit_trading_automation';
 
 export const DEFAULT_SESSION: SessionState = {
     isRunning: false,
@@ -4815,6 +4867,19 @@ const mergeStoredConfig = (
             typeof stored?.stakeList === 'string' && stored.stakeList.trim()
                 ? stored.stakeList
                 : DEFAULT_CONFIG.stakeList,
+        // Digit Trading Automation — the stored sequence is sanitized
+        // (valid kinds, per-kind barrier ranges, stable ids) and every
+        // config gets its OWN array copy — never a shared mutable default
+        // across tools. Recovery method/side normalize to their families.
+        dtaSequence: normalizeDtaSequence(stored?.dtaSequence ?? DEFAULT_CONFIG.dtaSequence),
+        dtaRecoveryMethod: normalizeDtaRecoveryMethod(stored?.dtaRecoveryMethod),
+        dtaRecoveryAnalysis: stored?.dtaRecoveryAnalysis !== false,
+        dtaRecoverySide: normalizeDtaRecoverySide(
+            normalizeDtaRecoveryMethod(stored?.dtaRecoveryMethod),
+            stored?.dtaRecoverySide
+        ),
+        dtaMonitorMarketGroups: normalizeAutoMarketGroups(stored?.dtaMonitorMarketGroups),
+        dtaMonitorMarkets: normalizeAutoMarketMonitorSelection(stored?.dtaMonitorMarkets),
     };
 };
 
@@ -5092,6 +5157,10 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                     executionMode: 'continuous',
                     mmType: 'martingale',
                 }),
+                // Digit Trading Automation — sequential execution engine;
+                // Start is gated by the sequence itself (the runtime owns
+                // the contracts), so no prediction is required.
+                digit_trading_automation: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
                 advanced_over_under_pro: mergeStoredConfig(undefined, {
                     prediction: 'over',
                     executionMode: 'continuous',
@@ -5142,6 +5211,11 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 executionMode: 'continuous',
                 mmType: 'martingale',
             }),
+            // Digit Trading Automation — stored user config preserved by
+            // the merge order (mergeStoredConfig sanitizes dtaSequence).
+            digit_trading_automation: mergeStoredConfig(parsed.digit_trading_automation, {
+                executionMode: 'continuous',
+            }),
             advanced_over_under_pro: mergeStoredConfig(parsed.advanced_over_under_pro, {
                 prediction: 'over',
                 executionMode: 'continuous',
@@ -5188,6 +5262,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 executionMode: 'continuous',
                 mmType: 'martingale',
             }),
+            digit_trading_automation: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
             advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' }),
             rise_fall_boom_crash: normalizeBoomCrashConfig(

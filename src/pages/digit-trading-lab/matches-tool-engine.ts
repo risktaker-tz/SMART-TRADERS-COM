@@ -94,6 +94,11 @@ export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     // DIGITOVER / DIGITUNDER streak-breakout recovery over the EXISTING
     // digit contract paths (never a new broker contract code).
     { value: 'hybrid_automation', label: 'Hybrid Automation' },
+    // Digit Trading Automation — a lab-side sequential execution engine
+    // (customizable Matches/Differs/Over/Under sequence + dedicated
+    // Rise/Fall & Even/Odd comeback recovery) over the EXISTING contract
+    // purchase paths (never a new broker contract code).
+    { value: 'digit_trading_automation', label: 'Digit Trading Automation' },
     { value: 'strategy_builder', label: 'Strategy Builder' },
 ] as const;
 

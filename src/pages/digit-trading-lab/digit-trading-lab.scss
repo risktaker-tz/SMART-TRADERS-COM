@@ -6417,3 +6417,244 @@ body.dtl-tv-view-open {
         z-index: 4001;
     }
 }
+
+// ─── Digit Trading Automation — sequence editor + recovery card ──────────
+// Follows the lab's existing field/list conventions; a small dedicated
+// namespace so nothing here can affect another tool's cards.
+
+.dtl__dta-seq-list {
+    display: grid;
+    gap: 0.4rem;
+    margin-bottom: 0.6rem;
+}
+
+.dtl__dta-seq-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.5rem;
+    border: 1px solid var(--border-disabled);
+    border-radius: 6px;
+    background: var(--general-main-1);
+
+    &--active {
+        border-color: var(--brand-red-coral);
+        box-shadow: inset 3px 0 0 var(--brand-red-coral);
+    }
+}
+
+.dtl__dta-seq-kind {
+    flex: 1 1 40%;
+    min-width: 0;
+}
+
+.dtl__dta-seq-barrier {
+    flex: 0 0 4.5rem;
+}
+
+.dtl__dta-seq-actions {
+    display: inline-flex;
+    gap: 0.25rem;
+    flex: 0 0 auto;
+}
+
+.dtl__dta-seq-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.9rem;
+    height: 1.9rem;
+    border: 1px solid var(--border-disabled);
+    border-radius: 4px;
+    background: var(--general-main-1);
+    color: var(--text-general);
+    font-weight: bold;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+        border-color: var(--brand-red-coral);
+        color: var(--brand-red-coral);
+    }
+
+    &:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+    }
+
+    &--remove:hover:not(:disabled) {
+        border-color: #f87171;
+        color: #f87171;
+    }
+}
+
+.dtl__dta-seq-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+
+.dtl__dta-seq-add,
+.dtl__dta-seq-reset {
+    border: 1px solid var(--border-disabled);
+    border-radius: 4px;
+    padding: 0.3rem 0.8rem;
+    background: var(--general-main-1);
+    color: var(--text-general);
+    cursor: pointer;
+    font-weight: 600;
+
+    &:hover:not(:disabled) {
+        border-color: var(--brand-red-coral);
+        color: var(--brand-red-coral);
+    }
+
+    &:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+    }
+}
+
+.dtl__dta-note {
+    margin: 0.2rem 0 0;
+    color: var(--text-less-prominent);
+    font-size: var(--text-size-xxs, 1.1rem);
+}
+
+.dtl__dta-recovery-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+    align-items: flex-start;
+    margin-bottom: 0.4rem;
+}
+
+.dtl__dta-recovery-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 9rem;
+}
+
+.dtl__dta-recovery-status {
+    display: grid;
+    gap: 0.35rem;
+    margin-top: 0.5rem;
+    padding: 0.6rem;
+    border: 1px solid var(--border-disabled);
+    border-radius: 6px;
+    background: var(--general-main-1);
+}
+
+.dtl__dta-recovery-status-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.dtl__dta-recovery-target,
+.dtl__dta-recovery-waiting {
+    font-size: var(--text-size-xxs, 1.1rem);
+    color: var(--text-general);
+}
+
+.dtl__dta-recovery-waiting {
+    color: #f59e0b;
+    font-weight: 600;
+}
+
+.dtl__dta-recovery-info {
+    font-size: var(--text-size-xxs, 1.1rem);
+    color: var(--text-less-prominent);
+}
+
+.dtl__dta-recovery-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.9rem;
+    font-size: var(--text-size-xxs, 1.1rem);
+    color: var(--text-less-prominent);
+
+    strong {
+        color: var(--text-prominent);
+    }
+}
+
+.dtl__dta-recovery-recent {
+    display: grid;
+    gap: 0.15rem;
+    margin-top: 0.2rem;
+}
+
+.dtl__dta-win {
+    color: #22c55e;
+}
+
+.dtl__dta-loss {
+    color: #f87171;
+}
+
+// ─── Digit Trading Automation — simplified Auto Market Monitor ───────────
+// Two sections only (categories + live ranking); reuses the existing
+// market-group and monitor-row classes.
+
+.dtl__dta-monitor-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.4rem;
+}
+
+.dtl__dta-monitor-header-actions {
+    display: inline-flex;
+    gap: 0.4rem;
+}
+
+.dtl__dta-monitor-pill {
+    border: 1px solid var(--border-disabled);
+    border-radius: 4px;
+    padding: 0.15rem 0.6rem;
+    background: var(--general-main-1);
+    color: var(--text-general);
+    font-size: var(--text-size-xxs, 1.1rem);
+    cursor: pointer;
+
+    &:hover {
+        border-color: var(--brand-red-coral);
+        color: var(--brand-red-coral);
+    }
+}
+
+.dtl__dta-monitor-rows {
+    display: grid;
+    gap: 0.35rem;
+    margin-bottom: 0.5rem;
+}
+
+.dtl__dta-monitor-keydigit {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.15rem;
+
+    em {
+        font-style: normal;
+        color: var(--text-less-prominent);
+        font-size: 0.9rem;
+    }
+}
+
+.dtl__monitor-row--pending {
+    border-style: dashed;
+}
+
+@media (max-width: 768px) {
+    .dtl__dta-seq-row {
+        flex-wrap: wrap;
+    }
+
+    .dtl__dta-seq-kind {
+        flex: 1 1 100%;
+    }
+}

@@ -29,12 +29,14 @@ afterEach(() => {
 });
 
 describe('Hybrid Automation registration (blueprint §10.1)', () => {
-    it('keeps its exact position in the 24-tool order: second to last, before Strategy Builder', () => {
+    it('keeps its exact position in the 25-tool order: directly before Digit Trading Automation and Strategy Builder', () => {
         const labels = TRADING_LAB_CONTRACT_TYPE_OPTIONS.map(option => option.value);
-        // The exact 24-tool order places Hybrid Automation at position 23
-        // and Strategy Builder at 24; every entry keeps its identity.
-        expect(labels.length).toBe(24);
-        expect(labels[labels.length - 2]).toBe('hybrid_automation');
+        // The exact 25-tool order places Hybrid Automation directly before
+        // the new Digit Trading Automation, which sits directly before
+        // Strategy Builder; every entry keeps its identity.
+        expect(labels.length).toBe(25);
+        expect(labels[labels.length - 3]).toBe('hybrid_automation');
+        expect(labels[labels.length - 2]).toBe('digit_trading_automation');
         expect(labels[labels.length - 1]).toBe('strategy_builder');
         // The anchors of the new order are exactly where they belong.
         expect(labels[0]).toBe('over_under');

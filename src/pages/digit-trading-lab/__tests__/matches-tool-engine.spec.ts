@@ -61,15 +61,16 @@ describe('Trading Lab Matches Tool', () => {
             'vanilla_options',
             // Hybrid Automation and Strategy Builder close the list.
             'hybrid_automation',
+            'digit_trading_automation',
             'strategy_builder',
         ]);
     });
 
-    it('anchors the exact 24-tool order with stable identifiers and no duplicates', () => {
+    it('anchors the exact 25-tool order with stable identifiers and no duplicates', () => {
         const values: string[] = TRADING_LAB_CONTRACT_TYPE_OPTIONS.map(option => option.value);
         // Every tool appears exactly once.
         expect(new Set(values).size).toBe(values.length);
-        expect(values.length).toBe(24);
+        expect(values.length).toBe(25);
         const indexOf = (value: string) => values.indexOf(value);
         // Advanced Over & Under Pro sits directly below Over/Under;
         // Signal Seeker follows the Over and Under Automation.
@@ -84,8 +85,10 @@ describe('Trading Lab Matches Tool', () => {
         // contract families block.
         expect(indexOf('between_contracts')).toBe(indexOf('in_out_contracts') + 1);
         // Hybrid Automation and Strategy Builder close the selector.
-        expect(indexOf('hybrid_automation')).toBe(values.length - 2);
-        expect(indexOf('strategy_builder')).toBe(values.length - 1);
+        // Digit Trading Automation sits between Hybrid Automation and
+        // Strategy Builder (master spec §3).
+        expect(indexOf('digit_trading_automation')).toBe(indexOf('hybrid_automation') + 1);
+        expect(indexOf('strategy_builder')).toBe(indexOf('digit_trading_automation') + 1);
     });
 
     it('resolves deterministic most and least ranks from one distribution snapshot', () => {
