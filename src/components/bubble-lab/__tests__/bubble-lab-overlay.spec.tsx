@@ -10,8 +10,52 @@
 // (deletion leaves the draft empty, invalid drafts block Start, valid drafts
 // commit once). Engine-level start/stop/settlement evidence lives in
 // digit-trading-lab/__tests__ (160+ settlement-path specs already executed).
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type * as React from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { SETTLEMENT_LOSS_SOUNDS, SETTLEMENT_WIN_SOUNDS } from '../bubble-lab-audio';
+// The reused histogram cards' defaults hook performs a network fetch on
+// mount. Only the execution-footer specs reach the Histograms tab in this
+// suite — give them the same deterministic "unavailable defaults" state the
+// dedicated bubble-lab-histograms.spec.tsx uses (cards render their explicit
+// configuration-unavailable states; no network, no cross-test async leaks).
+jest.mock('@/utils/trading-lab-histogram-defaults', () => {
+    const actual = jest.requireActual<Record<string, unknown>>('@/utils/trading-lab-histogram-defaults');
+    return {
+        ...actual,
+        useTradingLabHistogramDefaults: () => ({
+            status: 'error',
+            getValue: () => null,
+        }),
+    };
+});
+// The REAL DigitAnalysisProvider opens a live WebSocket (useDigitStream →
+// analysis_api.init → generateDerivApiInstance) and its jsdom failure
+// rejects with the socket's error EVENT — an unhandled rejection that jest
+// attributes to whatever test is running when the macrotask lands. The
+// dedicated histograms spec already pins the stream with this exact
+// socket-free fixture; the overlay specs that mount the Histograms tab get
+// the same treatment (test-infra only — production wiring is untouched).
+jest.mock('@/components/shared_ui/digit-analyzer/digit-analysis-context', () => {
+    const actual = jest.requireActual<typeof import('@/components/shared_ui/digit-analyzer/digit-analysis-context')>(
+        '@/components/shared_ui/digit-analyzer/digit-analysis-context'
+    );
+    const fixture: import('@/components/shared_ui/digit-analyzer/digit-analysis-context').TDigitAnalysisContext = {
+        symbol: 'stream-symbol',
+        digits: Array.from({ length: 600 }, (_, i) => i % 10),
+        quotes: Array.from({ length: 600 }, (_, i) => 1000 + (i % 7) * 0.1),
+        latestDigit: 3,
+        isLoading: false,
+        error: null,
+        decimalPlaces: 2,
+    };
+    return {
+        ...actual,
+        // Socket-free provider: renders children directly (the overlay's
+        // wiring is under test, not the WebSocket plumbing).
+        DigitAnalysisProvider: ({ children }: React.PropsWithChildren) => <>{children}</>,
+        useDigitAnalysisContext: () => fixture,
+    };
+});
 import {
     clearBubbleLabEvents,
     getBubbleLabActions,
@@ -475,6 +519,97 @@ describe('Bubble Lab overlay lifecycle', () => {
             )
         ).toBeInTheDocument();
         expect(screen.queryByRole('tab', { name: 'Trade' })).not.toBeInTheDocument();
+    });
+});
+
+describe('Bubble Lab histograms execution footer (Start/Stop below the charts)', () => {
+    beforeEach(() => {
+        window.localStorage.clear();
+    });
+
+    afterEach(async () => {
+        // Unmount FIRST, then tear the bridge down: store notifications must
+        // never re-render a still-mounted overlay (they surface as async
+        // act-environment noise). One act() flush drains the pending
+        // microtasks deterministically.
+        cleanup();
+        await act(async () => {
+            unregisterBubbleLabSource();
+            clearBubbleLabEvents();
+        });
+    });
+
+    it('Start renders BELOW the histograms and dispatches the identical lab action path', async () => {
+        const calls = actionsSpy();
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: 'Histograms' }));
+        const main = document.querySelector('.bl-panel__main') as HTMLElement | null;
+        expect(main).not.toBeNull();
+        const charts = main?.querySelector('.bl-histograms') ?? null;
+        const exec = main?.querySelector('.bl-histograms-exec') as HTMLElement | null;
+        expect(charts).not.toBeNull();
+        expect(exec).not.toBeNull();
+        // BELOW the charts — document order proves the placement (never a
+        // toolbar above them, never covering them: it scrolls with the
+        // section like any other content).
+        expect(charts!.compareDocumentPosition(exec!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        // Exactly one execution row on this tab, hosting THE persistent
+        // control (the same component the Stats toolbar uses).
+        expect(main!.querySelectorAll('.bl-histograms-exec')).toHaveLength(1);
+        const startButton = screen.getByRole('button', { name: 'Start' });
+        expect(exec!.contains(startButton)).toBe(true);
+        fireEvent.click(startButton);
+        // Same dispatch as Trade/Stats: the lab action, once, with the
+        // recorded start intent.
+        expect(calls.start).toBe(1);
+    });
+
+    it('a running session shows Stop below the charts and stops through the same path', async () => {
+        const calls = { start: 0, stop: 0, resetSession: 0, sellTargets: [] as string[] };
+        act(() => {
+            registerBubbleLabSource({
+                getContext: () =>
+                    baseContext({
+                        session: {
+                            isRunning: true,
+                            isWaitingForSettlement: false,
+                            totalTrades: 3,
+                            wins: 2,
+                            losses: 1,
+                            sessionPnl: 0.9,
+                            grossWin: 1.4,
+                            grossLoss: 0.5,
+                            lastProfit: 0.3,
+                            currentStake: 1,
+                        },
+                    }),
+                getActions: () => ({
+                    start: () => {
+                        calls.start += 1;
+                    },
+                    stop: () => {
+                        calls.stop += 1;
+                    },
+                    resetSession: () => {
+                        calls.resetSession += 1;
+                    },
+                    sell: () => undefined,
+                }),
+            });
+        });
+        await enableAndExpand();
+        fireEvent.click(screen.getByRole('tab', { name: 'Histograms' }));
+        const charts = document.querySelector('.bl-histograms');
+        const exec = document.querySelector('.bl-histograms-exec') as HTMLElement | null;
+        expect(charts).not.toBeNull();
+        expect(exec).not.toBeNull();
+        expect(charts!.compareDocumentPosition(exec!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        // The authoritative running snapshot maps to Stop — on the
+        // Histograms tab exactly as on Trade/Stats.
+        const stopButton = screen.getByRole('button', { name: 'Stop' });
+        expect(exec!.contains(stopButton)).toBe(true);
+        fireEvent.click(stopButton);
+        expect(calls.stop).toBe(1);
     });
 });
 

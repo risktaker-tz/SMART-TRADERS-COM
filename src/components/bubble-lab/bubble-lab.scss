@@ -1858,6 +1858,18 @@ body.bl-resizing {
     gap: 10px;
 }
 
+/* EXECUTION FOOTER — Start/Stop BELOW the histograms (the user's explicit
+   placement: never above the charts). Hosts the SAME persistent control
+   the Stats toolbar uses; centered under the cards so it reads as part of
+   the section. Scrolls with the content — the charts are never covered,
+   never pushed aside. */
+.bl-histograms-exec {
+    min-width: 0;
+    display: flex;
+    justify-content: center;
+    margin-top: 10px;
+}
+
 .bl-histograms__unavailable {
     background: #111b2d;
     border: 1px solid #2a3d5c;

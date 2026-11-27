@@ -1462,16 +1462,18 @@ const StatsJournalSubview: React.FC<{ messages: TJournalMessage[]; currency: str
 /**
  * Correction 5 — the persistent, execution-state-aware control. ALWAYS
  * rendered in the Stats toolbar (Summary · Transactions · Journal), fixed
- * above the scrolling content. The displayed action comes from the
- * authoritative session snapshot — never from the active tab, an animation
- * or the existence of records. A dispatch shows an honest transient
- * "Starting…"/"Stopping…" state until the controller CONFIRMS the
- * transition (bounded by a safety timeout, so a silent rejection always
- * returns the control to its real state).
+ * above the scrolling content, and ALSO rendered on the Histograms tab —
+ * BELOW the charts (the user's placement: the charts keep the entire
+ * area; Start/Stop sit underneath them, never above). The displayed
+ * action comes from the authoritative session snapshot — never from the
+ * active tab, an animation or the existence of records. A dispatch shows
+ * an honest transient "Starting…"/"Stopping…" state until the controller
+ * CONFIRMS the transition (bounded by a safety timeout, so a silent
+ * rejection always returns the control to its real state).
  */
 const PENDING_DISPATCH_TIMEOUT_MS = 4000;
 
-const StatsExecutionControl: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void }> = ({
+const PersistentExecutionControl: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void }> = ({
     context,
     onStartIntent,
 }) => {
@@ -1558,6 +1560,31 @@ const StatsExecutionControl: React.FC<{ context: TBubbleLabContext; onStartInten
         >
             Stop
         </button>
+    );
+};
+
+/**
+ * HISTOGRAMS TAB EXECUTION FOOTER — Start/Stop stays accessible while the
+ * user watches the live histograms, rendered BELOW the charts (the user's
+ * explicit placement: never above them — the charts keep the whole area
+ * and the footer flows underneath, scrolled to like any other content).
+ * It hosts the SAME persistent execution control the Stats toolbar uses:
+ * identical session-state mapping, pending "Starting…"/"Stopping…" states,
+ * invalid-field/start-blocker honouring and the identical action path —
+ * starting from here is byte-identical to starting from Trade or Stats,
+ * including the recorded start intent. Without lab actions (no execution
+ * bridge) it renders nothing — the honest empty state, never a dead
+ * button.
+ */
+const HistogramsExecutionFooter: React.FC<{ context: TBubbleLabContext; onStartIntent: () => void }> = ({
+    context,
+    onStartIntent,
+}) => {
+    if (!getBubbleLabActions()) return null;
+    return (
+        <div className='bl-histograms-exec' role='group' aria-label='Session execution controls'>
+            <PersistentExecutionControl context={context} onStartIntent={onStartIntent} />
+        </div>
     );
 };
 
@@ -1673,7 +1700,7 @@ const StatsTab: React.FC<{
                 </div>
                 {/* Correction 5: the persistent execution-state-aware control
                     — visible in EVERY subview, fixed above the scroll body. */}
-                <StatsExecutionControl context={context} onStartIntent={onStartIntent} />
+                <PersistentExecutionControl context={context} onStartIntent={onStartIntent} />
             </div>
             <div className='bl-tab-body bl-tab-body--scroll bl-stats-body'>
                 {subview === 'summary' && <StatsSummarySubview statistics={six} currency={context.currency} />}
@@ -2287,7 +2314,20 @@ const BubblePanel: React.FC<{
                                     clearLocked={clearLocked}
                                 />
                             )}
-                            {tab === 'histograms' && <BubbleLabHistograms context={context} />}
+                            {tab === 'histograms' && (
+                                <>
+                                    <BubbleLabHistograms context={context} />
+                                    {/* EXECUTION FOOTER — Start/Stop BELOW the
+                                        charts (the user's placement: never
+                                        above). Same persistent control as the
+                                        Stats toolbar — identical state
+                                        mapping and action path. */}
+                                    <HistogramsExecutionFooter
+                                        context={context}
+                                        onStartIntent={onStartIntent}
+                                    />
+                                </>
+                            )}
                         </>
                     )}
                 </div>
