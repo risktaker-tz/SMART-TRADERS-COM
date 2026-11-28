@@ -6,6 +6,7 @@ import RootStore from '@/stores/root-store';
 import { handleTraderHubRedirect } from '@/utils/traders-hub-redirect';
 import { LabelPairedBullhornMdRegularIcon } from '@deriv/quill-icons/LabelPaired';
 import { LegacyGuide1pxIcon,LegacyHomeNewIcon, LegacyLogout1pxIcon, LegacyReportsIcon, LegacyTheme1pxIcon } from '@deriv/quill-icons/Legacy';
+import { BubbleLabMenuIcon, BubbleLabMenuSwitch, toggleBubbleLabFromMenu } from '@/components/bubble-lab/BubbleLabMenuRow';
 import { useTranslations } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
 
@@ -109,6 +110,19 @@ const useMobileMenuConfig = (client?: RootStore['client'], onLogout?: () => void
                 onClick: () => {
                     onCloseDrawer?.();
                     window.dispatchEvent(new Event('open-color-themes'));
+                },
+            },
+            // Bubble Lab — additive row directly below Color Modes & Themes.
+            // The row toggles the feature; the menu stays open so the switch
+            // state remains visible (the menu is reachable while OFF).
+            {
+                as: 'button',
+                label: localize('Bubble Lab'),
+                LeftComponent: BubbleLabMenuIcon,
+                RightComponent: <BubbleLabMenuSwitch />,
+                removeBorderBottom: true,
+                onClick: () => {
+                    toggleBubbleLabFromMenu();
                 },
             },
         ].filter(Boolean) as TMenuConfig;

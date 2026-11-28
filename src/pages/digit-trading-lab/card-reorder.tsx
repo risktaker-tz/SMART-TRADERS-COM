@@ -119,12 +119,13 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     matches_differs: {
-        defaults: ['analysis', 'digit_distribution', 'histogram', 'trading'],
+        defaults: ['analysis', 'digit_distribution', 'histogram', 'trading', 'trade_settings'],
         titles: {
             analysis: 'Matches/Differs Analysis',
             digit_distribution: 'Live Digit Distribution',
             histogram: 'Matches/Differs Histogram',
             trading: 'Matches/Differs Trading',
+            trade_settings: 'Trade Settings',
         },
     },
     matches_tool: {
@@ -137,6 +138,7 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             'auto_scanner',
             'markets',
             'trading',
+            'trade_settings',
         ],
         titles: {
             main: 'Matches Tool',
@@ -147,6 +149,7 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             auto_scanner: 'Auto Scanner',
             markets: 'Markets to Monitor',
             trading: 'Matches Tool Trading',
+            trade_settings: 'Trade Settings',
         },
     },
     differs_tool: {
@@ -159,6 +162,7 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             'auto_scanner',
             'markets',
             'trading',
+            'trade_settings',
         ],
         titles: {
             main: 'Differs Tool',
@@ -169,6 +173,7 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             auto_scanner: 'Auto Scanner',
             markets: 'Markets to Monitor',
             trading: 'Differs Tool Trading',
+            trade_settings: 'Trade Settings',
         },
     },
     advanced_over_under_pro: {
@@ -182,6 +187,7 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             'auto_scanner',
             'markets',
             'trading',
+            'trade_settings',
         ],
         titles: {
             main: 'Advanced Over & Under Pro',
@@ -193,6 +199,7 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             auto_scanner: 'Auto Scanner',
             markets: 'Markets to Monitor',
             trading: 'Advanced Over & Under Pro Trading',
+            trade_settings: 'Trade Settings',
         },
     },
     hybrid_automation: {
@@ -219,6 +226,61 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             market_category: 'Market Category',
             hybrid_predictions: 'Prediction Settings',
             hybrid_monitor: 'Live Market Qualification Monitor',
+        },
+    },
+    digit_trading_automation: {
+        // Digit Trading Automation card layout (master spec §4/§5/§7/§13):
+        // Trade Settings → Start/Stop Control → the Digit Trading sequence
+        // editor → Live Digit Distribution → the Even/Odd Distribution
+        // DIRECTLY below it → Comeback Recovery → the simplified Auto
+        // Market Monitor LAST. The Trade Settings and Start/Stop cards
+        // arrive as the TradingPanel fragments wrapped by the lab.
+        defaults: [
+            'trade_settings',
+            'start_stop',
+            'digit_trading',
+            'digit_distribution',
+            'even_odd_distribution',
+            'rise_fall_distribution',
+            'comeback_recovery',
+            'auto_market_monitor',
+        ],
+        titles: {
+            trade_settings: 'Trade Settings',
+            start_stop: 'Start/Stop Control',
+            digit_trading: 'Digit Trading',
+            digit_distribution: 'Live Digit Distribution',
+            even_odd_distribution: 'Even/Odd Distribution',
+            rise_fall_distribution: 'Rise/Fall Distribution',
+            comeback_recovery: 'Comeback Recovery',
+            auto_market_monitor: 'Auto Market Monitor',
+        },
+    },
+    digit_trading_automation_v2: {
+        // Digit Trading Automation V2 card layout (V2 master spec §3):
+        // Trade Settings → Start/Stop Control → the V2 status workspace →
+        // the reused Market Category card → the editable Digit Trading
+        // sequence → Strategy Configuration (V2-only Hybrid rules) → the
+        // Auto Market Monitor. The bottom question-mark help control is
+        // NOT a card: it renders below the last movable card and never
+        // participates in the drag order.
+        defaults: [
+            'trade_settings',
+            'start_stop',
+            'dtv2_status',
+            'market_category',
+            'dtv2_sequence',
+            'dtv2_strategy',
+            'dtv2_monitor',
+        ],
+        titles: {
+            trade_settings: 'Trade Settings',
+            start_stop: 'Start/Stop Control',
+            dtv2_status: 'Digit Trading Automation V2',
+            market_category: 'Market Category',
+            dtv2_sequence: 'Digit Trading',
+            dtv2_strategy: 'Strategy Configuration',
+            dtv2_monitor: 'Auto Market Monitor',
         },
     },
     signal_seeker: {
@@ -270,41 +332,70 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
             trade_settings: 'Trade Settings',
         },
     },
+    rise_fall_boom_crash: {
+        // Same cards, labels and order as Rise/Fall — WITHOUT the Step Index
+        // Hedging Automation card (Step Index execution stays exclusive to the
+        // original Rise/Fall interface).
+        defaults: [
+            'trading',
+            'analysis',
+            'chart',
+            'trend_identifier',
+            'histogram',
+            'start_stop',
+            'hedging',
+            'trade_settings',
+        ],
+        titles: {
+            trading: 'Rise/Fall Trading',
+            analysis: 'Rise/Fall Analysis',
+            chart: 'Rise/Fall Chart',
+            trend_identifier: 'Trend Identifier',
+            histogram: 'Rise/Fall Histogram',
+            start_stop: 'Start/Stop Control',
+            hedging: 'Hedging (Rise + Fall)',
+            trade_settings: 'Trade Settings',
+        },
+    },
     rise_fall_tool: {
-        defaults: ['analysis', 'histogram', 'trading', 'purchase_timing'],
+        defaults: ['analysis', 'histogram', 'trading', 'trade_settings', 'purchase_timing'],
         titles: {
             analysis: 'Rise/Fall Analysis',
             histogram: 'Rise/Fall Histogram',
             trading: 'Rise and Fall Tool Trading',
+            trade_settings: 'Trade Settings',
             purchase_timing: 'Purchase Timing',
         },
     },
     only_ups_downs: {
-        defaults: ['analysis', 'chart', 'trading'],
+        defaults: ['analysis', 'chart', 'trading', 'trade_settings'],
         titles: {
             analysis: 'Only Ups/Downs Analysis',
             chart: 'Only Ups/Downs Chart',
             trading: 'Only Ups/Downs Trading',
+            trade_settings: 'Trade Settings',
         },
     },
     high_low_tick: {
-        defaults: ['scanner', 'chart', 'markets', 'trading', 'hedging'],
+        defaults: ['scanner', 'chart', 'markets', 'trading', 'hedging', 'trade_settings'],
         titles: {
             scanner: 'Auto Market Trend Scanner',
             chart: 'High/Low Tick Chart',
             markets: 'High/Low Tick Markets',
             trading: 'High/Low Tick Trading',
             hedging: 'Hedging (High + Low)',
+            trade_settings: 'Trade Settings',
         },
     },
     multipliers: {
-        defaults: ['trading', 'multiplier_settings', 'histogram', 'chart', 'start_stop', 'open_deal'],
+        defaults: ['trading', 'multiplier_settings', 'histogram', 'chart', 'start_stop', 'trade_settings', 'open_deal'],
         titles: {
             trading: 'Multipliers Trading',
             multiplier_settings: 'Multiplier Settings',
             histogram: 'Rise/Fall Histogram',
             chart: 'Multipliers Chart',
             start_stop: 'Start/Stop Control',
+            trade_settings: 'Trade Settings',
             barrier_updates: 'Live Barrier Updates',
             open_deal: 'Open deal',
         },
@@ -325,78 +416,85 @@ export const CARD_REGISTRY: Record<string, { defaults: string[]; titles: Record<
         },
     },
     touch_no_touch: {
-        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'trade_settings', 'open_deal'],
         titles: {
             trading: 'Touch/No Touch Trading',
             histogram: 'Rise/Fall Histogram',
             chart: 'Touch/No Touch Chart',
             start_stop: 'Start/Stop Control',
             barrier_updates: 'Live Barrier Updates',
+            trade_settings: 'Trade Settings',
             open_deal: 'Open deal',
         },
     },
     vanilla_options: {
-        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'trade_settings', 'open_deal'],
         titles: {
             trading: 'Vanilla Options Trading',
             histogram: 'Rise/Fall Histogram',
             chart: 'Vanilla Options Chart',
             start_stop: 'Start/Stop Control',
             barrier_updates: 'Live Barrier Updates',
+            trade_settings: 'Trade Settings',
             open_deal: 'Open deal',
         },
     },
     turbo_options: {
-        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'trade_settings', 'open_deal'],
         titles: {
             trading: 'Turbo Options Trading',
             histogram: 'Rise/Fall Histogram',
             chart: 'Turbo Options Chart',
             start_stop: 'Start/Stop Control',
             barrier_updates: 'Live Barrier Updates',
+            trade_settings: 'Trade Settings',
             open_deal: 'Open deal',
         },
     },
     between_contracts: {
-        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'trade_settings', 'open_deal'],
         titles: {
             trading: 'Ends Between / Stays Between Trading',
             histogram: 'Rise/Fall Histogram',
             chart: 'Ends Between / Stays Between Chart',
             start_stop: 'Start/Stop Control',
             barrier_updates: 'Live Barrier Updates',
+            trade_settings: 'Trade Settings',
             open_deal: 'Open deal',
         },
     },
     in_out_contracts: {
-        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'trade_settings', 'open_deal'],
         titles: {
             trading: 'In/Out Trading',
             histogram: 'Rise/Fall Histogram',
             chart: 'In/Out Chart',
             start_stop: 'Start/Stop Control',
             barrier_updates: 'Live Barrier Updates',
+            trade_settings: 'Trade Settings',
             open_deal: 'Open deal',
         },
     },
     asian_options: {
-        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'trade_settings', 'open_deal'],
         titles: {
             trading: 'Asian Options Trading',
             histogram: 'Rise/Fall Histogram',
             chart: 'Asian Options Chart',
             start_stop: 'Start/Stop Control',
+            trade_settings: 'Trade Settings',
             open_deal: 'Open deal',
         },
     },
     reset_call_put: {
-        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'open_deal'],
+        defaults: ['trading', 'histogram', 'chart', 'start_stop', 'barrier_updates', 'trade_settings', 'open_deal'],
         titles: {
             trading: 'Reset Call / Reset Put Trading',
             histogram: 'Rise/Fall Histogram',
             chart: 'Reset Call / Reset Put Chart',
             start_stop: 'Start/Stop Control',
             barrier_updates: 'Live Barrier Updates',
+            trade_settings: 'Trade Settings',
             open_deal: 'Open deal',
         },
     },

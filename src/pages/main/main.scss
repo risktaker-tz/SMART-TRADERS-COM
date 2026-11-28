@@ -54,6 +54,21 @@
             height: 100%;
         }
 
+        /* ── Trading Lab keep-alive (MASTER INTEGRATION §6.6) ──
+           The persistent portal renders the lab into the tab pane through
+           this anchor. `display: contents` keeps the pane layout byte-for-byte
+           identical to the pre-keep-alive render (the anchor contributes no
+           box of its own). The hidden host is the portal's target while any
+           other tab is active: it contributes nothing visually, while the lab
+           component tree inside it stays fully alive. */
+        .main__lab-keepalive-anchor {
+            display: contents;
+        }
+
+        .main__lab-keepalive-host {
+            display: none;
+        }
+
         .dc-tabs {
             height: 100%;
         }

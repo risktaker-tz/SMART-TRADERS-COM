@@ -64,6 +64,35 @@ import {
     type TStepIndexHedgingSettings,
 } from './step-index-hedging-engine';
 
+import { normalizeBoomCrashConfig } from './rise-fall-boom-crash-engine';
+
+// Digit Trading Automation — pure sequence/recovery normalization helpers
+// (zero-dependency module; no import cycle).
+import {
+    normalizeDtaRecoveryMethod,
+    normalizeDtaRecoverySide,
+    normalizeDtaSequence,
+    type DtaSequenceEntry,
+} from './digit-trading-automation-engine';
+
+// Digit Trading Automation V2 — pure sequence/detection normalization
+// helpers (zero-dependency module; no import cycle).
+import {
+    DTV2_OVER_DETECTION_DEFAULT,
+    DTV2_PATTERNS_ALL_ENABLED,
+    DTV2_RECOVERY_ATTEMPTS_DEFAULT,
+    DTV2_RECOVERY_POLICY_DEFAULT,
+    DTV2_UNDER_DETECTION_DEFAULT,
+    normalizeDtv2Detection,
+    normalizeDtv2EnabledPatterns,
+    normalizeDtv2RecoveryPolicy,
+    normalizeDtv2Sequence,
+    type Dtv2Detection,
+    type Dtv2EnabledPatterns,
+    type Dtv2RecoveryPolicy,
+    type Dtv2SequenceEntry,
+} from './digit-trading-automation-v2-engine';
+
 // ───────────── Types ─────────────
 export type DigitContractType =
     | 'over_under'
@@ -81,12 +110,33 @@ export type DigitContractType =
     // equality patterns + streak-breakout recovery) — never a new
     // broker code.
     | 'hybrid_automation'
+    // Digit Trading Automation — the lab-side sequential execution engine
+    // directly below Hybrid Automation. Drives the EXISTING DIGITMATCH /
+    // DIGITDIFF / DIGITOVER / DIGITUNDER contracts through a
+    // user-customizable sequence plus a dedicated Rise/Fall / Even/Odd
+    // comeback-recovery engine (CALL / PUT / DIGITEVEN / DIGITODD) —
+    // never a new broker code.
+    | 'digit_trading_automation'
+    // Digit Trading Automation V2 — the independently configurable Hybrid
+    // strategy tool directly below Digit Trading Automation (V2 master
+    // spec §3). Drives the EXISTING DIGITDIFF / DIGITOVER / DIGITUNDER
+    // contracts through its own sequence-driven coordinator: least-digit
+    // Differs with independently toggleable A/B/C equality patterns,
+    // editable Over/Under streak-breakout recovery digit sets, strict
+    // next-trade market rotation, and a first-recovery-win factory
+    // completion policy — never a new broker code, never V1's state.
+    | 'digit_trading_automation_v2'
     // Signal Seeker — the lab-side rotation+sequencer tool directly below
     // the Differs Tool. Purchases ONLY the existing DIGITOVER /
     // DIGITUNDER contracts with strategy-fixed barriers (Over 1 / Under 6
     // / Over 2) through the shared engine — never a new broker code.
     | 'signal_seeker'
     | 'rise_fall'
+    // Rise/Fall Boom and Crash Indices — an application-level interface for
+    // the EXISTING standard Rise/Fall option (CALL / PUT) on the Boom / Crash
+    // indices Deriv offers it on. Same proposal → buy path as Rise/Fall;
+    // never a new broker code.
+    | 'rise_fall_boom_crash'
     | 'rise_fall_tool'
     | 'only_ups_downs'
     | 'strategy_builder'
@@ -116,7 +166,12 @@ export type MmType =
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
 export type ExecutionMode = 'conditions' | 'continuous' | 'continuous_recovery_analysis';
-export type FixedEntryPointMode = 'manual' | 'smart';
+// The fixed Entry Point trigger modes. 'sniper' is the Candle Sniper
+// Entry engine (Opening Candle / Closed Candle modes) — it REPLACED the
+// retired Smart Trigger adaptive learner; saved configs still carrying
+// 'smart' migrate to 'sniper' on load (normalizeFixedEntryPoint).
+export type FixedEntryPointMode = 'manual' | 'sniper';
+export type FixedSniperMode = 'opening' | 'closed';
 export type FixedEntryPointSource = 'digits' | 'percentage' | 'movements' | 'candles';
 export type FixedDigitTrigger =
     | 'exact'
@@ -144,11 +199,12 @@ export interface FixedEntryPointConfig {
     barrierDigit: number; // Digit Barrier Count trigger: the barrier digit itself (never qualifies)
     movementDirection: 'rise' | 'fall';
     movementCount: number;
-    candleDirection: 'bullish' | 'bearish';
+    candleDirection: 'bullish' | 'bearish' | 'any';
     candleCount: number;
     candleTimeframe: number;
     candleTimeframeUnit: 's' | 'm' | 'h' | 'd';
-    analysisWindowSeconds: number;
+    sniperMode: FixedSniperMode; // Candle Sniper Entry: Opening Candle or Closed Candle qualification
+    analysisWindowSeconds: number; // retired Smart Trigger setting — kept so stored configs load harmlessly
 }
 export type DurationUnit = 't' | 's' | 'm' | 'h' | 'd';
 
@@ -592,6 +648,10 @@ export interface ContractTypeConfig {
      * See processRiseFallHedgeResult — the decision matrix lives there.
      */
     riseFallHedging: boolean;
+    // Rise/Fall Boom and Crash Indices only — the market this interface
+    // remembers, and the market its duration was set for.
+    boomCrashMarketSymbol?: string;
+    boomCrashDurationMarketSymbol?: string;
     /**
      * Rise + Fall Hedge Countdown — same alignment mechanism as the
      * High/Low Tick hedge countdown. OFF by default (users can turn it
@@ -713,6 +773,48 @@ export interface ContractTypeConfig {
     riseFallTrendIdentifierBbPeriod: number;
     /** Bollinger Bands deviation — user-editable, scanner default 2. */
     riseFallTrendIdentifierBbDeviation: number;
+    // ─── Digit Trading Automation ───
+    // The tool's own configuration, namespaced under `dta*` so nothing is
+    // shared with any other tool. The normal sequence entries carry STABLE
+    // ids (repeated contracts are independent entries; editing one
+    // barrier never affects another). Recovery covers exactly two
+    // families — Rise/Fall (default) and Even/Odd — and is triggered only
+    // by an actual settled normal loss. Money management, limits and
+    // risk stops stay in the SHARED Trade Settings fields above.
+    /** The customizable normal sequence (Matches/Differs/Over/Under). */
+    dtaSequence: DtaSequenceEntry[];
+    /** Recovery family — 'rise_fall' (default) or 'even_odd'. */
+    dtaRecoveryMethod: 'rise_fall' | 'even_odd';
+    /** Recovery Analysis ON: histogram dominance + 3-opposite breakout.
+     * OFF: the explicit manual side below (never a guessed direction). */
+    dtaRecoveryAnalysis: boolean;
+    /** Manual recovery side used when Analysis is OFF. */
+    dtaRecoverySide: 'rise' | 'fall' | 'even' | 'odd';
+    /** Simplified Auto Market Monitor selection (category → enabled). */
+    dtaMonitorMarketGroups: Record<string, boolean>;
+    /** Simplified Auto Market Monitor selection (symbol → enabled). */
+    dtaMonitorMarkets: Record<string, boolean>;
+    // ── Digit Trading Automation V2 (isolated `dtv2*` namespace — never
+    // shared with V1's `dta*` fields) ──
+    /** The V2 editable sequence (Differs/Over/Under rows; stable ids;
+     * null Differs barrier = the dynamic least-frequent digit). */
+    dtv2Sequence: Dtv2SequenceEntry[];
+    /** Enabled Differs equality patterns (A/B/C; factory all enabled). */
+    dtv2Patterns: Dtv2EnabledPatterns;
+    /** Over recovery detection rule (factory: streak {0,1,2} ≥3,
+     * breakout {4..8}). Independent of any prediction edit. */
+    dtv2OverDetection: Dtv2Detection;
+    /** Under recovery detection rule (factory: streak {8,9} ≥2,
+     * breakout {1..6}). Independent of any prediction edit. */
+    dtv2UnderDetection: Dtv2Detection;
+    /** Recovery completion policy (factory: first recovery win). */
+    dtv2RecoveryPolicy: Dtv2RecoveryPolicy;
+    /** Manual-policy attempt count (1–20; used only when policy=manual). */
+    dtv2RecoveryAttempts: number;
+    /** V2 Market Category selection (group → enabled). */
+    dtv2MarketGroups: Record<string, boolean>;
+    /** V2 individual market selection (symbol → enabled). */
+    dtv2Markets: Record<string, boolean>;
 }
 
 export interface StrategyMarketSupport {
@@ -737,6 +839,10 @@ export interface SessionState {
     totalTrades: number;
     wins: number;
     losses: number;
+    /** Gross realized profit — sum of positive settled amounts (Bubble Lab stats + audit). */
+    grossWin: number;
+    /** Gross realized loss magnitude — sum of |negative settled amounts| (Bubble Lab stats + audit). */
+    grossLoss: number;
     lastProfit: number;
     isWaitingForSettlement: boolean;
     mmActiveTrades: number; // trades executed while MM activation condition is continuously true
@@ -767,8 +873,34 @@ export const DEFAULT_ENTRY_POINT: FixedEntryPointConfig = {
     candleCount: 1,
     candleTimeframe: 1,
     candleTimeframeUnit: 'm',
+    sniperMode: 'opening',
     analysisWindowSeconds: 15,
 };
+
+// ─── Entry Point normalization (persistence migration) ───
+// Stored configs may predate the Candle Sniper Entry replacement of the
+// Smart Trigger: a saved 'smart' mode migrates to 'sniper' (the sniper's
+// Opening Candle default), unknown sniper modes and candle directions
+// fall back to their defaults, and every other saved value passes
+// through untouched.
+export const normalizeFixedEntryPoint = (entryPoint: FixedEntryPointConfig): FixedEntryPointConfig => ({
+    ...entryPoint,
+    // The retired Smart Trigger migrates to the Candle Sniper Entry; any
+    // other unknown value falls back to the safe Manual Trigger default.
+    mode:
+        entryPoint.mode === 'manual' || entryPoint.mode === 'sniper'
+            ? entryPoint.mode
+            : entryPoint.mode === 'smart'
+              ? 'sniper'
+              : 'manual',
+    sniperMode: entryPoint.sniperMode === 'closed' ? 'closed' : 'opening',
+    candleDirection:
+        entryPoint.candleDirection === 'bullish' ||
+        entryPoint.candleDirection === 'bearish' ||
+        entryPoint.candleDirection === 'any'
+            ? entryPoint.candleDirection
+            : 'bullish',
+});
 
 export const resolveParityEntryTrigger = (
     entryPoint: Pick<FixedEntryPointConfig, 'digitTrigger'>,
@@ -1050,7 +1182,33 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     riseFallTrendIdentifierEmaPeriod: 14,
     riseFallTrendIdentifierBbPeriod: 20,
     riseFallTrendIdentifierBbDeviation: 2,
+    // Digit Trading Automation — the exact default six-contract sequence
+    // (Differs 9 → Under 9 → Under 8 → Differs 0 → Over 0 → Over 1),
+    // Rise/Fall as the DEFAULT recovery family with Analysis ON (the
+    // intended default recovery strategy), and the monitor's four
+    // categories all selected (absent = enabled).
+    dtaSequence: normalizeDtaSequence(undefined),
+    dtaRecoveryMethod: 'rise_fall',
+    dtaRecoveryAnalysis: true,
+    dtaRecoverySide: 'rise',
+    dtaMonitorMarketGroups: {},
+    dtaMonitorMarkets: {},
+    // Digit Trading Automation V2 — the factory Hybrid strategy (V2 spec
+    // §4): Least Digit Differs → Over 2 → Under 7, patterns A/B+C,
+    // the §7 factory detection rules, first-recovery-win completion.
+    dtv2Sequence: normalizeDtv2Sequence(undefined),
+    dtv2Patterns: { ...DTV2_PATTERNS_ALL_ENABLED },
+    dtv2OverDetection: { ...DTV2_OVER_DETECTION_DEFAULT },
+    dtv2UnderDetection: { ...DTV2_UNDER_DETECTION_DEFAULT },
+    dtv2RecoveryPolicy: DTV2_RECOVERY_POLICY_DEFAULT,
+    dtv2RecoveryAttempts: DTV2_RECOVERY_ATTEMPTS_DEFAULT,
+    dtv2MarketGroups: {},
+    dtv2Markets: {},
 };
+
+// Rise/Fall and its Boom and Crash Indices sibling share the CALL / PUT execution paths.
+export const isRiseFallFamily = (contractType: DigitContractType): boolean =>
+    contractType === 'rise_fall' || contractType === 'rise_fall_boom_crash';
 
 export const hasExecutionPrediction = (
     contractType: DigitContractType,
@@ -1061,6 +1219,13 @@ export const hasExecutionPrediction = (
     }
 ): boolean =>
     contractType === 'strategy_builder' ||
+    // Digit Trading Automation V2 — its predictions live in its own
+    // sequence rows (Differs/Over/Under), never in config.prediction.
+    // The shared Start gate must recognize it structurally (the
+    // strategy_builder precedent): a persisted config (which stores
+    // prediction: null from before V2 joined the shared lifecycle)
+    // must never disable Start.
+    contractType === 'digit_trading_automation_v2' ||
     Boolean(config.prediction) ||
     // High/Low Tick hedging takes BOTH sides (TICKHIGH + TICKLOW), so no
     // High/Low prediction is required to start — the selected tick is the
@@ -1068,7 +1233,7 @@ export const hasExecutionPrediction = (
     (contractType === 'high_low_tick' && config.highLowTickHedging === true) ||
     // Rise + Fall hedging likewise takes BOTH sides (CALL + PUT), so no
     // Rise/Fall prediction is required to start the hedge.
-    (contractType === 'rise_fall' && config.riseFallHedging === true) ||
+    (isRiseFallFamily(contractType) && config.riseFallHedging === true) ||
     // Over + Under hedging likewise takes BOTH sides (DIGITOVER +
     // DIGITUNDER) with its own two barriers, so no single Over/Under
     // prediction is required to start the hedge.
@@ -1086,7 +1251,11 @@ export const hasExecutionPrediction = (
     // machine owns the contract and the exclusive barrier (Over 1 /
     // Under 6 / Over 2), so Start is gated by the eligible-market
     // selection instead (the TradingPanel canStart prop).
-    contractType === 'signal_seeker';
+    contractType === 'signal_seeker' ||
+    // Digit Trading Automation has no single prediction either — the
+    // sequence/recovery state machine owns every contract and barrier,
+    // so Start is gated by the sequence validity (the runtime).
+    contractType === 'digit_trading_automation';
 
 export const DEFAULT_SESSION: SessionState = {
     isRunning: false,
@@ -1102,6 +1271,8 @@ export const DEFAULT_SESSION: SessionState = {
     totalTrades: 0,
     wins: 0,
     losses: 0,
+    grossWin: 0,
+    grossLoss: 0,
     lastProfit: 0,
     isWaitingForSettlement: false,
     mmActiveTrades: 0,
@@ -1324,10 +1495,13 @@ export function getMmDefaultParam(mmType: MmType): number {
 
 // ───────────── Tick Speed helpers ─────────────
 // The three-mode ladder (mirrors the default bot's execution semantics):
-//   Normal    — result-serial: wait for each settlement, pause 1.2 s.
-//   Medium    — result-serial, ZERO pause: re-enter the instant a trade
-//               settles (the balanced middle speed — clearly faster than
-//               Normal, one trade at a time unlike Fast Tick).
+//   Normal    — result-serial: wait for each settlement, pause 1 s
+//               (NORMAL_POST_SETTLEMENT_DELAY_MS — user-approved
+//               calibration baseline).
+//   Medium    — result-serial at TWICE the Normal frequency: each pause is
+//               half of Normal's on measured intervals (total interval =
+//               Normal ÷ 2, derived from the observed processing
+//               overhead; one trade at a time unlike Fast Tick).
 //   Fast Tick — settlement-independent: one purchase attempt at the
 //               beginning of EVERY new websocket tick; open contracts
 //               settle in the background and never block the next purchase
@@ -1336,13 +1510,13 @@ export const TICK_SPEED_OPTIONS: { value: TickSpeed; label: string; description:
     {
         value: 'normal',
         label: 'Normal',
-        description: 'Wait for the settlement of each trade, then pause 1.2 seconds before the next execution',
+        description: 'Wait for the settlement of each trade, then pause 1 second before the next execution',
     },
     {
         value: 'medium',
         label: 'Medium',
         description:
-            'Re-enter the instant each trade settles — zero pause, one trade at a time (balanced between Normal and Fast Tick)',
+            'Twice the Normal frequency — each pause is half of Normal\u2019s, one trade at a time (balanced between Normal and Fast Tick)',
     },
     {
         value: 'fast',
@@ -1352,14 +1526,104 @@ export const TICK_SPEED_OPTIONS: { value: TickSpeed; label: string; description:
     },
 ];
 
+// ── Execution timing instrumentation (master prompt Phase 3) ───────────
+// Ring buffers for the lab's OWN (application-controllable) delay
+// components, measured with monotonic wall-clock deltas and kept strictly
+// separate from network / broker latency:
+//   settlement_processing_ms — settlement resolve → next-trade SCHEDULE
+//   dispatch_overshoot_ms    — scheduled due-time → actual fire dispatch
+// Purchase RTT (proposal → buy acknowledgment) is NOT sampled here; the
+// existing traceExecutionTiming events ('proposal-received',
+// 'buy-acknowledged') cover it live when diagnostics are enabled.
+export type ExecutionTimingKind = 'settlement_processing_ms' | 'dispatch_overshoot_ms';
+
+const EXECUTION_TIMING_BUFFER_LIMIT = 200;
+const executionTimingBuffers: Record<ExecutionTimingKind, number[]> = {
+    settlement_processing_ms: [],
+    dispatch_overshoot_ms: [],
+};
+
+export const recordExecutionSample = (kind: ExecutionTimingKind, ms: number): void => {
+    if (!Number.isFinite(ms) || ms < 0) return;
+    const buffer = executionTimingBuffers[kind];
+    buffer.push(Math.round(ms));
+    if (buffer.length > EXECUTION_TIMING_BUFFER_LIMIT) buffer.shift();
+};
+
+export const resetExecutionTimingForTests = (): void => {
+    executionTimingBuffers.settlement_processing_ms = [];
+    executionTimingBuffers.dispatch_overshoot_ms = [];
+};
+
+const percentileOf = (sorted: number[], p: number): number => {
+    if (!sorted.length) return 0;
+    const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+    return sorted[index];
+};
+
+export interface ExecutionTimingReportEntry {
+    count: number;
+    averageMs: number;
+    medianMs: number;
+    minMs: number;
+    maxMs: number;
+    p95Ms: number;
+}
+
+export const getExecutionTimingReport = (): Record<ExecutionTimingKind, ExecutionTimingReportEntry> => {
+    const build = (samples: number[]): ExecutionTimingReportEntry => {
+        if (!samples.length) return { count: 0, averageMs: 0, medianMs: 0, minMs: 0, maxMs: 0, p95Ms: 0 };
+        const sorted = [...samples].sort((a, b) => a - b);
+        const sum = sorted.reduce((total, value) => total + value, 0);
+        return {
+            count: sorted.length,
+            averageMs: Math.round(sum / sorted.length),
+            medianMs: sorted[Math.floor(sorted.length / 2)],
+            minMs: sorted[0],
+            maxMs: sorted[sorted.length - 1],
+            p95Ms: percentileOf(sorted, 95),
+        };
+    };
+    return {
+        settlement_processing_ms: build(executionTimingBuffers.settlement_processing_ms),
+        dispatch_overshoot_ms: build(executionTimingBuffers.dispatch_overshoot_ms),
+    };
+};
+
+/**
+ * Normal speed's calibrated post-settlement pause — THE calibration knob
+ * (master prompt §3.2). User-approved calibration: Normal waits 1,000 ms
+ * after each settlement before dispatching the next trade.
+ */
+export const NORMAL_POST_SETTLEMENT_DELAY_MS = 1000;
+
+/**
+ * Median observed application overhead (settlement handling + dispatch
+ * overshoot). Sum-of-medians estimator for the settle→dispatch overhead δ.
+ */
+export const getObservedProcessingMs = (): number => {
+    const report = getExecutionTimingReport();
+    return report.settlement_processing_ms.medianMs + report.dispatch_overshoot_ms.medianMs;
+};
+
+/**
+ * Medium target interval = Normal target interval ÷ 2 (master prompt §3.3).
+ * Normal's interval ≈ D_normal + δ (observed overhead), so Medium's delay
+ * = max(0, (D_normal − δ) / 2) keeps Medium's TOTAL interval at half of
+ * Normal's on measured values. Qualifying conditions, purchase
+ * acknowledgments, risk controls and broker restrictions are untouched.
+ */
+export const getMediumTickDelayMs = (): number =>
+    Math.max(0, Math.round((NORMAL_POST_SETTLEMENT_DELAY_MS - getObservedProcessingMs()) / 2));
+
 export function getTickDelay(speed: TickSpeed): number {
     switch (speed) {
         case 'fast':
-            return 0; // Fast mode is driven by websocket ticks.
+            return 0; // Fast mode is driven by websocket ticks (preserved).
         case 'medium':
-            return 0; // Medium re-enters the instant a trade settles.
+            return getMediumTickDelayMs(); // Medium = Normal ÷ 2 on measured intervals.
         default:
-            return 1200;
+            return NORMAL_POST_SETTLEMENT_DELAY_MS;
     }
 }
 
@@ -1382,6 +1646,93 @@ export function shouldUseChartFastTickDriver(
     if (hasLockedStrategyMarket) return true;
     return !strategyAutoMarkets;
 }
+
+// ───────────── Contract-selection independence (MASTER EXECUTION PROMPT Phase 1) ─────────────
+// A scheduled or card-switch decision used to key off the Trading Lab's
+// ACTIVE CARD selection for every run. That silently dropped every purchase
+// of a Bubble Lab-origin run whose contract differs from the lab card (the
+// run showed "running" but never fired) and let a card switch kill the run
+// mid-flight. These two pure decisions make the run ORIGIN the authority:
+// lab-origin runs keep today's exact card-bound semantics; bubble-origin
+// runs execute their OWN selection and survive card switches.
+
+export type TradingLabRunOrigin = 'bubble_lab';
+
+/**
+ * Whether a pending scheduler callback may dispatch its trade.
+ *
+ * @param runActive          isRunActive(ct, generation, runId) — the run's
+ *                           own generation/id guard. Always authoritative.
+ * @param runOrigin          the scheduled run's origin (undefined = lab).
+ * @param selectedContractType  the Trading Lab's ACTIVE CARD selection.
+ * @param runContractType    the contract the RUN targets.
+ */
+export function shouldDispatchScheduledTrade(options: {
+    runActive: boolean;
+    runOrigin?: TradingLabRunOrigin;
+    selectedContractType: DigitContractType;
+    runContractType: DigitContractType;
+}): boolean {
+    if (!options.runActive) return false;
+    // The lab-card soft stop applies ONLY to lab-origin runs: a run started
+    // from Bubble Lab must execute Bubble Lab's OWN contract regardless of
+    // which tool card the lab currently displays. Its lifecycle is governed
+    // by its own run context (Start/Stop via the bridge), never by the card.
+    if (options.runOrigin === 'bubble_lab') return true;
+    return options.selectedContractType === options.runContractType;
+}
+
+/**
+ * Whether switching the lab's active card must stop this run.
+ * Lab-origin runs keep the established soft-stop (a card switch away from a
+ * running tool stops scheduling it). Bubble Lab-origin runs are INDEPENDENT:
+ * changing the lab card must never silently override or kill them.
+ */
+export function shouldStopRunOnCardSwitch(options: {
+    runActive: boolean;
+    runOrigin?: TradingLabRunOrigin;
+    runContractType: DigitContractType;
+    selectedContractType: DigitContractType;
+}): boolean {
+    return Boolean(
+        options.runActive &&
+            options.runContractType !== options.selectedContractType &&
+            options.runOrigin !== 'bubble_lab'
+    );
+}
+
+// ───────────── Execution timing (MASTER EXECUTION PROMPT Phase 6) ─────────────
+// Lightweight, opt-in, production-safe spans across the purchase lifecycle.
+// Enabled ONLY by the `lab_exec_timing=1` URL parameter (same pattern as the
+// settlement tracer's `lab_settlement_timing=1`); zero cost otherwise, and
+// the payload carries no credentials, tokens or account identifiers.
+
+let executionTimingEnabledCache: boolean | null = null;
+
+const isExecutionTimingEnabled = (): boolean => {
+    if (executionTimingEnabledCache === null) {
+        try {
+            executionTimingEnabledCache = new URLSearchParams(window.location.search).get('lab_exec_timing') === '1';
+        } catch {
+            executionTimingEnabledCache = false;
+        }
+    }
+    return executionTimingEnabledCache;
+};
+
+/** Test hook — the URL parameter is read once per page load. */
+export const resetExecutionTimingCacheForTests = (): void => {
+    executionTimingEnabledCache = null;
+};
+
+export const traceExecutionTiming = (event: string, detail: Record<string, number | string> = {}): void => {
+    if (!isExecutionTimingEnabled()) return;
+    try {
+        console.info(`[DigitLab exec timing] ${JSON.stringify({ event, ...detail, at: Date.now() })}`);
+    } catch {
+        /* Diagnostics must never affect execution. */
+    }
+};
 
 export function getPreferredAutoMarketCandidateIndex<T extends { symbol: string }>(
     candidates: T[],
@@ -1514,7 +1865,14 @@ export function formatCountdown(remainingSeconds: number): string {
 }
 
 // ───────────── Core: Calculate next stake ─────────────
-function getEffectiveBaseStake(config: ContractTypeConfig, currentBalance: number): number {
+/**
+ * The effective monetary stake of a configuration — THE ONE calculation the
+ * execution pipeline uses (percentage mode: balance × clamped %, floored at
+ * 0.35). Exported for Bubble Lab's Trade Area effective-stake DISPLAY so the
+ * shown amount can never drift from what a purchase would actually use (the
+ * display reuses this function; percentages are never computed twice).
+ */
+export function getEffectiveBaseStake(config: ContractTypeConfig, currentBalance: number): number {
     return config.stakeMode === 'percentage'
         ? Math.max(0.35, (currentBalance * Math.min(100, Math.max(0.01, config.percentageStake))) / 100)
         : config.baseStake;
@@ -1682,7 +2040,7 @@ export function calculateNextStake(config: ContractTypeConfig, session: SessionS
  * stake until a settlement updates the money-management state).
  *
  * Normal and Medium are result-serial (one trade at a time); their
- * difference is the post-settlement pause (1.2 s vs 0 s). The money-
+ * difference is the post-settlement pause (1 s vs 0 s). The money-
  * management type no longer participates in this decision — it only shapes
  * the stake, never the cadence.
  */
@@ -1928,6 +2286,7 @@ function processCwrTradeResult(
 
     if (isWin) {
         newSession.wins += 1;
+        newSession.grossWin = Math.round((newSession.grossWin + profit) * 100) / 100;
         newSession.consecutiveWins += 1;
         newSession.consecutiveLosses = 0;
         newSession.consecutiveWinProfit = roundStake(newSession.consecutiveWinProfit + profit);
@@ -1935,6 +2294,7 @@ function processCwrTradeResult(
         if (wasRecoveryMode) newSession.recoveryWins += 1;
     } else {
         newSession.losses += 1;
+        newSession.grossLoss = Math.round((newSession.grossLoss + Math.abs(profit)) * 100) / 100;
         newSession.consecutiveLosses += 1;
         newSession.consecutiveWins = 0;
         newSession.consecutiveWinProfit = 0;
@@ -2046,6 +2406,7 @@ export function processTradeResult(
 
     if (isWin) {
         newSession.wins += 1;
+        newSession.grossWin = Math.round((newSession.grossWin + profit) * 100) / 100;
         newSession.consecutiveWins += 1;
         newSession.consecutiveWinProfit = roundStake(newSession.consecutiveWinProfit + profit);
         newSession.consecutiveLosses = 0;
@@ -2080,6 +2441,7 @@ export function processTradeResult(
         }
     } else {
         newSession.losses += 1;
+        newSession.grossLoss = Math.round((newSession.grossLoss + Math.abs(profit)) * 100) / 100;
         newSession.consecutiveLosses += 1;
         newSession.consecutiveWins = 0;
         newSession.consecutiveWinProfit = 0;
@@ -3589,11 +3951,13 @@ export async function purchaseDigitContract(
 
     // ── Step 1: Get a proposal (validates availability + gets price) ──
     const proposalReq = makeProposalRequest(params);
+    const purchaseTimingStartedAt = Date.now();
 
     let proposalId: string | undefined;
     let askPrice: number = params.stake;
 
     try {
+        const proposalRequestStartedAt = Date.now();
         const hotProposal = control.useHotProposal ? await takeHotProposal(params) : null;
         if (!isPurchaseExecutionActive(control)) {
             return {
@@ -3610,6 +3974,11 @@ export async function purchaseDigitContract(
         } else {
             proposalResp = await api_base.api.send(proposalReq);
         }
+        traceExecutionTiming('proposal-received', {
+            source: hotProposal ? 'hot' : 'fresh',
+            contract_type: params.contractType,
+            elapsedMs: Date.now() - proposalRequestStartedAt,
+        });
         if (!isPurchaseExecutionActive(control)) {
             return {
                 contract_id: '',
@@ -3621,6 +3990,10 @@ export async function purchaseDigitContract(
         }
         if (proposalResp?.error) {
             const errMsg = proposalResp.error.message || proposalResp.error.code || 'Proposal rejected';
+            traceExecutionTiming('purchase-failed', {
+                stage: 'proposal',
+                contract_type: params.contractType,
+            });
             return {
                 contract_id: '',
                 buy_price: 0,
@@ -3677,7 +4050,14 @@ export async function purchaseDigitContract(
     };
 
     try {
+        const buyRequestStartedAt = Date.now();
         let response: any = await sendLabPurchase(buyRequest);
+        traceExecutionTiming('buy-acknowledged', {
+            accepted: String(Boolean(response?.buy)),
+            contract_type: params.contractType,
+            elapsedMs: Date.now() - buyRequestStartedAt,
+            totalMs: Date.now() - purchaseTimingStartedAt,
+        });
         if (
             response?.error &&
             isPurchaseExecutionActive(control) &&
@@ -4286,7 +4666,7 @@ const mergeStoredConfig = (
         // the defaults keep the master toggle disabled (opt-in) and unused
         // contract types simply carry the disabled object harmlessly.
         stepIndexHedging: normalizeStepIndexHedgingSettings(stored?.stepIndexHedging),
-        entryPoint: { ...DEFAULT_ENTRY_POINT, ...stored?.entryPoint },
+        entryPoint: normalizeFixedEntryPoint({ ...DEFAULT_ENTRY_POINT, ...stored?.entryPoint }),
         matchesEntryMode: stored?.matchesEntryMode === 'manual' ? 'manual' : 'ranked',
         matchesEntryDigit: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.matchesEntryDigit, 0)))),
         matchesEntryRank: normalizeMatchesRank(stored?.matchesEntryRank, 'most_1'),
@@ -4646,6 +5026,34 @@ const mergeStoredConfig = (
             typeof stored?.stakeList === 'string' && stored.stakeList.trim()
                 ? stored.stakeList
                 : DEFAULT_CONFIG.stakeList,
+        // Digit Trading Automation — the stored sequence is sanitized
+        // (valid kinds, per-kind barrier ranges, stable ids) and every
+        // config gets its OWN array copy — never a shared mutable default
+        // across tools. Recovery method/side normalize to their families.
+        dtaSequence: normalizeDtaSequence(stored?.dtaSequence ?? DEFAULT_CONFIG.dtaSequence),
+        dtaRecoveryMethod: normalizeDtaRecoveryMethod(stored?.dtaRecoveryMethod),
+        dtaRecoveryAnalysis: stored?.dtaRecoveryAnalysis !== false,
+        dtaRecoverySide: normalizeDtaRecoverySide(
+            normalizeDtaRecoveryMethod(stored?.dtaRecoveryMethod),
+            stored?.dtaRecoverySide
+        ),
+        dtaMonitorMarketGroups: normalizeAutoMarketGroups(stored?.dtaMonitorMarketGroups),
+        dtaMonitorMarkets: normalizeAutoMarketMonitorSelection(stored?.dtaMonitorMarkets),
+        // Digit Trading Automation V2 — the isolated dtv2* namespace is
+        // sanitized independently of V1's dta* fields (an invalid stored
+        // sequence falls back to the factory Hybrid rows; detection
+        // rules normalize per side with the factory sets as fallback).
+        dtv2Sequence: normalizeDtv2Sequence(stored?.dtv2Sequence ?? DEFAULT_CONFIG.dtv2Sequence),
+        dtv2Patterns: normalizeDtv2EnabledPatterns(stored?.dtv2Patterns),
+        dtv2OverDetection: normalizeDtv2Detection(stored?.dtv2OverDetection, 'over'),
+        dtv2UnderDetection: normalizeDtv2Detection(stored?.dtv2UnderDetection, 'under'),
+        dtv2RecoveryPolicy: normalizeDtv2RecoveryPolicy(stored?.dtv2RecoveryPolicy),
+        dtv2RecoveryAttempts:
+            typeof stored?.dtv2RecoveryAttempts === 'number' && Number.isFinite(stored.dtv2RecoveryAttempts)
+                ? Math.min(20, Math.max(1, Math.round(stored.dtv2RecoveryAttempts)))
+                : DEFAULT_CONFIG.dtv2RecoveryAttempts,
+        dtv2MarketGroups: normalizeAutoMarketGroups(stored?.dtv2MarketGroups),
+        dtv2Markets: normalizeAutoMarketMonitorSelection(stored?.dtv2Markets),
     };
 };
 
@@ -4923,11 +5331,25 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                     executionMode: 'continuous',
                     mmType: 'martingale',
                 }),
+                // Digit Trading Automation — sequential execution engine;
+                // Start is gated by the sequence itself (the runtime owns
+                // the contracts), so no prediction is required.
+                digit_trading_automation: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
+                // Digit Trading Automation V2 — the factory MM is
+                // MARTINGALE for THIS tool only (V2 spec §4.3; a stored
+                // user choice still wins through the merge order).
+                digit_trading_automation_v2: mergeStoredConfig(undefined, {
+                    executionMode: 'continuous',
+                    mmType: 'martingale',
+                }),
                 advanced_over_under_pro: mergeStoredConfig(undefined, {
                     prediction: 'over',
                     executionMode: 'continuous',
                 }),
                 rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' }),
+                rise_fall_boom_crash: normalizeBoomCrashConfig(
+                    mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' })
+                ),
                 rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
                 only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
                 high_low_tick: mergeStoredConfig(undefined, {
@@ -4970,11 +5392,26 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 executionMode: 'continuous',
                 mmType: 'martingale',
             }),
+            // Digit Trading Automation — stored user config preserved by
+            // the merge order (mergeStoredConfig sanitizes dtaSequence).
+            digit_trading_automation: mergeStoredConfig(parsed.digit_trading_automation, {
+                executionMode: 'continuous',
+            }),
+            // Digit Trading Automation V2 — stored user config preserved
+            // by the merge order (sanitized dtv2* fields); the factory
+            // MM default is martingale for THIS tool only.
+            digit_trading_automation_v2: mergeStoredConfig(parsed.digit_trading_automation_v2, {
+                executionMode: 'continuous',
+                mmType: 'martingale',
+            }),
             advanced_over_under_pro: mergeStoredConfig(parsed.advanced_over_under_pro, {
                 prediction: 'over',
                 executionMode: 'continuous',
             }),
             rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 1, executionMode: 'continuous' }),
+            rise_fall_boom_crash: normalizeBoomCrashConfig(
+                mergeStoredConfig(parsed.rise_fall_boom_crash, { purchaseDuration: 1, executionMode: 'continuous' })
+            ),
             rise_fall_tool: {
                 ...mergeStoredConfig(parsed.rise_fall_tool, { purchaseDuration: 1, durationUnit: 'm' }),
                 purchaseDuration: 1,
@@ -5013,8 +5450,16 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 executionMode: 'continuous',
                 mmType: 'martingale',
             }),
+            digit_trading_automation: mergeStoredConfig(undefined, { executionMode: 'continuous' }),
+            digit_trading_automation_v2: mergeStoredConfig(undefined, {
+                executionMode: 'continuous',
+                mmType: 'martingale',
+            }),
             advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' }),
+            rise_fall_boom_crash: normalizeBoomCrashConfig(
+                mergeStoredConfig(undefined, { purchaseDuration: 1, executionMode: 'continuous' })
+            ),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
             high_low_tick: mergeStoredConfig(undefined, {

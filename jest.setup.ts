@@ -49,3 +49,22 @@ global.fetch = jest.fn(() =>
         json: () => Promise.resolve({}),
     })
 ) as jest.Mock;
+
+// Minimal PointerEvent polyfill: jsdom (≤22) ships no PointerEvent constructor,
+// so fireEvent would deliver pointer gestures as plain Events WITHOUT
+// coordinates — making the Bubble Lab drag/resize gestures untestable. Only
+// installed when the runtime lacks the constructor; test-infra only.
+if (typeof window !== 'undefined' && typeof window.PointerEvent === 'undefined') {
+    class PointerEventPolyfill extends MouseEvent {
+        public pointerId: number;
+        public pointerType: string;
+        public isPrimary: boolean;
+        constructor(type: string, params: PointerEventInit = {}) {
+            super(type, params);
+            this.pointerId = params.pointerId ?? 0;
+            this.pointerType = params.pointerType ?? '';
+            this.isPrimary = params.isPrimary ?? false;
+        }
+    }
+    window.PointerEvent = PointerEventPolyfill as unknown as typeof PointerEvent;
+}

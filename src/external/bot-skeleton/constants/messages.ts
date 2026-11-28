@@ -40,4 +40,10 @@ export enum LogTypes {
     LOST = 'lost',
     WELCOME_BACK = 'welcome_back',
     WELCOME = 'welcome',
+    // Trading Lab automation lifecycle — additive journal event types
+    // (automation started / stopped / status transitions). No existing
+    // log type changes; unknown types still render nothing (default).
+    BOT_START = 'bot_start',
+    BOT_STOP = 'bot_stop',
+    BOT_STATUS = 'bot_status',
 }

@@ -1,13 +1,41 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import classNames from 'classnames';
 import { reaction } from 'mobx';
 import { botNotification } from '@/components/bot-notification/bot-notification';
+import {
+    playBubbleLabSettlementCue,
+    isBubbleLabSettlementAudioEnabled,
+} from '@/components/bubble-lab/bubble-lab-audio';
+import {
+    applyLabFamilyPatch,
+    buildFrozenBubbleLabRun,
+    ensureBubbleLabFamilyConfig,
+    getBubbleLabConfigState,
+    recordBubbleLabContract,
+    seedBubbleLabCatalog,
+    subscribeBubbleLabConfig,
+    getEmptyBubbleLabConfigState,
+} from '@/components/bubble-lab/bubble-lab-config';
+import {
+    publishBubbleLabContext,
+    pushBubbleLabEvent,
+    registerBubbleLabSource,
+    TBubbleLabContractOption,
+    TBubbleLabLabSelection,
+    TBubbleLabContext,
+    TBubbleLabDurationSupport,
+    TBubbleLabMarketOption,
+    TBubbleLabPredictionOption,
+    TBubbleLabSource,
+    unregisterBubbleLabSource,
+} from '@/components/bubble-lab/bubble-lab-bridge';
 import {
     DigitAnalysisProvider,
     useDigitAnalysisContext,
 } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import Icon from '@/components/shared_ui/icon/icon';
 import MarketSelector from '@/components/shared_ui/market-selector';
+import { ensureVolatilitySymbols, TActiveSymbol } from '@/components/shared_ui/market-selector/market-catalog';
 import Text from '@/components/shared_ui/text';
 import ToggleSwitch from '@/components/shared_ui/toggle-switch/toggle-switch';
 import { contract_stages } from '@/constants/contract-stage';
@@ -39,10 +67,26 @@ import {
 import CollapsibleCard from './collapsible-card';
 import { createHedgeContractPublisher } from './hedge-contract-events';
 import {
+    BoomCrashDiscoverySnapshot,
+    BoomCrashUnitRanges,
+    evaluateBoomCrashTradeGate,
+    getBoomCrashRangesForConfig,
+    reconcileBoomCrashDuration,
+    RISE_FALL_BOOM_CRASH,
+} from './rise-fall-boom-crash-engine';
+import { BoomCrashDurationFields, BoomCrashMarketSelector, useBoomCrashDiscovery } from './rise-fall-boom-crash';
+import {
+    buildBubbleLabBoomCrashMarketOptions,
+    buildBubbleLabContractOptions,
+    buildBubbleLabDurationSupport as sharedBuildBubbleLabDurationSupport,
+    buildBubbleLabFullMarketOptions,
+    buildBubbleLabPredictionOptions,
+    TRADING_LAB_ANALYSIS_STORAGE_KEY,
+} from './bubble-lab-duration-support';
+import {
     ACTIVATION_OPTIONS,
     ActivationTrigger,
     applyTradingLabDefaultsV2,
-    BarrierCountDirection,
     BarrierCountMatchMode,
     BarrierMode,
     canOpenBeforeSettlement,
@@ -68,8 +112,6 @@ import {
     ENTRY_CONDITION_OPTIONS,
     EntryCondition,
     ExecutionMode,
-    FixedEntryPointMode,
-    FixedEntryPointSource,
     formatCountdown,
     createOverUnderHedgeLegSessions,
     createRiseFallHedgeLegSessions,
@@ -81,6 +123,7 @@ import {
     getOverUnderHedgeLegStake,
     getRiseFallHedgeLegStake,
     hasExecutionPrediction,
+    isRiseFallFamily,
     getDigitMarkets,
     getDurationLimits,
     getLastDigitForSymbol,
@@ -91,6 +134,7 @@ import {
     getMmParamLabel,
     getPreferredAutoMarketCandidateIndex,
     getSettlementSoundId,
+    recordExecutionSample,
     getSettlementPollInterval,
     getTickDelay,
     isContinuousExecutionMode,
@@ -130,7 +174,9 @@ import {
     SessionState,
     rotateAutoMarketsAfterSymbol,
     shouldConsumeFastTrigger,
+    shouldDispatchScheduledTrade,
     shouldReplaceScheduledTrade,
+    shouldStopRunOnCardSwitch,
     isNoReturnProposalError,
     shouldRetryPurchaseAttempt,
     shouldResumeAnalysisAfterCycleReset,
@@ -140,8 +186,18 @@ import {
     subscribeToContractSettlement,
     TICK_SPEED_OPTIONS,
     TickSpeed,
+    traceExecutionTiming,
     waitForPurchaseRetry,
 } from './digit-trading-engine';
+import {
+    evaluateSniperClosed,
+    evaluateSniperOpening,
+    formatSniperInterval,
+    getSniperQualifyingCount,
+    resolveSniperGranularity,
+} from './candle-sniper-entry';
+import type { SniperCandle } from './candle-sniper-entry';
+import { FixedEntryPointEditor } from './fixed-entry-point-editor';
 import {
     actionRequiresBarrier,
     APPLIED_PRICE_OPTIONS,
@@ -354,6 +410,57 @@ import { resolveStepIndexCycleDecision, type TStepIndexSide } from './step-index
 // tool's monitor-row group labels.
 import AutoMarketMonitorCard from './auto-market-monitor-card';
 import { AUTO_MARKET_MONITOR_MARKET_GROUP_OPTIONS, getOverUnderMarketGroup } from './auto-market-monitor-engine';
+// Digit Trading Automation — the sequential execution engine directly
+// below Hybrid Automation. The pure sequence/recovery logic lives in its
+// engine module, the execution loop in its runtime module (driving the
+// EXISTING purchase/settlement/MM pipeline), and the presentation in the
+// two tool cards + the simplified Auto Market Monitor card.
+import DigitTradingAutomationMonitorCard from './digit-trading-automation-monitor-card';
+import { ComebackRecoveryCard, DigitTradingSequenceCard } from './digit-trading-automation-card';
+import { DigitTradingAutomationRuntime, type DtaRuntimeSnapshot } from './digit-trading-automation-runtime';
+import { normalizeDtaSequence, type DtaSequenceEntry } from './digit-trading-automation-engine';
+// Digit Trading Automation V2 — the independently configurable Hybrid
+// strategy tool (V2 master spec) in the EXACT sibling architecture the
+// Hybrid controller established: pure engine + deps-injected controller
+// + presentation cards, reusing the shared purchase/settlement/MM/
+// journal services. The V1 tool, Hybrid Automation and every other tool
+// stay untouched — V2 owns its own `dtv2*` state namespace.
+import {
+    Dtv2HelpControl,
+    Dtv2MonitorCard,
+    Dtv2SequenceCard,
+    Dtv2StatusWorkspace,
+    Dtv2StrategyConfigCard,
+} from './digit-trading-automation-v2-card';
+import {
+    createDtv2AutomationController,
+    readDtv2Config,
+    type Dtv2Controller,
+    type Dtv2ControllerSnapshot,
+    type Dtv2MarketEvent,
+} from './digit-trading-automation-v2-controller';
+import {
+    analyzeDtv2Window,
+    buildDtv2MonitorEntry,
+    createDtv2MarketTracker,
+    dtv2InitBackoffMs,
+    DTV2_HISTORY_REQUEST_SHAPE,
+    dtv2MergeHistoryWithLive,
+    dtv2NeedsFreshnessReown,
+    dtv2NeedsOwnershipRescue,
+    DTV2_STALE_MS,
+    normalizeDtv2Sequence,
+    observeDtv2Tick,
+    setDtv2TrackerDetection,
+    sortDtv2MonitorEntries,
+    validateDtv2Sequence,
+    type Dtv2MonitorEntry,
+    type Dtv2SequenceEntry,
+} from './digit-trading-automation-v2-engine';
+import { buildDtv2DefaultConfig, resetDtv2CardOrder, resetDtv2FoldStates } from './digit-trading-automation-v2-reset';
+// Floating Start/Stop (Phase 3) — the optional draggable button rendered
+// through a body portal; it shares the current tool's exact handlers.
+import FloatingStartStop from './floating-start-stop';
 // Signal Seeker — the rotation + four-state sequencer tool directly below
 // the Differs Tool. The pure strategy/rotation/monitor logic and the
 // isolated controller live in their own modules; this file only wires
@@ -443,6 +550,7 @@ import {
 } from './new-contract-cards';
 import NewContractLiveChartCard from './new-contract-live-chart-card';
 import AccumulatorLiveChartCard from './accumulator-live-chart-card';
+import TradingViewFullView from './trading-view-full-view';
 import UnderDevelopmentBadge from './under-development-badge';
 // Card reordering — presentation-only card arrangement (drag handles,
 // per-view order persistence). The first card stays pinned; the Strategy
@@ -502,7 +610,10 @@ const DIFFERS_ALLOWED_MARKET_GROUPS = new Set(MATCHES_MARKET_GROUP_OPTIONS.map(o
 // by the OUP execution path.
 const ADVANCED_OVER_UNDER_PRO_ALLOWED_MARKET_GROUPS = new Set(MATCHES_MARKET_GROUP_OPTIONS.map(option => option.value));
 
-const ANALYSIS_STORAGE_KEY = 'digit_trading_lab_config';
+// The lab's analysis-configuration storage — the key is OWNED by the shared
+// bubble-lab-duration-support module so the standalone Bubble Lab context
+// reads the exact same configuration (never a second value set).
+const ANALYSIS_STORAGE_KEY = TRADING_LAB_ANALYSIS_STORAGE_KEY;
 
 // Type-level view of a strategy leg session. The streak conditions read
 // `currentWinStreak` / `currentLossStreak`, which `SessionState` does not
@@ -713,16 +824,24 @@ type StrategyJournalEntry = {
     profit: number | null;
 };
 
-type FixedEntrySmartState = {
-    symbol: string;
-    startedAt: number;
-    lastRevision: number;
-    previousContext: string | null;
-    transitions: Record<string, { favourable: number; total: number }>;
-    armedContext: string | null;
+type TradingLabRunContext = {
+    id: string;
+    generation: number;
+    controller: AbortController;
+    /** Bubble Lab-origin marker (audio routing + independent history scope). */
+    origin?: 'bubble_lab';
+    /** MASTER PRECISION AUDIT §1.7 — the EXPLICIT, FROZEN Bubble Lab trade
+     *  configuration for bubble-origin runs. Every config/barrier/symbol read
+     *  during such a run resolves HERE, so Trading Lab selections and edits
+     *  can never alter a Bubble Lab purchase (or its settlement money
+     *  management), and Bubble Lab edits never leak into the lab. Lab-origin
+     *  runs keep today's live-config semantics (runConfig undefined). */
+    runConfig?: {
+        config: ContractTypeConfig;
+        symbol: string;
+        barrier: number;
+    };
 };
-
-type TradingLabRunContext = { id: string; generation: number; controller: AbortController };
 
 type MatchesScannerMarketState = {
     symbol: string;
@@ -773,6 +892,18 @@ const emitError = (message: string) => {
 const emitContract = (contractData: Record<string, unknown>) => {
     safeEmit('bot.contract', contractData);
 };
+
+/**
+ * Addendum — the authoritative duration capability of the selected contract
+ * and market, published to Bubble Lab through the bridge. The implementation
+ * lives in bubble-lab-duration-support.ts — THE ONE shared builder (the
+ * standalone Bubble Lab context outside this page resolves the SAME
+ * capability through it, so the two surfaces can never drift).
+ */
+const buildBubbleLabDurationSupport = (
+    contractType: DigitContractType,
+    boomCrashRanges: BoomCrashUnitRanges | null
+): TBubbleLabDurationSupport => sharedBuildBubbleLabDurationSupport(contractType, boomCrashRanges);
 
 // Forward ONE leg's live proposal_open_contract stream to the Summary
 // drawer so every contract of a multi-contract purchase (hedge legs,
@@ -841,18 +972,101 @@ const emitContractStatus = (data: number | Record<string, unknown>) => {
     safeEmit('contract.status', data);
 };
 
-const playSettlementSound = (profit: number, enabled: boolean) => {
+// ── Settlement audio — serialized, gesture-primed playback ──────────────
+// One <audio> element per cue is shared site-wide. Calling play() while
+// the SAME element's previous play() promise is still pending rejects
+// with AbortError — rapid consecutive settlements then silently LOST
+// their cue (the old code swallowed the rejection). A per-element chain
+// serializes the plays so every settlement gets its cue and none is
+// dropped; playback never blocks settlement processing (the chain runs
+// detached and its failures are contained).
+const settlementAudioChains = new Map<string, Promise<void>>();
+
+// Browser autoplay policy: the first play() must follow a user gesture.
+// Start IS the gesture — prime both settlement cues at zero volume so the
+// first real settlement is not silently blocked (this also satisfies the
+// mobile per-element unlock). Best-effort by design: priming failures are
+// contained and never audible.
+const primeSettlementAudio = (): void => {
+    ['earned-money', 'error'].forEach(id => {
+        const element = document.getElementById(id);
+        if (!(element instanceof HTMLAudioElement)) return;
+        try {
+            const wasMuted = element.muted;
+            const wasVolume = element.volume;
+            element.muted = true;
+            const playback = element.play();
+            if (playback) {
+                void playback
+                    .then(() => {
+                        element.pause();
+                        element.currentTime = 0;
+                        element.muted = wasMuted;
+                        element.volume = wasVolume;
+                    })
+                    .catch(() => {
+                        element.muted = wasMuted;
+                        element.volume = wasVolume;
+                    });
+            } else {
+                element.muted = wasMuted;
+            }
+        } catch {
+            /* priming is optional; settlement processing never depends on it */
+        }
+    });
+};
+
+const playSettlementSound = (
+    profit: number,
+    enabled: boolean,
+    options?: { bubbleOwned?: boolean; dedupeKey?: string }
+) => {
+    // Bubble Lab settlement feed — the shared settlement moment is the ONE
+    // canonical hook for every tool (manual, hedges, automations). UI-only;
+    // it never touches accounting or the existing sound path.
+    pushBubbleLabEvent({
+        kind: 'settlement',
+        profit,
+        message: '',
+        contractLabel: '',
+    });
+    // Premium settlement audio (Bubble Lab audio follow-up §6): a Bubble
+    // Lab-owned settlement plays the user-selected cue INSTEAD of the
+    // ordinary alert — never both. Ownership is the run lane recorded at
+    // start ('bubble_lab' origin vs the lab's own controls); the ordinary
+    // Trading Lab sound path is untouched for every unrelated trade, and a
+    // Bubble Lab-owned settlement with the toggle OFF keeps the ordinary
+    // behavior (default OFF must not change today's UX). Neutral/void
+    // outcomes (profit === 0) never play a win/loss cue.
+    if (options?.bubbleOwned && isBubbleLabSettlementAudioEnabled() && profit !== 0) {
+        playBubbleLabSettlementCue(profit > 0 ? 'win' : 'loss', options.dedupeKey);
+        return;
+    }
     const soundId = getSettlementSoundId(profit, enabled);
-    const sound = soundId ? document.getElementById(soundId) : null;
+    if (!soundId) return;
+    const sound = document.getElementById(soundId);
     if (!(sound instanceof HTMLAudioElement)) return;
 
-    sound.currentTime = 0;
-    try {
-        const playback = sound.play();
-        if (playback) void playback.catch(() => undefined);
-    } catch {
-        // Settlement processing must never depend on optional audio playback.
-    }
+    // Serialize per cue: the new play starts only after the previous
+    // play() PROMISE settled (pending-play AbortError can no longer eat
+    // a settlement's cue). A cue that starts while the previous one is
+    // still sounding restarts the shared element — the newest settlement
+    // is the one the user must hear, matching the pre-existing semantics
+    // without the silent loss.
+    const previous = settlementAudioChains.get(soundId) ?? Promise.resolve();
+    const next = previous
+        .then(() => {
+            if (!(document.getElementById(soundId) instanceof HTMLAudioElement)) return;
+            sound.currentTime = 0;
+            return sound.play();
+        })
+        .then(() => undefined)
+        .catch(() => undefined);
+    settlementAudioChains.set(soundId, next);
+    void next.then(() => {
+        if (settlementAudioChains.get(soundId) === next) settlementAudioChains.delete(soundId);
+    });
 };
 
 // Extract last decimal digit from a raw price, matching useDigitStream's logic.
@@ -912,8 +1126,11 @@ const DigitTradingLabInner = () => {
         matches_tool: { expiryEpoch: null, isTicks: true },
         differs_tool: { expiryEpoch: null, isTicks: true },
         hybrid_automation: { expiryEpoch: null, isTicks: true },
+        digit_trading_automation: { expiryEpoch: null, isTicks: true },
+        digit_trading_automation_v2: { expiryEpoch: null, isTicks: true },
         signal_seeker: { expiryEpoch: null, isTicks: true },
         rise_fall: { expiryEpoch: null, isTicks: true },
+        rise_fall_boom_crash: { expiryEpoch: null, isTicks: true },
         rise_fall_tool: { expiryEpoch: null, isTicks: true },
         only_ups_downs: { expiryEpoch: null, isTicks: true },
         strategy_builder: { expiryEpoch: null, isTicks: true },
@@ -1020,6 +1237,8 @@ const DigitTradingLabInner = () => {
     const [oupScannerConnectionRevision] = useState(0);
     const [sessions, setSessions] = useState<Record<DigitContractType, SessionState>>({
         hybrid_automation: { ...DEFAULT_SESSION },
+        digit_trading_automation: { ...DEFAULT_SESSION },
+        digit_trading_automation_v2: { ...DEFAULT_SESSION },
         over_under: { ...DEFAULT_SESSION },
         over_under_automation: { ...DEFAULT_SESSION },
         even_odd: { ...DEFAULT_SESSION },
@@ -1028,6 +1247,7 @@ const DigitTradingLabInner = () => {
         differs_tool: { ...DEFAULT_SESSION },
         signal_seeker: { ...DEFAULT_SESSION },
         rise_fall: { ...DEFAULT_SESSION },
+        rise_fall_boom_crash: { ...DEFAULT_SESSION },
         rise_fall_tool: { ...DEFAULT_SESSION },
         only_ups_downs: { ...DEFAULT_SESSION },
         strategy_builder: { ...DEFAULT_SESSION },
@@ -1126,6 +1346,8 @@ const DigitTradingLabInner = () => {
     const quoteRevisionRef = useRef(0);
     const fastTradeRevisionRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: -1,
+        digit_trading_automation: -1,
+        digit_trading_automation_v2: -1,
         over_under: -1,
         over_under_automation: -1,
         even_odd: -1,
@@ -1134,6 +1356,7 @@ const DigitTradingLabInner = () => {
         differs_tool: -1,
         signal_seeker: -1,
         rise_fall: -1,
+        rise_fall_boom_crash: -1,
         rise_fall_tool: -1,
         only_ups_downs: -1,
         strategy_builder: -1,
@@ -1151,6 +1374,8 @@ const DigitTradingLabInner = () => {
     });
     const fastTriggerRevisionRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: 0,
+        digit_trading_automation: 0,
+        digit_trading_automation_v2: 0,
         over_under: 0,
         over_under_automation: 0,
         even_odd: 0,
@@ -1159,6 +1384,7 @@ const DigitTradingLabInner = () => {
         differs_tool: 0,
         signal_seeker: 0,
         rise_fall: 0,
+        rise_fall_boom_crash: 0,
         rise_fall_tool: 0,
         only_ups_downs: 0,
         strategy_builder: 0,
@@ -1174,8 +1400,25 @@ const DigitTradingLabInner = () => {
         reset_call_put: 0,
         accumulators: 0,
     });
-    const fixedEntrySmartStateRef = useRef<Partial<Record<DigitContractType, FixedEntrySmartState>>>({});
     const fixedEntryManualRevisionRef = useRef<Partial<Record<DigitContractType, number>>>({});
+    // Candle Sniper Entry — per-contract event dedupe and countdown state.
+    // Consumed opening/closure epochs make every candle event fire at most
+    // once; the candle cache buckets downloads per candle period; the
+    // countdown handle prevents interval stacking.
+    const fixedEntrySniperOpenEpochRef = useRef<Partial<Record<DigitContractType, number>>>({});
+    const fixedEntrySniperClosedEpochRef = useRef<Partial<Record<DigitContractType, number>>>({});
+    const fixedEntrySniperCountdownRef = useRef<Partial<Record<DigitContractType, ReturnType<typeof setInterval>>>>({});
+    const fixedEntrySniperCandleCacheRef = useRef<
+        Partial<Record<DigitContractType, { bucket: number; symbol: string; candles: SniperCandle[] }>>
+    >({});
+    // The candle event staged by the evaluator for the current fire cycle
+    // and consumed AT purchase submission (fireTrade) — this gives the
+    // retry-until-executed semantics: a blocked purchase does not lose the
+    // event, it simply retries on the next tick while the entry window or
+    // the qualification persists.
+    const fixedEntrySniperCandidateRef = useRef<
+        Partial<Record<DigitContractType, { kind: 'opening' | 'closed'; epoch: number }>>
+    >({});
     const lastStrategySignalRef = useRef<Record<string, string>>({});
     const pendingStrategySignalsRef = useRef<StrategySignalCandidate[]>([]);
     const strategyRuntimeRef = useRef<Record<string, StrategyChainRuntimeState>>({});
@@ -1192,6 +1435,8 @@ const DigitTradingLabInner = () => {
     const strategySignalLatchesRef = useRef<Record<string, boolean>>({});
     const continuousExecutionReadyRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
+        digit_trading_automation: false,
+        digit_trading_automation_v2: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1200,6 +1445,7 @@ const DigitTradingLabInner = () => {
         differs_tool: false,
         signal_seeker: false,
         rise_fall: false,
+        rise_fall_boom_crash: false,
         rise_fall_tool: false,
         only_ups_downs: false,
         strategy_builder: false,
@@ -1217,6 +1463,8 @@ const DigitTradingLabInner = () => {
     });
     const continuousRecoveryAnalysisPendingRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
+        digit_trading_automation: false,
+        digit_trading_automation_v2: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1225,6 +1473,7 @@ const DigitTradingLabInner = () => {
         differs_tool: false,
         signal_seeker: false,
         rise_fall: false,
+        rise_fall_boom_crash: false,
         rise_fall_tool: false,
         only_ups_downs: false,
         strategy_builder: false,
@@ -1242,6 +1491,8 @@ const DigitTradingLabInner = () => {
     });
     const continuousRecoveryAnalysisRevisionRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: -1,
+        digit_trading_automation: -1,
+        digit_trading_automation_v2: -1,
         over_under: -1,
         over_under_automation: -1,
         even_odd: -1,
@@ -1250,6 +1501,7 @@ const DigitTradingLabInner = () => {
         differs_tool: -1,
         signal_seeker: -1,
         rise_fall: -1,
+        rise_fall_boom_crash: -1,
         rise_fall_tool: -1,
         only_ups_downs: -1,
         strategy_builder: -1,
@@ -1281,6 +1533,8 @@ const DigitTradingLabInner = () => {
     const strategyOpenContractCountRef = useRef<Record<string, number>>({});
     const openContractCountRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: 0,
+        digit_trading_automation: 0,
+        digit_trading_automation_v2: 0,
         over_under: 0,
         over_under_automation: 0,
         even_odd: 0,
@@ -1289,6 +1543,7 @@ const DigitTradingLabInner = () => {
         differs_tool: 0,
         signal_seeker: 0,
         rise_fall: 0,
+        rise_fall_boom_crash: 0,
         rise_fall_tool: 0,
         only_ups_downs: 0,
         strategy_builder: 0,
@@ -1319,6 +1574,14 @@ const DigitTradingLabInner = () => {
     // after BOTH legs settle (see processRiseFallHedgeResult). Created on
     // start / first hedge purchase, cleared on stop.
     const riseFallHedgeLegSessionsRef = useRef<RiseFallHedgeLegSessions | null>(null);
+    // Rise/Fall Boom and Crash Indices keeps its own per-leg hedge state, so a
+    // hedge cycle on one interface can never touch the other's legs.
+    const boomCrashHedgeLegSessionsRef = useRef<RiseFallHedgeLegSessions | null>(null);
+    const riseFallLegSessionsRefFor = useCallback(
+        (ct: DigitContractType) =>
+            ct === RISE_FALL_BOOM_CRASH ? boomCrashHedgeLegSessionsRef : riseFallHedgeLegSessionsRef,
+        []
+    );
     // Over + Under Hedging — per-leg money-management state for the
     // DIGITOVER + DIGITUNDER hedge cycle (Over/Under contract only).
     // Same lifecycle as the Rise + Fall hedge leg sessions: created on
@@ -1347,6 +1610,29 @@ const DigitTradingLabInner = () => {
     const lastAutoStrategyMarketRef = useRef<string | null>(null);
     const selectedMarketSymbolRef = useRef<string>('');
     const [selectedMarketSymbol, setSelectedMarketSymbol] = useState('');
+    // ── MASTER INTEGRATION §3.2 (source-aware selection sync) ──
+    // The lab switches the chart market PROGRAMMATICALLY in several automation
+    // flows (scanner selection, hedging signals, auto market monitor, the
+    // Boom/Crash interface enter/exit). Those switches ride the same
+    // chart_store.onSymbolChange entry a user click uses, so the programmatic
+    // wrapper below flags them; the chart reaction consumes the flag and
+    // records whether the change was user-driven. Bubble Lab's selection sync
+    // applies ONLY user-driven lab selection changes (a bot Run event or an
+    // automated scanner switch must never overwrite Bubble Lab's analytical
+    // selection).
+    const programmaticSymbolSwitchRef = useRef(false);
+    const lastMarketChangeUserDrivenRef = useRef(false);
+    const switchMarketProgrammatically = useCallback(
+        (symbol: string) => {
+            if (!symbol) return;
+            // Only a REAL change can fire the chart reaction (the consumer of
+            // this flag). An identical-value switch would leave the flag
+            // dangling and misclassify the next genuine user selection.
+            if (symbol !== chart_store?.symbol) programmaticSymbolSwitchRef.current = true;
+            chart_store?.onSymbolChange(symbol);
+        },
+        [chart_store]
+    );
     const ouaPreviewSample = useMemo(() => {
         if (contractType !== 'over_under_automation' || !streamSymbol || streamSymbol !== selectedMarketSymbol)
             return null;
@@ -1404,6 +1690,16 @@ const DigitTradingLabInner = () => {
                     matchesScannerSelectedSymbolRef.current = null;
                     setMatchesScannerSelection(null);
                 }
+                // MASTER INTEGRATION §3.2 (source-aware sync): classify WHO
+                // moved the chart symbol. A Bot Builder start clobbers it via
+                // updateSymbol (source 'bot') and the lab's own scanner /
+                // automation switches are flagged as programmatic below —
+                // NEITHER is the user's deliberate lab selection, so neither
+                // may drag Bubble Lab's analytical selection with it.
+                const marketChangeUserDriven =
+                    chart_store.symbolChangeSource === 'user' && !programmaticSymbolSwitchRef.current;
+                programmaticSymbolSwitchRef.current = false;
+                lastMarketChangeUserDrivenRef.current = marketChangeUserDriven;
                 selectedMarketSymbolRef.current = normalized;
                 setSelectedMarketSymbol(normalized);
             },
@@ -1414,6 +1710,8 @@ const DigitTradingLabInner = () => {
     // Unsubscribe refs per contract type
     const unsubRefs = useRef<Record<DigitContractType, (() => void) | null>>({
         hybrid_automation: null,
+        digit_trading_automation: null,
+        digit_trading_automation_v2: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1422,6 +1720,7 @@ const DigitTradingLabInner = () => {
         differs_tool: null,
         signal_seeker: null,
         rise_fall: null,
+        rise_fall_boom_crash: null,
         rise_fall_tool: null,
         only_ups_downs: null,
         strategy_builder: null,
@@ -1441,6 +1740,8 @@ const DigitTradingLabInner = () => {
     // Running loop refs per contract type
     const runningLoopRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
+        digit_trading_automation: false,
+        digit_trading_automation_v2: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1449,6 +1750,7 @@ const DigitTradingLabInner = () => {
         differs_tool: false,
         signal_seeker: false,
         rise_fall: false,
+        rise_fall_boom_crash: false,
         rise_fall_tool: false,
         only_ups_downs: false,
         strategy_builder: false,
@@ -1467,6 +1769,8 @@ const DigitTradingLabInner = () => {
 
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
         hybrid_automation: 0,
+        digit_trading_automation: 0,
+        digit_trading_automation_v2: 0,
         over_under: 0,
         over_under_automation: 0,
         even_odd: 0,
@@ -1475,6 +1779,7 @@ const DigitTradingLabInner = () => {
         differs_tool: 0,
         signal_seeker: 0,
         rise_fall: 0,
+        rise_fall_boom_crash: 0,
         rise_fall_tool: 0,
         only_ups_downs: 0,
         strategy_builder: 0,
@@ -1493,6 +1798,8 @@ const DigitTradingLabInner = () => {
     const runSequenceRef = useRef(0);
     const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
         hybrid_automation: null,
+        digit_trading_automation: null,
+        digit_trading_automation_v2: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1501,6 +1808,7 @@ const DigitTradingLabInner = () => {
         differs_tool: null,
         signal_seeker: null,
         rise_fall: null,
+        rise_fall_boom_crash: null,
         rise_fall_tool: null,
         only_ups_downs: null,
         strategy_builder: null,
@@ -1516,6 +1824,38 @@ const DigitTradingLabInner = () => {
         reset_call_put: null,
         accumulators: null,
     });
+    // ── Bubble Lab run-ownership lane (audio follow-up §6): which surface
+    // started the CURRENT run per tool. 'bubble_lab' origins record true;
+    // the lab's own controls record false. Settlement routing reads this at
+    // the canonical settlement moment; execution is IDENTICAL either way.
+    const bubbleOwnedRunRef = useRef<Record<DigitContractType, boolean>>({
+        hybrid_automation: false,
+        digit_trading_automation: false,
+        digit_trading_automation_v2: false,
+        over_under: false,
+        over_under_automation: false,
+        even_odd: false,
+        matches_differs: false,
+        matches_tool: false,
+        differs_tool: false,
+        signal_seeker: false,
+        rise_fall: false,
+        rise_fall_boom_crash: false,
+        rise_fall_tool: false,
+        only_ups_downs: false,
+        strategy_builder: false,
+        advanced_over_under_pro: false,
+        high_low_tick: false,
+        multipliers: false,
+        touch_no_touch: false,
+        vanilla_options: false,
+        turbo_options: false,
+        between_contracts: false,
+        in_out_contracts: false,
+        asian_options: false,
+        reset_call_put: false,
+        accumulators: false,
+    });
     const isRunActive = useCallback((ct: DigitContractType, generation: number, runId?: string) => {
         const context = runContextRef.current[ct];
         return Boolean(
@@ -1529,8 +1869,23 @@ const DigitTradingLabInner = () => {
         );
     }, []);
 
+    /**
+     * MASTER PRECISION AUDIT §4 — records the contract ids a Bubble Lab-origin
+     * run purchased, so Bubble Lab's Stats can present its independent
+     * history scope. Lab-origin runs record nothing. Idempotent + bounded in
+     * bubble-lab-config; broker records are never touched.
+     */
+    const recordBubbleOwnedContracts = (contractType: DigitContractType, ids: Array<unknown>) => {
+        if (runContextRef.current[contractType]?.origin !== 'bubble_lab') return;
+        ids.forEach(id => {
+            if (id !== undefined && id !== null && id !== '') recordBubbleLabContract(String(id));
+        });
+    };
+
     const nextTradeTimerRef = useRef<Record<DigitContractType, ReturnType<typeof setTimeout> | null>>({
         hybrid_automation: null,
+        digit_trading_automation: null,
+        digit_trading_automation_v2: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1539,6 +1894,7 @@ const DigitTradingLabInner = () => {
         differs_tool: null,
         signal_seeker: null,
         rise_fall: null,
+        rise_fall_boom_crash: null,
         rise_fall_tool: null,
         only_ups_downs: null,
         strategy_builder: null,
@@ -1556,6 +1912,8 @@ const DigitTradingLabInner = () => {
     });
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
         hybrid_automation: null,
+        digit_trading_automation: null,
+        digit_trading_automation_v2: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1564,6 +1922,7 @@ const DigitTradingLabInner = () => {
         differs_tool: null,
         signal_seeker: null,
         rise_fall: null,
+        rise_fall_boom_crash: null,
         rise_fall_tool: null,
         only_ups_downs: null,
         strategy_builder: null,
@@ -1581,6 +1940,8 @@ const DigitTradingLabInner = () => {
     });
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
         hybrid_automation: new Set(),
+        digit_trading_automation: new Set(),
+        digit_trading_automation_v2: new Set(),
         over_under: new Set(),
         over_under_automation: new Set(),
         even_odd: new Set(),
@@ -1589,6 +1950,7 @@ const DigitTradingLabInner = () => {
         differs_tool: new Set(),
         signal_seeker: new Set(),
         rise_fall: new Set(),
+        rise_fall_boom_crash: new Set(),
         rise_fall_tool: new Set(),
         only_ups_downs: new Set(),
         strategy_builder: new Set(),
@@ -1611,6 +1973,11 @@ const DigitTradingLabInner = () => {
             const context = runContextRef.current[ct];
             if (!context || !isRunActive(ct, generation, context.id)) return;
             const runId = context.id;
+            // MASTER EXECUTION PROMPT Phase 1 — the run ORIGIN decides the
+            // card soft-stop semantics, captured at schedule time (the
+            // callback only proceeds when isRunActive still matches THIS
+            // run, so the captured origin is always the run's own).
+            const runOrigin = context.origin;
             const requestedDueAt = Date.now() + Math.max(0, delay);
             const currentTimer = nextTradeTimerRef.current[ct];
             const currentDueAt = nextTradeDueAtRef.current[ct];
@@ -1621,7 +1988,20 @@ const DigitTradingLabInner = () => {
                 () => {
                     nextTradeTimerRef.current[ct] = null;
                     nextTradeDueAtRef.current[ct] = null;
-                    if (!isRunActive(ct, generation, runId) || contractTypeRef.current !== ct) return;
+                    if (
+                        !shouldDispatchScheduledTrade({
+                            runActive: isRunActive(ct, generation, runId),
+                            runOrigin,
+                            selectedContractType: contractTypeRef.current,
+                            runContractType: ct,
+                        })
+                    )
+                        return;
+                    traceExecutionTiming('fire-dispatch', {
+                        contract_type: ct,
+                        dueDelayMs: Math.max(0, Math.round(requestedDueAt - Date.now())),
+                    });
+                    recordExecutionSample('dispatch_overshoot_ms', Math.max(0, Date.now() - requestedDueAt));
                     fireTradeRef.current(ct, generation);
                 },
                 Math.max(0, requestedDueAt - Date.now())
@@ -1640,6 +2020,8 @@ const DigitTradingLabInner = () => {
     // Purchase-in-flight guard per contract type (serializes proposal/buy at every speed)
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
         hybrid_automation: false,
+        digit_trading_automation: false,
+        digit_trading_automation_v2: false,
         over_under: false,
         over_under_automation: false,
         even_odd: false,
@@ -1648,6 +2030,7 @@ const DigitTradingLabInner = () => {
         differs_tool: false,
         signal_seeker: false,
         rise_fall: false,
+        rise_fall_boom_crash: false,
         rise_fall_tool: false,
         only_ups_downs: false,
         strategy_builder: false,
@@ -1665,6 +2048,8 @@ const DigitTradingLabInner = () => {
     });
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
         hybrid_automation: null,
+        digit_trading_automation: null,
+        digit_trading_automation_v2: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1673,6 +2058,7 @@ const DigitTradingLabInner = () => {
         differs_tool: null,
         signal_seeker: null,
         rise_fall: null,
+        rise_fall_boom_crash: null,
         rise_fall_tool: null,
         only_ups_downs: null,
         strategy_builder: null,
@@ -1713,7 +2099,10 @@ const DigitTradingLabInner = () => {
         CONTRACT_TYPES.forEach(({ value: ct }) => {
             if (ct === 'over_under_automation') return; // its assigned side feeds own the cadence
             if (ct === 'signal_seeker') return; // the sequencer owns its own back-to-back cadence
-            const config = configsRef.current[ct];
+            // MASTER EXECUTION PROMPT Phase 1 — a bubble-origin run's cadence
+            // comes from its FROZEN run configuration; the lab's live config
+            // governs only lab-origin runs (unchanged semantics).
+            const config = runContextRef.current[ct]?.runConfig?.config ?? configsRef.current[ct];
             const session = sessionsRef.current[ct];
             if (config.tickSpeed !== 'fast' || !runningLoopRef.current[ct] || !session.isRunning) return;
             if (
@@ -1821,6 +2210,8 @@ const DigitTradingLabInner = () => {
     // Tracks the previous digit count snapshot to detect changes
     const conditionSnapshotRef = useRef<Record<DigitContractType, DigitDistributionSnapshot | null>>({
         hybrid_automation: null,
+        digit_trading_automation: null,
+        digit_trading_automation_v2: null,
         over_under: null,
         over_under_automation: null,
         even_odd: null,
@@ -1829,6 +2220,7 @@ const DigitTradingLabInner = () => {
         differs_tool: null,
         signal_seeker: null,
         rise_fall: null,
+        rise_fall_boom_crash: null,
         rise_fall_tool: null,
         only_ups_downs: null,
         strategy_builder: null,
@@ -2706,6 +3098,699 @@ const DigitTradingLabInner = () => {
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [contractType, tickCount, hybridFeedEpoch, digitMarkets, getHybridEligibleMarkets]);
+
+    // ── Digit Trading Automation V2 — feed registry + live scanner ──
+    // The tool owns its own state namespace (`dtv2*`): V1's runtime, the
+    // Hybrid controller and every other tool are never read or written
+    // here. The EXACT feed discipline of the Hybrid scanner above is
+    // reused (one live subscription per market, batched history seeds,
+    // bounded backoff, freshness probes, forget-on-cleanup) with V2's
+    // OWN trackers: per-market rolling windows + incremental counts +
+    // captured-snapshot Differs arms + the editable Over/Under streak
+    // detection. The controller consumes the SAME feeds through
+    // `subscribeMarket` — never a duplicate subscription.
+    const dtv2ControllerRef = useRef<Dtv2Controller | null>(null);
+    const dtv2StartRunRef = useRef<(generation: number) => void>(() => {});
+    const dtv2StopRunRef = useRef<() => void>(() => {});
+    const [dtv2Snapshot, setDtv2Snapshot] = useState<Dtv2ControllerSnapshot | null>(null);
+    const [dtv2MonitorEntries, setDtv2MonitorEntries] = useState<Dtv2MonitorEntry[]>([]);
+    const [dtv2MonitorStatus, setDtv2MonitorStatus] = useState('Monitoring enabled markets…');
+    const [dtv2FeedEpoch, setDtv2FeedEpoch] = useState(0);
+    const [dtv2ResetEpoch, setDtv2ResetEpoch] = useState(0);
+    const dtv2FeedsRef = useRef<
+        Map<
+            string,
+            {
+                digits: number[];
+                observedAt: number;
+                precision: number;
+                lastEpoch: number | null;
+                seq: number;
+                owned: boolean;
+                subscriptionId: string | null;
+                listeners: Set<(event: Dtv2MarketEvent) => void>;
+                close: () => void;
+                historyOk: boolean;
+                historyAttempts: number;
+                historyNextAt: number;
+                ownAttempts: number;
+                ownNextAt: number;
+                pendingLive: Array<{ digit: number; epoch: number }>;
+                initPromise: Promise<void> | null;
+                reownedAt: number;
+                ticksSinceReown: number;
+                probePending: boolean;
+                firstTickAt: number;
+            }
+        >
+    >(new Map());
+    /** Lab-side trackers for the MONITOR rows (the controller keeps its
+     * own trackers from the same events). */
+    const dtv2TrackersRef = useRef<Map<string, ReturnType<typeof createDtv2MarketTracker>>>(new Map());
+    const dtv2PublishMonitorRef = useRef<((force?: boolean) => void) | null>(null);
+    const dtv2MonitorPublishAtRef = useRef(0);
+    const dtv2PrecisionRef = useRef<Map<string, number>>(new Map());
+
+    const getDtv2EligibleMarkets = useCallback((): { symbol: string; displayName: string }[] => {
+        const config = configsRef.current.digit_trading_automation_v2;
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        return digitMarketsRef.current
+            .filter(market => {
+                const metadata =
+                    activeSymbols.find(symbol => symbol.symbol === market.symbol) ||
+                    (market as unknown as Record<string, unknown>);
+                const group = getOverUnderMarketGroup(metadata);
+                // Group enabled AND symbol not explicitly disabled — the
+                // Market Category card's selection IS this tool's
+                // eligibility (empty selections default to every market
+                // enabled), exactly the shared scanner semantics.
+                if (config.dtv2MarketGroups[group] === false) return false;
+                return config.dtv2Markets[market.symbol] !== false;
+            })
+            .map(market => ({ symbol: market.symbol, displayName: market.display_name }));
+    }, []);
+
+    const fetchDtv2RecentDigits = useCallback(async (symbol: string, count: number): Promise<number[]> => {
+        if (!api_base?.api || !symbol) return [];
+        try {
+            const response: {
+                error?: unknown;
+                pip_size?: number;
+                history?: { pip_size?: number; prices?: Array<number | string>; times?: Array<number | string> };
+            } = await api_base.api.send({
+                ticks_history: symbol,
+                count: Math.max(1, Math.round(count)),
+                end: 'latest',
+                style: 'ticks',
+            });
+            const prices: Array<number | string> = response?.history?.prices || [];
+            const precision = Number(
+                response?.pip_size ??
+                    response?.history?.pip_size ??
+                    (api_base.pip_sizes as Record<string, number> | undefined)?.[symbol] ??
+                    -1
+            );
+            if (!Number.isFinite(precision) || precision < 0) return [];
+            dtv2PrecisionRef.current.set(symbol, precision);
+            return prices
+                .map(price => extractRawDigit(price, precision))
+                .filter((digit): digit is number => digit !== null);
+        } catch {
+            return [];
+        }
+    }, []);
+
+    /** The V2 controller's `subscribeMarket` dep — attaches a listener to
+     * the shared feed registry (the scanner effect owns the underlying
+     * API subscriptions; nothing is duplicated). Seeds the listener with
+     * the current window immediately. */
+    const subscribeDtv2MarketFeed = useCallback(
+        (symbol: string, count: number, onEvent: (event: Dtv2MarketEvent) => void): (() => void) => {
+            const feeds = dtv2FeedsRef.current;
+            let feed = feeds.get(symbol);
+            if (!feed) {
+                feed = {
+                    digits: [],
+                    observedAt: 0,
+                    precision: -1,
+                    lastEpoch: null,
+                    seq: 0,
+                    owned: false,
+                    subscriptionId: null,
+                    listeners: new Set(),
+                    close: () => {},
+                    historyOk: false,
+                    historyAttempts: 0,
+                    historyNextAt: 0,
+                    ownAttempts: 0,
+                    ownNextAt: 0,
+                    pendingLive: [],
+                    initPromise: null,
+                    reownedAt: 0,
+                    ticksSinceReown: 0,
+                    probePending: false,
+                    firstTickAt: 0,
+                };
+                feeds.set(symbol, feed);
+            }
+            const listener = (event: Dtv2MarketEvent): void => {
+                try {
+                    onEvent(event);
+                } catch {
+                    /* a listener fault must never break the feed */
+                }
+            };
+            feed.listeners.add(listener);
+            // Immediate seed from whatever the feed already holds.
+            if (feed.digits.length) listener({ type: 'seed', digits: [...feed.digits], observedAt: feed.observedAt });
+            else
+                void (async () => {
+                    const seeded = await fetchDtv2RecentDigits(symbol, count);
+                    if (seeded.length && feeds.get(symbol) === feed && !feed.owned) {
+                        feed.digits = seeded.slice(-Math.max(1, Math.round(count)));
+                        feed.observedAt = Date.now();
+                        listener({ type: 'seed', digits: [...feed.digits], observedAt: feed.observedAt });
+                    }
+                })();
+            return () => {
+                feed.listeners.delete(listener);
+            };
+        },
+        [fetchDtv2RecentDigits]
+    );
+
+    // Digit Trading Automation V2 live scanner — ONE effect owning every
+    // eligible market's history seed + ticks subscription (the
+    // established per-market discipline: no parallel history bursts, no
+    // duplicate subscriptions, forget on cleanup). Every accepted tick
+    // updates the market's OWN tracker (window, incremental counts,
+    // Differs arm, Over/Under streaks under the LIVE configured
+    // detection), fans out to the feed listeners (the controller's
+    // trackers + signal machines) and republishes the monitor rows. The
+    // monitor lists EVERY category market — disabled ones as
+    // `Disabled / Not monitored`, never hidden.
+    /** False once the lab unmounts — lets the monitor cleanup distinguish
+     * an intra-V2 effect re-run (KEEP healthy feeds) from a tool switch or
+     * unmount (release every subscription). Defined BEFORE the monitor
+     * effect: unmount cleanups run in definition order, so the flag is
+     * already false when the monitor cleanup reads it. */
+    const dtv2MonitorMountedRef = useRef(true);
+    useEffect(
+        () => () => {
+            dtv2MonitorMountedRef.current = false;
+        },
+        []
+    );
+    useEffect(() => {
+        if (contractType !== 'digit_trading_automation_v2') return;
+        const eligible = getDtv2EligibleMarkets();
+        const windowSize = Math.max(1, Math.round(tickCount || 1000));
+        const feeds = dtv2FeedsRef.current;
+        const trackers = dtv2TrackersRef.current;
+        let cancelled = false;
+        // The tracker-creation detection comes from the LIVE config ref —
+        // never from stale defaults.
+        const configuredDetection = () => {
+            const view = readDtv2Config(configsRef.current.digit_trading_automation_v2);
+            return { patterns: view.patterns, over: view.over, under: view.under };
+        };
+        // Adopt feeds kept alive by the previous run (same tool; healthy
+        // subscriptions survive the re-run — see the cleanup): trim their
+        // digit windows to the CURRENT tick count and rebuild any tracker
+        // whose windowLimit no longer matches. Kept feeds are never
+        // re-fetched from history — the existing window IS the data (no
+        // per-Start subscribe/history burst tripping the API's rate
+        // limits into 'Insufficient Data' / 'Disconnected' flapping).
+        for (const [symbol, feed] of feeds) {
+            if (!eligible.some(market => market.symbol === symbol)) continue;
+            if (feed.digits.length > windowSize) feed.digits = feed.digits.slice(-windowSize);
+            const tracker = trackers.get(symbol);
+            if (tracker && tracker.windowLimit !== windowSize) {
+                const detection = configuredDetection();
+                let rebuilt = createDtv2MarketTracker(
+                    symbol,
+                    windowSize,
+                    detection.patterns,
+                    detection.over,
+                    detection.under
+                );
+                let cursor = -feed.digits.length;
+                for (const digit of feed.digits) {
+                    rebuilt = observeDtv2Tick(rebuilt, digit, cursor, feed.observedAt).tracker;
+                    cursor += 1;
+                }
+                trackers.set(symbol, rebuilt);
+            }
+        }
+        const publishMonitor = (force = false): void => {
+            const now = Date.now();
+            if (!force && now - dtv2MonitorPublishAtRef.current < 250) return;
+            dtv2MonitorPublishAtRef.current = now;
+            const enabledSymbols = new Set(eligible.map(market => market.symbol));
+            const rows: Dtv2MonitorEntry[] = digitMarketsRef.current.map(market => {
+                const enabled = enabledSymbols.has(market.symbol);
+                const tracker = trackers.get(market.symbol);
+                const distribution =
+                    tracker && tracker.window.length ? analyzeDtv2Window(tracker.window, tracker.counts) : undefined;
+                const feed = feeds.get(market.symbol);
+                return buildDtv2MonitorEntry(
+                    market.symbol,
+                    market.display_name,
+                    enabled,
+                    tracker,
+                    distribution,
+                    feed
+                        ? {
+                              everLive: feed.seq > 0,
+                              loading: !feed.historyOk,
+                              owned: feed.owned,
+                              subscribed: !!feed.subscriptionId,
+                              ownAttempts: feed.ownAttempts,
+                              probePending: feed.probePending,
+                          }
+                        : undefined
+                );
+            });
+            setDtv2MonitorEntries(sortDtv2MonitorEntries(rows));
+            const readyCount = rows.filter(row => row.enabled && row.ready).length;
+            setDtv2MonitorStatus(
+                `${readyCount}/${enabledSymbols.size} enabled markets streaming — ${windowSize}-tick windows`
+            );
+        };
+        const acceptTick = (symbol: string, quote: number | string, epoch: number): void => {
+            const feed = feeds.get(symbol);
+            if (!feed) return;
+            if (feed.lastEpoch !== null && epoch <= feed.lastEpoch) return;
+            const precision = feed.precision;
+            const digit = extractRawDigit(quote, precision);
+            if (digit === null) return;
+            feed.lastEpoch = epoch;
+            feed.seq += 1;
+            feed.digits = [...feed.digits.slice(Math.max(0, feed.digits.length - windowSize + 1)), digit];
+            feed.observedAt = epoch * 1000;
+            if (!feed.historyOk) {
+                // Held for the history merge — bounded to the tail the
+                // window can ever need.
+                feed.pendingLive = [...feed.pendingLive.slice(-64), { digit, epoch }];
+            }
+            feed.ticksSinceReown += 1;
+            const tracker = trackers.get(symbol);
+            if (tracker) {
+                // Adopt the CURRENT configured detection before observing
+                // (no-op when unchanged) — a settings change retunes the
+                // monitor's trackers exactly like the controller's.
+                const detection = configuredDetection();
+                const retunedTracker = setDtv2TrackerDetection(
+                    tracker,
+                    detection.patterns,
+                    detection.over,
+                    detection.under
+                );
+                trackers.set(symbol, observeDtv2Tick(retunedTracker, digit, feed.seq, feed.observedAt).tracker);
+            }
+            for (const listener of feed.listeners) {
+                listener({ type: 'tick', digit, tickId: feed.seq, observedAt: feed.observedAt });
+            }
+            publishMonitor();
+        };
+        type Dtv2Feed = NonNullable<ReturnType<typeof feeds.get>>;
+        /** Ticks ownership: one subscription per market; failures back
+         * off; the optimistic `owned` guard prevents duplicates. */
+        const ownTicks = (symbol: string, feed: Dtv2Feed): Promise<void> => {
+            const api = api_base.api;
+            if (!api) return Promise.resolve();
+            return (async () => {
+                try {
+                    const subscription = await api.send({ ticks: symbol, subscribe: 1 });
+                    if (cancelled || api_base.api !== api) {
+                        void Promise.resolve()
+                            .then(() => api.send({ forget: subscription?.subscription?.id }))
+                            .catch(() => undefined);
+                        // Release the optimistic ownership so the running
+                        // effect's ensure loop re-owns this feed on its next
+                        // pass (a re-run racing this in-flight own must not
+                        // strand it owned-but-unsubscribed).
+                        feed.owned = false;
+                        return;
+                    }
+                    const subscriptionId = subscription?.subscription?.id ?? null;
+                    if (!subscriptionId || subscription.error) throw new Error('subscribe');
+                    feed.subscriptionId = subscriptionId;
+                    feed.ownAttempts = 0;
+                    feed.ownNextAt = 0;
+                    feed.probePending = false;
+                    const first = readOuaOwnedTick(subscription, symbol, subscriptionId, feed.lastEpoch);
+                    if (first) acceptTick(symbol, first.quote, first.epoch);
+                    await loadHistory(symbol, feed);
+                } catch {
+                    if (cancelled || api_base.api !== api) return;
+                    feed.probePending = false;
+                    feed.owned = false;
+                    feed.ownAttempts += 1;
+                    feed.ownNextAt = Date.now() + dtv2InitBackoffMs(feed.ownAttempts);
+                }
+            })();
+        };
+        /** Authoritative history: pip-size fallback FIRST so live ticks
+         * are never rejected while history retries; the response merges
+         * with live ticks accepted during initialization. */
+        const loadHistory = (symbol: string, feed: Dtv2Feed): Promise<void> => {
+            const api = api_base.api;
+            if (!api) return Promise.resolve();
+            return (async () => {
+                try {
+                    const response: {
+                        error?: unknown;
+                        pip_size?: number;
+                        history?: {
+                            pip_size?: number;
+                            prices?: Array<number | string>;
+                            times?: Array<number | string>;
+                        };
+                    } = await api.send({
+                        ticks_history: symbol,
+                        count: windowSize,
+                        ...DTV2_HISTORY_REQUEST_SHAPE,
+                    });
+                    if (cancelled || api_base.api !== api) return;
+                    if (response?.error || !response?.history) throw new Error('history');
+                    const rawPrecision =
+                        response.pip_size ??
+                        response.history.pip_size ??
+                        dtv2PrecisionRef.current.get(symbol) ??
+                        (api_base.pip_sizes as Record<string, number> | undefined)?.[symbol];
+                    const precision = Number(rawPrecision);
+                    if (!Number.isInteger(precision) || precision < 0 || precision > 100) throw new Error('precision');
+                    const { digits, lastEpoch } = readOuaHistory(
+                        response.history.prices ?? [],
+                        response.history.times ?? [],
+                        windowSize,
+                        quote => extractRawDigit(quote, precision)
+                    );
+                    feed.precision = precision;
+                    dtv2PrecisionRef.current.set(symbol, precision);
+                    // Merge WITHOUT losing live ticks accepted during
+                    // initialization — chronological, deduped by epoch,
+                    // bounded to the window (the shared helper).
+                    const merged = dtv2MergeHistoryWithLive(digits, lastEpoch, feed.pendingLive, windowSize).digits;
+                    const mergedLastEpoch = dtv2MergeHistoryWithLive(
+                        digits,
+                        lastEpoch,
+                        feed.pendingLive,
+                        windowSize
+                    ).lastEpoch;
+                    feed.digits = merged;
+                    feed.lastEpoch = mergedLastEpoch;
+                    if (mergedLastEpoch !== null) feed.observedAt = Math.max(feed.observedAt, mergedLastEpoch * 1000);
+                    feed.historyOk = true;
+                    feed.historyAttempts = 0;
+                    feed.historyNextAt = 0;
+                    feed.pendingLive = [];
+                    // Seed the tracker (history context — no signals) with
+                    // the CONFIGURED detection.
+                    const detection = configuredDetection();
+                    trackers.set(
+                        symbol,
+                        createDtv2MarketTracker(symbol, windowSize, detection.patterns, detection.over, detection.under)
+                    );
+                    const tracker = trackers.get(symbol);
+                    if (tracker) {
+                        let cursor = -merged.length;
+                        let next = tracker;
+                        for (const digit of merged) {
+                            next = observeDtv2Tick(next, digit, cursor, feed.observedAt).tracker;
+                            cursor += 1;
+                        }
+                        trackers.set(symbol, next);
+                    }
+                    for (const listener of feed.listeners) {
+                        listener({ type: 'seed', digits: [...merged], observedAt: feed.observedAt });
+                    }
+                    publishMonitor(true);
+                } catch {
+                    if (cancelled || api_base.api !== api) return;
+                    feed.historyAttempts += 1;
+                    feed.historyNextAt = Date.now() + dtv2InitBackoffMs(feed.historyAttempts);
+                }
+            })();
+        };
+        const ensureFeed = (symbol: string): Promise<void> => {
+            let feed = feeds.get(symbol);
+            if (!feed) {
+                feed = {
+                    digits: [],
+                    observedAt: 0,
+                    precision: -1,
+                    lastEpoch: null,
+                    seq: 0,
+                    owned: false,
+                    subscriptionId: null,
+                    listeners: new Set(),
+                    close: () => {},
+                    historyOk: false,
+                    historyAttempts: 0,
+                    historyNextAt: 0,
+                    ownAttempts: 0,
+                    ownNextAt: 0,
+                    pendingLive: [],
+                    initPromise: null,
+                    reownedAt: 0,
+                    ticksSinceReown: 0,
+                    probePending: false,
+                    firstTickAt: 0,
+                };
+                feeds.set(symbol, feed);
+            }
+            if (!trackers.has(symbol)) {
+                const detection = configuredDetection();
+                trackers.set(
+                    symbol,
+                    createDtv2MarketTracker(symbol, windowSize, detection.patterns, detection.over, detection.under)
+                );
+            }
+            // Precision fallback: the app's authoritative pip-size map
+            // applies IMMEDIATELY — live ticks are never rejected while
+            // history is in flight or retrying.
+            if (feed.precision < 0) {
+                const known = dtv2PrecisionRef.current.get(symbol);
+                if (known !== undefined) feed.precision = known;
+                else {
+                    const pip = Number((api_base.pip_sizes as Record<string, number> | undefined)?.[symbol]);
+                    if (Number.isInteger(pip) && pip >= 0 && pip <= 100) feed.precision = pip;
+                }
+            }
+            if (!feed.owned) {
+                if (feed.initPromise && Date.now() < feed.ownNextAt) return feed.initPromise;
+                feed.owned = true;
+                // Stamp the ownership attempt: the watchdog's rescue
+                // predicate measures the age of an owned-but-unsubscribed
+                // feed from this moment (orphaned in-flight own detection).
+                feed.reownedAt = Date.now();
+                feed.initPromise = ownTicks(symbol, feed);
+                return feed.initPromise;
+            }
+            if (!feed.historyOk && Date.now() >= feed.historyNextAt) {
+                feed.initPromise = loadHistory(symbol, feed);
+                return feed.initPromise;
+            }
+            return feed.initPromise ?? Promise.resolve();
+        };
+        dtv2PublishMonitorRef.current = publishMonitor;
+        // Bounded initialization concurrency: ticks + history start in
+        // small overlapping groups with a short stagger — no unbounded
+        // burst, no head-of-line blocking.
+        const INIT_CONCURRENCY = 3;
+        const INIT_STAGGER_MS = 150;
+        const initQueue = eligible.map(market => market.symbol);
+        let activeInits = 0;
+        let initTimer: ReturnType<typeof setTimeout> | null = null;
+        const pumpInits = (): void => {
+            while (activeInits < INIT_CONCURRENCY && initQueue.length) {
+                const symbol = initQueue.shift() as string;
+                activeInits += 1;
+                void Promise.resolve()
+                    .then(() => ensureFeed(symbol))
+                    .catch(() => undefined)
+                    .finally(() => {
+                        activeInits -= 1;
+                        if (initQueue.length && !cancelled) initTimer = setTimeout(pumpInits, INIT_STAGGER_MS);
+                    });
+            }
+        };
+        pumpInits();
+        for (const symbol of [...feeds.keys()]) {
+            if (!eligible.some(market => market.symbol === symbol)) {
+                const feed = feeds.get(symbol);
+                if (feed?.subscriptionId)
+                    void Promise.resolve()
+                        .then(() => api_base.api?.send({ forget: feed.subscriptionId }))
+                        .catch(() => undefined);
+                feeds.delete(symbol);
+                trackers.delete(symbol);
+            }
+        }
+        publishMonitor(true);
+        const messageSubscription = api_base.api
+            ?.onMessage?.()
+            .subscribe(({ data }: { data: { subscription?: { id?: string }; error?: unknown; forget?: unknown } }) => {
+                if (cancelled) return;
+                if (data?.forget || data?.error) {
+                    for (const feed of feeds.values()) {
+                        if (feed.subscriptionId && data.subscription?.id === feed.subscriptionId) {
+                            for (const listener of feed.listeners) listener({ type: 'stale' });
+                            // Drop ownership so the watchdog RE-SUBSCRIBES
+                            // — with a short backoff, never a storm.
+                            feed.probePending = false;
+                            feed.owned = false;
+                            feed.subscriptionId = null;
+                            feed.ownAttempts += 1;
+                            feed.ownNextAt = Date.now() + dtv2InitBackoffMs(feed.ownAttempts);
+                            publishMonitor(true);
+                        }
+                    }
+                    return;
+                }
+                // The FULL message must reach readOuaOwnedTick — it
+                // verifies the subscription id (the existing scanner
+                // convention; see the Hybrid scanner's note above).
+                const tick = data as unknown as {
+                    subscription?: { id?: string };
+                    tick?: { symbol?: string; quote?: number | string; epoch?: number };
+                };
+                const symbol = tick?.tick?.symbol;
+                if (!symbol) return;
+                const feed = feeds.get(symbol);
+                if (!feed?.subscriptionId) return;
+                const owned = readOuaOwnedTick(
+                    data as unknown as Parameters<typeof readOuaOwnedTick>[0],
+                    symbol,
+                    feed.subscriptionId,
+                    feed.lastEpoch
+                );
+                if (owned) acceptTick(symbol, owned.quote, owned.epoch);
+            });
+        // Subscription watchdog — every 5s: freshness probes for silently
+        // dead owned streams + bounded ensureFeed retries, and the
+        // reconnect listener restoration (a replaced shared socket loses
+        // every server-side subscription; ownership drops and a bounded
+        // stagger re-subscribes — the SAME discipline as the Hybrid
+        // scanner above).
+        let wiredConnection: EventTarget | null = null;
+        const onSocketOpen = (): void => {
+            if (cancelled) return;
+            let index = 0;
+            for (const market of eligible) {
+                const feed = feeds.get(market.symbol);
+                if (!feed?.owned) continue;
+                feed.owned = false;
+                feed.subscriptionId = null;
+                feed.reownedAt = 0;
+                feed.ticksSinceReown = 0;
+                feed.probePending = false;
+                feed.ownNextAt = Date.now() + index * 200;
+                index += 1;
+            }
+            if (index > 0) publishMonitor(true);
+        };
+        const watchdog = setInterval(() => {
+            if (cancelled) return;
+            const currentConnection = (api_base.api?.connection ?? null) as EventTarget | null;
+            if (currentConnection && currentConnection !== wiredConnection) {
+                if (wiredConnection) {
+                    for (const market of eligible) {
+                        const feed = feeds.get(market.symbol);
+                        if (feed?.owned) for (const listener of feed.listeners) listener({ type: 'stale' });
+                    }
+                    onSocketOpen();
+                }
+                currentConnection.addEventListener('open', onSocketOpen);
+                wiredConnection = currentConnection;
+            }
+            const now = Date.now();
+            for (const market of eligible) {
+                const feed = feeds.get(market.symbol);
+                if (feed && dtv2NeedsOwnershipRescue(feed, now)) {
+                    // Owned but never subscribed: the in-flight own was
+                    // orphaned (connection swap mid-own / an effect re-run
+                    // racing the epoch bump) — a state ensureFeed cannot
+                    // recover on its own (it only owns feeds whose `owned`
+                    // flag is false) and the freshness re-own cannot see
+                    // (it requires a subscriptionId). Drop ownership; the
+                    // ensure loop below re-subscribes under the existing
+                    // bounded backoff — no storm, no frozen market.
+                    feed.owned = false;
+                    feed.probePending = false;
+                    publishMonitor(true);
+                }
+            }
+            for (const market of eligible) {
+                const feed = feeds.get(market.symbol);
+                if (feed && dtv2NeedsFreshnessReown(feed, now)) {
+                    for (const listener of feed.listeners) listener({ type: 'stale' });
+                    void Promise.resolve()
+                        .then(() => api_base.api?.send({ forget: feed.subscriptionId }))
+                        .catch(() => undefined);
+                    feed.owned = false;
+                    feed.subscriptionId = null;
+                    feed.probePending = true;
+                    feed.ownNextAt = now;
+                    feed.reownedAt = now;
+                    feed.ticksSinceReown = 0;
+                    publishMonitor(true);
+                    void ensureFeed(market.symbol).catch(() => undefined);
+                }
+            }
+            for (const market of eligible) void ensureFeed(market.symbol).catch(() => undefined);
+        }, 5_000);
+        // Staleness-driven monitor refresh: publish ONLY when some
+        // enabled market's stale flag changed — zero render churn while
+        // nothing changes.
+        let lastStaleKey = '';
+        const stalenessPublisher = setInterval(() => {
+            if (cancelled) return;
+            const now = Date.now();
+            const enabledSymbols = new Set(eligible.map(market => market.symbol));
+            const parts: string[] = [];
+            for (const [symbol, tracker] of trackers) {
+                if (!enabledSymbols.has(symbol)) continue;
+                const stale = (tracker.observedAt ?? 0) > 0 && now - tracker.observedAt > DTV2_STALE_MS;
+                parts.push(`${symbol}:${stale ? 1 : 0}`);
+            }
+            const key = parts.sort().join('|');
+            if (key !== lastStaleKey) {
+                lastStaleKey = key;
+                publishMonitor(true);
+            }
+        }, 1_000);
+        return () => {
+            cancelled = true;
+            clearInterval(watchdog);
+            clearInterval(stalenessPublisher);
+            wiredConnection?.removeEventListener('open', onSocketOpen);
+            if (initTimer) clearTimeout(initTimer);
+            if (dtv2PublishMonitorRef.current === publishMonitor) dtv2PublishMonitorRef.current = null;
+            try {
+                messageSubscription?.unsubscribe?.();
+            } catch {
+                /* best-effort */
+            }
+            // Intra-V2 re-runs (Start/Reset bump the feed epoch; tick-count
+            // or market-list changes) KEEP healthy feeds: the next effect
+            // instance adopts them through the SAME registry without
+            // re-subscribing or re-fetching history. The old unconditional
+            // forget + re-own burst re-issued 2×N API requests on EVERY
+            // Start, tripped the API's rate limits, and starved markets
+            // into 'Insufficient Data' / 'Disconnected' flapping. Tool
+            // switches and unmount still release everything.
+            if (dtv2MonitorMountedRef.current && contractTypeRef.current === 'digit_trading_automation_v2') return;
+            for (const feed of feeds.values()) {
+                if (feed.subscriptionId)
+                    void Promise.resolve()
+                        .then(() => api_base.api?.send({ forget: feed.subscriptionId }))
+                        .catch(() => undefined);
+                feed.owned = false;
+                feed.subscriptionId = null;
+            }
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [contractType, tickCount, dtv2FeedEpoch, digitMarkets, getDtv2EligibleMarkets]);
+
+    // Digit Trading Automation V2 — detection retune + monitor republish.
+    // When the user edits the patterns or the Over/Under digit sets, the
+    // lab-side monitor trackers adopt the new detection IMMEDIATELY (the
+    // streak counters recompute from each market's own window; a disabled
+    // pattern invalidates an arm captured under it) and the rows publish
+    // at once — no wait for the next tick.
+    useEffect(() => {
+        if (contractType !== 'digit_trading_automation_v2') return;
+        const detection = readDtv2Config(configsRef.current.digit_trading_automation_v2);
+        const trackers = dtv2TrackersRef.current;
+        for (const [symbol, tracker] of [...trackers]) {
+            trackers.set(symbol, setDtv2TrackerDetection(tracker, detection.patterns, detection.over, detection.under));
+        }
+        dtv2PublishMonitorRef.current?.(true);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [contractType, configs.digit_trading_automation_v2]);
 
     // Prediction settings → detection retune. When the user changes
     // either prediction, EVERY market's tracker adopts the new ranges
@@ -4751,6 +5836,12 @@ const DigitTradingLabInner = () => {
 
     // Config updater — updates BOTH state AND ref immediately so fireTrade
     // always reads the latest config on the next tick, even mid-session.
+    // BIDIRECTIONAL SYNC (MASTER INTEGRATION §3.2): every lab-side family
+    // configuration edit also propagates into bubble-lab-config (tagged
+    // 'lab'). Value-equal echoes are a no-op inside the store, so the
+    // lab→bubble→lab chain always terminates; active runs are unaffected —
+    // bubble-origin runs read their FROZEN snapshot and lab-origin runs keep
+    // the established live-config edit semantics.
     const updateConfig = useCallback((ct: DigitContractType, patch: Partial<ContractTypeConfig>) => {
         setConfigs(prev => {
             const next = { ...prev, [ct]: { ...prev[ct], ...patch } };
@@ -4759,6 +5850,11 @@ const DigitTradingLabInner = () => {
             configsRef.current = next;
             return next;
         });
+        try {
+            applyLabFamilyPatch(ct, patch);
+        } catch {
+            /* configuration sync is best-effort — the lab's own edit stands */
+        }
     }, []);
 
     // ── Step Index Hedging Automation bridge (Rise/Fall contract) ──
@@ -4839,7 +5935,7 @@ const DigitTradingLabInner = () => {
                     manualSymbolRef.current = signal.symbol;
                     selectedMarketSymbolRef.current = signal.symbol;
                     setSelectedMarketSymbol(signal.symbol);
-                    chart_store?.onSymbolChange(signal.symbol);
+                    switchMarketProgrammatically(signal.symbol);
                 }
                 // Execute through the existing pipeline — start the run if it is
                 // not running (zero-delay first trade is startTrading's own
@@ -4969,7 +6065,7 @@ const DigitTradingLabInner = () => {
             matchesLastTriggerRevisionRef.current = -1;
             matchesSequenceAttemptsRef.current = 0;
             matchesSequencePlanRef.current = null;
-            chart_store?.onSymbolChange(result.symbol);
+            switchMarketProgrammatically(result.symbol);
             if (
                 result.qualifies &&
                 configsRef.current.matches_tool.matchesScannerAutoExecute &&
@@ -5009,7 +6105,7 @@ const DigitTradingLabInner = () => {
             differsSequenceAttemptsRef.current = 0;
             differsSequencePlanRef.current = null;
             differsPreviousTickDigitRef.current = null;
-            chart_store?.onSymbolChange(result.symbol);
+            switchMarketProgrammatically(result.symbol);
             if (
                 result.qualified &&
                 !result.leastIsTied &&
@@ -5060,7 +6156,7 @@ const DigitTradingLabInner = () => {
             oupSequenceAttemptsRef.current = 0;
             oupSequencePlanRef.current = null;
             oupPreviousTickDigitRef.current = null;
-            chart_store?.onSymbolChange(result.symbol);
+            switchMarketProgrammatically(result.symbol);
             if (
                 result.qualified &&
                 !isIgnored &&
@@ -5157,7 +6253,7 @@ const DigitTradingLabInner = () => {
                         manualSymbolRef.current = symbol;
                         selectedMarketSymbolRef.current = symbol;
                         setSelectedMarketSymbol(symbol);
-                        chart_store?.onSymbolChange(symbol);
+                        switchMarketProgrammatically(symbol);
                     }
                     return;
                 }
@@ -5183,7 +6279,7 @@ const DigitTradingLabInner = () => {
                 manualSymbolRef.current = symbol;
                 selectedMarketSymbolRef.current = symbol;
                 setSelectedMarketSymbol(symbol);
-                chart_store?.onSymbolChange(symbol);
+                switchMarketProgrammatically(symbol);
                 return;
             }
             const targetSides: OuaSide[] =
@@ -5255,10 +6351,131 @@ const DigitTradingLabInner = () => {
             // Reset the hedge-run counter — a new market starts a fresh
             // 2-hedge throttle window (in hedging + auto-execute mode).
             hltHedgeRunCountRef.current = 0;
-            chart_store?.onSymbolChange(symbol);
+            switchMarketProgrammatically(symbol);
         },
-        [chart_store]
+        [chart_store, switchMarketProgrammatically]
     );
+
+    // ── Rise/Fall Boom and Crash Indices ──────────────────────────────────
+    // A surgical sibling of Rise/Fall: its own contract key, config, session
+    // and hedge-leg state. The one thing it shares with every other contract
+    // is the lab's active market (all contracts read the same quote stream),
+    // so it keeps its own remembered Boom/Crash market, applies it to that
+    // stream on entry and restores the previous market on leave. It never
+    // changes the active market while any strategy is running.
+    const boomCrashConfig = configs[RISE_FALL_BOOM_CRASH];
+    // Bubble Lab's OWN selection can trade Rise/Fall Boom & Crash
+    // independently of this page's card (MASTER PRECISION AUDIT §1). The
+    // provider capability list is the same public discovery the card uses —
+    // run it whenever EITHER surface selects the contract (or its run is
+    // active), so Bubble Lab's market list and duration capability stay
+    // live even when this page shows another tool.
+    const bubbleSelectedContractForDiscovery = useSyncExternalStore(
+        subscribeBubbleLabConfig,
+        () => getBubbleLabConfigState().contractType
+    );
+    const boomCrashDiscoveryActive =
+        contractType === RISE_FALL_BOOM_CRASH ||
+        bubbleSelectedContractForDiscovery === RISE_FALL_BOOM_CRASH ||
+        sessions[RISE_FALL_BOOM_CRASH].isRunning;
+    const boomCrashDiscoveryState = useBoomCrashDiscovery(boomCrashDiscoveryActive, client.loginid);
+    const boomCrashDiscoveryRef = useRef(boomCrashDiscoveryState);
+    boomCrashDiscoveryRef.current = boomCrashDiscoveryState;
+    // The run that already got the "waiting for verification" note.
+    const boomCrashWaitNotedRunRef = useRef<string | null>(null);
+    // The lab market that was active before this interface switched it.
+    const boomCrashRestoreMarketRef = useRef<string | null>(null);
+    const boomCrashSwitchLocked = (Object.keys(sessions) as DigitContractType[]).some(
+        key => sessions[key].isRunning || runningLoopRef.current[key]
+    );
+
+    const applyBoomCrashMarket = useCallback(
+        (symbol: string) => {
+            if (!symbol) return;
+            manualSymbolRef.current = symbol;
+            selectedMarketSymbolRef.current = symbol;
+            setSelectedMarketSymbol(symbol);
+            switchMarketProgrammatically(symbol);
+        },
+        [switchMarketProgrammatically]
+    );
+
+    // The user's choice: remembered for this interface, then applied.
+    const selectBoomCrashMarket = useCallback(
+        (symbol: string) => {
+            if (!symbol) return;
+            updateConfig(RISE_FALL_BOOM_CRASH, { boomCrashMarketSymbol: symbol });
+            applyBoomCrashMarket(symbol);
+        },
+        [applyBoomCrashMarket, updateConfig]
+    );
+
+    // Enter: apply the remembered (else the first eligible) Boom/Crash market
+    // to the shared stream — never while any strategy is running.
+    useEffect(() => {
+        if (contractType !== RISE_FALL_BOOM_CRASH || boomCrashSwitchLocked) return;
+        const eligible = boomCrashDiscoveryRef.current.markets;
+        if (!eligible.length) return;
+        const central = selectedMarketSymbolRef.current || chart_store?.symbol || '';
+        const remembered = configsRef.current[RISE_FALL_BOOM_CRASH].boomCrashMarketSymbol;
+        const target =
+            eligible.find(market => market.symbol === remembered) ||
+            eligible.find(market => market.symbol === central) ||
+            eligible[0];
+        if (target.symbol !== central) {
+            if (boomCrashRestoreMarketRef.current === null && central) {
+                boomCrashRestoreMarketRef.current = central;
+            }
+            applyBoomCrashMarket(target.symbol);
+        }
+        if (remembered !== target.symbol) updateConfig(RISE_FALL_BOOM_CRASH, { boomCrashMarketSymbol: target.symbol });
+    }, [contractType, boomCrashSwitchLocked, boomCrashDiscoveryState, applyBoomCrashMarket, updateConfig]);
+
+    // Leave: put the previous market back — only if nothing runs and nothing
+    // else changed the shared market in the meantime.
+    useEffect(() => {
+        if (contractType === RISE_FALL_BOOM_CRASH) return;
+        const restore = boomCrashRestoreMarketRef.current;
+        boomCrashRestoreMarketRef.current = null;
+        if (!restore || boomCrashSwitchLocked) return;
+        const central = selectedMarketSymbolRef.current || chart_store?.symbol || '';
+        if (central !== configsRef.current[RISE_FALL_BOOM_CRASH].boomCrashMarketSymbol) return;
+        applyBoomCrashMarket(restore);
+    }, [contractType, boomCrashSwitchLocked, applyBoomCrashMarket]);
+
+    // Duration: the market's advertised minimum on first selection and on
+    // market change; kept while valid; re-aligned with a notice when the
+    // provider's metadata no longer allows it. Never clamped silently.
+    useEffect(() => {
+        if (contractType !== RISE_FALL_BOOM_CRASH) return;
+        const market =
+            boomCrashDiscoveryRef.current.markets.find(entry => entry.symbol === selectedMarketSymbol) || null;
+        if (!market) return;
+        const result = reconcileBoomCrashDuration(market, configsRef.current[RISE_FALL_BOOM_CRASH]);
+        if (result.kind === 'update') {
+            updateConfig(RISE_FALL_BOOM_CRASH, result.patch);
+            if (result.notice) safeEmit('ui.log.notify', { message: result.notice });
+        }
+    }, [
+        contractType,
+        selectedMarketSymbol,
+        boomCrashDiscoveryState,
+        boomCrashConfig.prediction,
+        boomCrashConfig.riseFallHedging,
+        updateConfig,
+    ]);
+
+    const boomCrashGate =
+        contractType === RISE_FALL_BOOM_CRASH
+            ? evaluateBoomCrashTradeGate(boomCrashDiscoveryState, selectedMarketSymbol, boomCrashConfig)
+            : null;
+    const boomCrashDurationRanges =
+        contractType === RISE_FALL_BOOM_CRASH
+            ? getBoomCrashRangesForConfig(
+                  boomCrashDiscoveryState.markets.find(entry => entry.symbol === selectedMarketSymbol) || null,
+                  boomCrashConfig
+              )
+            : null;
 
     // Auto Market Monitor (Over/Under contract) — SELECTION ONLY. Clicking
     // a ranked monitor market routes through the lab's existing
@@ -5272,9 +6489,9 @@ const DigitTradingLabInner = () => {
             manualSymbolRef.current = symbol;
             selectedMarketSymbolRef.current = symbol;
             setSelectedMarketSymbol(symbol);
-            chart_store?.onSymbolChange(symbol);
+            switchMarketProgrammatically(symbol);
         },
-        [chart_store]
+        [switchMarketProgrammatically]
     );
 
     useEffect(() => {
@@ -5925,7 +7142,8 @@ const DigitTradingLabInner = () => {
                 hedgeBatchRunIdRef.current = null;
                 hedgeBatchInFlightRef.current = false;
             };
-            const config = configsRef.current[ct];
+            // MASTER PRECISION AUDIT §1 — frozen config for bubble-origin runs.
+            const config = runContext.runConfig?.config ?? configsRef.current[ct];
             const selectedStrategies = getSelectedExecutionStrategies(
                 strategiesRef.current,
                 strategyExecutionSettingsRef.current
@@ -6016,6 +7234,11 @@ const DigitTradingLabInner = () => {
             const successfulLegs = results
                 .map((result, index) => ({ result, strategy: selectedStrategies[index], params: params[index] }))
                 .filter(leg => !leg.result.error && leg.result.contract_id);
+            // Bubble Lab independent history scope (audit §4).
+            recordBubbleOwnedContracts(
+                ct,
+                successfulLegs.map(leg => leg.result.contract_id)
+            );
 
             // Purchased legs are REAL MONEY: even if the run was stopped while
             // the batch was in flight, every purchased leg is journaled, drawn
@@ -6152,9 +7375,11 @@ const DigitTradingLabInner = () => {
                 // pollutes a fresh session.
                 if (!isRunActive(ct, generation, runId)) return;
                 const balance = parseFloat(client.balance) || 0;
+                // Frozen run config for bubble-origin runs (audit §1).
+                const hedgeConfig = runContext.runConfig?.config ?? configsRef.current[ct];
                 const hedgeUpdate = applyHedgeBatchResults(
                     settledProfits,
-                    configsRef.current[ct],
+                    hedgeConfig,
                     strategyLegSessionsRef.current,
                     hedgeCyclePnlRef.current,
                     balance
@@ -6174,7 +7399,7 @@ const DigitTradingLabInner = () => {
                 // of all legs is positive, regardless of settlement order or
                 // which leg is first. Money management per leg is untouched.
                 const riskConfig: ContractTypeConfig = {
-                    ...configsRef.current[ct],
+                    ...hedgeConfig,
                     mmType: 'none',
                     activationTrigger: null,
                     takeProfit: 0,
@@ -6185,7 +7410,7 @@ const DigitTradingLabInner = () => {
                 Object.values(settledProfits).forEach(profit => {
                     aggregate = processTradeResult(profit, riskConfig, aggregate).session;
                 });
-                const batchRiskStops = evaluateSessionRiskStops(configsRef.current[ct], aggregate);
+                const batchRiskStops = evaluateSessionRiskStops(hedgeConfig, aggregate);
                 const stopReason: string | null = batchRiskStops.shouldStop ? batchRiskStops.stopReason : null;
                 aggregate.currentStake = Object.values(hedgeUpdate.legSessions).reduce(
                     (total, leg) => total + leg.currentStake,
@@ -6234,7 +7459,7 @@ const DigitTradingLabInner = () => {
                     }
                     return;
                 }
-                const speed = configsRef.current[ct].tickSpeed;
+                const speed = hedgeConfig.tickSpeed;
                 if (speed !== 'fast') scheduleTrade(ct, generation, getTickDelay(speed));
             };
 
@@ -6251,7 +7476,14 @@ const DigitTradingLabInner = () => {
                         settledProfits[strategy.id] = profit;
                         settledContracts[strategy.id] = settledContract;
                         const isWin = profit > 0;
-                        playSettlementSound(profit, settlementSoundsEnabledRef.current);
+                        playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                            bubbleOwned: Boolean(bubbleOwnedRunRef.current[ct]),
+                            dedupeKey: String(
+                                (settledContract as { contract_id?: unknown } | null)?.contract_id ??
+                                    result?.contract_id ??
+                                    ''
+                            ),
+                        });
                         if (settledContract) {
                             publishHedgeContract({
                                 ...settledContract,
@@ -6395,7 +7627,6 @@ const DigitTradingLabInner = () => {
             if (ct === 'strategy_builder' || ct === 'high_low_tick' || !config.entryPoint.enabled) return true;
             const entry = config.entryPoint;
             const numericQuotes = quotesRef.current.map(Number).filter(Number.isFinite);
-            const latestQuote = numericQuotes[numericQuotes.length - 1];
             const liveDigits = (
                 digitsRef.current.length
                     ? digitsRef.current
@@ -6469,17 +7700,26 @@ const DigitTradingLabInner = () => {
                         granularity,
                         adjust_start_time: 1,
                     });
-                    const now = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
+                    // LIVE local epoch — common.server_time stays frozen
+                    // until/if the boot time response lands, which made this
+                    // closure filter drop every recent candle and silently
+                    // disable the whole Closed Candles trigger.
+                    const now = Math.floor(Date.now() / 1000);
                     const closed = (Array.isArray(response?.candles) ? response.candles : [])
                         .filter((candle: any) => Number(candle.epoch) + granularity <= now)
                         .slice(-Math.max(1, entry.candleCount));
                     const direction = entry.candleDirection;
+                    // 'any' removes the bullish-versus-bearish restriction
+                    // while every other condition (count, closure) still
+                    // applies — a doji keeps failing bullish and bearish.
                     matched =
                         closed.length === Math.max(1, entry.candleCount) &&
                         closed.every((candle: any) =>
                             direction === 'bullish'
                                 ? Number(candle.close) > Number(candle.open)
-                                : Number(candle.close) < Number(candle.open)
+                                : direction === 'bearish'
+                                  ? Number(candle.close) < Number(candle.open)
+                                  : true
                         );
                 } catch {
                     matched = false;
@@ -6492,119 +7732,161 @@ const DigitTradingLabInner = () => {
                 return true;
             }
 
-            const isFavourable = (digit: number, previousQuote: number, quote: number): boolean => {
-                switch (config.prediction) {
-                    case 'over':
-                        return digit > barrierRef.current;
-                    case 'under':
-                        return digit < barrierRef.current;
-                    case 'matches':
-                        return digit === barrierRef.current;
-                    case 'differs':
-                        return digit !== barrierRef.current;
-                    case 'even':
-                        return digit % 2 === 0;
-                    case 'odd':
-                        return digit % 2 !== 0;
-                    case 'rise':
-                    case 'only_ups':
-                        return quote > previousQuote;
-                    case 'fall':
-                    case 'only_downs':
-                        return quote < previousQuote;
-                    default:
+            // ─── Candle Sniper Entry ───
+            // Event-driven candle-boundary entries (REPLACED the retired
+            // Smart Trigger adaptive learner). Opening Candle mode fires
+            // at the candle boundary itself — as soon as the current
+            // candle closes, which IS the opening of the new candle; the
+            // eligible window is the boundary second only, never a wait
+            // into the new candle. Closed Candle mode fires in the FINAL
+            // second of the current candle (never the next candle's first
+            // second), qualifying on the latest N genuinely completed
+            // candles (Bullish, Bearish or Any). Eligibility only GATES
+            // the purchase: the event is consumed when the purchase is
+            // actually SUBMITTED (see fireTrade), so a purchase that is
+            // temporarily not permitted (in-flight or settlement wait)
+            // retries within its single-second window — the same
+            // take-the-trade behaviour as the default bot's synchronized
+            // entry. A window that expired never trades late; the engine
+            // simply waits for the next candle boundary (a past epoch can
+            // never re-qualify).
+            // The clock is the LIVE local epoch: the core store's
+            // common.server_time stays frozen until the boot time response
+            // lands (and freezes again if that call errors), which silently
+            // froze both the countdown and the boundary detection — every
+            // opening looked "missed" and nothing ever traded.
+            if (entry.mode === 'sniper' && api_base?.api) {
+                const granularity = resolveSniperGranularity(entry.candleTimeframe, entry.candleTimeframeUnit);
+                const now = Math.floor(Date.now() / 1000);
+
+                if (entry.sniperMode === 'opening') {
+                    const verdict = evaluateSniperOpening(
+                        now,
+                        granularity,
+                        fixedEntrySniperOpenEpochRef.current[ct] ?? null
+                    );
+                    if (verdict.decision !== 'eligible') return false;
+                    // Stage the event for consumption AT submission.
+                    fixedEntrySniperCandidateRef.current[ct] = { kind: 'opening', epoch: verdict.openEpoch };
+                    return true;
+                }
+
+                // Closed Candle mode — execute in the FINAL SECOND of the
+                // CURRENT candle (never the next candle's first second),
+                // qualifying on the latest N genuinely completed candles
+                // (the forming candle is always excluded). One candle-
+                // history download per candle period (bucketed by the
+                // forming candle's opening epoch), never per poll.
+                const bucket = Math.floor(now / granularity);
+                const cache = fixedEntrySniperCandleCacheRef.current[ct];
+                let closedCandles: SniperCandle[] =
+                    cache && cache.bucket === bucket && cache.symbol === symbol ? cache.candles : [];
+                if (!cache || cache.bucket !== bucket || cache.symbol !== symbol) {
+                    try {
+                        const response: any = await api_base.api.send({
+                            ticks_history: symbol,
+                            end: 'latest',
+                            style: 'candles',
+                            count: Math.max(2, entry.candleCount + 1),
+                            granularity,
+                            adjust_start_time: 1,
+                        });
+                        closedCandles = ((Array.isArray(response?.candles) ? response.candles : []) as any[])
+                            .filter((candle: any) => Number(candle.epoch) + granularity <= now)
+                            .map((candle: any) => ({
+                                epoch: Number(candle.epoch),
+                                open: Number(candle.open),
+                                close: Number(candle.close),
+                            }));
+                        fixedEntrySniperCandleCacheRef.current[ct] = { bucket, symbol, candles: closedCandles };
+                    } catch {
                         return false;
+                    }
                 }
-            };
-            const parityContext = (digits: number[]): string | null => {
-                if (!digits.length) return null;
-                const parity = Math.abs(digits[digits.length - 1] % 2);
-                let streak = 1;
-                for (let index = digits.length - 2; index >= 0 && streak < 20; index -= 1) {
-                    if (Math.abs(digits[index] % 2) !== parity) break;
-                    streak += 1;
+                const verdict = evaluateSniperClosed(
+                    closedCandles,
+                    entry.candleDirection,
+                    entry.candleCount,
+                    now,
+                    granularity,
+                    fixedEntrySniperClosedEpochRef.current[ct] ?? null
+                );
+                if (verdict.decision === 'stale') {
+                    // A candle period was missed while disconnected — skip
+                    // the window silently; never a late trade after
+                    // reconnects.
+                    return false;
                 }
-                return `parity:${parity}:${streak}`;
-            };
-            const movementContext = (prices: number[]): string | null => {
-                if (prices.length < 2) return null;
-                const lastDirection =
-                    prices[prices.length - 1] > prices[prices.length - 2]
-                        ? 'rise'
-                        : prices[prices.length - 1] < prices[prices.length - 2]
-                          ? 'fall'
-                          : 'flat';
-                if (lastDirection === 'flat') return null;
-                let streak = 1;
-                for (let index = prices.length - 2; index > 0 && streak < 20; index -= 1) {
-                    const direction =
-                        prices[index] > prices[index - 1]
-                            ? 'rise'
-                            : prices[index] < prices[index - 1]
-                              ? 'fall'
-                              : 'flat';
-                    if (direction !== lastDirection) break;
-                    streak += 1;
-                }
-                return `movement:${lastDirection}:${streak}`;
-            };
-            const contextFor = (digits: number[], prices: number[]): string | null => {
-                if (ct === 'over_under' || ct === 'matches_differs') {
-                    return digits.length ? `digit:${digits[digits.length - 1]}` : null;
-                }
-                if (ct === 'even_odd') return parityContext(digits);
-                return movementContext(prices);
-            };
-
-            const now = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
-            const existing = fixedEntrySmartStateRef.current[ct];
-            const state =
-                !existing || existing.symbol !== symbol
-                    ? {
-                          symbol,
-                          startedAt: now,
-                          lastRevision: -1,
-                          previousContext: null,
-                          transitions: {},
-                          armedContext: null,
-                      }
-                    : existing;
-            if (state.lastRevision === revision) return false;
-
-            const currentContext = contextFor(liveDigits, numericQuotes);
-            if (state.armedContext && currentContext === state.armedContext) {
-                delete fixedEntrySmartStateRef.current[ct];
+                if (verdict.decision !== 'eligible') return false;
+                // Stage the closing window (identified by the current
+                // candle's opening epoch) for consumption AT submission —
+                // a blocked purchase retries within the final second and
+                // the window is never replayed afterwards.
+                fixedEntrySniperCandidateRef.current[ct] = { kind: 'closed', epoch: verdict.entryEpoch };
                 return true;
             }
-            state.lastRevision = revision;
 
-            const priorDigits = liveDigits.slice(0, -1);
-            const priorQuotes = numericQuotes.slice(0, -1);
-            const precedingContext = contextFor(priorDigits, priorQuotes);
-            if (precedingContext && latestDigit !== null && numericQuotes.length >= 2) {
-                const transition = state.transitions[precedingContext] || { favourable: 0, total: 0 };
-                transition.total += 1;
-                if (isFavourable(latestDigit, numericQuotes[numericQuotes.length - 2], latestQuote)) {
-                    transition.favourable += 1;
-                }
-                state.transitions[precedingContext] = transition;
-            }
-            state.previousContext = currentContext;
-
-            if (now - state.startedAt >= Math.max(5, entry.analysisWindowSeconds)) {
-                const candidates = Object.entries(state.transitions)
-                    .filter(([, sample]) => sample.total >= 2 && sample.favourable > 0)
-                    .sort((left, right) => {
-                        const leftScore = (left[1].favourable + 1) / (left[1].total + 2);
-                        const rightScore = (right[1].favourable + 1) / (right[1].total + 2);
-                        return rightScore - leftScore || right[1].total - left[1].total;
-                    });
-                state.armedContext = candidates[0]?.[0] || null;
-                state.startedAt = now;
-                state.transitions = {};
-            }
-            fixedEntrySmartStateRef.current[ct] = state;
             return false;
+        },
+        [common]
+    );
+
+    // ─── Candle Sniper Entry: live countdown ───
+    // While a sniper-configured run waits for its next candle event, a
+    // one-second interval keeps ONE journal line updated in place (the
+    // same replace_key pattern as the Purchase Timing countdown): Opening
+    // Candle mode counts down to the next opening; Closed Candle mode
+    // counts down to the CURRENT candle's final second (the execution
+    // window) with qualification progress. The line is pure information —
+    // purchases are gated solely by the execution mode (first signal only
+    // under Back to back, every trade under Check conditions each trade) —
+    // and once created it keeps ticking until the run ends, the view
+    // changes, or the Entry Point is switched off. The interval reads the
+    // live config each tick, so a timeframe or mode change is reflected
+    // immediately and countdowns never go negative or drift.
+    const ensureSniperCountdown = useCallback(
+        (ct: DigitContractType, generation: number, runId: string) => {
+            if (fixedEntrySniperCountdownRef.current[ct]) return;
+            const countdown = setInterval(() => {
+                const entry = configsRef.current[ct]?.entryPoint;
+                if (
+                    !entry?.enabled ||
+                    entry.mode !== 'sniper' ||
+                    !isRunActive(ct, generation, runId) ||
+                    contractTypeRef.current !== ct
+                ) {
+                    clearInterval(countdown);
+                    delete fixedEntrySniperCountdownRef.current[ct];
+                    return;
+                }
+                const granularity = resolveSniperGranularity(entry.candleTimeframe, entry.candleTimeframeUnit);
+                const intervalLabel = formatSniperInterval(granularity);
+                // Live local epoch — common.server_time can stay frozen
+                // until/if the boot time response lands (same reason the
+                // Purchase Timing countdown uses Date.now).
+                const now = Math.floor(Date.now() / 1000);
+                const secondsToBoundary = Math.max(0, granularity - (now % granularity));
+                if (entry.sniperMode === 'opening') {
+                    safeEmit('ui.log.notify', {
+                        message: `Candle Sniper (${intervalLabel} candles, Opening Candle): next opening in ${secondsToBoundary}s — session active.`,
+                        replace_key: `sniper-countdown:${ct}`,
+                    });
+                    return;
+                }
+                const cache = fixedEntrySniperCandleCacheRef.current[ct];
+                const closed = cache ? cache.candles.filter(candle => candle.epoch + granularity <= now) : [];
+                const qualifying = getSniperQualifyingCount(
+                    closed,
+                    entry.candleDirection,
+                    Math.max(1, entry.candleCount)
+                );
+                safeEmit('ui.log.notify', {
+                    message: `Candle Sniper (${intervalLabel} candles, Closed Candle): ${qualifying}/${Math.max(1, entry.candleCount)} candles qualified — current candle closes in ${secondsToBoundary}s — session active.`,
+                    replace_key: `sniper-countdown:${ct}`,
+                });
+            }, 1000);
+            fixedEntrySniperCountdownRef.current[ct] = countdown;
+            runIntervalsRef.current[ct].add(countdown);
         },
         [common]
     );
@@ -6725,14 +8007,20 @@ const DigitTradingLabInner = () => {
             const runContext = runContextRef.current[ct];
             if (!runContext || !isRunActive(ct, generation, runContext.id)) return;
             const runId = runContext.id;
-            const config = configsRef.current[ct];
+            // MASTER PRECISION AUDIT §1 — a bubble-origin run resolves its
+            // config/barrier/symbol from the FROZEN run configuration; the
+            // lab's own runs keep reading the live shared state exactly as
+            // before (runConfig undefined → identical semantics).
+            const runConfig = runContext.runConfig;
+            const config = runConfig?.config ?? configsRef.current[ct];
             const session = sessionsRef.current[ct];
-            let currentBarrier = barrierRef.current;
+            let currentBarrier = runConfig ? runConfig.barrier : barrierRef.current;
             // Prefer manualSymbolRef (immune to updateSymbol() clobber) then
             // selectedMarketSymbolRef, then live store value. Auto-market modes
             // override tradeSymbol later via resolved.symbol.
             let tradeSymbol =
-                manualSymbolRef.current || selectedMarketSymbolRef.current || chart_store?.symbol || 'R_100';
+                runConfig?.symbol ??
+                (manualSymbolRef.current || selectedMarketSymbolRef.current || chart_store?.symbol || 'R_100');
             let prediction = config.prediction;
             let tradeDuration = config.purchaseDuration;
             let rankedBarrierResolved = false;
@@ -6770,7 +8058,7 @@ const DigitTradingLabInner = () => {
             // per tick in Fast mode, still gated by their own decision logic
             // (scanner locks, sequence plans, entry triggers) inside fireTrade.
             // Normal and Medium are result-serial for every type; their
-            // difference is the post-settlement pause (1.2 s vs 0 s).
+            // difference is the post-settlement pause (1 s vs 0 s).
             const canOverlapContracts = isFast
                 ? true
                 : ct === 'matches_tool' ||
@@ -6807,6 +8095,33 @@ const DigitTradingLabInner = () => {
             // window. Invalid selections never reach the Deriv proposal API;
             // they surface through the existing error notification path so no
             // malformed request is sent.
+            // Rise/Fall Boom and Crash Indices — the single purchase gate of
+            // that interface: the market must be one Deriv currently offers
+            // for standard Rise/Fall, re-verified recently, with the chosen
+            // direction(s) and a duration inside the provider's bounds.
+            // Nothing is bought, clamped or moved to another market here.
+            if (ct === RISE_FALL_BOOM_CRASH) {
+                const verdict = evaluateBoomCrashTradeGate(boomCrashDiscoveryRef.current, tradeSymbol, config);
+                if (!verdict.ok) {
+                    if (verdict.fatal) {
+                        emitError(
+                            `Rise/Fall Boom and Crash Indices stopped: ${verdict.reason} Open contracts keep settling.`
+                        );
+                        stopTradingRef.current(ct);
+                    } else {
+                        // Nothing is confirmed yet: wait (one note per run) and
+                        // resume by itself once the list is re-verified.
+                        if (boomCrashWaitNotedRunRef.current !== runId) {
+                            boomCrashWaitNotedRunRef.current = runId;
+                            emitError(`Rise/Fall Boom and Crash Indices is waiting: ${verdict.reason}`);
+                        }
+                        if (!isFast) scheduleTrade(ct, generation, 1000);
+                    }
+                    return;
+                }
+                boomCrashWaitNotedRunRef.current = null;
+            }
+
             if (ct === 'high_low_tick') {
                 tradeDurationUnit = 't';
                 if (!isHighLowTickSelectionValid(config.highLowTickSelectedTick, tradeDuration)) {
@@ -7688,9 +9003,19 @@ const DigitTradingLabInner = () => {
                 }
             }
 
+            let sniperEventQualifiedThisCycle = false;
             if (
                 ct !== 'strategy_builder' &&
                 config.entryPoint.enabled &&
+                // Execution-mode flow: "Back to back after first signal"
+                // analyses ONLY the first purchase — this gate (Entry Point
+                // incl. Candle Sniper, plus the entry conditions above) runs
+                // until the first settlement flips
+                // continuousExecutionReadyRef, then every next purchase goes
+                // out back-to-back WITHOUT re-filtering. "Check conditions
+                // each trade" (and any non-continuous mode) re-runs the gate
+                // for EVERY purchase. The sniper countdown line stays
+                // informative in both modes; it never gates by itself.
                 !(isContinuous && continuousExecutionReadyRef.current[ct])
             ) {
                 const entryPointMatched = await evaluateFixedEntryPoint(ct, tradeSymbol, config);
@@ -7699,9 +9024,18 @@ const DigitTradingLabInner = () => {
                     return;
                 }
                 if (!entryPointMatched) {
-                    if (!isFast) scheduleTrade(ct, generation, 250);
+                    // The Candle Sniper entry windows are a single candle
+                    // second wide (the boundary second for Opening Candle,
+                    // the final second for Closed Candle), so the 250 ms
+                    // re-poll must run in BOTH speed modes — tick-driven
+                    // fires alone can skip a whole second on slower feeds.
+                    if (!isFast || config.entryPoint.mode === 'sniper') scheduleTrade(ct, generation, 250);
+                    // Candle Sniper Entry keeps a live countdown in the
+                    // journal while it waits for the next candle event.
+                    if (config.entryPoint.mode === 'sniper') ensureSniperCountdown(ct, generation, runId);
                     return;
                 }
+                sniperEventQualifiedThisCycle = config.entryPoint.mode === 'sniper';
             }
 
             // Speed-mode pacing gate: Normal and Medium are result-serial
@@ -7718,6 +9052,10 @@ const DigitTradingLabInner = () => {
                     )) ||
                 (!canOverlapContracts && session.isWaitingForSettlement)
             ) {
+                // Candle Sniper Entry: a qualified event that cannot execute
+                // right now is NOT lost — the staged candidate stays armed
+                // and fireTrade re-runs on the next tick (retry-until-
+                // executed while the entry window / qualification persists).
                 if (strategyResolutionReserved) releaseStrategyReservation();
                 return;
             }
@@ -7731,12 +9069,32 @@ const DigitTradingLabInner = () => {
             if (
                 !prediction &&
                 !(ct === 'high_low_tick' && config.highLowTickHedging) &&
-                !(ct === 'rise_fall' && config.riseFallHedging) &&
+                !(isRiseFallFamily(ct) && config.riseFallHedging) &&
                 !(ct === 'over_under' && config.overUnderHedging) &&
                 !(ct === 'even_odd' && config.evenOddHedging)
             ) {
                 if (strategyResolutionReserved) releaseStrategyReservation();
                 return;
+            }
+
+            // ─── Candle Sniper Entry: consume the qualified event at
+            // submission ─── Execution is now permitted past every gate, so
+            // the staged candle event is consumed exactly once and the
+            // purchase goes out through the unchanged pipeline (the journal
+            // line reports a REAL submission, never a local signal alone).
+            if (sniperEventQualifiedThisCycle) {
+                const candidate = fixedEntrySniperCandidateRef.current[ct];
+                if (candidate?.kind === 'opening') fixedEntrySniperOpenEpochRef.current[ct] = candidate.epoch;
+                else if (candidate?.kind === 'closed') fixedEntrySniperClosedEpochRef.current[ct] = candidate.epoch;
+                fixedEntrySniperCandidateRef.current[ct] = undefined;
+                const sniperGranularity = resolveSniperGranularity(
+                    config.entryPoint.candleTimeframe,
+                    config.entryPoint.candleTimeframeUnit
+                );
+                safeEmit('ui.log.notify', {
+                    message: `Candle Sniper (${formatSniperInterval(sniperGranularity)} candles, ${config.entryPoint.sniperMode === 'opening' ? 'Opening Candle' : 'Closed Candle'}): entry window met — submitting the configured purchase.`,
+                    replace_key: `sniper-event:${ct}`,
+                });
             }
 
             // ─── Rise and Fall Tool: Purchase Timing gate ───
@@ -8142,6 +9500,11 @@ const DigitTradingLabInner = () => {
                 const hedgeLegs = hedgeResults
                     .map((hedgeResult, index) => ({ result: hedgeResult, legType: hedgeLegTypes[index] }))
                     .filter(leg => !leg.result.error && leg.result.contract_id);
+                // Bubble Lab independent history scope (audit §4).
+                recordBubbleOwnedContracts(
+                    ct,
+                    hedgeLegs.map(leg => leg.result.contract_id)
+                );
 
                 if (!hedgeLegs.length) {
                     if (!hedgeRunStillActive) return;
@@ -8268,7 +9631,7 @@ const DigitTradingLabInner = () => {
                         Math.round(
                             Object.values(settledLegProfits).reduce((total, profit) => total + profit, 0) * 100
                         ) / 100;
-                    const latestConfig = configsRef.current[ct];
+                    const latestConfig = runConfig?.config ?? configsRef.current[ct];
                     const latestSession = sessionsRef.current[ct];
                     const settlementBalance = parseFloat(client.balance) || 0;
                     const {
@@ -8410,7 +9773,7 @@ const DigitTradingLabInner = () => {
                     }
 
                     // Auto-fire after settlement (same scheduling as the single path).
-                    const latestSpeed = configsRef.current[ct].tickSpeed;
+                    const latestSpeed = runConfig?.config.tickSpeed ?? configsRef.current[ct].tickSpeed;
                     if (!hedgeMustStop && runningLoopRef.current[ct] && latestSpeed !== 'fast') {
                         scheduleTrade(
                             ct,
@@ -8434,7 +9797,14 @@ const DigitTradingLabInner = () => {
                             }
                             settledLegProfits[legType] = profit;
                             settledLegContracts[legType] = settledContract;
-                            playSettlementSound(profit, settlementSoundsEnabledRef.current);
+                            playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                                bubbleOwned: Boolean(bubbleOwnedRunRef.current[ct]),
+                                dedupeKey: String(
+                                    (settledContract as { contract_id?: unknown } | null)?.contract_id ??
+                                        hedgeResult.contract_id ??
+                                        ''
+                                ),
+                            });
 
                             // Feed the settled leg to the Summary drawer.
                             if (settledContract) {
@@ -8510,7 +9880,7 @@ const DigitTradingLabInner = () => {
             //     through the user-configured money-management system; the
             //     winning leg stays at base.
             //   - combined PnL exactly 0 → break-even policy (no progression).
-            if (ct === 'rise_fall' && config.riseFallHedging) {
+            if (isRiseFallFamily(ct) && config.riseFallHedging) {
                 // ── Hedge Countdown: wait for the configured time boundary
                 // before purchasing the hedge — the same alignment mechanism
                 // the High/Low Tick hedge uses, so both legs share one entry
@@ -8590,10 +9960,11 @@ const DigitTradingLabInner = () => {
                 // state. After a negative hedge only the losing leg(s) carry a
                 // progressed stake; the winning leg is back at base.
                 const rfLiveBalance = parseFloat(client.balance) || 0;
-                if (!riseFallHedgeLegSessionsRef.current) {
-                    riseFallHedgeLegSessionsRef.current = createRiseFallHedgeLegSessions(config, rfLiveBalance);
+                if (!riseFallLegSessionsRefFor(ct).current) {
+                    riseFallLegSessionsRefFor(ct).current = createRiseFallHedgeLegSessions(config, rfLiveBalance);
                 }
-                const rfLegSessions = riseFallHedgeLegSessionsRef.current;
+                // Non-null: the branch above rebuilds the leg sessions before any hedge purchase.
+                const rfLegSessions = riseFallLegSessionsRefFor(ct).current!;
                 const rfLegTypes: ('CALL' | 'PUT')[] = ['CALL', 'PUT'];
                 const rfHedgeParams: DigitContractPurchaseParams[] = [
                     {
@@ -8655,6 +10026,11 @@ const DigitTradingLabInner = () => {
                 const rfHedgeLegs = rfHedgeResults
                     .map((rfResult, index) => ({ result: rfResult, legType: rfLegTypes[index] }))
                     .filter(leg => !leg.result.error && leg.result.contract_id);
+                // Bubble Lab independent history scope (audit §4).
+                recordBubbleOwnedContracts(
+                    ct,
+                    rfHedgeLegs.map(leg => leg.result.contract_id)
+                );
 
                 if (!rfHedgeLegs.length) {
                     if (!rfRunStillActive) return;
@@ -8789,10 +10165,10 @@ const DigitTradingLabInner = () => {
                     if (Object.keys(rfSettledProfits).length !== rfHedgeLegs.length) return;
                     const riseProfit = rfSettledProfits['CALL'] ?? 0;
                     const fallProfit = rfSettledProfits['PUT'] ?? 0;
-                    const latestConfig = configsRef.current[ct];
+                    const latestConfig = runConfig?.config ?? configsRef.current[ct];
                     const settlementBalance = parseFloat(client.balance) || 0;
                     const latestLegs =
-                        riseFallHedgeLegSessionsRef.current ||
+                        riseFallLegSessionsRefFor(ct).current ||
                         createRiseFallHedgeLegSessions(latestConfig, settlementBalance);
                     const rfDecision: RiseFallHedgeDecision = processRiseFallHedgeResult(
                         riseProfit,
@@ -8810,7 +10186,7 @@ const DigitTradingLabInner = () => {
                     // on the next Start — existing stop semantics preserved).
                     safeEmit('ui.log.notify', { message: formatRiseFallHedgeLog(riseProfit, fallProfit, rfDecision) });
                     if (!isRunActive(ct, generation, runId)) return;
-                    riseFallHedgeLegSessionsRef.current = {
+                    riseFallLegSessionsRefFor(ct).current = {
                         rise: rfDecision.riseSession,
                         fall: rfDecision.fallSession,
                     };
@@ -8937,7 +10313,7 @@ const DigitTradingLabInner = () => {
                     // stored legs (identical to rfDecision's legs on every
                     // manual path; on an automation recovery-limit reset they
                     // are the fresh base-stake legs).
-                    const rfDisplayLegs = riseFallHedgeLegSessionsRef.current;
+                    const rfDisplayLegs = riseFallLegSessionsRefFor(ct).current;
                     rfAggregate.currentStake = rfDisplayLegs
                         ? rfDisplayLegs.rise.currentStake + rfDisplayLegs.fall.currentStake
                         : rfDecision.riseSession.currentStake + rfDecision.fallSession.currentStake;
@@ -8997,7 +10373,7 @@ const DigitTradingLabInner = () => {
                                 : `Step Index Hedging Automation: hedge lost on ${stepIndexContinuationIntent.symbol} — immediate trade ${stepIndexContinuationIntent.attemptNumber} of ${stepIndexContinuationIntent.attemptTotal} starting on the same market with the existing money-management rules.`,
                         });
                     }
-                    const rfSpeed = configsRef.current[ct].tickSpeed;
+                    const rfSpeed = runConfig?.config.tickSpeed ?? configsRef.current[ct].tickSpeed;
                     if (rfSpeed !== 'fast') scheduleTrade(ct, generation, getTickDelay(rfSpeed));
                 };
 
@@ -9019,7 +10395,14 @@ const DigitTradingLabInner = () => {
                             }
                             rfSettledProfits[legType] = profit;
                             rfSettledContracts[legType] = settledContract;
-                            playSettlementSound(profit, settlementSoundsEnabledRef.current);
+                            playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                                bubbleOwned: Boolean(bubbleOwnedRunRef.current[ct]),
+                                dedupeKey: String(
+                                    (settledContract as { contract_id?: unknown } | null)?.contract_id ??
+                                        rfResult.contract_id ??
+                                        ''
+                                ),
+                            });
 
                             // Feed the settled leg to the Summary drawer.
                             if (settledContract) {
@@ -9189,6 +10572,11 @@ const DigitTradingLabInner = () => {
                 const ouHedgeLegs = ouHedgeResults
                     .map((ouResult, index) => ({ result: ouResult, legType: ouLegTypes[index] }))
                     .filter(leg => !leg.result.error && leg.result.contract_id);
+                // Bubble Lab independent history scope (audit §4).
+                recordBubbleOwnedContracts(
+                    ct,
+                    ouHedgeLegs.map(leg => leg.result.contract_id)
+                );
 
                 if (!ouHedgeLegs.length) {
                     if (!ouRunStillActive) return;
@@ -9324,7 +10712,7 @@ const DigitTradingLabInner = () => {
                     if (Object.keys(ouSettledProfits).length !== ouHedgeLegs.length) return;
                     const overProfit = ouSettledProfits['DIGITOVER'] ?? 0;
                     const underProfit = ouSettledProfits['DIGITUNDER'] ?? 0;
-                    const latestConfig = configsRef.current[ct];
+                    const latestConfig = runConfig?.config ?? configsRef.current[ct];
                     const settlementBalance = parseFloat(client.balance) || 0;
                     const latestLegs =
                         overUnderHedgeLegSessionsRef.current ||
@@ -9432,7 +10820,7 @@ const DigitTradingLabInner = () => {
                         }
                         return;
                     }
-                    const ouSpeed = configsRef.current[ct].tickSpeed;
+                    const ouSpeed = runConfig?.config.tickSpeed ?? configsRef.current[ct].tickSpeed;
                     if (ouSpeed !== 'fast') scheduleTrade(ct, generation, getTickDelay(ouSpeed));
                 };
 
@@ -9450,7 +10838,14 @@ const DigitTradingLabInner = () => {
                             }
                             ouSettledProfits[legType] = profit;
                             ouSettledContracts[legType] = settledContract;
-                            playSettlementSound(profit, settlementSoundsEnabledRef.current);
+                            playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                                bubbleOwned: Boolean(bubbleOwnedRunRef.current[ct]),
+                                dedupeKey: String(
+                                    (settledContract as { contract_id?: unknown } | null)?.contract_id ??
+                                        ouResult.contract_id ??
+                                        ''
+                                ),
+                            });
 
                             // Feed the settled leg to the Summary drawer.
                             if (settledContract) {
@@ -9608,6 +11003,11 @@ const DigitTradingLabInner = () => {
                 const eoHedgeLegs = eoHedgeResults
                     .map((eoResult, index) => ({ result: eoResult, legType: eoLegTypes[index] }))
                     .filter(leg => !leg.result.error && leg.result.contract_id);
+                // Bubble Lab independent history scope (audit §4).
+                recordBubbleOwnedContracts(
+                    ct,
+                    eoHedgeLegs.map(leg => leg.result.contract_id)
+                );
 
                 if (!eoHedgeLegs.length) {
                     if (!eoRunStillActive) return;
@@ -9742,7 +11142,7 @@ const DigitTradingLabInner = () => {
                     if (Object.keys(eoSettledProfits).length !== eoHedgeLegs.length) return;
                     const evenProfit = eoSettledProfits['DIGITEVEN'] ?? 0;
                     const oddProfit = eoSettledProfits['DIGITODD'] ?? 0;
-                    const latestConfig = configsRef.current[ct];
+                    const latestConfig = runConfig?.config ?? configsRef.current[ct];
                     const settlementBalance = parseFloat(client.balance) || 0;
                     const latestLegs =
                         evenOddHedgeLegSessionsRef.current ||
@@ -9841,7 +11241,7 @@ const DigitTradingLabInner = () => {
                         }
                         return;
                     }
-                    const eoSpeed = configsRef.current[ct].tickSpeed;
+                    const eoSpeed = runConfig?.config.tickSpeed ?? configsRef.current[ct].tickSpeed;
                     if (eoSpeed !== 'fast') scheduleTrade(ct, generation, getTickDelay(eoSpeed));
                 };
 
@@ -9859,7 +11259,14 @@ const DigitTradingLabInner = () => {
                             }
                             eoSettledProfits[legType] = profit;
                             eoSettledContracts[legType] = settledContract;
-                            playSettlementSound(profit, settlementSoundsEnabledRef.current);
+                            playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                                bubbleOwned: Boolean(bubbleOwnedRunRef.current[ct]),
+                                dedupeKey: String(
+                                    (settledContract as { contract_id?: unknown } | null)?.contract_id ??
+                                        eoResult.contract_id ??
+                                        ''
+                                ),
+                            });
 
                             // Feed the settled leg to the Summary drawer.
                             if (settledContract) {
@@ -9933,9 +11340,12 @@ const DigitTradingLabInner = () => {
                 if (!isRunActive(ct, generation, runId)) return false;
                 if (!ouaExecutionLane) return true;
                 const { side, symbol } = ouaExecutionLane;
-                const latest = configsRef.current.over_under_automation;
+                // Frozen run config for bubble-origin runs (audit §1) — the
+                // re-authorization compares the run's OWN configuration, not
+                // a live shared entry that another surface could edit.
+                const latest = runConfig?.config ?? configsRef.current.over_under_automation;
                 return (
-                    contractTypeRef.current === ct &&
+                    (contractTypeRef.current === ct || Boolean(runConfig)) &&
                     latest.ouAutomationScannerEnabled &&
                     !ouaDisconnectedRef.current &&
                     api_base.api === ouaPurchaseApi &&
@@ -9968,7 +11378,7 @@ const DigitTradingLabInner = () => {
                 if (!hasCurrentPurchaseAuthorization()) return false;
                 if (!ouaExecutionLane) return true;
                 const { side, symbol, entry } = ouaExecutionLane;
-                const latest = configsRef.current.over_under_automation;
+                const latest = runConfig?.config ?? configsRef.current.over_under_automation;
                 const data = ouaScannerDataRef.current[symbol];
                 return (
                     !!data &&
@@ -10055,7 +11465,7 @@ const DigitTradingLabInner = () => {
                         // wait, the engine automatically falls back to the exact
                         // fresh-request path, so this can never stall a purchase.
                         // This is the same mechanism Fast Tick has always used; the
-                        // speed-mode CADENCE (1.2 s / 0.35 s / per-tick) between
+                        // speed-mode CADENCE (1 s / 0.25 s / per-tick) between
                         // executions is unchanged and still owns the pacing.
                         useHotProposal: true,
                     }
@@ -10170,6 +11580,9 @@ const DigitTradingLabInner = () => {
             if (ct === 'matches_tool') matchesSequenceAttemptsRef.current += 1;
             if (ct === 'differs_tool') differsSequenceAttemptsRef.current += 1;
             if (ct === 'advanced_over_under_pro') oupSequenceAttemptsRef.current += 1;
+            // Bubble Lab independent history scope (audit §4): record the
+            // contract this bubble-origin run purchased.
+            recordBubbleOwnedContracts(ct, [result?.contract_id]);
 
             if (attachedToRun) {
                 try {
@@ -10542,6 +11955,7 @@ const DigitTradingLabInner = () => {
             const { unsubscribe } = subscribeToContractSettlement(
                 result.contract_id,
                 (profit: number, settledContract: Record<string, unknown> | null) => {
+                    const settlementStartedAt = Date.now();
                     strategySettlementUnsubsRef.current.delete(settlementUnsubscribe);
                     // Multiplier deals are open-ended: whenever one settles
                     // (stop-out, limit order, manual sell or cancellation) the
@@ -10584,11 +11998,21 @@ const DigitTradingLabInner = () => {
                         return;
                     }
                     openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
-                    // Read LATEST config/session from refs
-                    const latestConfig = configsRef.current[ct];
+                    // Read LATEST session from refs; config comes from the
+                    // run's FROZEN snapshot for bubble-origin runs (audit §1)
+                    // so a mid-run edit on either surface can never rewrite
+                    // the settled trade's money management.
+                    const latestConfig = runConfig?.config ?? configsRef.current[ct];
                     const latestSession = sessionsRef.current[ct];
                     const isWin = profit > 0;
-                    playSettlementSound(profit, settlementSoundsEnabledRef.current);
+                    playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                        bubbleOwned: Boolean(bubbleOwnedRunRef.current[ct]),
+                        dedupeKey: String(
+                            (settledContract as { contract_id?: unknown } | null)?.contract_id ??
+                                result?.contract_id ??
+                                ''
+                        ),
+                    });
 
                     // Process the settled result before changing continuous state or scheduling.
                     const settlementBalance = parseFloat(client.balance) || 0;
@@ -10702,7 +12126,12 @@ const DigitTradingLabInner = () => {
                         continuousRecoveryAnalysisPendingRef.current[ct] = true;
                         continuousRecoveryAnalysisRevisionRef.current[ct] = quoteRevisionRef.current;
                         conditionSnapshotRef.current[ct] = null;
-                        delete fixedEntrySmartStateRef.current[ct];
+                        // The Candle Sniper epochs are intentionally NOT
+                        // reset here — consumed candle events stay consumed
+                        // so the same candle can never fire twice across
+                        // cycle resets (the next candle event is a fresh
+                        // epoch anyway); the Manual Trigger revision
+                        // re-arms per cycle exactly as before.
                         delete fixedEntryManualRevisionRef.current[ct];
                         stayOnWinnerMarketRef.current = null;
                         continuousStrategyExecutionRef.current = null;
@@ -10871,7 +12300,7 @@ const DigitTradingLabInner = () => {
                         sessionsRef.current = { ...sessionsRef.current, [ct]: portfolioSession };
                         setSessions(previous => ({ ...previous, [ct]: portfolioSession }));
 
-                        const latestSpeed = configsRef.current[ct].tickSpeed;
+                        const latestSpeed = runConfig?.config.tickSpeed ?? configsRef.current[ct].tickSpeed;
                         strategyNextEligibleAtRef.current[strategyId] =
                             latestSpeed === 'fast' ? 0 : Date.now() + getTickDelay(latestSpeed);
                         if (strategyId) {
@@ -11539,7 +12968,7 @@ const DigitTradingLabInner = () => {
                     setSessions(prev => ({ ...prev, [ct]: newSession }));
 
                     // Auto-fire after settlement unless fixed-stake fast mode already pre-scheduled.
-                    const latestSpeed = configsRef.current[ct].tickSpeed;
+                    const latestSpeed = runConfig?.config.tickSpeed ?? configsRef.current[ct].tickSpeed;
                     if (
                         !mustStop &&
                         runningLoopRef.current[ct] &&
@@ -11555,6 +12984,11 @@ const DigitTradingLabInner = () => {
                             (ct === 'advanced_over_under_pro' && oupSequencePlanRef.current)
                                 ? 0
                                 : getTickDelay(latestSpeed);
+                        traceExecutionTiming('settlement-next-schedule', {
+                            contract_type: ct,
+                            delayMs: tickDelay,
+                        });
+                        recordExecutionSample('settlement_processing_ms', Date.now() - settlementStartedAt);
                         scheduleTrade(ct, generation, tickDelay);
                     }
                 },
@@ -11668,9 +13102,37 @@ const DigitTradingLabInner = () => {
 
     // Start trading
     const startTrading = useCallback(
-        (ct: DigitContractType) => {
-            const config = configsRef.current[ct];
+        (
+            ct: DigitContractType,
+            options?: {
+                origin?: 'bubble_lab';
+                /** MASTER PRECISION AUDIT §1 — the explicit, immutable trade
+                 *  configuration for Bubble Lab-origin runs (frozen by
+                 *  bubble-lab-config). Undefined for the lab's own starts,
+                 *  which keep the existing live-config semantics. */
+                runConfig?: TradingLabRunContext['runConfig'];
+            }
+        ) => {
+            // Start is a user gesture: unlock the settlement audio elements
+            // (autoplay policy) so the first settlement reliably sounds.
+            primeSettlementAudio();
+            const runConfig = options?.runConfig;
+            const config = runConfig?.config ?? configsRef.current[ct];
             if (!hasExecutionPrediction(ct, config) || runningLoopRef.current[ct]) return;
+            if (ct === RISE_FALL_BOOM_CRASH) {
+                const verdict = evaluateBoomCrashTradeGate(
+                    boomCrashDiscoveryRef.current,
+                    runConfig?.symbol ||
+                        manualSymbolRef.current ||
+                        selectedMarketSymbolRef.current ||
+                        chart_store?.symbol,
+                    config
+                );
+                if (!verdict.ok) {
+                    emitError(`Rise/Fall Boom and Crash Indices not started: ${verdict.reason}`);
+                    return;
+                }
+            }
             if (ct === 'over_under_automation' && (ouaOutstandingOrdersRef.current || ouaUncertainOrderRef.current)) {
                 emitError(
                     ouaUncertainOrderRef.current
@@ -11703,11 +13165,17 @@ const DigitTradingLabInner = () => {
             const generation = runGenerationRef.current[ct] + 1;
             runContextRef.current[ct]?.controller.abort();
             runGenerationRef.current[ct] = generation;
+            // Record which surface started this run — Bubble Lab settlements
+            // route their (optional, default-OFF) premium cue through this
+            // ownership flag; execution is byte-for-byte identical either way.
+            bubbleOwnedRunRef.current[ct] = options?.origin === 'bubble_lab';
             const controller = new AbortController();
             runContextRef.current[ct] = {
                 id: `${ct}:${Date.now()}:${++runSequenceRef.current}`,
                 generation,
                 controller,
+                ...(options?.origin ? { origin: options.origin } : {}),
+                ...(runConfig ? { runConfig } : {}),
             };
             fastTradeRevisionRef.current[ct] = 0;
             fastTriggerRevisionRef.current[ct] = 0;
@@ -11735,7 +13203,12 @@ const DigitTradingLabInner = () => {
                 cleanup: null,
             };
             conditionSnapshotRef.current[ct] = null;
-            delete fixedEntrySmartStateRef.current[ct];
+            // Candle Sniper epochs are intentionally kept across start/reset:
+            // a consumed candle event can never re-fire (no duplicate purchase
+            // on rapid Stop→Start), and the next candle event is a fresh
+            // epoch anyway. A stale staged candidate from a previous run is
+            // dropped here.
+            delete fixedEntrySniperCandidateRef.current[ct];
             delete fixedEntryManualRevisionRef.current[ct];
             if (ct === 'matches_differs') autoConditionResultRef.current = null;
             if (ct === 'matches_tool') {
@@ -11797,7 +13270,14 @@ const DigitTradingLabInner = () => {
                 // new session always begins at analysis) and the cycle
                 // boundaries (TP/SL/limit) will end CYCLES, never the
                 // session.
-                ouaCycleControllerRef.current = new OuaCycleController(() => configsRef.current.over_under_automation);
+                ouaCycleControllerRef.current = new OuaCycleController(
+                    // MASTER PRECISION AUDIT §1 — a bubble-origin run's cycle
+                    // reads the run's FROZEN configuration; lab-origin runs
+                    // keep the live shared config.
+                    () =>
+                        runContextRef.current.over_under_automation?.runConfig?.config ??
+                        configsRef.current.over_under_automation
+                );
                 ouaLastPurchasedSideRef.current = null;
             }
             if (ct === 'strategy_builder') {
@@ -11829,10 +13309,10 @@ const DigitTradingLabInner = () => {
             // Rise + Fall Hedging: fresh per-leg money-management state for the
             // new run — each leg starts at the base stake computed by the
             // existing MM engine. Cleared again on stop / when hedging is off.
-            if (ct === 'rise_fall' && config.riseFallHedging) {
-                riseFallHedgeLegSessionsRef.current = createRiseFallHedgeLegSessions(config, startingBalance);
-            } else if (ct === 'rise_fall') {
-                riseFallHedgeLegSessionsRef.current = null;
+            if (isRiseFallFamily(ct) && config.riseFallHedging) {
+                riseFallLegSessionsRefFor(ct).current = createRiseFallHedgeLegSessions(config, startingBalance);
+            } else if (isRiseFallFamily(ct)) {
+                riseFallLegSessionsRefFor(ct).current = null;
             }
             // Over + Under Hedging: same fresh per-leg money-management state
             // for the DIGITOVER + DIGITUNDER hedge cycle. Cleared again on
@@ -11853,9 +13333,9 @@ const DigitTradingLabInner = () => {
             const groupedStake =
                 ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode !== 'disabled'
                     ? Object.values(strategyLegSessionsRef.current).reduce((total, leg) => total + leg.currentStake, 0)
-                    : ct === 'rise_fall' && config.riseFallHedging && riseFallHedgeLegSessionsRef.current
-                      ? riseFallHedgeLegSessionsRef.current.rise.currentStake +
-                        riseFallHedgeLegSessionsRef.current.fall.currentStake
+                    : isRiseFallFamily(ct) && config.riseFallHedging && riseFallLegSessionsRefFor(ct).current
+                      ? riseFallLegSessionsRefFor(ct).current!.rise.currentStake +
+                        riseFallLegSessionsRefFor(ct).current!.fall.currentStake
                       : ct === 'over_under' && config.overUnderHedging && overUnderHedgeLegSessionsRef.current
                         ? overUnderHedgeLegSessionsRef.current.over.currentStake +
                           overUnderHedgeLegSessionsRef.current.under.currentStake
@@ -11940,6 +13420,16 @@ const DigitTradingLabInner = () => {
                 hybridStartRunRef.current(generation);
                 return;
             }
+            if (ct === 'digit_trading_automation_v2') {
+                // Digit Trading Automation V2: the isolated controller owns
+                // the cadence exactly like Hybrid (signal-qualified,
+                // rotation-checked, strictly after confirmed settlement).
+                // The generic block above already created the run context,
+                // reset the session (isRunning), integrated the drawer and
+                // registered the bot.contract listeners.
+                dtv2StartRunRef.current(generation);
+                return;
+            }
             scheduleFastTrade(ct, generation);
         },
         [client.balance, client.loginid, run_panel, scheduleFastTrade, summary_card, transactions]
@@ -11990,7 +13480,13 @@ const DigitTradingLabInner = () => {
             runIntervalsRef.current[ct].forEach(interval => clearInterval(interval));
             runIntervalsRef.current[ct].clear();
             conditionSnapshotRef.current[ct] = null;
-            delete fixedEntrySmartStateRef.current[ct];
+            // Candle Sniper epochs are intentionally kept across stop: a
+            // consumed candle event can never re-fire (no duplicate purchase
+            // on rapid Stop→Start), and the next candle event is a fresh
+            // epoch anyway. The sniper countdown interval was cleared above
+            // with the run intervals; a staged-but-unexecuted candidate
+            // from the stopped run is dropped.
+            delete fixedEntrySniperCandidateRef.current[ct];
             delete fixedEntryManualRevisionRef.current[ct];
             if (ct === 'matches_differs') autoConditionResultRef.current = null;
             if (ct === 'matches_tool') {
@@ -12082,6 +13578,16 @@ const DigitTradingLabInner = () => {
                 // cancelled.
                 signalSeekerStopRunRef.current();
             }
+            if (ct === 'digit_trading_automation_v2') {
+                // Manual Stop / drawer Stop / global Stop / override: the
+                // abort above already invalidated the shared run context;
+                // this stops the controller immediately (no queued signal,
+                // no recovery continuation, no pending candidate can fire)
+                // and journals BOT_STOP. An already-purchased contract
+                // keeps its settlement subscription and still reports its
+                // real result — but nothing can initiate another trade.
+                dtv2StopRunRef.current();
+            }
             if (ct === 'high_low_tick') {
                 // Manual Stop / cycle end: reset the hedge-run counter so
                 // the next cycle (whether user-started or auto-executed)
@@ -12107,6 +13613,29 @@ const DigitTradingLabInner = () => {
                 stepIndexSkipNoteShownRef.current = false;
                 stepIndexHedgingArmedRef.current = null;
                 stepIndexExecutionSymbolRef.current = null;
+            }
+            if (ct === 'rise_fall_tool') {
+                // The dedicated Rise/Fall tool shares the hedge-leg ref
+                // (riseFallLegSessionsRefFor maps BOTH Rise/Fall interfaces to
+                // it) and runs the SAME Step Index Hedging Automation overlay.
+                // A Stop/Reset on the tool must therefore drop the per-leg
+                // money-management state and close any open automation cycle
+                // exactly like a Stop on the Rise/Fall interface does —
+                // otherwise Reset on the tool leaves stale per-leg stakes and
+                // a stale continuation behind (Reset felt nonfunctional on
+                // Rise/Fall contract types).
+                riseFallHedgeLegSessionsRef.current = null;
+                stepIndexImmediateRemainingRef.current = 0;
+                stepIndexRecoveryRemainingRef.current = 0;
+                stepIndexContinuationPendingRef.current = false;
+                stepIndexSkipNoteShownRef.current = false;
+                stepIndexHedgingArmedRef.current = null;
+                stepIndexExecutionSymbolRef.current = null;
+            }
+            if (ct === RISE_FALL_BOOM_CRASH) {
+                // Its own hedge-leg state only — the Step Index cleanup above
+                // belongs to the original Rise/Fall interface.
+                boomCrashHedgeLegSessionsRef.current = null;
             }
             if (ct === 'over_under') {
                 // Over + Under Hedging: same cleanup — drop the per-leg
@@ -12448,7 +13977,10 @@ const DigitTradingLabInner = () => {
                 generation,
                 signal: context.controller.signal,
                 isRunActive: () => isRunActive('signal_seeker', generation, context.id),
-                getConfig: () => configsRef.current.signal_seeker,
+                // Frozen run config for bubble-origin runs (audit §1) — the
+                // controller's per-cycle reads and its config-freshness guard
+                // both resolve to the run's own immutable snapshot.
+                getConfig: () => context.runConfig?.config ?? configsRef.current.signal_seeker,
                 getSession: () => sessionsRef.current.signal_seeker,
                 commitSession: session => updateSession('signal_seeker', session),
                 getBalance: () => parseFloat(client.balance) || 0,
@@ -12463,17 +13995,23 @@ const DigitTradingLabInner = () => {
                 processResult: processTradeResult,
                 evaluateStops: evaluateSessionRiskStops,
                 isPurchaseBlocked,
-                purchase: async (params, control) =>
+                purchase: async (params, control) => {
                     // The engine's nullable result is normalized into the
                     // controller's error-as-value shape (never a synthetic
                     // loss — an error result is handled as a technical fault).
-                    (await purchaseDigitContract(params, control)) ?? {
+                    const purchaseResult = (await purchaseDigitContract(params, control)) ?? {
                         contract_id: '',
                         buy_price: 0,
                         payout: 0,
                         balance_after: 0,
                         error: 'No purchase response',
-                    },
+                    };
+                    // Bubble Lab independent history scope (audit §4).
+                    if (context.origin === 'bubble_lab' && purchaseResult.contract_id) {
+                        recordBubbleLabContract(String(purchaseResult.contract_id));
+                    }
+                    return purchaseResult;
+                },
                 waitForRetry: waitForPurchaseRetry,
                 shouldRetryPurchase: shouldRetryPurchaseAttempt,
                 computeExpiry: computeExpiryEpoch,
@@ -12539,7 +14077,10 @@ const DigitTradingLabInner = () => {
                         currency: client.currency || 'USD',
                         profit,
                     }),
-                playSettlementSound: profit => playSettlementSound(profit, settlementSoundsEnabledRef.current),
+                playSettlementSound: profit =>
+                    playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                        bubbleOwned: Boolean(bubbleOwnedRunRef.current.signal_seeker),
+                    }),
                 reportError: message => emitError(message),
                 notify: (message, replaceKey) =>
                     safeEmit('ui.log.notify', replaceKey ? { message, replace_key: replaceKey } : { message }),
@@ -12580,7 +14121,8 @@ const DigitTradingLabInner = () => {
                 generation,
                 signal: context.controller.signal,
                 isRunActive: () => isRunActive('hybrid_automation', generation, context.id),
-                getConfig: () => configsRef.current.hybrid_automation,
+                // Frozen run config for bubble-origin runs (audit §1).
+                getConfig: () => context.runConfig?.config ?? configsRef.current.hybrid_automation,
                 getSession: () => sessionsRef.current.hybrid_automation,
                 commitSession: session => updateSession('hybrid_automation', session),
                 getBalance: () => parseFloat(client.balance) || 0,
@@ -12594,17 +14136,23 @@ const DigitTradingLabInner = () => {
                 processResult: processTradeResult,
                 evaluateStops: evaluateSessionRiskStops,
                 isPurchaseBlocked,
-                purchase: async (params, control) =>
+                purchase: async (params, control) => {
                     // The shared purchase path — the controller's error-
                     // as-value shape never synthesizes a loss from a
                     // technical fault.
-                    (await purchaseDigitContract(params, control)) ?? {
+                    const purchaseResult = (await purchaseDigitContract(params, control)) ?? {
                         contract_id: '',
                         buy_price: 0,
                         payout: 0,
                         balance_after: 0,
                         error: 'No purchase response',
-                    },
+                    };
+                    // Bubble Lab independent history scope (audit §4).
+                    if (context.origin === 'bubble_lab' && purchaseResult.contract_id) {
+                        recordBubbleLabContract(String(purchaseResult.contract_id));
+                    }
+                    return purchaseResult;
+                },
                 waitForRetry: waitForPurchaseRetry,
                 shouldRetryPurchase: shouldRetryPurchaseAttempt,
                 computeExpiry: computeExpiryEpoch,
@@ -12668,7 +14216,10 @@ const DigitTradingLabInner = () => {
                         currency: client.currency || 'USD',
                         profit,
                     }),
-                playSettlementSound: profit => playSettlementSound(profit, settlementSoundsEnabledRef.current),
+                playSettlementSound: profit =>
+                    playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                        bubbleOwned: Boolean(bubbleOwnedRunRef.current.hybrid_automation),
+                    }),
                 reportError: message => emitError(message),
                 notify: (message, replaceKey) =>
                     safeEmit('ui.log.notify', replaceKey ? { message, replace_key: replaceKey } : { message }),
@@ -12689,7 +14240,18 @@ const DigitTradingLabInner = () => {
 
     useEffect(() => {
         (Object.keys(runningLoopRef.current) as DigitContractType[]).forEach(activeContractType => {
-            if (activeContractType !== contractType && runningLoopRef.current[activeContractType]) {
+            // MASTER EXECUTION PROMPT Phase 1 — a Bubble Lab-origin run is
+            // INDEPENDENT of the lab's active card selection: switching the
+            // card must never silently stop it. Only lab-origin runs keep
+            // the established card-switch soft stop.
+            if (
+                shouldStopRunOnCardSwitch({
+                    runActive: runningLoopRef.current[activeContractType],
+                    runOrigin: runContextRef.current[activeContractType]?.origin,
+                    runContractType: activeContractType,
+                    selectedContractType: contractType,
+                })
+            ) {
                 stopTradingRef.current(activeContractType);
             }
         });
@@ -13683,6 +15245,771 @@ const DigitTradingLabInner = () => {
         [stopTrading, updateSession]
     );
 
+    // ── Digit Trading Automation — self-contained execution runtime ──
+    // The tool drives the EXISTING pipeline (purchaseDigitContract /
+    // subscribeToContractSettlement / calculateNextStake /
+    // processTradeResult) through its own deterministic state machine —
+    // it never re-enters the lab's generic startTrading loop. Session
+    // state mirrors into the lab's per-tool sessions record so the SHARED
+    // Start/Stop stats bar stays authoritative, and settled contracts
+    // publish through the SAME summary/transaction stores as every other
+    // tool. The lab keeps-alive, so the runtime lives on a ref (one loop
+    // per tool, ever) and disposes only on real unmount.
+    const dtaRuntimeRef = useRef<DigitTradingAutomationRuntime | null>(null);
+    const [dtaSnapshot, setDtaSnapshot] = useState<DtaRuntimeSnapshot | null>(null);
+    const publishHedgeContractRef = useRef(publishHedgeContract);
+    publishHedgeContractRef.current = publishHedgeContract;
+    const dtaTickCountRef = useRef(tickCount);
+    dtaTickCountRef.current = tickCount;
+    const getDtaRuntime = useCallback(() => {
+        if (!dtaRuntimeRef.current) {
+            dtaRuntimeRef.current = new DigitTradingAutomationRuntime({
+                getSymbol: () =>
+                    manualSymbolRef.current || selectedMarketSymbolRef.current || chart_store?.symbol || 'R_100',
+                getCurrency: () => client.currency || 'USD',
+                getBalance: () => parseFloat(client.balance) || 0,
+                getConfig: () => configsRef.current.digit_trading_automation,
+                getTickCount: () => dtaTickCountRef.current,
+                getSession: () => sessionsRef.current.digit_trading_automation,
+                onSession: patch => updateSession('digit_trading_automation', patch),
+                onSnapshot: snapshot => setDtaSnapshot(snapshot),
+                onContract: contract => publishHedgeContractRef.current(contract),
+                onJournal: (kind, payload) =>
+                    emitToJournal(
+                        kind === 'purchase' ? LogTypes.PURCHASE : kind === 'profit' ? LogTypes.PROFIT : LogTypes.LOST,
+                        payload
+                    ),
+                onNotify: message => emitError(message),
+                // Settlement sound: DTA settlements previously NEVER played
+                // a cue (the dep was missing) — every other tool plays one.
+                // The setting is read at settlement time via the ref.
+                playSettlementSound: profit =>
+                    playSettlementSound(profit, settlementSoundsEnabledRef.current, { dedupeKey: undefined }),
+            });
+        }
+        return dtaRuntimeRef.current;
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- refs/stores are live singletons; the runtime is created once
+    }, [chart_store, client, updateSession]);
+    // Dispose on real unmount (the keep-alive host keeps the lab mounted
+    // across tab switches, so this fires only when the page truly leaves).
+    useEffect(
+        () => () => {
+            dtaRuntimeRef.current?.dispose();
+            dtaRuntimeRef.current = null;
+        },
+        []
+    );
+    // Click-to-select market from the monitor / market selector: while
+    // running the runtime applies the switch at the next safe trade
+    // boundary; while idle the standard selector already drives Start.
+    const selectDtaMarket = useCallback(
+        (symbol: string) => {
+            manualSymbolRef.current = symbol;
+            selectedMarketSymbolRef.current = symbol;
+            setSelectedMarketSymbol(symbol);
+            switchMarketProgrammatically(symbol);
+            getDtaRuntime().requestMarketSwitch(symbol);
+        },
+        [getDtaRuntime]
+    );
+    const startDigitTradingAutomation = useCallback(() => {
+        // Start is a user gesture: unlock the settlement audio elements.
+        primeSettlementAudio();
+        // ── Drawer integration — the EXISTING lab convention (the same
+        // block the generic startTrading runs): register the running
+        // session with the run-panel store (Journal/stop button), open the
+        // drawer, and freeze the symbol against Blockly clobber.
+        try {
+            manualSymbolRef.current = selectedMarketSymbolRef.current || chart_store?.symbol;
+            chart_store?.setIgnoreBlocklySymbol(true);
+            run_panel?.setIsRunning(true);
+            run_panel?.setHasOpenContract(false);
+            run_panel?.setContractStage(contract_stages.RUNNING);
+            run_panel?.toggleDrawer(true);
+        } catch {
+            /* non-critical */
+        }
+        void getDtaRuntime().start();
+    }, [getDtaRuntime, run_panel, chart_store]);
+    const stopDigitTradingAutomation = useCallback(() => {
+        getDtaRuntime().stop();
+        // Drawer sync: stopping is reflected immediately on both surfaces.
+        // An already-open contract still settles through the standard
+        // lifecycle — the snapshot effect below clears the open-contract
+        // flag the moment it settles.
+        try {
+            const hasOpen = Boolean(getDtaRuntime().getSnapshot().openContractId);
+            run_panel?.setIsRunning(false);
+            run_panel?.setHasOpenContract(hasOpen);
+            run_panel?.setContractStage(hasOpen ? contract_stages.IS_STOPPING : (contract_stages.NOT_RUNNING as any));
+        } catch {
+            /* non-critical */
+        }
+    }, [getDtaRuntime, run_panel]);
+    const resetDigitTradingAutomation = useCallback(() => {
+        getDtaRuntime().reset();
+        updateSession('digit_trading_automation', { ...DEFAULT_SESSION });
+        try {
+            run_panel?.setIsRunning(false);
+            run_panel?.setHasOpenContract(false);
+            run_panel?.setContractStage(contract_stages.NOT_RUNNING as any);
+        } catch {
+            /* non-critical */
+        }
+    }, [getDtaRuntime, updateSession, run_panel]);
+    // ── Session reconciliation (missing-Reset root cause repair) ──
+    // A run that ended without a settlement or Stop (e.g. a hedge run that
+    // exhausts its legs with no risk stop) can leave a tool's session flag
+    // stuck at isRunning=true: the card then shows a dead Stop state and
+    // the Reset button (hidden while isRunning) NEVER appears — reported
+    // on Rise/Fall. When no run object, no running loop, no in-flight
+    // purchase and no open contract exist for a tool, the flag is lying;
+    // flip it so the card matches reality. DTA is excluded: its runtime
+    // snapshot already drives its session.
+    useEffect(() => {
+        (Object.keys(sessions) as DigitContractType[]).forEach(ct => {
+            const session = sessionsRef.current[ct];
+            // DTA is excluded: its runtime snapshot already drives its
+            // session. V2 participates like every other tool (its run
+            // lives in the shared runContextRef).
+            if (!session?.isRunning || ct === 'digit_trading_automation') return;
+            if (
+                runContextRef.current[ct] ||
+                runningLoopRef.current[ct] ||
+                openContractCountRef.current[ct] ||
+                session.isWaitingForSettlement
+            ) {
+                return;
+            }
+            updateSession(ct, { isRunning: false });
+        });
+    }, [sessions, updateSession]);
+    // ── Drawer state follows the runtime snapshot (ONE authoritative
+    // source): the running indicator, the open-contract flag (kept true
+    // until an in-flight contract settles) and the stop-button state all
+    // mirror the actual execution — and stopping from the ORIGINAL card
+    // updates the Journal exactly as stopping from the Journal updates
+    // the card, because both surfaces drive the same snapshot.
+    useEffect(() => {
+        if (!dtaSnapshot) return;
+        try {
+            if (dtaSnapshot.running) {
+                if (!run_panel?.is_running) run_panel?.setIsRunning(true);
+                if (dtaSnapshot.openContractId && !run_panel?.has_open_contract) run_panel?.setHasOpenContract(true);
+                if (!dtaSnapshot.openContractId && run_panel?.has_open_contract) run_panel?.setHasOpenContract(false);
+            } else {
+                run_panel?.setIsRunning(false);
+                run_panel?.setHasOpenContract(false);
+                run_panel?.setContractStage(contract_stages.NOT_RUNNING as any);
+            }
+        } catch {
+            /* non-critical */
+        }
+    }, [dtaSnapshot, run_panel]);
+    // ── Journal Stop → the ACTIVE lab tool. run_panel.stopBot() emits
+    // 'bot.stop_requested' (additive event); the lab routes it to the
+    // running tool's ESTABLISHED stop path. Preferred order: the currently
+    // selected tool, then any other running lab tool. Repeated requests
+    // are harmless — a stopped tool has nothing to stop.
+    const dtaJournalStopRef = useRef<() => void>(() => undefined);
+    dtaJournalStopRef.current = () => {
+        const runningSessions = sessionsRef.current;
+        const preferred = contractTypeRef.current;
+        const target =
+            (preferred && runningSessions[preferred]?.isRunning && preferred) ||
+            (Object.keys(runningSessions) as DigitContractType[]).find(ct => runningSessions[ct]?.isRunning);
+        if (!target) return;
+        if (target === 'digit_trading_automation') stopDigitTradingAutomation();
+        // Every other tool — including Digit Trading Automation V2 — stops
+        // through the SHARED stopTrading (run-context abort + drawer +
+        // session isRunning + journal), exactly like the rest of the lab.
+        else stopTrading(target);
+    };
+    useEffect(() => {
+        const handler = () => dtaJournalStopRef.current();
+        observer.register('bot.stop_requested', handler);
+        return () => observer.unregister('bot.stop_requested', handler);
+    }, []);
+    const updateDtaSequence = useCallback(
+        (sequence: DtaSequenceEntry[]) => {
+            updateConfig('digit_trading_automation', { dtaSequence: normalizeDtaSequence(sequence) });
+        },
+        [updateConfig]
+    );
+
+    // ── Digit Trading Automation V2 — controller wiring ──
+    // The EXACT sibling architecture of the Hybrid controller, wired into
+    // the SAME shared lifecycle: Start/Stop arrive through the GENERIC
+    // startTrading/stopTrading (runContextRef + AbortController + session
+    // isRunning + drawer block + bot.contract listener registration +
+    // Bubble Lab origin), and the generic stop cancels this controller
+    // through its signal — the application's authoritative cancellation.
+    // V2's autonomous market selection stays deliberately INDEPENDENT of
+    // the shared Trading Lab market selector (V2 spec §3). Plain
+    // per-render assignments (the Hybrid pattern) keep every closure
+    // fresh without dependency juggling.
+    dtv2StopRunRef.current = () => {
+        // Authoritative stop: the controller gates every continuation on
+        // its stopped flag AND the shared abort signal; an open contract
+        // keeps its settlement subscription and still reports (no trade
+        // is abandoned), but nothing can start a new one. Drawer/session
+        // state is owned by the generic stopTrading — poking run_panel
+        // here could clobber ANOTHER tool's running state.
+        dtv2ControllerRef.current?.stop();
+    };
+
+    dtv2StartRunRef.current = (generation: number) => {
+        const context = runContextRef.current.digit_trading_automation_v2;
+        if (!context) return;
+        // Re-run the feed scanner so every eligible market's window is
+        // owned and seeded before the controller's first scan pass.
+        setDtv2FeedEpoch(epoch => epoch + 1);
+        // RESTART ISOLATION: any previous controller instance is torn
+        // down first — a fresh Start never reuses stale loops, queued
+        // signals or trackers from the previous session, and rapid
+        // Start/Stop interaction can never duplicate runners.
+        dtv2ControllerRef.current?.destroy();
+        dtv2ControllerRef.current = null;
+        const controller = createDtv2AutomationController(
+            {
+                generation,
+                signal: context.controller.signal,
+                // The shared liveness predicate — generation, run id, the
+                // abort signal, the lab loop flag AND the session's
+                // isRunning all gate this run (the generic stopTrading
+                // invalidates every one of them).
+                isRunActive: () => isRunActive('digit_trading_automation_v2', generation, context.id),
+                // A Bubble Lab-origin run reads its FROZEN run
+                // configuration (MASTER PRECISION AUDIT §1.7); lab-origin
+                // runs keep the live shared config.
+                getConfig: () => context.runConfig?.config ?? configsRef.current.digit_trading_automation_v2,
+                getSession: () => sessionsRef.current.digit_trading_automation_v2,
+                commitSession: session => updateSession('digit_trading_automation_v2', session),
+                getBalance: () => parseFloat(client.balance) || 0,
+                getCurrency: () => client.currency || 'USD',
+                getTickWindow: () => tickCount,
+                getEligibleMarkets: getDtv2EligibleMarkets,
+                getMarketContractTypes,
+                subscribeMarket: subscribeDtv2MarketFeed,
+                fetchRecentDigits: fetchDtv2RecentDigits,
+                calculateStake: calculateNextStake,
+                processResult: processTradeResult,
+                evaluateStops: evaluateSessionRiskStops,
+                isPurchaseBlocked,
+                purchase: async (params, control) => {
+                    // The shared purchase path — the controller's error-
+                    // as-value shape never synthesizes a loss from a
+                    // technical fault.
+                    const purchaseResult = (await purchaseDigitContract(params, control)) ?? {
+                        contract_id: '',
+                        buy_price: 0,
+                        payout: 0,
+                        balance_after: 0,
+                        error: 'No purchase response',
+                    };
+                    // Bubble Lab independent history scope (MASTER
+                    // PRECISION AUDIT §4): contracts purchased by a
+                    // bubble-origin run are recorded for Bubble Lab's
+                    // Stats; lab-origin runs record nothing.
+                    recordBubbleOwnedContracts('digit_trading_automation_v2', [
+                        purchaseResult.contract_id,
+                        purchaseResult.transaction_ids?.buy,
+                    ]);
+                    return purchaseResult;
+                },
+                waitForRetry: waitForPurchaseRetry,
+                shouldRetryPurchase: shouldRetryPurchaseAttempt,
+                computeExpiry: computeExpiryEpoch,
+                subscribeSettlement: subscribeToContractSettlement,
+                reviveConnection: reason => {
+                    // The app's standard reconnect path — the SAME
+                    // mechanism the other controllers use.
+                    try {
+                        console.warn(
+                            `[DigitLab] Digit Trading Automation V2 revival — re-initializing the connection (${reason}).`
+                        );
+                        void Promise.resolve(api_base.init(true)).catch(() => undefined);
+                    } catch {
+                        /* best-effort */
+                    }
+                },
+                traceSettlementTiming:
+                    !!client.is_virtual &&
+                    new URLSearchParams(window.location.search).get('lab_settlement_timing') === '1',
+            },
+            {
+                setPurchaseInFlight: inFlight => {
+                    purchaseInFlightRef.current.digit_trading_automation_v2 = inFlight;
+                },
+                markOpenContract: open => {
+                    openContractCountRef.current.digit_trading_automation_v2 = Math.max(
+                        0,
+                        openContractCountRef.current.digit_trading_automation_v2 + (open ? 1 : -1)
+                    );
+                    try {
+                        run_panel?.setHasOpenContract(open);
+                    } catch {
+                        /* non-critical */
+                    }
+                },
+                setActiveContract: (expiryEpoch, isTicks, tickCountValue) => {
+                    activeContractRef.current.digit_trading_automation_v2 = {
+                        expiryEpoch,
+                        isTicks,
+                        tickCount: tickCountValue,
+                    };
+                },
+                publishLiveContract: contractPayload => {
+                    emitContract({
+                        ...contractPayload,
+                        accountID: client.loginid,
+                        currency: client.currency || 'USD',
+                    });
+                },
+                publishSettledContract: settledPayload => {
+                    // The canonical settled record — the SAME bot.contract
+                    // event every other tool emits (Summary, Transactions
+                    // and P/L all consume it).
+                    emitContract({
+                        ...settledPayload,
+                        accountID: client.loginid,
+                        currency: client.currency || 'USD',
+                    });
+                },
+                journalPurchase: payload => emitToJournal(LogTypes.PURCHASE, payload),
+                journalResult: profit =>
+                    emitToJournal(profit > 0 ? LogTypes.PROFIT : LogTypes.LOST, {
+                        currency: client.currency || 'USD',
+                        profit,
+                    }),
+                journalStart: details => emitToJournal(LogTypes.BOT_START, { details }),
+                journalStop: details => emitToJournal(LogTypes.BOT_STOP, { details }),
+                journalStatus: message => emitToJournal(LogTypes.BOT_STATUS, { message }),
+                playSettlementSound: profit =>
+                    playSettlementSound(profit, settlementSoundsEnabledRef.current, {
+                        dedupeKey: undefined,
+                        // Bubble Lab-owned runs route the (optional,
+                        // default-OFF) premium settlement cue instead of
+                        // the ordinary alert — the shared convention.
+                        bubbleOwned: Boolean(bubbleOwnedRunRef.current.digit_trading_automation_v2),
+                    }),
+                reportError: message => emitError(message),
+                notify: (message, replaceKey) =>
+                    safeEmit('ui.log.notify', replaceKey ? { message, replace_key: replaceKey } : { message }),
+                requestStop: () => stopTrading('digit_trading_automation_v2'),
+                onSnapshot: snapshot => {
+                    // Only the CURRENT controller instance may drive the UI.
+                    if (dtv2ControllerRef.current?.id === controller.id) setDtv2Snapshot(snapshot);
+                },
+            }
+        );
+        dtv2ControllerRef.current = controller;
+        controller.start();
+    };
+
+    // The V2 workspace card's Reset: restore THIS tool's factory config,
+    // fold states and card order only — never V1, Hybrid, or global keys.
+    const handleDtv2Reset = useCallback(() => {
+        if (dtv2Snapshot?.running || dtv2Snapshot?.purchaseInFlight) return;
+        updateConfig('digit_trading_automation_v2', buildDtv2DefaultConfig());
+        resetDtv2FoldStates(`dtl_dtv2_fold::${client.loginid || 'anon'}`);
+        resetDtv2CardOrder(client.loginid || null);
+        setDtv2ResetEpoch(epoch => epoch + 1);
+    }, [updateConfig, client.loginid, dtv2Snapshot]);
+
+    // Dispose on real unmount (the keep-alive host keeps the lab mounted
+    // across tab switches, so this fires only when the page truly leaves).
+    useEffect(
+        () => () => {
+            dtv2ControllerRef.current?.destroy();
+            dtv2ControllerRef.current = null;
+        },
+        []
+    );
+
+    const updateDtv2Sequence = useCallback(
+        (sequence: Dtv2SequenceEntry[]) => {
+            updateConfig('digit_trading_automation_v2', { dtv2Sequence: normalizeDtv2Sequence(sequence) });
+        },
+        [updateConfig]
+    );
+
+    // ── Bubble Lab bridge (MASTER PRECISION AUDIT §1 — independent configuration) ──
+    // Bubble Lab maintains its OWN authoritative configuration state
+    // (bubble-lab-config): its own contract family, market, digit barrier and
+    // the per-family trade configuration. The SELECTIONS of the two surfaces
+    // are independent (each keeps its own contract/market/barrier; lab-side
+    // selection CHANGES propagate to an unlocked Bubble Lab via labSelection
+    // below), while family configuration EDITS propagate bidirectionally
+    // through the tagged patch APIs. This page still owns the authoritative
+    // CATALOGS (market availability, contract options, direction choices,
+    // per-contract duration capability) and the per-tool SESSIONS, and the
+    // context below is composed for BUBBLE Lab's selection — never for this
+    // page's card selection. Purchases started from Bubble Lab run on the
+    // store's FROZEN run configuration (see startTrading); pending purchases
+    // are immune to configuration changes on either surface.
+    const bubbleLabConfigState = useSyncExternalStore(
+        subscribeBubbleLabConfig,
+        getBubbleLabConfigState,
+        getEmptyBubbleLabConfigState
+    );
+
+    // BIDIRECTIONAL SYNC (MASTER INTEGRATION §3.3) — Bubble Lab → Trading Lab.
+    // A bubble-tagged store change is diffed against this page's per-family
+    // configurations and the differing fields are applied through the EXISTING
+    // updateConfig path (same persistence, same UI reflection, identical
+    // semantics to the user editing the card directly). The echo inside
+    // updateConfig (applyLabFamilyPatch) is value-equal → strict no-op, so
+    // the propagation never loops. Each revision is processed exactly once.
+    const syncedBubbleConfigRevisionRef = useRef(-1);
+    useEffect(() => {
+        if (!bubbleLabConfigState.seeded) return;
+        if (bubbleLabConfigState.lastEditor !== 'bubble') return;
+        if (bubbleLabConfigState.revision === syncedBubbleConfigRevisionRef.current) return;
+        syncedBubbleConfigRevisionRef.current = bubbleLabConfigState.revision;
+        const storeConfigs = bubbleLabConfigState.configs || {};
+        (Object.keys(storeConfigs) as DigitContractType[]).forEach(family => {
+            const storeConfig = storeConfigs[family];
+            const labConfig = configsRef.current[family];
+            if (!storeConfig || !labConfig) return;
+            const diff: Partial<ContractTypeConfig> = {};
+            (Object.keys(storeConfig) as Array<keyof ContractTypeConfig>).forEach(key => {
+                const storeValue = storeConfig[key];
+                const labValue = labConfig[key];
+                if (storeValue === labValue) return;
+                if (
+                    typeof storeValue === 'object' &&
+                    typeof labValue === 'object' &&
+                    storeValue !== null &&
+                    labValue !== null &&
+                    JSON.stringify(storeValue) === JSON.stringify(labValue)
+                ) {
+                    return;
+                }
+                (diff as Record<string, unknown>)[key as string] = storeValue;
+            });
+            if (Object.keys(diff).length) updateConfig(family, diff);
+        });
+    }, [bubbleLabConfigState, updateConfig]);
+    // A Bubble Lab-origin run in flight: the displayed session and the
+    // Stop/Reset targets follow THE RUN (never a re-selection), and further
+    // contract/market switches inside Bubble Lab are locked until it stops.
+    const activeBubbleRunCt = useMemo<DigitContractType | null>(() => {
+        let active: DigitContractType | null = null;
+        CONTRACT_TYPES.some(({ value }) => {
+            const session = sessions[value];
+            if (bubbleOwnedRunRef.current[value] && (session?.isRunning || session?.isWaitingForSettlement)) {
+                active = value as DigitContractType;
+                return true;
+            }
+            return false;
+        });
+        return active;
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- refs are read for ownership; session state drives re-computation
+    }, [sessions]);
+    const bubbleSelectionLocked = Boolean(activeBubbleRunCt);
+    const blContractType = (activeBubbleRunCt ??
+        bubbleLabConfigState.contractType ??
+        contractType) as DigitContractType;
+    const blSymbol = bubbleLabConfigState.symbol ?? (selectedMarketSymbol || chart_store?.symbol || '');
+    const blBarrier = bubbleLabConfigState.seeded ? bubbleLabConfigState.barrierDigit : barrier;
+    // Bubble Lab's own per-family configuration (store wins once seeded; the
+    // lab's entry is the display-only fallback before the one-time seed).
+    const blConfig = bubbleLabConfigState.configs[blContractType] ?? configs[blContractType];
+
+    // Shared builder (bubble-lab-duration-support) — the SAME option set the
+    // standalone Bubble Lab context uses (Phase 2 parity, one source).
+    const bubbleLabContractOptions = useMemo<TBubbleLabContractOption[]>(buildBubbleLabContractOptions, []);
+
+    // ── Authoritative market availability tick (Bubble Lab follow-up §5 C3/C5):
+    // the catalog must react to provider updates (refresh, reconnect, new
+    // symbols) without waiting for an unrelated rerender. The 1s cadence
+    // mirrors the Trading Lab MarketSelector's own polling; the tick only
+    // advances when the provider answer actually changes, so idle sessions
+    // cost nothing.
+    const [bubbleLabSymbolsTick, setBubbleLabSymbolsTick] = useState(0);
+    const bubbleLabSymbolsSnapshotRef = useRef<{ reference: unknown; length: number }>({ reference: null, length: 0 });
+    useEffect(() => {
+        const timer = setInterval(() => {
+            const symbols = api_base.active_symbols as unknown[] | undefined;
+            const reference = symbols as unknown;
+            const length = Array.isArray(symbols) ? symbols.length : 0;
+            const snapshot = bubbleLabSymbolsSnapshotRef.current;
+            if (reference !== snapshot.reference || length !== snapshot.length) {
+                bubbleLabSymbolsSnapshotRef.current = { reference, length };
+                setBubbleLabSymbolsTick(tick => tick + 1);
+            }
+        }, 1000);
+        return () => clearInterval(timer);
+    }, []);
+
+    // ── Bubble Lab market catalog (follow-up §5): the SAME authoritative
+    // catalog the Trading Lab MarketSelector renders — one shared builder
+    // (bubble-lab-duration-support), identical grouping/ordering/labels,
+    // deduplicated by canonical symbol (one entry per distinct market no
+    // matter how many surfaces expose it). When the selected tool trades the
+    // Boom/Crash Rise/Fall list, the same discovery snapshot the
+    // BoomCrashMarketSelector renders is published instead (existing
+    // compatibility rules), with identical labels/order. The standalone
+    // Bubble Lab context calls the SAME builders (Phase 2 parity).
+    const bubbleLabMarketOptions = useMemo<TBubbleLabMarketOption[]>(() => {
+        if (blContractType === RISE_FALL_BOOM_CRASH) {
+            return buildBubbleLabBoomCrashMarketOptions(boomCrashDiscoveryState.markets);
+        }
+        const symbols = ensureVolatilitySymbols((api_base.active_symbols as unknown as TActiveSymbol[]) || []);
+        return buildBubbleLabFullMarketOptions(symbols, chart_store?.getMarketsOrder(symbols));
+    }, [
+        bubbleLabSymbolsTick, // cache-buster — advances when the provider answer changes
+        blContractType,
+        boomCrashDiscoveryState,
+        chart_store,
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- tick is intentionally the catalog refresh signal
+    ]);
+
+    // Shared builder (bubble-lab-duration-support) — the SAME direction
+    // mapping the standalone Bubble Lab context uses (one source).
+    const bubbleLabPredictionOptions = useMemo<TBubbleLabPredictionOption[]>(
+        () => buildBubbleLabPredictionOptions(blContractType, blBarrier),
+        [blContractType, blBarrier]
+    );
+
+    const bubbleLabContext = useMemo<TBubbleLabContext>(() => {
+        const config = blConfig;
+        const session = sessions[blContractType] ?? sessionsRef.current[blContractType];
+        const contractOption = bubbleLabContractOptions.find(option => option.value === blContractType);
+        const symbolInfo = ((api_base.active_symbols as Array<Record<string, unknown>> | undefined) || []).find(
+            candidate => candidate.symbol === blSymbol
+        );
+        const canStart =
+            blContractType === 'strategy_builder'
+                ? getSelectedExecutionStrategies(strategiesRef.current, strategyExecutionSettingsRef.current).length > 0
+                : hasExecutionPrediction(blContractType, config);
+        return {
+            loginid: client.loginid || '',
+            isVirtual: Boolean(client.is_virtual),
+            currency: currentCurrency,
+            // Bubble Lab's OWN selection (audit §1) — never this page's card
+            // selection.
+            contractType: blContractType,
+            contractLabel: contractOption?.label || blContractType,
+            contractOptions: bubbleLabContractOptions,
+            symbol: blSymbol,
+            symbolName: symbolInfo ? String(symbolInfo.display_name || symbolInfo.symbol) : blSymbol,
+            marketOptions: bubbleLabMarketOptions,
+            barrierDigit: blBarrier,
+            predictionOptions: bubbleLabPredictionOptions,
+            config: {
+                baseStake: config.baseStake,
+                stakeMode: config.stakeMode,
+                percentageStake: config.percentageStake,
+                takeProfit: config.takeProfit,
+                stopLoss: config.stopLoss,
+                tradeLimit: config.tradeLimit,
+                purchaseDuration: config.purchaseDuration,
+                durationUnit: config.durationUnit,
+                mmType: config.mmType,
+                mmParam: config.mmParam,
+                executionMode: config.executionMode,
+                tickSpeed: config.tickSpeed,
+                prediction: config.prediction,
+            },
+            session: {
+                isRunning: session.isRunning,
+                isWaitingForSettlement: session.isWaitingForSettlement,
+                totalTrades: session.totalTrades,
+                wins: session.wins,
+                losses: session.losses,
+                sessionPnl: session.sessionPnl,
+                grossWin: session.grossWin || 0,
+                grossLoss: session.grossLoss || 0,
+                lastProfit: session.lastProfit,
+                currentStake: session.currentStake,
+            },
+            startBlockReason: canStart
+                ? null
+                : 'Complete the required setup in the tool card first (direction or strategy selection).',
+            // Addendum: the authoritative duration capability of Bubble Lab's
+            // OWN contract and market — the same helpers the lab's own card
+            // renders, built for the bubble selection.
+            durationSupport: buildBubbleLabDurationSupport(
+                blContractType,
+                blContractType === RISE_FALL_BOOM_CRASH
+                    ? getBoomCrashRangesForConfig(
+                          boomCrashDiscoveryState.markets.find(entry => entry.symbol === blSymbol) || null,
+                          config
+                      )
+                    : null
+            ),
+            // One-time seed catalog (the LAB's own per-family configurations).
+            // The store reads this ONCE to establish the configuration base;
+            // afterwards family EDITS propagate bidirectionally through the
+            // tagged patch APIs (applyLabFamilyPatch / patchBubbleLabConfig),
+            // while each surface keeps its OWN selection.
+            configByContract: configs as unknown as Record<string, Record<string, unknown>>,
+            // A bubble-origin run is active: selection is locked to the run.
+            selectionLocked: bubbleSelectionLocked,
+            // Contract-scoped market catalog flag (Trading Lab parity): the
+            // published list is the CONTRACT'S OWN markets — Bubble Lab keeps
+            // its selection on that list and re-aligns its duration with the
+            // selected market's capability, exactly like this page's card.
+            marketListScopedToContract: blContractType === RISE_FALL_BOOM_CRASH,
+            // BIDIRECTIONAL SYNC §3.2 — this page's OWN selection, published
+            // so the overlay follows lab-side CHANGES (change-event driven,
+            // never retro-applied, never applied while a run locks Bubble
+            // Lab's selection).
+            labSelection: {
+                contractType,
+                symbol: selectedMarketSymbol || chart_store?.symbol || '',
+                barrierDigit: barrier,
+            },
+            // §5.6 histogram fidelity — the SAME analysis configuration the
+            // lab's own histogram cards render (Ticks to Analyse + O/U
+            // barrier mode/rank).
+            labAnalysis: {
+                tickCount,
+                barrierMode,
+                barrierRank,
+            },
+        };
+    }, [
+        blBarrier,
+        blConfig,
+        blContractType,
+        blSymbol,
+        bubbleLabConfigState,
+        bubbleSelectionLocked,
+        bubbleLabContractOptions,
+        bubbleLabMarketOptions,
+        bubbleLabPredictionOptions,
+        configs,
+        currentCurrency,
+        sessions,
+        client.loginid,
+        client.is_virtual,
+        boomCrashDiscoveryState,
+        contractType,
+        selectedMarketSymbol,
+        chart_store,
+        barrier,
+        tickCount,
+        barrierMode,
+        barrierRank,
+    ]);
+
+    // Stable action wrappers: the overlay always reaches the LATEST closures.
+    // Configuration actions do NOT pass through here — the overlay mutates
+    // bubble-lab-config directly (independence, audit §1). These are the
+    // EXECUTION actions only, and each targets Bubble Lab's OWN selection
+    // (or the bubble-origin run in flight), never this page's card tool.
+    const bubbleLabSourceRef = useRef<TBubbleLabSource | null>(null);
+    // Previous publish's lab selection — the delta classifier for §3.2 tags.
+    const lastPublishedLabSelectionRef = useRef<TBubbleLabLabSelection | null>(null);
+    bubbleLabSourceRef.current = {
+        getContext: () => bubbleLabContext,
+        getActions: () => ({
+            start: origin => {
+                const bubbleState = getBubbleLabConfigState();
+                const target = (bubbleState.contractType ?? contractTypeRef.current) as DigitContractType;
+                if (!bubbleState.seeded) {
+                    // Pre-seed fallback (store empty) — the lab's live config
+                    // behavior, unchanged.
+                    startTrading(target, origin ? { origin } : undefined);
+                    return;
+                }
+                // MASTER PRECISION AUDIT §1.7 — the run receives Bubble Lab's
+                // EXPLICIT, FROZEN trade configuration. A pending purchase can
+                // never be mutated by later edits on either surface.
+                const frozen = buildFrozenBubbleLabRun(target);
+                startTrading(target, { origin: 'bubble_lab', runConfig: frozen ?? undefined });
+            },
+            stop: () => {
+                // Stop THE BUBBLE RUN in flight (or Bubble Lab's selection) —
+                // never this page's card tool.
+                const bubbleState = getBubbleLabConfigState();
+                let active: DigitContractType | null = null;
+                CONTRACT_TYPES.some(({ value }) => {
+                    const session = sessionsRef.current[value as DigitContractType];
+                    if (
+                        bubbleOwnedRunRef.current[value as DigitContractType] &&
+                        (session?.isRunning || session?.isWaitingForSettlement)
+                    ) {
+                        active = value as DigitContractType;
+                        return true;
+                    }
+                    return false;
+                });
+                stopTrading((active ?? bubbleState.contractType ?? contractTypeRef.current) as DigitContractType);
+            },
+            resetSession: () => {
+                const bubbleState = getBubbleLabConfigState();
+                resetSession((bubbleState.contractType ?? contractTypeRef.current) as DigitContractType);
+            },
+            // MASTER PRECISION AUDIT §5 — the proven direct sell path
+            // ({ sell: <contract_id>, price: 0 } + journal-logged
+            // rejections). sellContractById NEVER routes through the bot
+            // interpreter, so the request always targets THIS contract id.
+            sell: contractId => {
+                try {
+                    run_panel?.sellContractById(Number(contractId));
+                } catch {
+                    /* non-critical — the action must never break the overlay */
+                }
+            },
+        }),
+    };
+
+    // Register once on mount; publish on every render (the bridge shallow-
+    // compares snapshots, so unchanged renders cost one object build).
+    useEffect(() => {
+        registerBubbleLabSource(bubbleLabSourceRef.current!);
+        return () => unregisterBubbleLabSource();
+    }, []);
+
+    useEffect(() => {
+        // BIDIRECTIONAL SYNC §3.2 — tag WHAT MOVED since the previous publish.
+        // Only deliberate user actions change the lab's contract card or the
+        // shared digit barrier; the market can additionally move through the
+        // Bot Builder clobber (chart_store.updateSymbol) or the lab's own
+        // programmatic switches (flagged in the chart reaction). The tag lets
+        // Bubble Lab apply user-driven changes and merely REMEMBER the
+        // programmatic ones (never applying them — an unrelated trading
+        // operation must not overwrite Bubble Lab's analytical selection).
+        const current = bubbleLabContext.labSelection!;
+        const previous = lastPublishedLabSelectionRef.current;
+        let userInitiated = false;
+        if (previous) {
+            if (current.contractType !== previous.contractType || current.barrierDigit !== previous.barrierDigit) {
+                userInitiated = true;
+            } else if (current.symbol !== previous.symbol) {
+                userInitiated = lastMarketChangeUserDrivenRef.current;
+            }
+        }
+        lastMarketChangeUserDrivenRef.current = false;
+        lastPublishedLabSelectionRef.current = current;
+        publishBubbleLabContext({
+            ...bubbleLabContext,
+            labSelection: { ...current, userInitiated },
+        });
+        // MASTER PRECISION AUDIT §1 — one-time seed of Bubble Lab's
+        // independent configuration from this page's per-family catalog
+        // (sane starting values incl. each family's verified duration).
+        // The store GUARDS this: after the first seed this page's configs
+        // are never read for Bubble Lab again, and Bubble Lab edits never
+        // reach updateConfig — the two surfaces are fully independent.
+        const bubbleStore = getBubbleLabConfigState();
+        if (!bubbleStore.seeded) {
+            seedBubbleLabCatalog(configs as unknown as Record<string, ContractTypeConfig>, {
+                contractType,
+                symbol: selectedMarketSymbol || chart_store?.symbol || '',
+                barrierDigit: barrier,
+            });
+        } else {
+            // A family introduced after the original seed gets its starting
+            // values on first encounter; known families are never touched.
+            ensureBubbleLabFamilyConfig(contractType, configs[contractType]);
+        }
+    });
+
     // When isLoading (e.g., during a market auto-switch), we NO LONGER
     // return early with a loading screen. Returning early unmounts all
     // tool workspaces and their child components (MatchesToolFold,
@@ -13717,6 +16044,25 @@ const DigitTradingLabInner = () => {
     const ssFoldKey = (card: string) => (ssFoldBase ? `${ssFoldBase}::${card}` : undefined);
     const hyFoldBase = contractType === 'hybrid_automation' ? `dtl_hybrid_fold::${client.loginid || 'anon'}` : null;
     const hyFoldKey = (card: string) => (hyFoldBase ? `${hyFoldBase}::${card}` : undefined);
+    const dtaFoldBase =
+        contractType === 'digit_trading_automation' ? `dtl_dta_fold::${client.loginid || 'anon'}` : null;
+    const dtaFoldKey = (card: string) => (dtaFoldBase ? `${dtaFoldBase}::${card}` : undefined);
+    const dtv2FoldBase =
+        contractType === 'digit_trading_automation_v2' ? `dtl_dtv2_fold::${client.loginid || 'anon'}` : null;
+    const dtv2FoldKey = (card: string) => (dtv2FoldBase ? `${dtv2FoldBase}::${card}` : undefined);
+    // ── Floating Start/Stop (Phase 3) — ONE shared toggle for the CURRENT
+    // tool. Default OFF; ANY tool switch resets it to OFF (floating mode is
+    // never transferred across tools and never auto-restored — the user
+    // enables it again manually). Disabling performs NO trading action:
+    // no Stop, Start, Reset or purchase can result from the reset itself.
+    const [floatingStartStopEnabled, setFloatingStartStopEnabled] = useState(false);
+    useEffect(() => {
+        setFloatingStartStopEnabled(false);
+    }, [contractType]);
+    const floatingToggle = useMemo(
+        () => ({ enabled: floatingStartStopEnabled, onToggle: setFloatingStartStopEnabled }),
+        [floatingStartStopEnabled]
+    );
     const cardOrder = useCardOrder(
         contractType === 'signal_seeker'
             ? `signal_seeker::${client.loginid || 'anon'}`
@@ -13789,6 +16135,10 @@ const DigitTradingLabInner = () => {
                             <ConfigSection
                                 contractType={contractType}
                                 setContractType={setContractType}
+                                boomCrashDiscovery={boomCrashDiscoveryState}
+                                boomCrashSwitchLocked={boomCrashSwitchLocked}
+                                selectedMarketSymbol={selectedMarketSymbol}
+                                selectBoomCrashMarket={selectBoomCrashMarket}
                                 tickCount={tickCount}
                                 setTickCount={setTickCount}
                                 barrier={barrier}
@@ -13813,6 +16163,7 @@ const DigitTradingLabInner = () => {
                             below, just after the histogram card. */}
                                 <SortableCard id='trading' title='Over/Under Trading'>
                                     <TradingPanel
+                                        floatingToggle={floatingToggle}
                                         contractType='over_under'
                                         config={configs.over_under}
                                         session={sessions.over_under}
@@ -13881,6 +16232,7 @@ const DigitTradingLabInner = () => {
                                     />
                                 </SortableCard>
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='over_under'
                                     config={configs.over_under}
                                     session={sessions.over_under}
@@ -14116,6 +16468,7 @@ const DigitTradingLabInner = () => {
                                         {/* Start/Stop Control + Trade Settings — the exact
                             existing cards, wrapped individually. */}
                                         <TradingPanel
+                                            floatingToggle={floatingToggle}
                                             contractType='over_under_automation'
                                             config={configs.over_under_automation}
                                             session={sessions.over_under_automation}
@@ -14244,6 +16597,7 @@ const DigitTradingLabInner = () => {
                             below, just after the histogram card. */}
                                 <SortableCard id='trading' title='Even/Odd Trading'>
                                     <TradingPanel
+                                        floatingToggle={floatingToggle}
                                         contractType='even_odd'
                                         config={configs.even_odd}
                                         session={sessions.even_odd}
@@ -14292,6 +16646,7 @@ const DigitTradingLabInner = () => {
                                     />
                                 </SortableCard>
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='even_odd'
                                     config={configs.even_odd}
                                     session={sessions.even_odd}
@@ -14342,26 +16697,30 @@ const DigitTradingLabInner = () => {
                                         persistenceKey='digit_trading_lab_histogram_open.matches_differs'
                                     />
                                 </SortableCard>
-                                <SortableCard id='trading' title='Matches/Differs Trading'>
-                                    <TradingPanel
-                                        contractType='matches_differs'
-                                        config={configs.matches_differs}
-                                        session={sessions.matches_differs}
-                                        updateConfig={updateConfig}
-                                        startTrading={startTrading}
-                                        stopTrading={stopTrading}
-                                        resetSession={resetSession}
-                                        predictionOptions={[
-                                            { value: 'matches' as PredictionSide, label: 'Matches' },
-                                            { value: 'differs' as PredictionSide, label: 'Differs' },
-                                        ]}
-                                        panelLabel='Matches/Differs'
-                                        panelColor='#22c55e'
-                                        digitMarkets={digitMarkets}
-                                        contractInfo={activeContractRef.current.matches_differs}
-                                        serverTimeEpoch={serverTimeEpoch}
-                                    />
-                                </SortableCard>
+                                {/* The TradingPanel cards (trading + Trade Settings)
+                                    are each their own movable card via wrapCard —
+                                    no outer grouping wrapper, matching the other
+                                    tool workspaces. */}
+                                <TradingPanel
+                                    floatingToggle={floatingToggle}
+                                    contractType='matches_differs'
+                                    config={configs.matches_differs}
+                                    session={sessions.matches_differs}
+                                    updateConfig={updateConfig}
+                                    startTrading={startTrading}
+                                    stopTrading={stopTrading}
+                                    resetSession={resetSession}
+                                    predictionOptions={[
+                                        { value: 'matches' as PredictionSide, label: 'Matches' },
+                                        { value: 'differs' as PredictionSide, label: 'Differs' },
+                                    ]}
+                                    panelLabel='Matches/Differs'
+                                    panelColor='#22c55e'
+                                    digitMarkets={digitMarkets}
+                                    contractInfo={activeContractRef.current.matches_differs}
+                                    serverTimeEpoch={serverTimeEpoch}
+                                    wrapCard={tradingPanelCardWrapper}
+                                />
                             </>
                         )}
                         {contractType === 'matches_tool' && (
@@ -14388,6 +16747,7 @@ const DigitTradingLabInner = () => {
                                     wrapCard={toolCardWrapper}
                                 />
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='matches_tool'
                                     config={configs.matches_tool}
                                     session={sessions.matches_tool}
@@ -14429,6 +16789,7 @@ const DigitTradingLabInner = () => {
                                     wrapCard={toolCardWrapper}
                                 />
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='differs_tool'
                                     config={configs.differs_tool}
                                     session={sessions.differs_tool}
@@ -14500,6 +16861,7 @@ const DigitTradingLabInner = () => {
                                 management selection defaults to Martingale
                                 for this tool only. */}
                                         <TradingPanel
+                                            floatingToggle={floatingToggle}
                                             contractType='hybrid_automation'
                                             config={hyConfig}
                                             session={sessions.hybrid_automation}
@@ -14674,6 +17036,419 @@ const DigitTradingLabInner = () => {
                                     </React.Fragment>
                                 );
                             })()}
+                        {/* Digit Trading Automation — IMMEDIATELY below
+                    Hybrid Automation (master spec §3). Card layout: the
+                    shared Trade Settings + Start/Stop Control cards → the
+                    Digit Trading sequence editor → Live Digit Distribution
+                    → the Even/Odd Distribution directly below it → Comeback
+                    Recovery → the simplified Auto Market Monitor LAST. The
+                    execution loop is the tool's own runtime over the
+                    EXISTING pipeline; the standard Start/Stop card stays
+                    authoritative. */}
+                        {contractType === 'digit_trading_automation' &&
+                            (() => {
+                                const dtaConfig = configs.digit_trading_automation;
+                                const dtaSession = sessions.digit_trading_automation;
+                                const dtaSequence = normalizeDtaSequence(dtaConfig.dtaSequence);
+                                const dtaRunning = dtaSnapshot?.running ?? dtaSession.isRunning;
+                                const dtaSnapshotForCards: DtaRuntimeSnapshot =
+                                    dtaSnapshot ??
+                                    ({
+                                        state: 'idle',
+                                        stateLabel: 'Idle',
+                                        running: false,
+                                        error: null,
+                                        symbol: null,
+                                        pendingSymbol: null,
+                                        sequencePosition: 0,
+                                        sequenceLength: dtaSequence.length,
+                                        currentEntry: null,
+                                        currentLabel: null,
+                                        currentDerivType: null,
+                                        currentBarrier: null,
+                                        currentStake: null,
+                                        openContractId: null,
+                                        recoveryActive: false,
+                                        recoveryMethod: dtaConfig.dtaRecoveryMethod,
+                                        recoveryAnalysis: dtaConfig.dtaRecoveryAnalysis !== false,
+                                        recoveryTargetSide: null,
+                                        recoveryAttempts: 0,
+                                        recoveryWins: 0,
+                                        recoveryLosses: 0,
+                                        recoveryPnl: 0,
+                                        waitingForSignal: false,
+                                        dominanceInfo: null,
+                                        breakoutInfo: null,
+                                        resumeEntryLabel: null,
+                                        recent: [],
+                                        lastUpdated: 0,
+                                    } as DtaRuntimeSnapshot);
+                                const dtaActiveEntryId =
+                                    dtaRunning && dtaSnapshotForCards.currentEntry
+                                        ? dtaSnapshotForCards.currentEntry.id
+                                        : null;
+                                return (
+                                    <React.Fragment>
+                                        {/* Cards 2+3 — the EXISTING shared Trade
+                                Settings and Start/Stop Control cards wired
+                                to the tool's own config and session. Start/
+                                Stop route to the tool's runtime (never the
+                                generic loop); the session stats bar stays
+                                the shared component's. */}
+                                        <TradingPanel
+                                            floatingToggle={floatingToggle}
+                                            contractType='digit_trading_automation'
+                                            config={dtaConfig}
+                                            session={dtaSession}
+                                            updateConfig={updateConfig}
+                                            startTrading={startDigitTradingAutomation}
+                                            stopTrading={stopDigitTradingAutomation}
+                                            resetSession={resetDigitTradingAutomation}
+                                            panelLabel='Digit Trading Automation'
+                                            panelColor='#8b5cf6'
+                                            contractInfo={
+                                                activeContractRef.current.digit_trading_automation ?? {
+                                                    expiryEpoch: null,
+                                                    isTicks: true,
+                                                }
+                                            }
+                                            serverTimeEpoch={serverTimeEpoch}
+                                            canStart={
+                                                dtaSequence.length > 0 &&
+                                                Boolean(selectedMarketSymbol || chart_store?.symbol)
+                                            }
+                                            startHint='Select a market in the Trading Lab card first — the sequence below defines the contracts.'
+                                            renderSection='start-control'
+                                            wrapCard={tradingPanelCardWrapper}
+                                            foldPersistenceKeyPrefix={dtaFoldBase ?? undefined}
+                                        />
+                                        {/* Card 4 — the Digit Trading sequence
+                                editor: the customizable normal contracts
+                                (Matches/Differs/Over/Under), stable ids,
+                                per-row barrier validation, reorder + add +
+                                remove (minimum one entry). */}
+                                        <SortableCard id='digit_trading' title='Digit Trading'>
+                                            <DigitTradingSequenceCard
+                                                sequence={dtaSequence}
+                                                onChange={updateDtaSequence}
+                                                activeEntryId={dtaActiveEntryId}
+                                                running={dtaRunning}
+                                                foldPersistenceKey={dtaFoldKey('digit_trading')}
+                                            />
+                                        </SortableCard>
+                                        {/* Card 5 — the standard Live Digit
+                                Distribution card (the shared component,
+                                fed by the lab's shared digit stream). */}
+                                        <SortableCard id='digit_distribution' title='Live Digit Distribution'>
+                                            <CollapsibleCard
+                                                title='Live Digit Distribution'
+                                                bodyClassName='dtl__collapsible-card-body--digit-cycle'
+                                            >
+                                                <Last10Digits tickCount={tickCount} />
+                                            </CollapsibleCard>
+                                        </SortableCard>
+                                        {/* Card 6 — the EXISTING Even/Odd
+                                distribution histograms DIRECTLY below the
+                                Live Digit Distribution (master spec §4.5):
+                                the major histogram is the recovery
+                                dominance signal's source. */}
+                                        <SortableCard id='even_odd_distribution' title='Even/Odd Distribution'>
+                                            <EvenOddHistogramCard
+                                                tickCount={tickCount}
+                                                persistenceKey={
+                                                    dtaFoldKey('even_odd_distribution') ?? 'dtl_dta_even_odd'
+                                                }
+                                            />
+                                        </SortableCard>
+                                        {/* Phase 2 — the Rise/Fall histogram:
+                                the EXISTING shared component fed by the
+                                lab's shared quote stream (real live
+                                ticks; rise/fall/equal definitions match
+                                the lab's Rise/Fall tool). The Even/Odd
+                                histograms above are untouched. */}
+                                        <SortableCard id='rise_fall_distribution' title='Rise/Fall Distribution'>
+                                            <RiseFallHistogramCard
+                                                quotes={quotes}
+                                                tickCount={tickCount}
+                                                persistenceKey={
+                                                    dtaFoldKey('rise_fall_distribution') ?? 'dtl_dta_rise_fall'
+                                                }
+                                            />
+                                        </SortableCard>
+                                        {/* Card 7 — Comeback Recovery: the
+                                dedicated Rise/Fall (default) / Even/Odd
+                                recovery engine with the Analysis toggle
+                                and live status. */}
+                                        <SortableCard id='comeback_recovery' title='Comeback Recovery'>
+                                            <ComebackRecoveryCard
+                                                method={dtaConfig.dtaRecoveryMethod}
+                                                analysisOn={dtaConfig.dtaRecoveryAnalysis !== false}
+                                                manualSide={dtaConfig.dtaRecoverySide}
+                                                onMethodChange={method =>
+                                                    updateConfig('digit_trading_automation', {
+                                                        dtaRecoveryMethod: method,
+                                                    })
+                                                }
+                                                onAnalysisChange={analysisOn =>
+                                                    updateConfig('digit_trading_automation', {
+                                                        dtaRecoveryAnalysis: analysisOn,
+                                                    })
+                                                }
+                                                onSideChange={side =>
+                                                    updateConfig('digit_trading_automation', { dtaRecoverySide: side })
+                                                }
+                                                snapshot={dtaSnapshotForCards}
+                                                currency={client.currency || 'USD'}
+                                                foldPersistenceKey={dtaFoldKey('comeback_recovery')}
+                                            />
+                                        </SortableCard>
+                                        {/* Card 8 — the simplified Auto Market
+                                Monitor, ALWAYS the LAST card (master spec
+                                §13): four market categories + the live
+                                digit ranking (0/1/8/9 outside the top
+                                three). Clicking a market selects it; it
+                                never purchases. */}
+                                        <SortableCard id='auto_market_monitor' title='Auto Market Monitor'>
+                                            <DigitTradingAutomationMonitorCard
+                                                settings={{
+                                                    marketGroups: dtaConfig.dtaMonitorMarketGroups,
+                                                    markets: dtaConfig.dtaMonitorMarkets,
+                                                }}
+                                                onSettingsChange={patch =>
+                                                    updateConfig('digit_trading_automation', {
+                                                        ...(patch.marketGroups !== undefined
+                                                            ? { dtaMonitorMarketGroups: patch.marketGroups }
+                                                            : {}),
+                                                        ...(patch.markets !== undefined
+                                                            ? { dtaMonitorMarkets: patch.markets }
+                                                            : {}),
+                                                    })
+                                                }
+                                                markets={digitMarkets}
+                                                tickCount={tickCount}
+                                                selectedMarketSymbol={selectedMarketSymbol}
+                                                pendingSymbol={dtaSnapshotForCards.pendingSymbol}
+                                                onSelectMarket={selectDtaMarket}
+                                                foldPersistenceKey={dtaFoldKey('auto_market_monitor')}
+                                            />
+                                        </SortableCard>
+                                    </React.Fragment>
+                                );
+                            })()}
+                        {/* Digit Trading Automation V2 — IMMEDIATELY below
+                    Digit Trading Automation and directly above the Strategy
+                    Builder (V2 master spec §3). Card layout: the shared
+                    Trade Settings + Start/Stop Control cards → the V2
+                    status workspace → the reused Market Category card →
+                    the editable Digit Trading sequence → Strategy
+                    Configuration (V2-only rules) → the Auto Market Monitor
+                    — with the small question-mark help control BELOW the
+                    last card (it is not a card and never joins the drag
+                    order). Start/Stop route to V2's own controller; the
+                    shared market selector never overrides V2's autonomous
+                    scanning. */}
+                        {contractType === 'digit_trading_automation_v2' &&
+                            (() => {
+                                const dtv2Config = configs.digit_trading_automation_v2;
+                                const dtv2View = readDtv2Config(dtv2Config);
+                                const dtv2Validation = validateDtv2Sequence(dtv2View.sequence);
+                                const dtv2Eligible = getDtv2EligibleMarkets();
+                                const dtv2Running =
+                                    dtv2Snapshot?.running ?? sessions.digit_trading_automation_v2.isRunning;
+                                const dtv2ResetBlocked = dtv2Running || Boolean(dtv2Snapshot?.purchaseInFlight);
+                                return (
+                                    <React.Fragment key={`dtv2-view-${dtv2ResetEpoch}`}>
+                                        {/* Cards 2+3 — the EXISTING shared Trade
+                                Settings and Start/Stop Control cards wired to
+                                V2's own config and session (Martingale is the
+                                V2 factory MM default). Start/Stop route to V2's
+                                controller; the session stats bar stays the
+                                shared component's. */}
+                                        <TradingPanel
+                                            floatingToggle={floatingToggle}
+                                            contractType='digit_trading_automation_v2'
+                                            config={dtv2Config}
+                                            session={sessions.digit_trading_automation_v2}
+                                            updateConfig={updateConfig}
+                                            // The GENERIC shared lifecycle — the same
+                                            // callbacks Hybrid Automation's view
+                                            // passes: Start/Stop run through the
+                                            // run-context machinery (abort signal,
+                                            // session isRunning, drawer block,
+                                            // bot.contract listeners, Bubble Lab
+                                            // origin) and dispatch into V2's own
+                                            // controller.
+                                            startTrading={startTrading}
+                                            stopTrading={stopTrading}
+                                            resetSession={resetSession}
+                                            panelLabel='Digit Trading Automation V2'
+                                            panelColor='#f59e0b'
+                                            contractInfo={
+                                                activeContractRef.current.digit_trading_automation_v2 ?? {
+                                                    expiryEpoch: null,
+                                                    isTicks: true,
+                                                }
+                                            }
+                                            serverTimeEpoch={serverTimeEpoch}
+                                            canStart={dtv2Validation.valid && dtv2Eligible.length > 0}
+                                            startHint={
+                                                dtv2Validation.valid
+                                                    ? 'Select at least one market below — V2 scans every enabled market autonomously and rotates across them.'
+                                                    : 'Fix the invalid or unsupported sequence rows (Digit Trading card) before starting.'
+                                            }
+                                            renderSection='start-control'
+                                            wrapCard={tradingPanelCardWrapper}
+                                            foldPersistenceKeyPrefix={dtv2FoldBase ?? undefined}
+                                        />
+                                        {/* Card 4 — V2 status workspace: run state,
+                                current market/contract, rotation exclusion,
+                                recovery policy state, signal evidence, trade
+                                log and the tool-scoped Reset to Defaults. */}
+                                        <Dtv2StatusWorkspace
+                                            snapshot={dtv2Snapshot}
+                                            currency={client.currency || 'USD'}
+                                            onReset={handleDtv2Reset}
+                                            resetBlocked={dtv2ResetBlocked}
+                                            foldPersistenceKey={dtv2FoldKey('dtv2_status')}
+                                            foldDefaultOpen={false}
+                                            wrapCard={toolCardWrapper}
+                                        />
+                                        {/* Card 5 — Market Category: the SAME shared
+                                category-selection component the Hybrid tool
+                                uses, bound to V2's OWN selection fields
+                                (dtv2MarketGroups/dtv2Markets) — V2's
+                                eligibility is fully independent. */}
+                                        <SortableCard id='market_category' title='Market Category'>
+                                            <AutoMarketMonitorCard
+                                                mode='category-selection'
+                                                title='Market Category'
+                                                settings={{
+                                                    enabled: dtv2Config.autoMarketMonitorEnabled,
+                                                    sideFilter: dtv2Config.autoMarketMonitorSideFilter,
+                                                    threshold: dtv2Config.autoMarketMonitorThreshold,
+                                                    marketGroups: dtv2Config.dtv2MarketGroups,
+                                                    markets: dtv2Config.dtv2Markets,
+                                                    announceBuffer: dtv2Config.autoMarketMonitorAnnounceBuffer,
+                                                    soundAlerts: dtv2Config.autoMarketMonitorSoundAlerts,
+                                                    foundSound: dtv2Config.autoMarketMonitorFoundSound,
+                                                    disqualifiedSound: dtv2Config.autoMarketMonitorDisqualifiedSound,
+                                                    voiceFound: dtv2Config.autoMarketMonitorVoiceFound,
+                                                    voiceDisqualified: dtv2Config.autoMarketMonitorVoiceDisqualified,
+                                                }}
+                                                onSettingsChange={patch =>
+                                                    updateConfig('digit_trading_automation_v2', {
+                                                        ...(patch.marketGroups !== undefined
+                                                            ? { dtv2MarketGroups: patch.marketGroups }
+                                                            : {}),
+                                                        ...(patch.markets !== undefined
+                                                            ? { dtv2Markets: patch.markets }
+                                                            : {}),
+                                                    })
+                                                }
+                                                markets={digitMarkets}
+                                                tickCount={tickCount}
+                                                selectedMarketSymbol={
+                                                    dtv2Snapshot?.marketSymbol ?? selectedMarketSymbol
+                                                }
+                                                onSelectMarket={symbol => {
+                                                    // Selection ONLY — never trades; while
+                                                    // a run is active the click does nothing.
+                                                    if (!dtv2Running) selectAutoMarketMonitorMarket(symbol);
+                                                }}
+                                                foldPersistenceKey={dtv2FoldKey('market_category')}
+                                                foldLegacyKeys={['digit_trading_lab_auto_market_monitor_open']}
+                                            />
+                                        </SortableCard>
+                                        {/* Card 6 — the Digit Trading sequence editor:
+                                the EDITABLE rows that drive execution (Differs
+                                with the dynamic least-digit prediction; Over /
+                                Under recovery alternatives), stable ids,
+                                reorder + add + remove. */}
+                                        <SortableCard id='dtv2_sequence' title='Digit Trading'>
+                                            <Dtv2SequenceCard
+                                                sequence={dtv2View.sequence}
+                                                onChange={updateDtv2Sequence}
+                                                activeRowLabel={dtv2Snapshot?.rowLabel ?? null}
+                                                running={dtv2Running}
+                                                foldPersistenceKey={dtv2FoldKey('dtv2_sequence')}
+                                            />
+                                        </SortableCard>
+                                        {/* Card 7 — Strategy Configuration: the V2-only
+                                editable Hybrid rules (A/B/C pattern toggles,
+                                Over/Under streak + breakout digit sets and
+                                minima, recovery completion policy). */}
+                                        <SortableCard id='dtv2_strategy' title='Strategy Configuration'>
+                                            <HintsBehindQuestion>
+                                                <Dtv2StrategyConfigCard
+                                                    patterns={dtv2View.patterns}
+                                                    overDetection={dtv2View.over}
+                                                    underDetection={dtv2View.under}
+                                                    recoveryPolicy={dtv2View.policy}
+                                                    recoveryAttempts={dtv2View.attempts}
+                                                    onPatternsChange={patterns =>
+                                                        updateConfig('digit_trading_automation_v2', {
+                                                            dtv2Patterns: patterns,
+                                                        })
+                                                    }
+                                                    onOverDetectionChange={detection =>
+                                                        updateConfig('digit_trading_automation_v2', {
+                                                            dtv2OverDetection: detection,
+                                                        })
+                                                    }
+                                                    onUnderDetectionChange={detection =>
+                                                        updateConfig('digit_trading_automation_v2', {
+                                                            dtv2UnderDetection: detection,
+                                                        })
+                                                    }
+                                                    onRecoveryPolicyChange={policy =>
+                                                        updateConfig('digit_trading_automation_v2', {
+                                                            dtv2RecoveryPolicy: policy,
+                                                        })
+                                                    }
+                                                    onRecoveryAttemptsChange={attempts =>
+                                                        updateConfig('digit_trading_automation_v2', {
+                                                            dtv2RecoveryAttempts: attempts,
+                                                        })
+                                                    }
+                                                    onRestoreFactoryRules={() =>
+                                                        updateConfig('digit_trading_automation_v2', {
+                                                            dtv2Patterns: buildDtv2DefaultConfig().dtv2Patterns,
+                                                            dtv2OverDetection:
+                                                                buildDtv2DefaultConfig().dtv2OverDetection,
+                                                            dtv2UnderDetection:
+                                                                buildDtv2DefaultConfig().dtv2UnderDetection,
+                                                            dtv2RecoveryPolicy:
+                                                                buildDtv2DefaultConfig().dtv2RecoveryPolicy,
+                                                            dtv2RecoveryAttempts:
+                                                                buildDtv2DefaultConfig().dtv2RecoveryAttempts,
+                                                        })
+                                                    }
+                                                    foldPersistenceKey={dtv2FoldKey('dtv2_strategy')}
+                                                />
+                                            </HintsBehindQuestion>
+                                        </SortableCard>
+                                        {/* Card 8 — the Auto Market Monitor: live
+                                per-market qualification rows (status ladder,
+                                top-three, least digit, streaks, waiting /
+                                exclusion reasons) fed by V2's own scanner. */}
+                                        <SortableCard id='dtv2_monitor' title='Auto Market Monitor'>
+                                            <Dtv2MonitorCard
+                                                entries={dtv2MonitorEntries}
+                                                statusText={dtv2MonitorStatus}
+                                                foldPersistenceKey={dtv2FoldKey('dtv2_monitor')}
+                                            />
+                                        </SortableCard>
+                                        {/* The bottom question-mark help control
+                                (V2 spec §12): small, unobtrusive, BELOW the
+                                last card, keyboard + touch accessible with an
+                                accessible name and dismissal. Purely
+                                informational — it can never start/stop trading
+                                or mutate settings. An explicit large CSS order
+                                keeps it last even after card reordering. */}
+                                        <Dtv2HelpControl />
+                                    </React.Fragment>
+                                );
+                            })()}
                         {/* Signal Seeker — IMMEDIATELY below the Differs Tool.
                     EXACT five-card layout (correction spec §1): the pinned
                     "Trading Lab" card renders above every movable card,
@@ -14724,6 +17499,7 @@ const DigitTradingLabInner = () => {
                                 duration, speed) wired to the tool's own
                                 config and session — unchanged. */}
                                         <TradingPanel
+                                            floatingToggle={floatingToggle}
                                             contractType='signal_seeker'
                                             config={configs.signal_seeker}
                                             session={sessions.signal_seeker}
@@ -14979,6 +17755,7 @@ const DigitTradingLabInner = () => {
                                     wrapCard={toolCardWrapper}
                                 />
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='advanced_over_under_pro'
                                     config={configs.advanced_over_under_pro}
                                     session={sessions.advanced_over_under_pro}
@@ -15016,6 +17793,7 @@ const DigitTradingLabInner = () => {
                             below, just after the histogram card. */}
                                 <SortableCard id='trading' title='Rise/Fall Trading'>
                                     <TradingPanel
+                                        floatingToggle={floatingToggle}
                                         contractType='rise_fall'
                                         config={configs.rise_fall}
                                         session={sessions.rise_fall}
@@ -15080,6 +17858,7 @@ const DigitTradingLabInner = () => {
                                     />
                                 </SortableCard>
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='rise_fall'
                                     config={configs.rise_fall}
                                     session={sessions.rise_fall}
@@ -15126,6 +17905,112 @@ const DigitTradingLabInner = () => {
                                 </SortableCard>
                             </>
                         )}
+                        {contractType === RISE_FALL_BOOM_CRASH && (
+                            <>
+                                {/* Rise/Fall Boom and Crash Indices — the sibling of the Rise/Fall block
+                                above: same cards, labels and order. The Step Index Hedging Automation
+                                card is deliberately absent (Step Index execution stays exclusive to
+                                the original Rise/Fall interface). The market is the Boom/Crash index
+                                chosen in the Trading Lab card above. */}
+                                <SortableCard id='trading' title='Rise/Fall Trading'>
+                                    <TradingPanel
+                                        floatingToggle={floatingToggle}
+                                        contractType={RISE_FALL_BOOM_CRASH}
+                                        config={configs.rise_fall_boom_crash}
+                                        session={sessions.rise_fall_boom_crash}
+                                        updateConfig={updateConfig}
+                                        startTrading={startTrading}
+                                        stopTrading={stopTrading}
+                                        resetSession={resetSession}
+                                        predictionOptions={[
+                                            { value: 'rise' as PredictionSide, label: 'Rise' },
+                                            { value: 'fall' as PredictionSide, label: 'Fall' },
+                                        ]}
+                                        panelLabel='Rise/Fall Boom and Crash'
+                                        panelColor='#3b82f6'
+                                        contractInfo={activeContractRef.current.rise_fall_boom_crash}
+                                        serverTimeEpoch={serverTimeEpoch}
+                                        canStart={
+                                            (configs.rise_fall_boom_crash.riseFallHedging ||
+                                                Boolean(configs.rise_fall_boom_crash.prediction)) &&
+                                            boomCrashGate?.ok === true
+                                        }
+                                        startHint={
+                                            boomCrashGate && !boomCrashGate.ok
+                                                ? `Rise/Fall Boom and Crash Indices: ${boomCrashGate.reason}`
+                                                : configs.rise_fall_boom_crash.riseFallHedging
+                                                  ? 'Rise + Fall Hedging buys both sides together — no prediction needed'
+                                                  : 'Choose Rise or Fall first'
+                                        }
+                                        boomCrashDurationRanges={boomCrashDurationRanges}
+                                        renderSection='trading-card'
+                                    />
+                                </SortableCard>
+                                <SortableCard id='analysis' title='Rise/Fall Analysis'>
+                                    <RiseFallPanel quotes={quotes} tickCount={tickCount} />
+                                </SortableCard>
+                                <SortableCard id='chart' title='Rise/Fall Chart'>
+                                    <NewContractLiveChartCard
+                                        family='rise_fall'
+                                        contractLabel='Rise/Fall'
+                                        showDevBadge={false}
+                                        symbol={selectedMarketSymbol}
+                                        symbolDisplayName={
+                                            (api_base?.active_symbols as any[])?.find(
+                                                (market: any) => market.symbol === selectedMarketSymbol
+                                            )?.display_name || selectedMarketSymbol
+                                        }
+                                    />
+                                </SortableCard>
+                                <SortableCard id='trend_identifier' title='Trend Identifier'>
+                                    <RiseFallTrendIdentifier
+                                        config={configs.rise_fall_boom_crash}
+                                        onConfigChange={patch => updateConfig('rise_fall_boom_crash', patch)}
+                                        selectedMarketSymbol={selectedMarketSymbol}
+                                    />
+                                </SortableCard>
+                                <SortableCard id='histogram' title='Rise/Fall Histogram'>
+                                    <RiseFallHistogramCard
+                                        quotes={quotes}
+                                        tickCount={tickCount}
+                                        persistenceKey='digit_trading_lab_histogram_open.rise_fall_boom_crash'
+                                    />
+                                </SortableCard>
+                                <TradingPanel
+                                    floatingToggle={floatingToggle}
+                                    contractType={RISE_FALL_BOOM_CRASH}
+                                    config={configs.rise_fall_boom_crash}
+                                    session={sessions.rise_fall_boom_crash}
+                                    updateConfig={updateConfig}
+                                    startTrading={startTrading}
+                                    stopTrading={stopTrading}
+                                    resetSession={resetSession}
+                                    predictionOptions={[
+                                        { value: 'rise' as PredictionSide, label: 'Rise' },
+                                        { value: 'fall' as PredictionSide, label: 'Fall' },
+                                    ]}
+                                    panelLabel='Rise/Fall Boom and Crash'
+                                    panelColor='#3b82f6'
+                                    contractInfo={activeContractRef.current.rise_fall_boom_crash}
+                                    serverTimeEpoch={serverTimeEpoch}
+                                    canStart={
+                                        (configs.rise_fall_boom_crash.riseFallHedging ||
+                                            Boolean(configs.rise_fall_boom_crash.prediction)) &&
+                                        boomCrashGate?.ok === true
+                                    }
+                                    startHint={
+                                        boomCrashGate && !boomCrashGate.ok
+                                            ? `Rise/Fall Boom and Crash Indices: ${boomCrashGate.reason}`
+                                            : configs.rise_fall_boom_crash.riseFallHedging
+                                              ? 'Rise + Fall Hedging buys both sides together — no prediction needed'
+                                              : 'Choose Rise or Fall first'
+                                    }
+                                    boomCrashDurationRanges={boomCrashDurationRanges}
+                                    renderSection='start-control'
+                                    wrapCard={tradingPanelCardWrapper}
+                                />
+                            </>
+                        )}
                         {contractType === 'rise_fall_tool' && (
                             <>
                                 <SortableCard id='analysis' title='Rise/Fall Analysis'>
@@ -15141,6 +18026,7 @@ const DigitTradingLabInner = () => {
                                 {/* The TradingPanel cards are each their own movable
                             card via wrapCard — no outer grouping wrapper. */}
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='rise_fall_tool'
                                     config={configs.rise_fall_tool}
                                     session={sessions.rise_fall_tool}
@@ -15251,6 +18137,7 @@ const DigitTradingLabInner = () => {
                                 {/* The TradingPanel cards are each their own movable
                             card via wrapCard — no outer grouping wrapper. */}
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='only_ups_downs'
                                     config={configs.only_ups_downs}
                                     session={sessions.only_ups_downs}
@@ -15317,6 +18204,7 @@ const DigitTradingLabInner = () => {
                             each their own movable card via wrapCard — no
                             outer grouping wrapper. */}
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='high_low_tick'
                                     config={configs.high_low_tick}
                                     session={sessions.high_low_tick}
@@ -15434,6 +18322,7 @@ const DigitTradingLabInner = () => {
                                             title={`${NEW_CONTRACT_FAMILY_LABELS[family]} Trading`}
                                         >
                                             <TradingPanel
+                                                floatingToggle={floatingToggle}
                                                 contractType={family}
                                                 config={familyConfig}
                                                 session={familySession}
@@ -15513,6 +18402,7 @@ const DigitTradingLabInner = () => {
                                             </SortableCard>
                                         )}
                                         <TradingPanel
+                                            floatingToggle={floatingToggle}
                                             contractType={family}
                                             config={familyConfig}
                                             session={familySession}
@@ -15614,6 +18504,7 @@ const DigitTradingLabInner = () => {
                                     }
                                 />
                                 <TradingPanel
+                                    floatingToggle={floatingToggle}
                                     contractType='strategy_builder'
                                     config={configs.strategy_builder}
                                     session={sessions.strategy_builder}
@@ -15727,6 +18618,10 @@ type ConfigProps = {
     foldPersistenceKey?: string;
     foldLegacyKeys?: string[];
     foldDefaultOpen?: boolean;
+    boomCrashDiscovery: BoomCrashDiscoverySnapshot;
+    boomCrashSwitchLocked: boolean;
+    selectedMarketSymbol: string;
+    selectBoomCrashMarket: (symbol: string) => void;
 };
 
 const BARRIER_MODE_OPTIONS: { value: BarrierMode; label: string }[] = [
@@ -15751,6 +18646,10 @@ const ConfigSection = ({
     foldPersistenceKey,
     foldLegacyKeys,
     foldDefaultOpen,
+    boomCrashDiscovery,
+    boomCrashSwitchLocked,
+    selectedMarketSymbol,
+    selectBoomCrashMarket,
 }: ConfigProps) => {
     const [open, setOpen] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
@@ -15787,7 +18686,16 @@ const ConfigSection = ({
                     <Text size='xs' color='less-prominent'>
                         Market
                     </Text>
-                    <MarketSelector />
+                    {contractType === RISE_FALL_BOOM_CRASH ? (
+                        <BoomCrashMarketSelector
+                            snapshot={boomCrashDiscovery}
+                            value={selectedMarketSymbol}
+                            disabled={boomCrashSwitchLocked}
+                            onSelect={selectBoomCrashMarket}
+                        />
+                    ) : (
+                        <MarketSelector />
+                    )}
                 </div>
                 <div className='dtl__config-field'>
                     <Text size='xs' color='less-prominent'>
@@ -24541,6 +27449,8 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
 };
 
 interface TradingPanelProps {
+    /** Rise/Fall Boom and Crash Indices: provider-derived duration ranges (null until a market is known). */
+    boomCrashDurationRanges?: BoomCrashUnitRanges | null;
     contractType: DigitContractType;
     config: ContractTypeConfig;
     session: SessionState;
@@ -24594,258 +27504,23 @@ interface TradingPanelProps {
         node: React.ReactNode,
         slot: 'trading' | 'start_control' | 'hedging' | 'extra' | 'trade_settings'
     ) => React.ReactNode;
+    /**
+     * Phase 3 — the optional "Floating Start/Stop" toggle state for the
+     * CURRENT tool. The lab owns the state (default OFF, reset on every
+     * tool switch); when enabled, TradingPanel renders the draggable
+     * floating button through a body portal, bound to the SAME
+     * startTrading/stopTrading handlers and the SAME session state as the
+     * original buttons — one authoritative execution state, no separate
+     * engine. Omitted = no toggle rendered (call sites unchanged).
+     */
+    floatingToggle?: {
+        enabled: boolean;
+        onToggle: (enabled: boolean) => void;
+    };
 }
 
-const FixedEntryPointEditor: React.FC<{
-    contractType: DigitContractType;
-    config: ContractTypeConfig;
-    onChange: (entryPoint: ContractTypeConfig['entryPoint']) => void;
-}> = ({ contractType, config, onChange }) => {
-    const entry = config.entryPoint;
-    const directionalContract =
-        contractType === 'rise_fall' || contractType === 'rise_fall_tool' || contractType === 'only_ups_downs';
-    const digitBarrierContract = contractType === 'over_under' || contractType === 'matches_differs';
-    const parityContract = contractType === 'even_odd';
-    const compatibleSource: FixedEntryPointSource =
-        directionalContract && (entry.source === 'digits' || entry.source === 'percentage')
-            ? 'movements'
-            : digitBarrierContract || parityContract
-              ? 'digits'
-              : entry.source;
-    const rankedTriggerOptions = PERCENTAGE_RANK_OPTIONS.filter(
-        option => option.value.startsWith('most_') || option.value.startsWith('least_')
-    );
-    const supportsBarrierCountTrigger = contractType === 'over_under';
-    const update = (patch: Partial<ContractTypeConfig['entryPoint']>) => onChange({ ...entry, ...patch });
-
-    return (
-        <section className='dtl__fixed-entry'>
-            <div className='dtl__fixed-entry-heading'>
-                <div>
-                    <Text size='s' weight='bold' color='prominent'>
-                        Entry Point
-                    </Text>
-                    <Text size='xxs' color='less-prominent'>
-                        Optional
-                    </Text>
-                </div>
-                <ToggleSwitch
-                    id={`dtl-entry-point-${contractType}`}
-                    name='Entry Point'
-                    is_enabled={entry.enabled}
-                    handleToggle={() => update({ enabled: !entry.enabled, source: compatibleSource })}
-                />
-            </div>
-            {entry.enabled && (
-                <div className='dtl__fixed-entry-controls'>
-                    <DropdownField
-                        label='Trigger mode'
-                        value={entry.mode}
-                        options={[
-                            { value: 'manual', label: 'Manual Trigger' },
-                            { value: 'smart', label: 'Smart Trigger' },
-                        ]}
-                        onChange={value => update({ mode: value as FixedEntryPointMode, source: compatibleSource })}
-                    />
-                    {entry.mode === 'smart' && (
-                        <NumberField
-                            label='Analysis Window'
-                            value={entry.analysisWindowSeconds}
-                            onChange={value => update({ analysisWindowSeconds: Math.max(5, Math.round(value)) })}
-                            min={5}
-                            max={3600}
-                            step={1}
-                            suffix='seconds'
-                        />
-                    )}
-                    {entry.mode === 'manual' && digitBarrierContract && (
-                        <>
-                            <DropdownField
-                                label='Digit trigger'
-                                value={entry.digitTrigger}
-                                options={[
-                                    { value: 'exact', label: 'Exact Digit' },
-                                    ...(supportsBarrierCountTrigger
-                                        ? [{ value: 'barrier_count', label: 'Digit Barrier Count' }]
-                                        : []),
-                                    ...rankedTriggerOptions,
-                                ]}
-                                onChange={value =>
-                                    update({ digitTrigger: value as ContractTypeConfig['entryPoint']['digitTrigger'] })
-                                }
-                            />
-                            {entry.digitTrigger === 'exact' && (
-                                <NumberField
-                                    label='Trigger Digit'
-                                    value={entry.digitValue}
-                                    onChange={value => update({ digitValue: Math.round(value) })}
-                                    min={0}
-                                    max={9}
-                                    step={1}
-                                />
-                            )}
-                            {entry.digitTrigger.includes('_') && entry.digitTrigger !== 'barrier_count' && (
-                                <NumberField
-                                    label='Distribution Ticks'
-                                    value={entry.lookback}
-                                    onChange={value =>
-                                        update({ lookback: Math.max(10, Math.min(20000, Math.round(value))) })
-                                    }
-                                    min={10}
-                                    max={20000}
-                                    step={1}
-                                />
-                            )}
-                            {entry.digitTrigger === 'barrier_count' && (
-                                <>
-                                    <NumberField
-                                        label='Required Count'
-                                        value={entry.barrierCountRequired}
-                                        onChange={value =>
-                                            update({
-                                                barrierCountRequired: Math.max(1, Math.min(100, Math.round(value))),
-                                            })
-                                        }
-                                        min={1}
-                                        max={100}
-                                        step={1}
-                                    />
-                                    <DropdownField
-                                        label='Count Matching'
-                                        value={entry.barrierCountMatch}
-                                        options={[
-                                            { value: 'exact', label: 'Exact' },
-                                            { value: 'or_more', label: 'Or More' },
-                                        ]}
-                                        onChange={value =>
-                                            update({ barrierCountMatch: value as BarrierCountMatchMode })
-                                        }
-                                    />
-                                    <DropdownField
-                                        label='Barrier Direction'
-                                        value={entry.barrierCountDirection}
-                                        options={[
-                                            { value: 'below', label: 'Below' },
-                                            { value: 'above', label: 'Above' },
-                                        ]}
-                                        onChange={value =>
-                                            update({ barrierCountDirection: value as BarrierCountDirection })
-                                        }
-                                    />
-                                    <NumberField
-                                        label='Digit Barrier'
-                                        value={entry.barrierDigit}
-                                        onChange={value => update({ barrierDigit: Math.round(value) })}
-                                        min={0}
-                                        max={9}
-                                        step={1}
-                                    />
-                                </>
-                            )}
-                        </>
-                    )}
-                    {entry.mode === 'manual' && parityContract && (
-                        <>
-                            <DropdownField
-                                label='Observed digit condition'
-                                value={resolveParityEntryTrigger(entry, config.prediction)}
-                                options={[
-                                    { value: 'even', label: 'Consecutive Even Digits' },
-                                    { value: 'odd', label: 'Consecutive Odd Digits' },
-                                ]}
-                                onChange={value => update({ digitTrigger: value as 'even' | 'odd' })}
-                            />
-                            <NumberField
-                                label='Consecutive Digits'
-                                value={entry.digitCount || 1}
-                                onChange={value =>
-                                    update({ digitCount: Math.max(1, Math.min(100, Math.round(value))) })
-                                }
-                                min={1}
-                                max={100}
-                                step={1}
-                            />
-                        </>
-                    )}
-                    {entry.mode === 'manual' && directionalContract && (
-                        <DropdownField
-                            label='Trigger source'
-                            value={compatibleSource}
-                            options={[
-                                { value: 'movements', label: 'Ticks / Movements' },
-                                { value: 'candles', label: 'Closed Candles' },
-                            ]}
-                            onChange={value => update({ source: value as FixedEntryPointSource })}
-                        />
-                    )}
-                    {entry.mode === 'manual' && directionalContract && compatibleSource === 'movements' && (
-                        <>
-                            <NumberField
-                                label='Movement Count'
-                                value={entry.movementCount}
-                                onChange={value => update({ movementCount: Math.max(1, Math.round(value)) })}
-                                min={1}
-                                max={100}
-                                step={1}
-                            />
-                            <DropdownField
-                                label='Movement Direction'
-                                value={entry.movementDirection}
-                                options={[
-                                    { value: 'rise', label: 'Rise' },
-                                    { value: 'fall', label: 'Fall' },
-                                ]}
-                                onChange={value => update({ movementDirection: value as 'rise' | 'fall' })}
-                            />
-                        </>
-                    )}
-                    {entry.mode === 'manual' && directionalContract && compatibleSource === 'candles' && (
-                        <>
-                            <NumberField
-                                label='Closed Candles'
-                                value={entry.candleCount}
-                                onChange={value => update({ candleCount: Math.max(1, Math.round(value)) })}
-                                min={1}
-                                max={100}
-                                step={1}
-                            />
-                            <NumberField
-                                label='Candle Timeframe'
-                                value={entry.candleTimeframe}
-                                onChange={value => update({ candleTimeframe: Math.max(1, Math.round(value)) })}
-                                min={1}
-                                max={1440}
-                                step={1}
-                            />
-                            <DropdownField
-                                label='Timeframe Unit'
-                                value={entry.candleTimeframeUnit}
-                                options={[
-                                    { value: 's', label: 'Seconds' },
-                                    { value: 'm', label: 'Minutes' },
-                                    { value: 'h', label: 'Hours' },
-                                    { value: 'd', label: 'Days' },
-                                ]}
-                                onChange={value => update({ candleTimeframeUnit: value as 's' | 'm' | 'h' | 'd' })}
-                            />
-                            <DropdownField
-                                label='Candle Direction'
-                                value={entry.candleDirection}
-                                options={[
-                                    { value: 'bullish', label: 'Bullish' },
-                                    { value: 'bearish', label: 'Bearish' },
-                                ]}
-                                onChange={value => update({ candleDirection: value as 'bullish' | 'bearish' })}
-                            />
-                        </>
-                    )}
-                </div>
-            )}
-        </section>
-    );
-};
-
 const TradingPanel: React.FC<TradingPanelProps> = ({
+    boomCrashDurationRanges,
     contractType,
     config,
     session,
@@ -24869,14 +27544,15 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     wrapCard,
     foldPersistenceKeyPrefix,
     foldDefaultOpen,
+    floatingToggle,
 }) => {
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDesc = getMmDescription(config.mmType);
     const startEnabled = canStart ?? Boolean(config.prediction);
-    const [matchesSettingsOpen, setMatchesSettingsOpen] = useState(false);
-    useEffect(() => {
-        if (contractType === 'matches_tool') setMatchesSettingsOpen(false);
-    }, [contractType]);
+    // The tool's own Start button — the anchor for the floating button's
+    // FIRST-EVER position: the floating control appears just before this
+    // button (easy to find); once dragged, the chosen position persists.
+    const startButtonRef = useRef<HTMLButtonElement | null>(null);
 
     // The three basic contracts — Over/Under, Even/Odd and Rise/Fall —
     // use the split card layout: their trading card keeps only its
@@ -24901,13 +27577,29 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
         contractType === 'over_under' ||
         contractType === 'even_odd' ||
         contractType === 'rise_fall' ||
+        contractType === RISE_FALL_BOOM_CRASH ||
         contractType === 'over_under_automation' ||
         contractType === 'signal_seeker' ||
         // Hybrid Automation splits BOTH shared cards out exactly like the
         // other automation tools (blueprint §2: Trade Settings and
         // Start/Stop Control as their own cards).
-        contractType === 'hybrid_automation';
-    const separateTradeSettings = isBasicContract || contractType === 'accumulators';
+        contractType === 'hybrid_automation' ||
+        // Digit Trading Automation splits BOTH shared cards out as well
+        // (master spec §4.2/§4.3: Trade Settings + Start/Stop Control as
+        // their own cards, Start/Stop routed to the tool's runtime).
+        contractType === 'digit_trading_automation' ||
+        // Digit Trading Automation V2 splits BOTH shared cards out too
+        // (V2 spec §3: the shared cards are reused; Start/Stop route to
+        // V2's own controller).
+        contractType === 'digit_trading_automation_v2';
+    // Trade Settings card independence — a GLOBAL requirement: EVERY
+    // contract and tool renders Trade Settings as its own independent
+    // card (own container, header, fold state and drag identity through
+    // the card registry's 'trade_settings' slot) — never embedded inside
+    // another draggable card and never grouped with it as one movable
+    // unit. Controls, bindings, state, persistence and execution are
+    // untouched: the card stays functionally connected to its engine.
+    const separateTradeSettings = true;
     const separateStartControl = isBasicContract;
 
     // Hint cleanliness: every contract/tool keeps its field and section
@@ -25012,7 +27704,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     )}
                 </div>
             </CollapsibleCard>
-        ) : contractType === 'rise_fall' ? (
+        ) : isRiseFallFamily(contractType) ? (
             <CollapsibleCard title='Hedging (Rise + Fall)' defaultOpen={false}>
                 <div className='dtl__mm-body'>
                     <div className='dtl__mm-reset-heading'>
@@ -25245,74 +27937,87 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     min={0}
                     step={1}
                 />
-                {!hideDuration && (
-                    <NumberField
-                        label={
-                            contractType === 'rise_fall' ||
-                            contractType === 'rise_fall_tool' ||
-                            isNewContractFamily(contractType)
-                                ? 'Duration'
-                                : 'Duration (ticks)'
+                {contractType === RISE_FALL_BOOM_CRASH ? (
+                    <BoomCrashDurationFields
+                        ranges={boomCrashDurationRanges ?? null}
+                        duration={config.purchaseDuration}
+                        unit={config.durationUnit}
+                        onChange={(duration, durationUnit) =>
+                            updateConfig(contractType, { purchaseDuration: duration, durationUnit })
                         }
-                        hint={
-                            isNewContractFamily(contractType)
-                                ? `Duration per contract (${getDurationLimits(contractType, config.durationUnit).min}-${getDurationLimits(contractType, config.durationUnit).max} ${config.durationUnit} — verified limits)`
-                                : contractType === 'rise_fall' || contractType === 'rise_fall_tool'
-                                  ? `Duration per contract (1-${getDurationLimits(contractType, config.durationUnit).max})`
-                                  : 'Ticks per contract (1-10)'
-                        }
-                        value={config.purchaseDuration}
-                        onChange={v => {
-                            const limits = getDurationLimits(contractType, config.durationUnit);
-                            updateConfig(contractType, {
-                                purchaseDuration: Math.min(limits.max, Math.max(limits.min, Math.round(v))),
-                            });
-                        }}
-                        min={getDurationLimits(contractType, config.durationUnit).min}
-                        max={getDurationLimits(contractType, config.durationUnit).max}
-                        step={1}
                     />
-                )}
-                {!hideDuration &&
-                    (contractType === 'rise_fall' ||
-                        contractType === 'rise_fall_tool' ||
-                        isNewContractFamily(contractType)) && (
-                        <DropdownField
-                            label='Duration Unit'
-                            hint='Time unit for contract duration'
-                            value={config.durationUnit}
-                            options={
-                                isNewContractFamily(contractType)
-                                    ? getNewContractDurationUnitOptions(contractType)
-                                    : DURATION_UNIT_OPTIONS.map(o => ({ value: o.value, label: o.label }))
-                            }
-                            onChange={v => {
-                                // Switching to a unit the family does not
-                                // support falls back to its first verified
-                                // unit (e.g. Asian → ticks only).
-                                if (isNewContractFamily(contractType)) {
-                                    const supported = getNewContractFamilyDurationUnits(contractType);
-                                    updateConfig(contractType, {
-                                        durationUnit: (supported.includes(v as DurationUnit)
-                                            ? (v as DurationUnit)
-                                            : supported[0]) as DurationUnit,
-                                        purchaseDuration: (() => {
-                                            const nextUnit = supported.includes(v as DurationUnit)
-                                                ? (v as DurationUnit)
-                                                : supported[0];
-                                            const limits = getDurationLimits(contractType, nextUnit);
-                                            return Math.min(
-                                                limits.max,
-                                                Math.max(limits.min, Math.round(config.purchaseDuration))
-                                            );
-                                        })(),
-                                    });
-                                } else {
-                                    updateConfig(contractType, { durationUnit: v as DurationUnit });
+                ) : (
+                    <>
+                        {!hideDuration && (
+                            <NumberField
+                                label={
+                                    contractType === 'rise_fall' ||
+                                    contractType === 'rise_fall_tool' ||
+                                    isNewContractFamily(contractType)
+                                        ? 'Duration'
+                                        : 'Duration (ticks)'
                                 }
-                            }}
-                        />
-                    )}
+                                hint={
+                                    isNewContractFamily(contractType)
+                                        ? `Duration per contract (${getDurationLimits(contractType, config.durationUnit).min}-${getDurationLimits(contractType, config.durationUnit).max} ${config.durationUnit} — verified limits)`
+                                        : contractType === 'rise_fall' || contractType === 'rise_fall_tool'
+                                          ? `Duration per contract (1-${getDurationLimits(contractType, config.durationUnit).max})`
+                                          : 'Ticks per contract (1-10)'
+                                }
+                                value={config.purchaseDuration}
+                                onChange={v => {
+                                    const limits = getDurationLimits(contractType, config.durationUnit);
+                                    updateConfig(contractType, {
+                                        purchaseDuration: Math.min(limits.max, Math.max(limits.min, Math.round(v))),
+                                    });
+                                }}
+                                min={getDurationLimits(contractType, config.durationUnit).min}
+                                max={getDurationLimits(contractType, config.durationUnit).max}
+                                step={1}
+                            />
+                        )}
+                        {!hideDuration &&
+                            (contractType === 'rise_fall' ||
+                                contractType === 'rise_fall_tool' ||
+                                isNewContractFamily(contractType)) && (
+                                <DropdownField
+                                    label='Duration Unit'
+                                    hint='Time unit for contract duration'
+                                    value={config.durationUnit}
+                                    options={
+                                        isNewContractFamily(contractType)
+                                            ? getNewContractDurationUnitOptions(contractType)
+                                            : DURATION_UNIT_OPTIONS.map(o => ({ value: o.value, label: o.label }))
+                                    }
+                                    onChange={v => {
+                                        // Switching to a unit the family does not
+                                        // support falls back to its first verified
+                                        // unit (e.g. Asian → ticks only).
+                                        if (isNewContractFamily(contractType)) {
+                                            const supported = getNewContractFamilyDurationUnits(contractType);
+                                            updateConfig(contractType, {
+                                                durationUnit: (supported.includes(v as DurationUnit)
+                                                    ? (v as DurationUnit)
+                                                    : supported[0]) as DurationUnit,
+                                                purchaseDuration: (() => {
+                                                    const nextUnit = supported.includes(v as DurationUnit)
+                                                        ? (v as DurationUnit)
+                                                        : supported[0];
+                                                    const limits = getDurationLimits(contractType, nextUnit);
+                                                    return Math.min(
+                                                        limits.max,
+                                                        Math.max(limits.min, Math.round(config.purchaseDuration))
+                                                    );
+                                                })(),
+                                            });
+                                        } else {
+                                            updateConfig(contractType, { durationUnit: v as DurationUnit });
+                                        }
+                                    }}
+                                />
+                            )}
+                    </>
+                )}
                 {contractType === 'high_low_tick' && (
                     <NumberField
                         label='Selected Tick'
@@ -25773,6 +28478,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
             )}
             {!session.isRunning ? (
                 <button
+                    ref={startButtonRef}
                     className='dtl__start-btn'
                     disabled={!startEnabled}
                     onClick={() => startTrading(contractType)}
@@ -25789,6 +28495,38 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 <button className='dtl__reset-btn' onClick={() => resetSession(contractType)}>
                     Reset
                 </button>
+            )}
+            {/* Phase 3 — Floating Start/Stop toggle, placed IMMEDIATELY after
+                the Reset action. Default OFF; the lab resets it on every
+                tool switch; disabling only hides the button (no trade
+                action). Only the BUTTON floats (portal) — never this card. */}
+            {floatingToggle && (
+                <label
+                    className='dtl__floating-toggle'
+                    title='Show a draggable floating Start/Stop button for the current tool'
+                >
+                    <input
+                        type='checkbox'
+                        checked={floatingToggle.enabled}
+                        onChange={event => floatingToggle.onToggle(event.target.checked)}
+                    />
+                    <span>Floating Start/Stop</span>
+                </label>
+            )}
+            {/* The floating button itself — a body portal bound to the SAME
+                handlers and the SAME session state as the buttons above.
+                ONLY Start/Stop floats: Reset stays the card's static control
+                immediately before the "Floating Start/Stop" toggle — it
+                never rides, follows or renders inside the floating button. */}
+            {floatingToggle?.enabled && (
+                <FloatingStartStop
+                    isRunning={session.isRunning}
+                    isDisabled={!session.isRunning && !startEnabled}
+                    startHint={startHint}
+                    onStart={() => startTrading(contractType)}
+                    onStop={() => stopTrading(contractType)}
+                    defaultAnchorRef={startButtonRef}
+                />
             )}
         </div>
     );
@@ -25876,7 +28614,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     // row and no predictionOptions reach this component).
     const hedgingLocked =
         (contractType === 'over_under' && config.overUnderHedging) ||
-        (contractType === 'rise_fall' && config.riseFallHedging) ||
+        (isRiseFallFamily(contractType) && config.riseFallHedging) ||
         (contractType === 'high_low_tick' && config.highLowTickHedging) ||
         (contractType === 'even_odd' && config.evenOddHedging);
 
@@ -25969,53 +28707,15 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 every contract except the three basic contracts, whose
                 stats live in the Start/Stop Control card. ── */}
             {!separateStartControl && statsBar}
-
-            {/* ── Row 3: Trading Config — kept inline inside the trading card
-                for every contract and tool except the three basic contracts,
-                which render Trade Settings as the separate card below. ── */}
-            {!separateTradeSettings && (
-                <div
-                    className={classNames('dtl__mm', {
-                        'dtl__matches-trade-settings': contractType === 'matches_tool',
-                    })}
-                >
-                    {contractType === 'matches_tool' ? (
-                        <button
-                            type='button'
-                            className='dtl__matches-fold-toggle dtl__matches-trade-settings-toggle'
-                            aria-expanded={matchesSettingsOpen}
-                            onClick={() => setMatchesSettingsOpen(open => !open)}
-                        >
-                            <span>
-                                <span className='dtl__matches-fold-title'>Trade Settings</span>
-                                <span className='dtl__matches-fold-subtitle'>
-                                    Stake, limits, duration, speed and money management
-                                </span>
-                            </span>
-                            <Icon
-                                icon='IcChevronDown'
-                                className={classNames('dtl__matches-fold-chevron', {
-                                    'dtl__matches-fold-chevron--open': matchesSettingsOpen,
-                                })}
-                            />
-                        </button>
-                    ) : (
-                        <div className='dtl__mm-header'>
-                            <Text size='xs' weight='bold' color='less-prominent'>
-                                TRADE SETTINGS
-                            </Text>
-                        </div>
-                    )}
-                    {(contractType !== 'matches_tool' || matchesSettingsOpen) && (
-                        <div className='dtl__mm-body'>{tradeSettingsBody}</div>
-                    )}
-                </div>
-            )}
         </CollapsibleCard>
     );
 
-    // Separate Trade Settings card for the three basic contracts —
-    // identical controls, bindings and state, rendered in their own card.
+    // Separate Trade Settings card — with the global Trade Settings card
+    // independence this is the ONLY Trade Settings surface: every contract
+    // and tool renders it as its own independent, individually draggable
+    // card (identical controls, bindings and state, identical subtitle
+    // rules — Accumulators carry no money management, so their subtitle
+    // says exactly what the card holds).
     // Accumulators carry no money management (and no duration), so their
     // subtitle says exactly what the card holds.
     const tradeSettingsCard = separateTradeSettings ? (
@@ -26073,6 +28773,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
 const DigitTradingLab = () => (
     <DigitAnalysisProvider>
         <DigitTradingLabInner />
+        {/* One shared full-view Trading View for every Live Chart card's
+        "Open Trading View" action — a portal below the app header, which
+        carries the escape route while the view is open. */}
+        <TradingViewFullView />
     </DigitAnalysisProvider>
 );
 

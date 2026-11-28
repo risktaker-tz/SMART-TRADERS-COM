@@ -13,6 +13,7 @@ import Footer from './footer';
 import AppHeader from './header';
 import Body from './main-body';
 import LandingPage from '@/pages/landing/landing-page';
+import BubbleLabOverlay from '@/components/bubble-lab/BubbleLabOverlay';
 import './layout.scss';
 
 const Layout = observer(() => {
@@ -185,6 +186,9 @@ const Layout = observer(() => {
                 <Outlet />
             </Body>
             {!isCallbackPage && !isAdminPage && isDesktop && <Footer />}
+            {/* Bubble Lab floating assistant — renders only when enabled AND the
+                Trading Lab bridge is registered (supported context). */}
+            <BubbleLabOverlay />
         </div>
     );
 });

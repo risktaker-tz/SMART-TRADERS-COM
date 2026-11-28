@@ -13,8 +13,16 @@ export type TDigitAnalysisContext = {
 
 const DigitAnalysisContext = createContext<TDigitAnalysisContext | null>(null);
 
-export const DigitAnalysisProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
-    const stream = useDigitStream();
+export const DigitAnalysisProvider: React.FC<
+    React.PropsWithChildren<{
+        /** Pins the stream to an explicit market instead of chart_store.symbol
+         *  (Bubble Lab's Histograms section streams ITS OWN selected market —
+         *  never the Trading Lab page's market). Undefined keeps the
+         *  established chart-store-driven behavior unchanged. */
+        symbol?: string;
+    }>
+> = ({ children, symbol }) => {
+    const stream = useDigitStream(true, symbol);
 
     return <DigitAnalysisContext.Provider value={stream}>{children}</DigitAnalysisContext.Provider>;
 };

@@ -3145,6 +3145,22 @@
     }
 
     // ---- Vertical Distribution Histogram (additional layer, collapsed by default) ----
+    // RESIZE ADAPTATION CONTEXT — every histogram card carries this class
+    // and IS its own container query context (inline-size containment).
+    // The compact/stacked histogram layout below is driven by the CARD's
+    // own width — not the browser window — so the identical card adapts
+    // identically everywhere it renders (Trading Lab column, Bubble Lab's
+    // resizable panel, any host): a narrow host stacks the dual sections
+    // (MAJOR full-width, MIRROR below — scroll to reach it), a wide host
+    // shows both side-by-side. In the lab the card spans the window-driven
+    // column, so the exact behaviour the 600px window media query used to
+    // provide is preserved; inside Bubble Lab the chart now follows the
+    // PANEL's live resize. width:100% (dtl__section) never depends on the
+    // card's contents, so inline-size containment cannot change layout.
+    &__histogram-card {
+        container: dtl-histogram-card / inline-size;
+    }
+
     &__histogram {
         display: grid;
         grid-template-columns: 3rem minmax(0, 1fr);
@@ -3866,7 +3882,16 @@
         pointer-events: none;
     }
 
-    @media screen and (max-width: 600px) {
+    // RESIZE ADAPTATION — compact histogram layout bound to the CARD's own
+    // width (dtl__histogram-card container, above) instead of the window.
+    // Identical rules and identical 600px threshold the window media query
+    // always used: in the Trading Lab (card ≈ column ≈ narrow window) the
+    // rendered result is unchanged; in Bubble Lab the SAME rules now fire
+    // against the resizable panel, so shrinking the panel stacks the dual
+    // sections — MAJOR full-size, MIRROR below (scroll to it) — and
+    // widening shows both side-by-side. Browsers without container-query
+    // support keep the previous window-driven layout (graceful fallback).
+    @container dtl-histogram-card (max-width: 600px) {
         &__histogram {
             grid-template-columns: 2.4rem minmax(0, 1fr);
         }
@@ -6324,4 +6349,593 @@ body.dtl-card-dragging--active .dtl__sortable {
 .dtl__hy-freshness {
     font-size: 10px;
     color: var(--text-less-prominent);
+}
+
+// Trading View — Live Chart card action + full-view overlay.
+.dtl__tv-open {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-general);
+    background: transparent;
+    border: 1px solid var(--text-less-prominent);
+    border-radius: 4px;
+    padding: 3px 10px;
+    cursor: pointer;
+    white-space: nowrap;
+
+    &:hover {
+        border-color: var(--text-general);
+    }
+}
+
+// Full-view Trading View — the app's OWN chart (the same charts.deriv.com
+// embed the app's Trading View tab uses), rendered through a body-level
+// portal right below the app header. The header keeps its normal flow
+// (Reports / live tick price) and carries the escape route while the view
+// is open; the tab bar and page content stay covered underneath.
+.dtl__tv-view {
+    position: fixed;
+    // Set at runtime to the measured app header bottom — follows the
+    // header height on every breakpoint (4.9rem desktop / 4rem mobile).
+    top: var(--dtl-tv-top, 78px);
+    right: 0;
+    bottom: 0;
+    left: 0;
+    // Above the page content (tab bar included), below app-level dialogs
+    // (≥ 9998) so account/system dialogs still surface.
+    z-index: 4000;
+    overflow: hidden;
+    background: var(--general-main-1);
+
+    // Reclaim the hosted page's "deriv" word strip for the chart: the strip
+    // above the chart measures 72px on every breakpoint (verified live on
+    // charts.deriv.com), so the embed is shifted up behind the layer's top
+    // edge and the chart — not the branding — owns that space. Scoped to
+    // this layer; the app's Trading View tab is untouched.
+    .trading-view-chart {
+        height: calc(100% + 72px);
+        margin-top: -72px;
+    }
+}
+
+// While the full view is open (the layer toggles `dtl-tv-view-open` on
+// <body>), the app header is raised ABOVE the layer. The layer's top edge
+// is exactly the header's bottom (measured at runtime), so this changes
+// nothing for the bar itself — but the header's dropdowns (the account
+// switcher above all) open DOWNWARD into the layer's region and must float
+// over the chart instead of being buried behind it: the header is otherwise
+// unpositioned (static), so its dropdown menus (z-index 200/201) lose to
+// this layer's 4000 and switching accounts while the view is open becomes
+// impossible. `position: relative` is layout-neutral for the in-flow header
+// and makes the z-index apply; the app's own stacking is restored untouched
+// when the class is removed on close. App-level dialogs (≥ 9998) still
+// surface above both.
+body.dtl-tv-view-open {
+    .app-header,
+    .deriv-header {
+        position: relative;
+        z-index: 4001;
+    }
+}
+
+// ─── Digit Trading Automation — sequence editor + recovery card ──────────
+// Follows the lab's existing field/list conventions; a small dedicated
+// namespace so nothing here can affect another tool's cards.
+
+.dtl__dta-seq-list {
+    display: grid;
+    gap: 0.4rem;
+    margin-bottom: 0.6rem;
+}
+
+.dtl__dta-seq-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.5rem;
+    border: 1px solid var(--border-disabled);
+    border-radius: 6px;
+    background: var(--general-main-1);
+
+    &--active {
+        border-color: var(--brand-red-coral);
+        box-shadow: inset 3px 0 0 var(--brand-red-coral);
+    }
+}
+
+.dtl__dta-seq-kind {
+    flex: 1 1 40%;
+    min-width: 0;
+}
+
+.dtl__dta-seq-barrier {
+    flex: 0 0 4.5rem;
+}
+
+.dtl__dta-seq-actions {
+    display: inline-flex;
+    gap: 0.25rem;
+    flex: 0 0 auto;
+}
+
+.dtl__dta-seq-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.9rem;
+    height: 1.9rem;
+    border: 1px solid var(--border-disabled);
+    border-radius: 4px;
+    background: var(--general-main-1);
+    color: var(--text-general);
+    font-weight: bold;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+        border-color: var(--brand-red-coral);
+        color: var(--brand-red-coral);
+    }
+
+    &:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+    }
+
+    &--remove:hover:not(:disabled) {
+        border-color: #f87171;
+        color: #f87171;
+    }
+}
+
+.dtl__dta-seq-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+
+.dtl__dta-seq-add,
+.dtl__dta-seq-reset {
+    border: 1px solid var(--border-disabled);
+    border-radius: 4px;
+    padding: 0.3rem 0.8rem;
+    background: var(--general-main-1);
+    color: var(--text-general);
+    cursor: pointer;
+    font-weight: 600;
+
+    &:hover:not(:disabled) {
+        border-color: var(--brand-red-coral);
+        color: var(--brand-red-coral);
+    }
+
+    &:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+    }
+}
+
+.dtl__dta-note {
+    margin: 0.2rem 0 0;
+    color: var(--text-less-prominent);
+    font-size: var(--text-size-xxs, 1.1rem);
+}
+
+.dtl__dta-recovery-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+    align-items: flex-start;
+    margin-bottom: 0.4rem;
+}
+
+.dtl__dta-recovery-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 9rem;
+}
+
+.dtl__dta-recovery-status {
+    display: grid;
+    gap: 0.35rem;
+    margin-top: 0.5rem;
+    padding: 0.6rem;
+    border: 1px solid var(--border-disabled);
+    border-radius: 6px;
+    background: var(--general-main-1);
+}
+
+.dtl__dta-recovery-status-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.dtl__dta-recovery-target,
+.dtl__dta-recovery-waiting {
+    font-size: var(--text-size-xxs, 1.1rem);
+    color: var(--text-general);
+}
+
+.dtl__dta-recovery-waiting {
+    color: #f59e0b;
+    font-weight: 600;
+}
+
+.dtl__dta-recovery-info {
+    font-size: var(--text-size-xxs, 1.1rem);
+    color: var(--text-less-prominent);
+}
+
+.dtl__dta-recovery-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.9rem;
+    font-size: var(--text-size-xxs, 1.1rem);
+    color: var(--text-less-prominent);
+
+    strong {
+        color: var(--text-prominent);
+    }
+}
+
+.dtl__dta-recovery-recent {
+    display: grid;
+    gap: 0.15rem;
+    margin-top: 0.2rem;
+}
+
+.dtl__dta-win {
+    color: #22c55e;
+}
+
+.dtl__dta-loss {
+    color: #f87171;
+}
+
+// ─── Digit Trading Automation — simplified Auto Market Monitor ───────────
+// Two sections only (categories + live ranking); reuses the existing
+// market-group and monitor-row classes.
+
+.dtl__dta-monitor-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.4rem;
+}
+
+.dtl__dta-monitor-header-actions {
+    display: inline-flex;
+    gap: 0.4rem;
+}
+
+.dtl__dta-monitor-pill {
+    border: 1px solid var(--border-disabled);
+    border-radius: 4px;
+    padding: 0.15rem 0.6rem;
+    background: var(--general-main-1);
+    color: var(--text-general);
+    font-size: var(--text-size-xxs, 1.1rem);
+    cursor: pointer;
+
+    &:hover {
+        border-color: var(--brand-red-coral);
+        color: var(--brand-red-coral);
+    }
+}
+
+.dtl__dta-monitor-rows {
+    display: grid;
+    gap: 0.35rem;
+    margin-bottom: 0.5rem;
+}
+
+.dtl__dta-monitor-keydigit {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.15rem;
+
+    em {
+        font-style: normal;
+        color: var(--text-less-prominent);
+        font-size: 0.9rem;
+    }
+}
+
+.dtl__monitor-row--pending {
+    border-style: dashed;
+}
+
+@media (max-width: 768px) {
+    .dtl__dta-seq-row {
+        flex-wrap: wrap;
+    }
+
+    .dtl__dta-seq-kind {
+        flex: 1 1 100%;
+    }
+}
+
+// ─── Floating Start/Stop (Phase 3) ──────────────────────────────────────
+// Only the BUTTON floats (portal to body); the toggle lives in the
+// Start/Stop Control card right after Reset. Pointer Events drive mouse
+// AND touch dragging; touch-action:none keeps the gesture ours.
+
+.dtl__floating-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: var(--text-size-xxs, 1.1rem);
+    color: var(--text-general);
+    cursor: pointer;
+    white-space: nowrap;
+
+    input {
+        // GREEN while unchecked — the "Floating Start/Stop" control is off;
+        // BLUE once checked — the floating button is visible ("the control
+        // turns blue when clicked").
+        accent-color: #22c55e;
+        cursor: pointer;
+
+        &:checked {
+            accent-color: #3b82f6;
+        }
+    }
+}
+
+// The floating BUTTON: Start/Stop only — one draggable control. Reset is
+// NOT part of it: it stays the card's static control (immediately before
+// this toggle) and never follows a drag.
+.dtl__floating-controls {
+    position: fixed;
+    z-index: 3000;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+
+    &:active {
+        cursor: grabbing;
+    }
+
+    &--dragging {
+        cursor: grabbing;
+    }
+}
+
+.dtl__floating-start-stop {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 7rem;
+    height: 2.75rem;
+    padding: 0 1.1rem;
+    border: none;
+    border-radius: 999px;
+    // GREEN — the stopped/inactive execution state (matches the card's
+    // own Start palette).
+    background: linear-gradient(135deg, #22c55e, #16a34a);
+    color: #fff;
+    font-weight: 800;
+    font-size: 1.2rem;
+    cursor: grab;
+    letter-spacing: 0.04em;
+    box-shadow: 0 4px 14px rgba(34, 197, 94, 0.35);
+    touch-action: none;
+    user-select: none;
+
+    &:active {
+        cursor: grabbing;
+    }
+
+    // BLUE — the running execution state (reflects the bot's ACTUAL
+    // state, never merely the last button clicked).
+    &--running {
+        background: linear-gradient(135deg, #3b82f6, #2563eb);
+        box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
+        animation: dtl-floating-running 2s ease-in-out infinite;
+    }
+
+    &--dragging {
+        cursor: grabbing;
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
+        opacity: 0.92;
+        animation: none;
+    }
+}
+
+@keyframes dtl-floating-running {
+    0%,
+    100% {
+        box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
+    }
+    50% {
+        box-shadow: 0 4px 20px rgba(59, 130, 246, 0.6);
+    }
+}
+
+@media (max-width: 768px) {
+    .dtl__floating-start-stop {
+        height: 2.5rem;
+        min-width: 6rem;
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// DIGIT TRADING AUTOMATION V2 — presentation-only additions. Every other
+// tool's styles are untouched; V2 reuses the shared dtl__ss-*, dtl__hy-*
+// and dtl__dta-* conventions and adds ONLY the dtl__dtv2-* classes below
+// (sequence rows, digit-set chips, monitor rows, the bottom help control).
+// ═══════════════════════════════════════════════════════════════════════
+
+.dtl__dtv2-seq-row--invalid {
+    opacity: 0.75;
+    border: 1px solid rgba(239, 68, 68, 0.45);
+    border-radius: 8px;
+}
+
+.dtl__dtv2-seq-prediction {
+    flex: 1 1 9rem;
+    min-width: 0;
+}
+
+.dtl__dtv2-recovery-line {
+    margin-top: 0.35rem;
+}
+
+.dtl__dtv2-config {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.dtl__dtv2-patterns {
+    display: flex;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+
+.dtl__dtv2-digitset {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+
+.dtl__dtv2-digitset-chips {
+    display: flex;
+    gap: 0.25rem;
+    flex-wrap: wrap;
+}
+
+.dtl__dtv2-chip {
+    min-width: 2rem;
+    height: 2rem;
+    padding: 0 0.4rem;
+    border: 1px solid var(--general-form-control-stroke, #d6d9e0);
+    border-radius: 6px;
+    background: transparent;
+    font-size: 0.75rem;
+    cursor: pointer;
+
+    &:hover {
+        border-color: var(--brand-color, #85acf9);
+    }
+
+    &--active {
+        background: var(--brand-color, #85acf9);
+        border-color: var(--brand-color, #85acf9);
+        color: #fff;
+        font-weight: 600;
+    }
+}
+
+.dtl__dtv2-detection {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.6rem;
+    border: 1px solid var(--general-form-control-stroke, #d6d9e0);
+    border-radius: 8px;
+}
+
+.dtl__dtv2-detection-min {
+    max-width: 14rem;
+}
+
+.dtl__dtv2-policy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.dtl__dtv2-policy-attempts {
+    max-width: 14rem;
+}
+
+.dtl__dtv2-config-actions {
+    display: flex;
+    justify-content: flex-end;
+}
+
+.dtl__dtv2-monitor-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: 0.5rem 0;
+}
+
+// The bottom question-mark help control (V2 spec §12): rendered BELOW
+// the last movable card. The flex container orders cards via inline
+// order styles starting at 0, so an explicit large order keeps the help
+// control last even after the user reorders every card.
+.dtl__dtv2-help {
+    order: 9999;
+    position: relative;
+    display: flex;
+    justify-content: flex-end;
+    padding: 0.35rem 0.5rem 0.75rem;
+}
+
+.dtl__dtv2-help-toggle {
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: 50%;
+    border: 1px solid var(--general-form-control-stroke, #d6d9e0);
+    background: transparent;
+    color: var(--text-less-prominent, #6b7280);
+    font-size: 0.85rem;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+
+    &:hover {
+        border-color: var(--brand-color, #85acf9);
+        color: var(--brand-color, #85acf9);
+    }
+}
+
+.dtl__dtv2-help-popover {
+    position: absolute;
+    bottom: 2.4rem;
+    right: 0.5rem;
+    z-index: 30;
+    width: min(26rem, calc(100vw - 2rem));
+    max-height: 60vh;
+    overflow-y: auto;
+    padding: 0.85rem 1rem;
+    border-radius: 10px;
+    background: var(--general-main-1, #fff);
+    border: 1px solid var(--general-form-control-stroke, #d6d9e0);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+
+    p {
+        margin: 0.4rem 0 0.7rem;
+        font-size: 0.78rem;
+        line-height: 1.45;
+        color: var(--text-general, #333);
+    }
+}
+
+.dtl__dtv2-help-title {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--text-prominent, #111);
+}
+
+.dtl__dtv2-help-close {
+    border: none;
+    background: transparent;
+    color: var(--brand-color, #85acf9);
+    font-size: 0.78rem;
+    cursor: pointer;
+    padding: 0;
+
+    &:hover {
+        text-decoration: underline;
+    }
 }

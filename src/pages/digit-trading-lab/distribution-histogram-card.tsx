@@ -15,6 +15,18 @@ import type { MatchesRank } from './matches-tool-engine';
 import { createMatchesDistribution, MATCHES_RANK_OPTIONS, resolveMatchesRank } from './matches-tool-engine';
 import type { PercentageRank } from './strategy-builder-engine';
 import { getRankedDigitsFromDigits } from './strategy-builder-engine';
+// These cards are rendered OUTSIDE the Trading Lab page too — Bubble Lab's
+// Histograms section reuses them verbatim — while the lab page itself is
+// lazy-loaded (its chunk, and therefore this stylesheet, only exists after
+// the user visits that route). The card owns its presentation: importing the
+// stylesheet here guarantees the identical `dtl__histogram-*` geometry
+// (chart grid, bars, axis, labels, window controls) everywhere the cards
+// render, byte-for-byte the same rules the Trading Lab applies. Every rule
+// in the file is namespaced under `dtl__`/`body.dtl-*`, so loading it on
+// other pages cannot leak into them; inside the lab page the module is
+// deduplicated to the SAME stylesheet the page already loads (one set of
+// rules — zero cascade change).
+import './digit-trading-lab.scss';
 
 // ═══════════════════════════════════════════════════════════════════
 // VERTICAL DISTRIBUTION HISTOGRAM CARDS
@@ -85,7 +97,9 @@ const GRIDLINE_VALUES = [100, 75, 50, 25, 0];
 
 const HistogramEmptyState = ({ message }: { message: string }) => (
     <div className='dtl__empty'>
-        <Text size='xs' color='less-prominent'>{message}</Text>
+        <Text size='xs' color='less-prominent'>
+            {message}
+        </Text>
     </div>
 );
 
@@ -120,7 +134,13 @@ export const CONFIRMATION_HISTORY_MIN = 0;
 // Display form of the window ceiling for labels (matches the existing
 // "Confirmation History (0 – 20,000)" convention).
 const HISTOGRAM_WINDOW_MAX_LABEL = '20,000';
-const HISTOGRAM_OPEN_STORAGE_PREFIX = 'digit_trading_lab_histogram_open.';
+// The ONE open/collapsed storage namespace for the lab's histogram cards.
+// Exported for Bubble Lab's Histograms section: its reused cards consume the
+// SAME keys per contract family, so the expanded/collapsed state and every
+// per-section window preference are BYTE-TO-BYTE IDENTICAL to the Trading
+// Lab's display for each specified contract (one storage namespace, zero
+// drift, no separate Bubble Lab copy).
+export const HISTOGRAM_OPEN_STORAGE_PREFIX = 'digit_trading_lab_histogram_open.';
 const CONFIRMATION_STORAGE_PREFIX = 'digit_trading_lab_histogram_confirmation.';
 const PRIMARY_STORAGE_PREFIX = 'digit_trading_lab_histogram_primary.';
 const OU_MAJOR_STORAGE_PREFIX = 'digit_trading_lab_histogram_ou_major.';
@@ -357,11 +377,15 @@ const HistogramSectionTitle = ({
 
 // Footer note shared by the PRIMARY + CONFIRMATION cards.
 const CONFIRMATION_FOOTNOTE =
-    'Primary and Confirmation analyse independent tick windows — DEFAULT follows each section\'s configured source (Ticks to Analyse / the admin-configured default) and CUSTOM analyses your own tick quantity. Changing either never changes the other, and neither ever changes Ticks to Analyse.';
+    "Primary and Confirmation analyse independent tick windows — DEFAULT follows each section's configured source (Ticks to Analyse / the admin-configured default) and CUSTOM analyses your own tick quantity. Changing either never changes the other, and neither ever changes Ticks to Analyse.";
 
 // Exported for the Over & Under Automation tool's dual-side histogram —
 // the exact same vertical bar chart every other histogram card renders.
-export const DistributionHistogram = ({ bars, chartLabel, shadow }: {
+export const DistributionHistogram = ({
+    bars,
+    chartLabel,
+    shadow,
+}: {
     bars: HistogramBar[];
     chartLabel: string;
     shadow?: { afterColumn: number; percentage: number; label: string };
@@ -407,10 +431,7 @@ export const DistributionHistogram = ({ bars, chartLabel, shadow }: {
                                     'dtl__histogram-col--pair': bars.length <= 2,
                                 })}
                             >
-                                <span
-                                    className='dtl__histogram-value'
-                                    style={{ bottom: `calc(${height}% + 0.4rem)` }}
-                                >
+                                <span className='dtl__histogram-value' style={{ bottom: `calc(${height}% + 0.4rem)` }}>
                                     {bar.percentage.toFixed(1)}%
                                 </span>
                                 {shadow?.afterColumn === index && (
@@ -419,7 +440,9 @@ export const DistributionHistogram = ({ bars, chartLabel, shadow }: {
                                         className='dtl__histogram-shadow'
                                         style={{ height: `${shadow.percentage}%`, color: bar.color }}
                                     >
-                                        <span className='dtl__histogram-shadow-value'>{shadow.percentage.toFixed(1)}%</span>
+                                        <span className='dtl__histogram-shadow-value'>
+                                            {shadow.percentage.toFixed(1)}%
+                                        </span>
                                     </div>
                                 )}
                                 <div
@@ -536,8 +559,7 @@ export const buildOverUnderBars = (counts: number[], barrier: number) => {
     };
 };
 
-const ouAccentFor = (direction: 'over' | 'under') =>
-    direction === 'over' ? OU_OVER_BAR_COLOR : OU_UNDER_BAR_COLOR;
+const ouAccentFor = (direction: 'over' | 'under') => (direction === 'over' ? OU_OVER_BAR_COLOR : OU_UNDER_BAR_COLOR);
 
 // Digit-count distribution over the last `windowSize` real ticks of the
 // shared stream — the same digit derivation as OverUnderPanel
@@ -626,7 +648,10 @@ const sameMirrorSelection = (
 export const useMirrorBarrierSelection = (
     prediction: 'over' | 'under' | null | undefined,
     barrier: number
-): { mirrorSelection: MirrorBarrierSelection | null; setMirrorSelection: (selection: MirrorBarrierSelection) => void } => {
+): {
+    mirrorSelection: MirrorBarrierSelection | null;
+    setMirrorSelection: (selection: MirrorBarrierSelection) => void;
+} => {
     const predictionKey = prediction ? `${prediction}:${clampBarrier(barrier)}` : null;
     const [state, setState] = useState<{ predictionKey: string | null; custom: MirrorBarrierSelection | null }>({
         predictionKey: null,
@@ -641,7 +666,7 @@ export const useMirrorBarrierSelection = (
     }
     return {
         mirrorSelection: prediction
-            ? (state.predictionKey === predictionKey ? state.custom : null) ?? defaultMirrorOf(prediction, barrier)
+            ? ((state.predictionKey === predictionKey ? state.custom : null) ?? defaultMirrorOf(prediction, barrier))
             : null,
         setMirrorSelection: (selection: MirrorBarrierSelection) => setState({ predictionKey, custom: selection }),
     };
@@ -661,7 +686,10 @@ export const useMirrorBarrierSelection = (
 export const useMajorDataSelection = (
     prediction: 'over' | 'under' | null | undefined,
     barrier: number
-): { majorDataSelection: MirrorBarrierSelection | null; setMajorDataSelection: (selection: MirrorBarrierSelection) => void } => {
+): {
+    majorDataSelection: MirrorBarrierSelection | null;
+    setMajorDataSelection: (selection: MirrorBarrierSelection) => void;
+} => {
     const predictionKey = prediction ? `${prediction}:${clampBarrier(barrier)}` : null;
     const [state, setState] = useState<{ predictionKey: string | null; custom: MirrorBarrierSelection | null }>({
         predictionKey: null,
@@ -676,10 +704,10 @@ export const useMajorDataSelection = (
     }
     return {
         majorDataSelection: prediction
-            ? (state.predictionKey === predictionKey ? state.custom : null) ?? {
+            ? ((state.predictionKey === predictionKey ? state.custom : null) ?? {
                   direction: prediction,
                   barrier: clampBarrier(barrier),
-              }
+              })
             : null,
         setMajorDataSelection: (selection: MirrorBarrierSelection) => setState({ predictionKey, custom: selection }),
     };
@@ -978,10 +1006,16 @@ export const OverUnderHistogramCard = ({
     // never share state, and neither ever touches the general tick
     // configuration (which keeps driving the barrier resolution below
     // exactly like the trade logic).
-    const { preference: majorPreference, setMode: setMajorMode, setCustomTicks: setMajorCustomTicks } =
-        useHistogramWindowPreference(toOuMajorStorageKey(persistenceKey), HISTOGRAM_WINDOW_MIN);
-    const { preference: mirrorPreference, setMode: setMirrorMode, setCustomTicks: setMirrorCustomTicks } =
-        useHistogramWindowPreference(toOuMirrorStorageKey(persistenceKey), HISTOGRAM_WINDOW_MIN);
+    const {
+        preference: majorPreference,
+        setMode: setMajorMode,
+        setCustomTicks: setMajorCustomTicks,
+    } = useHistogramWindowPreference(toOuMajorStorageKey(persistenceKey), HISTOGRAM_WINDOW_MIN);
+    const {
+        preference: mirrorPreference,
+        setMode: setMirrorMode,
+        setCustomTicks: setMirrorCustomTicks,
+    } = useHistogramWindowPreference(toOuMirrorStorageKey(persistenceKey), HISTOGRAM_WINDOW_MIN);
 
     // MAJOR / MIRROR windows — DEFAULT resolves each side independently
     // from its confidential admin-configured Trading Lab default (never
@@ -1027,7 +1061,9 @@ export const OverUnderHistogramCard = ({
             try {
                 const ranked = getRankedDigitsFromDigits(digits, tickCount, barrierRank);
                 if (ranked && ranked.length > 0 && typeof ranked[0] === 'number') resolved = ranked[0];
-            } catch { /* fall through to the manual barrier value */ }
+            } catch {
+                /* fall through to the manual barrier value */
+            }
         }
         return resolved;
     }, [quotes, decimalPlaces, tickCount, barrier, barrierMode, barrierRank]);
@@ -1056,7 +1092,12 @@ export const OverUnderHistogramCard = ({
     );
 
     const prepared = useMemo(() => {
-        const sections = buildOverUnderMirrorSections(prediction, effectiveBarrier, mirrorSelection, majorDataSelection);
+        const sections = buildOverUnderMirrorSections(
+            prediction,
+            effectiveBarrier,
+            mirrorSelection,
+            majorDataSelection
+        );
         const majorTitle = sections[0].title ?? `Barrier ${effectiveBarrier}`;
         const mirrorTitle = sections[1]?.title ?? '';
         const majorPart =
@@ -1299,6 +1340,7 @@ export const OverUnderBarrierHistogramCard = ({
             subtitle={subtitle ?? `${sampleSize} of ${tickCount} ticks`}
             defaultOpen={false}
             persistenceKey={persistenceKey}
+            className='dtl__histogram-card'
         >
             {sampleSize > 0 ? (
                 <>
@@ -1331,7 +1373,8 @@ export const OverUnderBarrierHistogramCard = ({
                                             <>
                                                 {section.role === 'mirror' && mirrorControl
                                                     ? mirrorControl
-                                                    : (section.title ?? `${section.label} · Barrier ${section.barrier}`)}
+                                                    : (section.title ??
+                                                      `${section.label} · Barrier ${section.barrier}`)}
                                                 {section.role ? (
                                                     <span
                                                         className={classNames(
@@ -1389,8 +1432,11 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
 
     // Independent window preferences — PRIMARY and CONFIRMATION never
     // share state, and neither ever touches the general tick config.
-    const { preference: primaryPreference, setMode: setPrimaryMode, setCustomTicks: setPrimaryCustomTicks } =
-        useHistogramWindowPreference(toPrimaryStorageKey(persistenceKey), HISTOGRAM_WINDOW_MIN);
+    const {
+        preference: primaryPreference,
+        setMode: setPrimaryMode,
+        setCustomTicks: setPrimaryCustomTicks,
+    } = useHistogramWindowPreference(toPrimaryStorageKey(persistenceKey), HISTOGRAM_WINDOW_MIN);
     const {
         preference: confirmationPreference,
         setMode: setConfirmationMode,
@@ -1498,6 +1544,7 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
                 subtitle={subtitle}
                 defaultOpen={false}
                 persistenceKey={persistenceKey}
+                className='dtl__histogram-card'
             >
                 <HistogramEmptyState message={error} />
             </CollapsibleCard>
@@ -1510,6 +1557,7 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
             subtitle={subtitle}
             defaultOpen={false}
             persistenceKey={persistenceKey}
+            className='dtl__histogram-card'
         >
             <div className='dtl__histogram-dual'>
                 <div className='dtl__histogram-dual-section dtl__histogram-dual-section--primary'>
@@ -1529,10 +1577,19 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
                         }
                     />
                     {primary ? (
-                        <DistributionHistogram bars={primary.bars} chartLabel='Even versus odd primary distribution histogram' />
+                        <DistributionHistogram
+                            bars={primary.bars}
+                            chartLabel='Even versus odd primary distribution histogram'
+                        />
                     ) : (
                         <HistogramEmptyState
-                            message={primaryWindow === null ? WINDOW_CUSTOM_EMPTY_MESSAGE : isLoading ? 'Loading...' : 'Waiting for data...'}
+                            message={
+                                primaryWindow === null
+                                    ? WINDOW_CUSTOM_EMPTY_MESSAGE
+                                    : isLoading
+                                      ? 'Loading...'
+                                      : 'Waiting for data...'
+                            }
                         />
                     )}
                 </div>
@@ -1553,7 +1610,10 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
                         }
                     />
                     {confirmation ? (
-                        <DistributionHistogram bars={confirmation.bars} chartLabel='Even versus odd confirmation distribution histogram' />
+                        <DistributionHistogram
+                            bars={confirmation.bars}
+                            chartLabel='Even versus odd confirmation distribution histogram'
+                        />
                     ) : (
                         <HistogramEmptyState message={confirmationEmptyMessage} />
                     )}
@@ -1592,8 +1652,11 @@ export const RiseFallHistogramCard = ({
 
     // Independent window preferences — PRIMARY and CONFIRMATION never
     // share state, and neither ever touches the general tick config.
-    const { preference: primaryPreference, setMode: setPrimaryMode, setCustomTicks: setPrimaryCustomTicks } =
-        useHistogramWindowPreference(toPrimaryStorageKey(persistenceKey), HISTOGRAM_WINDOW_MIN);
+    const {
+        preference: primaryPreference,
+        setMode: setPrimaryMode,
+        setCustomTicks: setPrimaryCustomTicks,
+    } = useHistogramWindowPreference(toPrimaryStorageKey(persistenceKey), HISTOGRAM_WINDOW_MIN);
     const {
         preference: confirmationPreference,
         setMode: setConfirmationMode,
@@ -1704,6 +1767,7 @@ export const RiseFallHistogramCard = ({
             subtitle={subtitle}
             defaultOpen={false}
             persistenceKey={persistenceKey}
+            className='dtl__histogram-card'
         >
             <div className='dtl__histogram-dual'>
                 <div className='dtl__histogram-dual-section dtl__histogram-dual-section--primary'>
@@ -1723,9 +1787,14 @@ export const RiseFallHistogramCard = ({
                         }
                     />
                     {primary ? (
-                        <DistributionHistogram bars={primary.bars} chartLabel='Rise versus fall primary distribution histogram' />
+                        <DistributionHistogram
+                            bars={primary.bars}
+                            chartLabel='Rise versus fall primary distribution histogram'
+                        />
                     ) : (
-                        <HistogramEmptyState message={primaryWindow === null ? WINDOW_CUSTOM_EMPTY_MESSAGE : 'Waiting for data...'} />
+                        <HistogramEmptyState
+                            message={primaryWindow === null ? WINDOW_CUSTOM_EMPTY_MESSAGE : 'Waiting for data...'}
+                        />
                     )}
                 </div>
                 <div className='dtl__histogram-dual-section dtl__histogram-dual-section--confirmation'>
@@ -1745,7 +1814,10 @@ export const RiseFallHistogramCard = ({
                         }
                     />
                     {confirmation ? (
-                        <DistributionHistogram bars={confirmation.bars} chartLabel='Rise versus fall confirmation distribution histogram' />
+                        <DistributionHistogram
+                            bars={confirmation.bars}
+                            chartLabel='Rise versus fall confirmation distribution histogram'
+                        />
                     ) : (
                         <HistogramEmptyState message={confirmationEmptyMessage} />
                     )}
@@ -1807,6 +1879,7 @@ export const SnapshotHistogramCard = ({
             subtitle={`${result?.sampleSize ?? 0} of ${tickCount} ticks`}
             defaultOpen={false}
             persistenceKey={persistenceKey}
+            className='dtl__histogram-card'
         >
             {result ? (
                 <DistributionHistogram
@@ -1955,7 +2028,13 @@ const RankComparisonSection = ({
     </div>
 );
 
-export const MatchDiffersHistogramCard = ({ tickCount, persistenceKey }: { tickCount: number; persistenceKey: string }) => {
+export const MatchDiffersHistogramCard = ({
+    tickCount,
+    persistenceKey,
+}: {
+    tickCount: number;
+    persistenceKey: string;
+}) => {
     const { quotes, decimalPlaces, isLoading, error } = useDigitAnalysisContext();
 
     // Four INDEPENDENT rank selections — the two dropdowns inside each
@@ -1995,6 +2074,7 @@ export const MatchDiffersHistogramCard = ({ tickCount, persistenceKey }: { tickC
             subtitle={`${analysis?.snapshot.sampleSize ?? 0} of ${tickCount} ticks`}
             defaultOpen={false}
             persistenceKey={persistenceKey}
+            className='dtl__histogram-card'
         >
             {error ? (
                 <HistogramEmptyState message={error} />
@@ -2033,7 +2113,8 @@ export const MatchDiffersHistogramCard = ({ tickCount, persistenceKey }: { tickC
                         />
                     </div>
                     <div className='dtl__histogram-mirror-footer'>
-                        Both comparison halves analyse the same configured tick history — each selected rank resolves live to the digit currently holding it.
+                        Both comparison halves analyse the same configured tick history — each selected rank resolves
+                        live to the digit currently holding it.
                     </div>
                 </>
             ) : (

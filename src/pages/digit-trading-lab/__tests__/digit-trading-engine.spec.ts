@@ -1,6 +1,7 @@
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {} }));
 
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
+import { DEFAULT_ENTRY_POINT, normalizeFixedEntryPoint } from '../digit-trading-engine';
 import {
     applyTradingLabDefaultsV2,
     applyTradingLabDefaultsV3,
@@ -621,9 +622,13 @@ describe('Trading Lab purchase serialization', () => {
         expect(isPurchaseBlocked(false, 'fast', true)).toBe(false);
     });
 
-    it('keeps the speed ladder ordered: normal pauses, medium re-enters instantly, fast is tick-driven', () => {
-        expect(getTickDelay('normal')).toBe(1200);
-        expect(getTickDelay('medium')).toBe(0);
+    it('keeps the speed ladder ordered: normal pauses, medium runs at half the Normal interval, fast is tick-driven', () => {
+        expect(getTickDelay('normal')).toBe(1000);
+        // Medium = twice the Normal frequency: the delay is derived from the
+        // measured overhead — positive, below Normal's pause, never negative.
+        const mediumDelay = getTickDelay('medium');
+        expect(mediumDelay).toBeGreaterThan(0);
+        expect(mediumDelay).toBeLessThan(getTickDelay('normal'));
         expect(getTickDelay('fast')).toBe(0);
     });
 
@@ -2232,5 +2237,61 @@ describe('Trading Lab Stake List money management', () => {
             expect(DEFAULT_CONFIG.hybridOverMinDigits).toBe(3);
             expect(DEFAULT_CONFIG.hybridUnderMinDigits).toBe(3);
         });
+    });
+});
+
+describe('Entry Point — Candle Sniper Entry migration and defaults', () => {
+    it('keeps Entry Point OFF by default with the Manual Trigger mode', () => {
+        expect(DEFAULT_ENTRY_POINT.enabled).toBe(false);
+        expect(DEFAULT_ENTRY_POINT.mode).toBe('manual');
+        expect(DEFAULT_ENTRY_POINT.sniperMode).toBe('opening');
+        expect(DEFAULT_ENTRY_POINT.candleDirection).toBe('bullish');
+    });
+
+    it('migrates a saved Smart Trigger config to the Candle Sniper Entry on load', () => {
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                rise_fall: {
+                    prediction: 'rise',
+                    entryPoint: {
+                        enabled: true,
+                        mode: 'smart',
+                        analysisWindowSeconds: 30,
+                        source: 'candles',
+                        candleCount: 3,
+                        candleDirection: 'bearish',
+                    },
+                },
+            })
+        );
+        const restored = loadAllConfigs().rise_fall.entryPoint;
+        // The retired 'smart' mode becomes the Candle Sniper engine.
+        expect(restored.mode).toBe('sniper');
+        expect(restored.sniperMode).toBe('opening');
+        // Every unrelated saved value passes through untouched.
+        expect(restored.enabled).toBe(true);
+        expect(restored.source).toBe('candles');
+        expect(restored.candleCount).toBe(3);
+        expect(restored.candleDirection).toBe('bearish');
+        expect(restored.analysisWindowSeconds).toBe(30);
+    });
+
+    it('falls back to safe defaults for invalid sniper fields and keeps valid ones', () => {
+        expect(
+            normalizeFixedEntryPoint({
+                ...DEFAULT_ENTRY_POINT,
+                mode: 'sniper',
+                sniperMode: 'closed',
+                candleDirection: 'any',
+            })
+        ).toMatchObject({ mode: 'sniper', sniperMode: 'closed', candleDirection: 'any' });
+        expect(normalizeFixedEntryPoint({ ...DEFAULT_ENTRY_POINT, mode: 'nonsense' as never }).mode).toBe('manual');
+        expect(normalizeFixedEntryPoint({ ...DEFAULT_ENTRY_POINT, sniperMode: 'nonsense' as never }).sniperMode).toBe(
+            'opening'
+        );
+        expect(
+            normalizeFixedEntryPoint({ ...DEFAULT_ENTRY_POINT, candleDirection: 'sideways' as never }).candleDirection
+        ).toBe('bullish');
     });
 });

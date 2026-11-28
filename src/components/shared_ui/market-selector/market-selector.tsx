@@ -1,94 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
-import Text from '@/components/shared_ui/text';
-import Input from '@/components/shared_ui/input';
 import { MarketIcon } from '@/components/market/market-icon';
+import Input from '@/components/shared_ui/input';
+import Text from '@/components/shared_ui/text';
 import { api_base } from '@/external/bot-skeleton';
-import { useStore } from '@/hooks/useStore';
 import { useOnClickOutside } from '@/hooks/useOnClickOutside';
+import { useStore } from '@/hooks/useStore';
 import { Localize, localize } from '@deriv-com/translations';
+import {
+    buildMarketCatalogGroups,
+    ensureVolatilitySymbols,
+    formatMarketDisplayName as formatDisplayName,
+    TActiveSymbol,
+    TMarketCatalogGroup,
+    TMarketStatus,
+} from './market-catalog';
 import './market-selector.scss';
-
-type TActiveSymbol = {
-    symbol: string;
-    underlying_symbol?: string;
-    display_name: string;
-    original_display_name?: string;
-    market: string;
-    market_display_name: string;
-    submarket?: string;
-    submarket_display_name?: string;
-    exchange_is_open?: boolean;
-    is_trading_suspended?: boolean;
-};
-
-const REQUIRED_1S_SYMBOLS: TActiveSymbol[] = [
-    {
-        symbol: '1HZ15V',
-        underlying_symbol: '1HZ15V',
-        display_name: 'Volatility 15 (1s) Index',
-        market: 'synthetic_index',
-        market_display_name: 'Derived',
-        submarket: 'random_index',
-        submarket_display_name: 'Continuous Indices',
-        exchange_is_open: true,
-        is_trading_suspended: false,
-    },
-    {
-        symbol: '1HZ30V',
-        underlying_symbol: '1HZ30V',
-        display_name: 'Volatility 30 (1s) Index',
-        market: 'synthetic_index',
-        market_display_name: 'Derived',
-        submarket: 'random_index',
-        submarket_display_name: 'Continuous Indices',
-        exchange_is_open: true,
-        is_trading_suspended: false,
-    },
-    {
-        symbol: '1HZ90V',
-        underlying_symbol: '1HZ90V',
-        display_name: 'Volatility 90 (1s) Index',
-        market: 'synthetic_index',
-        market_display_name: 'Derived',
-        submarket: 'random_index',
-        submarket_display_name: 'Continuous Indices',
-        exchange_is_open: true,
-        is_trading_suspended: false,
-    },
-];
-
-const ensureVolatilitySymbols = (symbols: TActiveSymbol[]) => {
-    if (!Array.isArray(symbols)) return [];
-
-    const sanitizedSymbols = symbols.filter(symbol => symbol && symbol.symbol);
-    const existingCodes = new Set(sanitizedSymbols.map(symbol => symbol.symbol || symbol.underlying_symbol));
-    const missingSymbols = REQUIRED_1S_SYMBOLS.filter(symbol => !existingCodes.has(symbol.symbol));
-
-    if (!missingSymbols.length) return sanitizedSymbols;
-
-    const filteredSymbols = sanitizedSymbols.filter(symbol => !REQUIRED_1S_SYMBOLS.some(req => req.symbol === symbol.symbol));
-    return [...filteredSymbols, ...missingSymbols];
-};
-
-const formatDisplayName = (symbol: TActiveSymbol) => {
-    const name = symbol.original_display_name || symbol.display_name || symbol.symbol;
-    if (/^[0-9]{2}[a-z]_/.test(name)) {
-        return name.substring(name.indexOf('_') + 1);
-    }
-    return name;
-};
-
-const getStatus = (symbol: TActiveSymbol) => {
-    if (symbol.is_trading_suspended) {
-        return { label: localize('Suspended'), status: 'suspended' as const };
-    }
-    if (symbol.exchange_is_open) {
-        return { label: localize('Market open'), status: 'open' as const };
-    }
-    return { label: localize('Market closed'), status: 'closed' as const };
-};
 
 const MarketDropdownOption = ({
     displayName,
@@ -97,7 +25,7 @@ const MarketDropdownOption = ({
 }: {
     displayName: string;
     symbol: string;
-    status: ReturnType<typeof getStatus>;
+    status: { label: string; status: TMarketStatus };
 }) => (
     <div className='sc-market-selector__option'>
         <MarketIcon type={symbol} size='sm' />
@@ -108,7 +36,10 @@ const MarketDropdownOption = ({
             <Text
                 size='xxs'
                 color='less-prominent'
-                className={classNames('sc-market-selector__option-info-status', `sc-market-selector__option-info-status--${status.status}`)}
+                className={classNames(
+                    'sc-market-selector__option-info-status',
+                    `sc-market-selector__option-info-status--${status.status}`
+                )}
             >
                 {status.label}
             </Text>
@@ -179,84 +110,13 @@ const MarketSelector = observer(() => {
         }
     }, [chart_store, activeSymbols]);
 
-    const dropdownGroups = useMemo(() => {
-        if (!activeSymbols.length)
-            return [] as Array<{
-                name: string;
-                order: number;
-                subgroups: Array<{
-                    name: string;
-                    items: Array<{ symbol: TActiveSymbol; displayName: string; status: ReturnType<typeof getStatus> }>;
-                    firstIndex: number;
-                }>;
-            }>;
-
-        const marketsOrder = chart_store.getMarketsOrder(activeSymbols);
-        const marketOrderMap = new Map<string, number>();
-        marketsOrder?.forEach((market: string, index: number) => marketOrderMap.set(market, index));
-
-        const groupsMap = new Map<
-            string,
-            {
-                order: number;
-                subgroups: Map<
-                    string,
-                    {
-                        items: Array<{ symbol: TActiveSymbol; displayName: string; status: ReturnType<typeof getStatus> }>;
-                        firstIndex: number;
-                    }
-                >;
-            }
-        >();
-
-        activeSymbols.forEach((symbol, index) => {
-            const marketName = symbol.market_display_name || symbol.market;
-            const submarketName = symbol.submarket_display_name || symbol.submarket || localize('Other');
-            const displayName = formatDisplayName(symbol);
-            const status = getStatus(symbol);
-            const marketOrder = marketOrderMap.has(symbol.market)
-                ? marketOrderMap.get(symbol.market) ?? 0
-                : marketsOrder?.length ?? 0;
-
-            const marketGroup = groupsMap.get(marketName) || {
-                order: marketOrder,
-                subgroups: new Map(),
-            };
-
-            const subgroup = marketGroup.subgroups.get(submarketName) || {
-                items: [],
-                firstIndex: index,
-            };
-
-            subgroup.items.push({ symbol, displayName, status });
-            marketGroup.subgroups.set(submarketName, subgroup);
-            groupsMap.set(marketName, marketGroup);
-        });
-
-        const keyword = searchTerm.trim().toLowerCase();
-
-        return Array.from(groupsMap.entries())
-            .sort(([, a], [, b]) => a.order - b.order)
-            .map(([marketName, data]) => {
-                const subgroups = Array.from(data.subgroups.entries())
-                    .sort(([, a], [, b]) => a.firstIndex - b.firstIndex)
-                    .map(([name, subgroup]) => ({
-                        name,
-                        items: keyword
-                            ? subgroup.items.filter(item => item.displayName.toLowerCase().includes(keyword))
-                            : subgroup.items,
-                        firstIndex: subgroup.firstIndex,
-                    }))
-                    .filter(subgroup => subgroup.items.length > 0);
-
-                return {
-                    name: marketName,
-                    order: data.order,
-                    subgroups,
-                };
-            })
-            .filter(group => group.subgroups.length > 0);
-    }, [activeSymbols, chart_store, searchTerm]);
+    // Grouping, ordering, labels and availability come from the shared
+    // authoritative catalog module — the same source the Bubble Lab market
+    // selector consumes, so the two can never drift apart.
+    const dropdownGroups = useMemo<TMarketCatalogGroup[]>(
+        () => buildMarketCatalogGroups(activeSymbols, chart_store.getMarketsOrder(activeSymbols), searchTerm),
+        [activeSymbols, chart_store, searchTerm]
+    );
 
     const selectedSymbol = useMemo(() => {
         if (!chart_store.symbol) return null;
@@ -345,8 +205,15 @@ const MarketSelector = observer(() => {
                                     {group.name}
                                 </Text>
                                 {group.subgroups.map(subgroup => (
-                                    <div key={`${group.name}-${subgroup.name}`} className='sc-market-selector__subgroup'>
-                                        <Text size='xxs' color='less-prominent' className='sc-market-selector__subgroup-title'>
+                                    <div
+                                        key={`${group.name}-${subgroup.name}`}
+                                        className='sc-market-selector__subgroup'
+                                    >
+                                        <Text
+                                            size='xxs'
+                                            color='less-prominent'
+                                            className='sc-market-selector__subgroup-title'
+                                        >
                                             {subgroup.name}
                                         </Text>
                                         {subgroup.items.map(({ symbol, displayName, status }) => (
@@ -354,12 +221,17 @@ const MarketSelector = observer(() => {
                                                 key={symbol.symbol}
                                                 type='button'
                                                 className={classNames('sc-market-selector__item', {
-                                                    'sc-market-selector__item--active': symbol.symbol === chart_store.symbol,
+                                                    'sc-market-selector__item--active':
+                                                        symbol.symbol === chart_store.symbol,
                                                 })}
                                                 ref={symbol.symbol === chart_store.symbol ? activeItemRef : null}
                                                 onClick={() => handleSelection(symbol)}
                                             >
-                                                <MarketDropdownOption displayName={displayName} symbol={symbol.symbol} status={status} />
+                                                <MarketDropdownOption
+                                                    displayName={displayName}
+                                                    symbol={symbol.symbol}
+                                                    status={status}
+                                                />
                                             </button>
                                         ))}
                                     </div>

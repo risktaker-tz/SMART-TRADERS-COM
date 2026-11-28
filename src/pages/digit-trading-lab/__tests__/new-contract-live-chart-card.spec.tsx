@@ -78,6 +78,10 @@ import { ContractTypeConfig } from '../digit-trading-engine';
 import { LiveBarrierUpdatesCard } from '../new-contract-cards';
 import NewContractLiveChartCard from '../new-contract-live-chart-card';
 import UnderDevelopmentBadge from '../under-development-badge';
+import {
+    isTradingViewFullViewOpen,
+    setTradingViewFullViewOpen,
+} from '@/components/trading-view-chart/full-view-bus';
 
 jest.mock('../digit-trading-engine', () => {
     const actual = jest.requireActual('../digit-trading-engine');
@@ -261,5 +265,23 @@ describe('Under Development badge — new contract families only', () => {
         expect(screen.getByText('Multipliers')).toBeInTheDocument();
         // The barrier card itself stays collapsed by default as before
         expect(screen.queryByText('Selected Market')).not.toBeInTheDocument();
+    });
+});
+
+describe('Live Chart card — Open Trading View', () => {
+    afterEach(() => {
+        setTradingViewFullViewOpen(false);
+    });
+
+    it('always offers the action on the card header and opens the shared full view', () => {
+        renderChartCard();
+        expect(isTradingViewFullViewOpen()).toBe(false);
+        // The action is a header action: available even while collapsed.
+        fireEvent.click(screen.getByRole('button', { name: 'Open Trading View' }));
+        expect(isTradingViewFullViewOpen()).toBe(true);
+        // The overlay itself (the app's own Trading View) is rendered once
+        // by the lab page — covered in trading-view-full-view.spec.tsx.
+        setTradingViewFullViewOpen(false);
+        expect(isTradingViewFullViewOpen()).toBe(false);
     });
 });

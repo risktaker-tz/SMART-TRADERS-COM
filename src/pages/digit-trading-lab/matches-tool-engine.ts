@@ -50,49 +50,64 @@ export type FreshMatchesLiveTick = {
     tick: NonNullable<MatchesLiveTickMessage['tick']>;
 };
 
+// The EXACT 24-tool selector order (presentation-only — every entry
+// keeps its existing value/identity, routes, state keys and features).
 export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     { value: 'over_under', label: 'Over/Under' },
-    // Over & Under Automation — directly below the original Over/Under
-    // entry. A lab-side automation over the existing DIGITOVER /
-    // DIGITUNDER purchase paths (never a new broker contract code).
+    // Advanced Over & Under Pro — position 2 of the exact 24-tool order.
+    { value: 'advanced_over_under_pro', label: 'Advanced Over & Under Pro' },
+    // Over & Under Automation — a lab-side automation over the existing
+    // DIGITOVER / DIGITUNDER purchase paths (never a new broker contract
+    // code).
     { value: 'over_under_automation', label: 'Over & Under Automation' },
+    // Signal Seeker — a lab-side rotation + four-state sequencer over
+    // the EXISTING DIGITOVER / DIGITUNDER purchase paths (strategy-fixed
+    // barriers: Over 1, Under 6, Over 2 — never a new broker contract
+    // code). Display-only rename (dual-series spec §1): the visible tool
+    // name is "Signal Seeker Auto"; the `signal_seeker` value, its
+    // persistence keys, saved settings and history are untouched.
+    { value: 'signal_seeker', label: 'Signal Seeker Auto' },
     { value: 'even_odd', label: 'Even/Odd' },
     { value: 'matches_differs', label: 'Matches/Differs' },
     { value: 'matches_tool', label: 'Matches Tool' },
     { value: 'differs_tool', label: 'Differs Tool' },
-    // Hybrid Automation — directly below the Differs Tool. A lab-side
-    // least-digit DIGITDIFF scanner with DIGITOVER / DIGITUNDER
-    // streak-breakout recovery over the EXISTING digit contract paths
-    // (never a new broker contract code).
-    { value: 'hybrid_automation', label: 'Hybrid Automation' },
-    // Signal Seeker — directly below the Differs Tool. A lab-side
-    // rotation + four-state sequencer over the EXISTING DIGITOVER /
-    // DIGITUNDER purchase paths (strategy-fixed barriers: Over 1,
-    // Under 6, Over 2 — never a new broker contract code).
-    // Display-only rename (dual-series spec §1): the visible tool name is
-    // "Signal Seeker Auto"; the `signal_seeker` value, its persistence
-    // keys, saved settings and history are untouched.
-    { value: 'signal_seeker', label: 'Signal Seeker Auto' },
-    // Accumulators — sits exactly between the Differs Tool and
-    // Rise/Fall in the lab's contract type list. Independent card
-    // family (see deriv-contract-catalog.ts for the verified ACCU rules).
-    { value: 'accumulators', label: 'Accumulators' },
     { value: 'rise_fall', label: 'Rise/Fall' },
+    // Rise/Fall Boom and Crash Indices — directly below Rise/Fall, above the Rise and Fall Tool.
+    { value: 'rise_fall_boom_crash', label: 'Rise/Fall Boom and Crash Indices' },
     { value: 'rise_fall_tool', label: 'Rise and Fall Tool' },
     { value: 'only_ups_downs', label: 'Only Ups/Downs' },
-    { value: 'strategy_builder', label: 'Strategy Builder' },
-    { value: 'advanced_over_under_pro', label: 'Advanced Over & Under Pro' },
     { value: 'high_low_tick', label: 'High/Low Tick' },
     // New contract families — independent cards with their own execution
     // state and contract-specific parameters (see deriv-contract-catalog.ts).
-    { value: 'multipliers', label: 'Multipliers' },
-    { value: 'touch_no_touch', label: 'Touch/No Touch' },
-    { value: 'vanilla_options', label: 'Vanilla Options' },
-    { value: 'turbo_options', label: 'Turbo Options' },
-    { value: 'between_contracts', label: 'Ends Between/Stays Between' },
     { value: 'in_out_contracts', label: 'In/Out (Ends Out/Goes Out)' },
-    { value: 'asian_options', label: 'Asian Options' },
+    { value: 'between_contracts', label: 'Ends Between/Stays Between' },
+    { value: 'touch_no_touch', label: 'Touch/No Touch' },
     { value: 'reset_call_put', label: 'Reset Call/Put' },
+    // Accumulators — independent card family (see deriv-contract-catalog.ts
+    // for the verified ACCU rules).
+    { value: 'accumulators', label: 'Accumulators' },
+    { value: 'multipliers', label: 'Multipliers' },
+    { value: 'turbo_options', label: 'Turbo Options' },
+    { value: 'asian_options', label: 'Asian Options' },
+    { value: 'vanilla_options', label: 'Vanilla Options' },
+    // Hybrid Automation — a lab-side least-digit DIGITDIFF scanner with
+    // DIGITOVER / DIGITUNDER streak-breakout recovery over the EXISTING
+    // digit contract paths (never a new broker contract code).
+    { value: 'hybrid_automation', label: 'Hybrid Automation' },
+    // Digit Trading Automation — a lab-side sequential execution engine
+    // (customizable Matches/Differs/Over/Under sequence + dedicated
+    // Rise/Fall & Even/Odd comeback recovery) over the EXISTING contract
+    // purchase paths (never a new broker contract code).
+    { value: 'digit_trading_automation', label: 'Digit Trading Automation' },
+    // Digit Trading Automation V2 — the independently configurable Hybrid
+    // strategy tool (least-digit Differs with A/B/C equality patterns +
+    // editable Over/Under streak-breakout recovery + strict market
+    // rotation) directly below Digit Trading Automation and above the
+    // Strategy Builder (V2 master spec §3). Purchases the EXISTING
+    // DIGITDIFF / DIGITOVER / DIGITUNDER contracts (never a new code);
+    // V1, Hybrid Automation and every other tool are untouched.
+    { value: 'digit_trading_automation_v2', label: 'Digit Trading Automation V2' },
+    { value: 'strategy_builder', label: 'Strategy Builder' },
 ] as const;
 
 export const MATCHES_RANK_OPTIONS: Array<{ value: MatchesRank; label: string }> = [

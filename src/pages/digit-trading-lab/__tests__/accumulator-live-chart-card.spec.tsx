@@ -96,6 +96,10 @@ jest.mock('@deriv-com/smartcharts-champion', () => ({
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import AccumulatorLiveChartCard from '../accumulator-live-chart-card';
+import {
+    isTradingViewFullViewOpen,
+    setTradingViewFullViewOpen,
+} from '@/components/trading-view-chart/full-view-bus';
 
 const CHART_DATA = {
     tradingTimes: { R_100: { isOpen: true, openTime: '', closeTime: '' } },
@@ -325,5 +329,20 @@ describe('Accumulators Chart card — the standalone app\u2019s chart, byte for 
         fireEvent.click(screen.getByRole('button', { name: 'Expand Accumulators Chart' }));
         await waitFor(() => expect(screen.getByTestId('smart-chart')).toBeInTheDocument());
         expect(mockSubscribeAccumulatorProposal).not.toHaveBeenCalled();
+    });
+
+    it('offers the shared Open Trading View action on the card header', () => {
+        renderCard();
+        expect(isTradingViewFullViewOpen()).toBe(false);
+        // The same action every other Live Chart card carries — it opens
+        // the lab's one shared full-view Trading View (the app's own
+        // charts.deriv.com embed); the escape route lives in the app
+        // header while it is open.
+        act(() => {
+            fireEvent.click(screen.getByRole('button', { name: 'Open Trading View' }));
+        });
+        expect(isTradingViewFullViewOpen()).toBe(true);
+        setTradingViewFullViewOpen(false);
+        expect(isTradingViewFullViewOpen()).toBe(false);
     });
 });

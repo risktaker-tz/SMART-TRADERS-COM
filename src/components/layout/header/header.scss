@@ -266,3 +266,23 @@
 .deriv-accordion--underline {
     border-bottom: none;
 }
+
+// Escape route for the Trading Lab's full-view Trading View — sits in the
+// header's left flow right after the live tick price
+// (Reports / live price / "Back to Trading Lab").
+.trading-view-escape-route {
+    margin-inline-start: 0.8rem;
+    font-size: 1.2rem;
+    font-weight: 600;
+    color: var(--text-general, #333);
+    background: transparent;
+    border: 1px solid var(--text-less-prominent, #999);
+    border-radius: 4px;
+    padding: 3px 10px;
+    cursor: pointer;
+    white-space: nowrap;
+
+    &:hover {
+        border-color: var(--text-general, #333);
+    }
+}

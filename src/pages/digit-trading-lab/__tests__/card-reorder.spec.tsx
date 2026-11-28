@@ -81,14 +81,49 @@ describe('card registry', () => {
         expect(titles.auto_market_monitor).toBe('Auto Market Monitor');
     });
 
-    it('leaves already-granular views untouched', () => {
+    it('gives every granular view its own independent Trade Settings card', () => {
+        // Trade Settings card independence — a GLOBAL requirement: every
+        // contract and tool view registers a 'trade_settings' card (own
+        // container, header, fold state and drag identity) instead of an
+        // inline section of the trading card. The Strategy Builder view
+        // has no card registry at all (its cards are not movable), so it
+        // renders its own standalone settings card without drag.
+        const granularViews = [
+            'matches_differs',
+            'matches_tool',
+            'differs_tool',
+            'advanced_over_under_pro',
+            'rise_fall_tool',
+            'only_ups_downs',
+            'high_low_tick',
+            'multipliers',
+            'touch_no_touch',
+            'vanilla_options',
+            'turbo_options',
+            'between_contracts',
+            'in_out_contracts',
+            'asian_options',
+            'reset_call_put',
+        ];
+        for (const view of granularViews) {
+            const { defaults, titles } = CARD_REGISTRY[view];
+            expect(defaults).toContain('trade_settings');
+            expect(titles.trade_settings).toBe('Trade Settings');
+            // The settings card is registered once — never duplicated.
+            expect(defaults.filter(id => id === 'trade_settings')).toHaveLength(1);
+        }
         expect(CARD_REGISTRY.rise_fall_tool.defaults).toEqual([
             'analysis',
             'histogram',
             'trading',
+            'trade_settings',
             'purchase_timing',
         ]);
-        expect(CARD_REGISTRY.only_ups_downs.defaults).toEqual(['analysis', 'chart', 'trading']);
+        expect(CARD_REGISTRY.only_ups_downs.defaults).toEqual(['analysis', 'chart', 'trading', 'trade_settings']);
+        // The views that already carried the independent card keep it.
+        for (const view of ['over_under', 'even_odd', 'rise_fall', 'rise_fall_boom_crash', 'accumulators']) {
+            expect(CARD_REGISTRY[view].defaults).toContain('trade_settings');
+        }
     });
 });
 

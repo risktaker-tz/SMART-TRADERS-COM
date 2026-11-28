@@ -12,6 +12,13 @@
 //     disabled via topWidgets — the market can only be changed from the
 //     lab's own Market Selection above, which keeps the card stable and
 //     prevents the chart from drifting to a symbol the lab doesn't know.
+//   • The header also carries an "Open Trading View" action: the app's OWN
+//     Trading View (the same charts.deriv.com embed the app's Trading View
+//     tab uses) in a full-view layer below the app header, whose escape
+//     route ("Back to Trading Lab", right after the live tick price) lives
+//     in the app header while the view is open. The hosted chart loads and
+//     remembers its own state and its built-in symbol search can load any
+//     market — the SmartCharts embedding itself is untouched.
 //   • It mounts ONLY when the user unfolds the card (collapsed by
 //     default, remembered per family) and is fully interactive:
 //     chart type, granularity, studies, views, draw tools, zoom/pan.
@@ -35,6 +42,7 @@ import { SmartChart } from '@deriv-com/derivatives-charts';
 import { useDevice } from '@deriv-com/ui';
 import CollapsibleCard from './collapsible-card';
 import { NewContractFamily } from './deriv-contract-catalog';
+import OpenTradingViewAction from './open-trading-view-action';
 import UnderDevelopmentBadge from './under-development-badge';
 import '@deriv-com/derivatives-charts/dist/smartcharts.css';
 
@@ -141,81 +149,84 @@ const NewContractLiveChartCard: React.FC<NewContractLiveChartCardProps> = ({
     );
 
     return (
-        <CollapsibleCard
-            title='Live Chart'
-            subtitle={
-                <>
-                    <span>{contractLabel}</span>{' '}
-                    {showDevBadge && <UnderDevelopmentBadge />} — official Deriv chart for the selected market
-                </>
-            }
-            defaultOpen={false}
-            persistenceKey={`digit_trading_lab_live_chart_open.${family}`}
-            className='dtl__section--live-chart'
-        >
-            <div className='dtl__live-chart'>
-                <div className='dtl__live-chart-head'>
-                    <div className='dtl__barrier-meta-row'>
-                        <Text size='xxs' color='less-prominent'>Selected Market</Text>
-                        <Text size='xxs' weight='bold'>
-                            {symbol ? `${symbolDisplayName || symbol} (${symbol})` : '—'}
-                        </Text>
-                    </div>
-                    <div className='dtl__barrier-meta-row'>
-                        <Text size='xxs' color='less-prominent'>Selected Contract</Text>
-                        <Text size='xxs' weight='bold'>
-                            {sideLabel ? `${contractLabel} · ${sideLabel}` : contractLabel}
-                        </Text>
-                    </div>
-                </div>
-                <div className='dtl__live-chart-frame' dir='ltr'>
-                    {apiReady && symbol ? (
-                        <SmartChart
-                            id={`dtl-live-chart-${family}`}
-                            key={`dtl-live-chart-${family}-${symbol}`}
-                            barriers={[]}
-                            chartType={chartType}
-                            granularity={granularity}
-                            symbol={symbol}
-                            isMobile={isMobile}
-                            isLive
-                            showLastDigitStats={false}
-                            chartControlsWidgets={null}
-                            enabledChartFooter={false}
-                            enabledNavigationWidget={!isMobile}
-                            // No in-chart market button — the market is
-                            // selected from the lab's Market Selection above.
-                            topWidgets={() => null}
-                            leftMargin={80}
-                            settings={{
-                                assetInformation: false,
-                                countdown: true,
-                                isHighestLowestMarkerEnabled: false,
-                                language: 'en',
-                                position: 'bottom',
-                                theme: isDarkMode ? 'dark' : 'light',
-                            }}
-                            requestAPI={requestAPI}
-                            requestForget={() => undefined}
-                            requestForgetStream={() => undefined}
-                            requestSubscribe={requestSubscribe}
-                            toolbarWidget={() => (
-                                <ToolbarWidgets
-                                    updateChartType={setChartType}
-                                    updateGranularity={setGranularity}
-                                    position='top'
-                                    isDesktop={isDesktop}
-                                />
-                            )}
-                        />
-                    ) : (
-                        <div className='dtl__live-chart-loading'>
-                            {!symbol ? 'Select a market to load the live chart…' : 'Connecting to the official Deriv chart…'}
+        <>
+            <CollapsibleCard
+                title='Live Chart'
+                headerActions={<OpenTradingViewAction />}
+                subtitle={
+                    <>
+                        <span>{contractLabel}</span>{' '}
+                        {showDevBadge && <UnderDevelopmentBadge />} — official Deriv chart for the selected market
+                    </>
+                }
+                defaultOpen={false}
+                persistenceKey={`digit_trading_lab_live_chart_open.${family}`}
+                className='dtl__section--live-chart'
+            >
+                <div className='dtl__live-chart'>
+                    <div className='dtl__live-chart-head'>
+                        <div className='dtl__barrier-meta-row'>
+                            <Text size='xxs' color='less-prominent'>Selected Market</Text>
+                            <Text size='xxs' weight='bold'>
+                                {symbol ? `${symbolDisplayName || symbol} (${symbol})` : '—'}
+                            </Text>
                         </div>
-                    )}
+                        <div className='dtl__barrier-meta-row'>
+                            <Text size='xxs' color='less-prominent'>Selected Contract</Text>
+                            <Text size='xxs' weight='bold'>
+                                {sideLabel ? `${contractLabel} · ${sideLabel}` : contractLabel}
+                            </Text>
+                        </div>
+                    </div>
+                    <div className='dtl__live-chart-frame' dir='ltr'>
+                        {apiReady && symbol ? (
+                            <SmartChart
+                                id={`dtl-live-chart-${family}`}
+                                key={`dtl-live-chart-${family}-${symbol}`}
+                                barriers={[]}
+                                chartType={chartType}
+                                granularity={granularity}
+                                symbol={symbol}
+                                isMobile={isMobile}
+                                isLive
+                                showLastDigitStats={false}
+                                chartControlsWidgets={null}
+                                enabledChartFooter={false}
+                                enabledNavigationWidget={!isMobile}
+                                // No in-chart market button — the market is
+                                // selected from the lab's Market Selection above.
+                                topWidgets={() => null}
+                                leftMargin={80}
+                                settings={{
+                                    assetInformation: false,
+                                    countdown: true,
+                                    isHighestLowestMarkerEnabled: false,
+                                    language: 'en',
+                                    position: 'bottom',
+                                    theme: isDarkMode ? 'dark' : 'light',
+                                }}
+                                requestAPI={requestAPI}
+                                requestForget={() => undefined}
+                                requestForgetStream={() => undefined}
+                                requestSubscribe={requestSubscribe}
+                                toolbarWidget={() => (
+                                    <ToolbarWidgets
+                                        updateChartType={setChartType}
+                                        updateGranularity={setGranularity}
+                                        position='top'
+                                        isDesktop={isDesktop}
+                                    />
+                                )}
+                            />
+                        ) : (
+                            <div className='dtl__live-chart-loading'>
+                                {!symbol ? 'Select a market to load the live chart…' : 'Connecting to the official Deriv chart…'}
+                            </div>
+                        )}
+                    </div>
                 </div>
-            </div>
-        </CollapsibleCard>
+            </CollapsibleCard>
+        </>
     );
 };
 
