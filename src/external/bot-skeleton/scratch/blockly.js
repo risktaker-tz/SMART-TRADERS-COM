@@ -2,8 +2,15 @@ import * as BlocklyJavaScript from 'blockly/javascript';
 import { localize } from '@deriv-com/translations';
 import { setColors } from './hooks/colours.js';
 import goog from './goog.js';
+import { builderRegistryContext } from '../utils/builder-registry-context';
 
 window.goog = goog;
+let advancedDefinitions;
+
+const restoreDefinitions = (target, definitions) => {
+    for (const name of Object.keys(target)) if (!Object.hasOwn(definitions, name)) delete target[name];
+    Object.assign(target, definitions);
+};
 
 const modifyBlocklyWorkSpaceContextMenu = () => {
     const exclude_item = ['blockInline'];
@@ -45,4 +52,14 @@ export const loadBlockly = async isDarkMode => {
     setColors(isDarkMode);
     await import('./hooks/index.js');
     await import('./blocks');
+    // Imports execute once per page. After a Default-mode editor is disposed,
+    // a new initialization must explicitly restore the Advanced definitions.
+    const generators = window.Blockly.JavaScript.javascriptGenerator.forBlock;
+    if (advancedDefinitions) {
+        restoreDefinitions(window.Blockly.Blocks, advancedDefinitions.blocks);
+        restoreDefinitions(generators, advancedDefinitions.generators);
+    } else {
+        advancedDefinitions = { blocks: { ...window.Blockly.Blocks }, generators: { ...generators } };
+    }
+    builderRegistryContext.active = undefined;
 };

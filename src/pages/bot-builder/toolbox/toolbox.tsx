@@ -12,7 +12,7 @@ import { ToolboxItems } from './toolbox-items';
 
 const Toolbox = observer(() => {
     const { isDesktop } = useDevice();
-    const { toolbox, flyout, quick_strategy } = useStore();
+    const { toolbox, flyout, quick_strategy, toolbar } = useStore();
     const {
         hasSubCategory,
         is_search_loading,
@@ -36,11 +36,11 @@ const Toolbox = observer(() => {
 
     React.useEffect(() => {
         // Pass XML string directly to avoid innerHTML parsing issues on mobile browsers
-        const toolboxXmlString = ToolboxItems();
+        const toolboxXmlString = toolbar.builder_mode === 'deriv_default' ? toolbar.default_toolbox_xml : ToolboxItems();
         onMount(toolboxXmlString);
         return () => onUnmount();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    }, [toolbar.builder_mode]);
 
     const handleQuickStrategyOpen = () => {
         setFormVisibility(true);
@@ -106,7 +106,7 @@ const Toolbox = observer(() => {
                                                 <div
                                                     className='db-toolbox__item'
                                                     onClick={() => {
-                                                        // eslint-disable-next-line no-unused-expressions
+                                                        // eslint-disable-next-line @typescript-eslint/no-unused-expressions
                                                         has_sub_category
                                                             ? onToolboxItemExpand(index)
                                                             : onToolboxItemClick(category);

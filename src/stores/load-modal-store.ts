@@ -12,6 +12,7 @@ import { config } from '@/external/bot-skeleton/constants/config';
 import { inject_workspace_options, updateXmlValues } from '@/external/bot-skeleton/scratch/utils';
 import { restoreNextTag } from '@/external/bot-skeleton/utils/block-id-protection';
 import { setSessionWorkspaceId } from '@/external/bot-skeleton/utils/workspace-selection';
+import { resolveImportedBuilderMode } from '@/external/bot-skeleton/utils/builder-mode-loading';
 import { isDbotRTL } from '@/external/bot-skeleton/utils/workspace';
 import { clearProtectedBotRuntime, markWorkspaceAsProtectedBot } from '@/utils/protected-bot';
 import { localize } from '@deriv-com/translations';
@@ -40,7 +41,6 @@ const revealLoadedWorkspace = (workspace: BlocklyWorkspace) => {
         if (!workspace || !window.Blockly) return;
 
         window.Blockly.svgResize(workspace);
-        workspace.cleanUp(0, window.innerWidth < 768 ? 60 : 56);
 
         window.requestAnimationFrame(() => {
             const top_blocks = workspace.getTopBlocks(true);
@@ -151,6 +151,8 @@ export default class LoadModalStore {
 
     recent_workspace: BlocklyWorkspace | null = null;
     local_workspace: BlocklyWorkspace | null = null;
+    private local_preview_generation = 0;
+    private local_preview_ready_generation: number | null = null;
 
     active_index = 0;
     is_load_modal_open = false;
@@ -215,6 +217,7 @@ export default class LoadModalStore {
     };
 
     onDriveOpen = async () => {
+        const selected_mode = window.Blockly.derivWorkspace?.builder_mode ?? 'advanced';
         const { google_drive } = this.root_store;
         const { verifyGoogleDriveAccessToken } = google_drive;
         const result = await verifyGoogleDriveAccessToken();
@@ -231,6 +234,7 @@ export default class LoadModalStore {
         const file_name = load_file?.file_name;
         await load({
             block_string: xml_doc,
+            builder_mode: resolveImportedBuilderMode(xml_doc, selected_mode),
             file_name,
             workspace: window.Blockly.derivWorkspace,
             from: save_types.GOOGLE_DRIVE,
@@ -275,7 +279,10 @@ export default class LoadModalStore {
     };
 
     setLoadedLocalFile = (loaded_local_file: File | null): void => {
+        this.local_preview_generation++;
+        this.local_preview_ready_generation = null;
         this.loaded_local_file = loaded_local_file;
+        this.setOpenButtonDisabled(true);
     };
 
     setRecentStrategies = (recent_strategies: TStrategy[]): void => {
@@ -330,40 +337,44 @@ export default class LoadModalStore {
         this.is_delete_modal_open = is_delete_modal_open;
     };
 
-    resetBotBuilderStrategy = () => {
+    resetBotBuilderStrategy = async () => {
         const workspace = window.Blockly.derivWorkspace;
         if (workspace && workspace.cached_xml) {
-            const default_xml = window.Blockly.utils.xml.textToDom(workspace.cached_xml.main);
-            window.Blockly.Events.setGroup(`dbot-reset${Date.now()}`);
-            try {
-                window.Blockly.Xml.clearWorkspaceAndLoadFromXml(default_xml, workspace);
-                workspace.strategy_to_load = workspace.cached_xml.main;
-                workspace.current_strategy_id = window.Blockly.utils.idGenerator.genUid();
-                workspace.clearUndo();
-                clearProtectedBotRuntime();
-                this.root_store.save_modal.updateBotName(config().default_file_name);
-                setSessionWorkspaceId(workspace.current_strategy_id);
-                this.selected_strategy_id = '';
-                this.current_workspace_id = workspace.current_strategy_id;
-            } finally {
-                window.Blockly.Events.setGroup(false);
-            }
+            const strategy_id = window.Blockly.utils.idGenerator.genUid();
+            const result = await load({
+                block_string: workspace.cached_xml.main,
+                builder_mode: workspace.builder_mode ?? 'advanced',
+                file_name: config().default_file_name,
+                strategy_id,
+                workspace, drop_event: {}, from: null, showIncompatibleStrategyDialog: false,
+            });
+            if (result?.error) throw new Error(result.error);
+            workspace.strategy_to_load = workspace.cached_xml.main;
+            this.selected_strategy_id = '';
+            this.current_workspace_id = workspace.current_strategy_id ?? strategy_id;
         }
     };
 
     loadStrategyToBuilder = async (strategy: TStrategy) => {
         if (strategy?.id) {
-            await load({
+            const latest = (await getSavedWorkspaces()).find((record: TStrategy) => record.id === strategy.id);
+            if (!latest) throw new Error(localize('This strategy was deleted. Your current workspace has been retained.'));
+            strategy = latest;
+            if ((strategy.schemaVersion ?? 1) > 1) throw new Error(localize('This strategy format is unsupported. Its original source has been retained.'));
+            const result = await load({
                 block_string: strategy.xml,
                 strategy_id: strategy.id,
+                builder_mode: strategy.mode,
                 file_name: strategy.name,
                 workspace: window.Blockly?.derivWorkspace,
                 from: strategy.save_type,
                 drop_event: {},
                 showIncompatibleStrategyDialog: false,
             });
+            if (result?.error) throw new Error(result.error);
             restoreProtectedStrategyRuntime(strategy);
             if (window.Blockly.derivWorkspace) {
+                (window.Blockly.derivWorkspace as any).current_strategy_revision = (strategy as any).revision ?? 0;
                 window.Blockly.derivWorkspace.strategy_to_load = strategy.xml;
             }
         }
@@ -375,6 +386,7 @@ export default class LoadModalStore {
         }
         await load({
             block_string: this.selected_strategy?.xml,
+            builder_mode: this.selected_strategy?.mode,
             drop_event: {},
             workspace: this.recent_workspace,
             file_name: this.selected_strategy?.name,
@@ -386,34 +398,16 @@ export default class LoadModalStore {
 
     loadFileFromRecent = async () => {
         this.is_open_button_loading = true;
-        if (!this.selected_strategy && window.Blockly.derivWorkspace?.strategy_to_load) {
-            window.Blockly.derivWorkspace.asyncClear();
-            window.Blockly.Xml.domToWorkspace(
-                window.Blockly.utils.xml.textToDom(window.Blockly.derivWorkspace.strategy_to_load),
-                window.Blockly.derivWorkspace
-            );
-            this.is_open_button_loading = false;
-            return;
-        }
-
-        await load({
-            block_string: this.selected_strategy?.xml,
-            strategy_id: this.selected_strategy.id,
-            file_name: this.selected_strategy.name,
-            workspace: window.Blockly.derivWorkspace,
-            from: this.selected_strategy.save_type,
-            drop_event: {},
-            showIncompatibleStrategyDialog: false,
-        });
-        restoreProtectedStrategyRuntime(this.selected_strategy);
-        const recent_files = await getSavedWorkspaces();
-        recent_files.map((strategy: TStrategy) => {
-            const { xml, id } = strategy;
-            if (this.selected_strategy.id === id && window.Blockly.derivWorkspace) {
-                window.Blockly.derivWorkspace.strategy_to_load = xml;
+        try {
+            const selected = [...this.dashboard_strategies, ...this.recent_strategies]
+                .find(strategy => strategy.id === this.selected_strategy_id);
+            if (!selected) {
+                throw new Error(localize('Select a saved strategy to open. Your current workspace has been retained.'));
             }
-        });
-        this.is_open_button_loading = false;
+            await this.loadStrategyToBuilder(selected);
+        } finally {
+            this.is_open_button_loading = false;
+        }
     };
 
     loadFileFromLocal = (): void => {
@@ -429,11 +423,12 @@ export default class LoadModalStore {
             this.loadStrategyOnModalRecentPreview(this.selected_strategy_id);
             this.updateXmlValuesOnStrategySelection();
         } else if (this.recent_workspace) {
+            const previous = this.recent_workspace;
+            this.recent_workspace = null;
             setTimeout(() => {
                 // Dispose of recent workspace when switching away from Recent tab.
                 // Process in next cycle so user doesn't have to wait.
-                this.recent_workspace?.dispose();
-                this.recent_workspace = null;
+                previous.dispose();
             });
         }
 
@@ -445,11 +440,12 @@ export default class LoadModalStore {
         // (audit PERF-004).
 
         // Dispose of local workspace when switching away from Local tab.
-        if (this.local_workspace) {
+        if (this.tab_name !== tabs_title.TAB_LOCAL) {
+            const previous = this.local_workspace;
+            this.local_workspace = null;
+            this.setLoadedLocalFile(null);
             setTimeout(() => {
-                this.local_workspace?.dispose();
-                this.local_workspace = null;
-                this.setLoadedLocalFile(null);
+                previous?.dispose();
             }, 0);
         }
 
@@ -486,11 +482,16 @@ export default class LoadModalStore {
         return true;
     };
 
-    readFile = (_is_preview: boolean, drop_event: DragEvent, file: File): void => {
+    readFile = (is_preview: boolean, drop_event: DragEvent, file: File): void => {
+        const generation = ++this.local_preview_generation;
+        this.local_preview_ready_generation = null;
+        this.setOpenButtonDisabled(true);
         const reader = new FileReader();
         const file_name = file?.name.replace(/\.[^/.]+$/, '') || '';
+        const selected_mode = window.Blockly.derivWorkspace?.builder_mode ?? 'advanced';
 
         reader.onload = action(async e => {
+            if (generation !== this.local_preview_generation) return;
             const load_options = {
                 block_string: e?.target?.result,
                 drop_event,
@@ -499,14 +500,32 @@ export default class LoadModalStore {
                 file_name,
                 strategy_id: '',
                 showIncompatibleStrategyDialog: false,
+                builder_mode: undefined as string | undefined,
             };
-            if (this.local_workspace) {
-                this.local_workspace.dispose();
-                this.local_workspace = null;
+            try {
+                load_options.builder_mode = resolveImportedBuilderMode(load_options.block_string, selected_mode);
+                if (is_preview) {
+                    await this.loadStrategyOnModalLocalPreview(load_options, generation);
+                } else {
+                    const workspace = window.Blockly.derivWorkspace;
+                    if (!workspace) throw new Error(localize('Wait for Bot Builder to finish loading.'));
+                    const result = await load({ ...load_options, workspace });
+                    if (result?.error) throw new Error(result.error);
+                    if (generation !== this.local_preview_generation || window.Blockly.derivWorkspace !== workspace) return;
+                    await saveWorkspaceToRecent(window.Blockly.Xml.workspaceToDom(workspace), save_types.LOCAL, { name: file_name });
+                }
+            } catch (error) {
+                if (generation === this.local_preview_generation) {
+                    this.setOpenButtonDisabled(true);
+                    this.root_store.run_panel.showErrorMessage(error instanceof Error ? error.message : String(error));
+                }
             }
-            this.loadStrategyOnModalLocalPreview(load_options);
-            this.setOpenButtonDisabled(false);
         });
+        reader.onerror = () => {
+            if (generation !== this.local_preview_generation) return;
+            this.setOpenButtonDisabled(true);
+            this.root_store.run_panel.showErrorMessage(localize('The selected file could not be read. Your current strategy has been retained.'));
+        };
 
         reader.readAsText(file);
     };
@@ -518,12 +537,14 @@ export default class LoadModalStore {
         if (!xmlValues) return;
         const { convertedDom, from, file_name } = xmlValues;
         updateBotName(file_name || '');
-        await saveWorkspaceToRecent(convertedDom, from);
-        const recent_files = await getSavedWorkspaces();
-        if (recent_files?.length > 0) this.setSelectedStrategyId(recent_files[0]?.id);
+        const saved = await saveWorkspaceToRecent(convertedDom, from);
+        this.setSelectedStrategyId(saved.id);
     };
 
     loadStrategyOnBotBuilder = async () => {
+        if (this.tab_name === tabs_title.TAB_LOCAL && this.local_preview_ready_generation !== this.local_preview_generation) {
+            throw new Error(localize('Wait for a valid preview of the selected file before opening it. Your current strategy has been retained.'));
+        }
         const xmlValues = window.Blockly.xmlValues;
         if (!xmlValues) return;
         
@@ -536,7 +557,18 @@ export default class LoadModalStore {
         
         if (!derivWorkspace) return;
 
-        window.Blockly.Xml.clearWorkspaceAndLoadFromXml(convertedDom, derivWorkspace);
+        const result = await load({
+            block_string: (window.Blockly.Xml as TBlocklyXmlRuntime).domToText(convertedDom),
+            builder_mode: xmlValues.builder_mode,
+            workspace: derivWorkspace,
+            strategy_id: resolved_strategy_id,
+            file_name: xmlValues.file_name,
+            from: xmlValues.from,
+            show_snackbar: false,
+            drop_event: {},
+            showIncompatibleStrategyDialog: false,
+        });
+        if (result?.error) throw new Error(result.error);
         revealLoadedWorkspace(derivWorkspace);
         derivWorkspace.clearUndo();
         derivWorkspace.current_strategy_id = resolved_strategy_id;
@@ -557,6 +589,7 @@ export default class LoadModalStore {
                 convertedDom: xmlDom,
                 file_name: this.selected_strategy?.name,
                 from: this.selected_strategy?.save_type || save_types.UNSAVED,
+                builder_mode: this.selected_strategy?.mode,
                 smart_traders_protected_runtime: this.selected_strategy?.smart_traders_protected_runtime || null,
             });
         } catch (error) {
@@ -580,6 +613,8 @@ export default class LoadModalStore {
         await waitForDomElement('#load-strategy__blockly-container');
         const ref_preview = document.getElementById('load-strategy__blockly-container');
 
+        if (this.tab_name !== tabs_title.TAB_RECENT || this.selected_strategy_id !== workspace_id) return;
+
         if (ref_preview && this.selected_strategy?.xml) {
             if (!this.recent_workspace) {
                 this.recent_workspace = window.Blockly.inject(ref_preview, inject_options);
@@ -587,21 +622,27 @@ export default class LoadModalStore {
             if (this.recent_workspace) {
                 this.recent_workspace.RTL = isDbotRTL();
 
-                const convertedDom = window.Blockly.utils.xml.textToDom(this.selected_strategy.xml);
-                // Restore missing <next> tag if it was removed
-                restoreNextTag(convertedDom);
-                window.Blockly.Xml.clearWorkspaceAndLoadFromXml(convertedDom, this.recent_workspace);
+                if (this.selected_strategy_id !== workspace_id) return;
+                const selected = this.selected_strategy;
+                await load({
+                    block_string: selected.xml, builder_mode: selected.mode,
+                    workspace: this.recent_workspace, strategy_id: selected.id, file_name: selected.name,
+                    from: selected.save_type, drop_event: {}, show_snackbar: false,
+                    showIncompatibleStrategyDialog: false,
+                });
             }
         }
         setLoading(false);
         this.setOpenButtonDisabled(false);
     };
 
-    loadStrategyOnModalLocalPreview = async (load_options: any) => {
+    loadStrategyOnModalLocalPreview = async (load_options: any, generation = this.local_preview_generation) => {
+        if (generation !== this.local_preview_generation) return false;
         this.setOpenButtonDisabled(true);
         const injectWorkspace = { ...inject_workspace_options, theme: window.Blockly.Themes?.zelos_renderer };
 
         await waitForDomElement('#load-strategy__blockly-container');
+        if (generation !== this.local_preview_generation) return false;
         const ref_preview = document.getElementById('load-strategy__blockly-container');
         // waitForDomElement resolves null if the container never renders (bounded
         // wait — audit PERF-004); degrade gracefully instead of injecting null.
@@ -609,11 +650,21 @@ export default class LoadModalStore {
             this.local_workspace = window.Blockly.inject(ref_preview, injectWorkspace);
 
         load_options.workspace = this.local_workspace;
+        if (!load_options.workspace) return false;
 
         if (load_options.workspace) {
             (load_options.workspace as any).RTL = isDbotRTL();
         }
 
-        await load({ ...load_options, show_snackbar: false });
+        const result = await load({ ...load_options, show_snackbar: false });
+        if (generation !== this.local_preview_generation || load_options.workspace !== this.local_workspace) {
+            if (this.tab_name === tabs_title.TAB_LOCAL && this.local_preview_ready_generation !== this.local_preview_generation) {
+                this.setOpenButtonDisabled(true);
+            }
+            return false;
+        }
+        this.local_preview_ready_generation = result?.error ? null : generation;
+        this.setOpenButtonDisabled(!!result?.error);
+        return !result?.error;
     };
 }

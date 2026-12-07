@@ -180,7 +180,9 @@ const SaveModal = observer(() => {
 
     useEffect(() => {
         if (active_tab === DBOT_TABS.BOT_BUILDER) {
-            updateBotName(dashboard_strategies?.[0]?.name ?? '');
+            const workspace_id = window.Blockly?.derivWorkspace?.current_strategy_id;
+            const strategy = dashboard_strategies.find(item => item.id === workspace_id);
+            if (strategy) updateBotName(strategy.name);
         }
     }, [active_tab, dashboard_strategies, updateBotName]);
 

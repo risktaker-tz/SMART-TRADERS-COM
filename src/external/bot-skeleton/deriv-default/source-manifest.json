@@ -1,0 +1,812 @@
+{
+  "repository": "https://github.com/deriv-com/trading-bot-template",
+  "revision": "da24196175b5a11088d8b982dd4abe83a13a198c",
+  "files": [
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/Functions/procedures_defnoreturn.js",
+      "sha256": "7650be22a603ef1d41ed7828fbb628c673795371d891efc9fbfd786b82db516c"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/Functions/procedures_defreturn.js",
+      "sha256": "7875f77323df14fee1a10305c302887ef075a079574b56e9ccf6aa06a465ffa3"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/Functions/procedures_callnoreturn.js",
+      "sha256": "437381c3b7f196c785e4105f076eca5a57c98c17dad641995dc3d031c8e020a1"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/Functions/procedures_callreturn.js",
+      "sha256": "32ba3d436610d932426dae11ce43f381142d7e5c2cff55b3328ac15f84733ae4"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/Functions/procedures_ifreturn.js",
+      "sha256": "035e913d394caf0a5aa6fe6661e311b014173f1d308586c7e4f95f64fc8306c4"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/List/lists_create_with.js",
+      "sha256": "02ef516d2bbbd6b2adca5cf4f75bb8c2e9283c20953a20458fd1480525efbd6e"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/List/lists_repeat.js",
+      "sha256": "7139117ab9f8f02c3b41e7dde8b79f3a87ee5b3d1c389b685dcd1820b4830d77"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/List/lists_length.js",
+      "sha256": "6ede6b0b138caa49dddec400da011892d6ff9e71a084153c44495365d1a0a5ad"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/List/lists_isEmpty.js",
+      "sha256": "f85ec5e9ec58ac177786c489632ac9c14c908d50d6650814208013075e61ead6"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/List/lists_indexOf.js",
+      "sha256": "fd84ceb025f5e9611c418369d5a8e6d481ea9951194c5d7220cbdfc5fa02c939"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/List/lists_getIndex.js",
+      "sha256": "c5535b8c88c69ce1d3ecbda5712274af0f1e57cd0ac24baaac8261413b8143fc"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/List/lists_setIndex.js",
+      "sha256": "c720011b0d385b2dacc9acece71adecf5cd0e26b9a4803fc5fe3d999c81832db"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/List/lists_getSublist.js",
+      "sha256": "5c851aaec39a31178d43d27289a812fe97c23204ca468f514640c8ca2149c88a"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/List/lists_split.js",
+      "sha256": "5ec389da2d1a3c5aa9a0ae7301ee38d29c5e3ef55694bb5d6133b1c2ac342b8e"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/List/lists_sort.js",
+      "sha256": "fd8f51ecb2f919e8d9f85ab1251a31f8c8185f2bbd74fd3251b23e2ab2be7909"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/List/lists_statement.js",
+      "sha256": "0b94148708d41448faf4f6c1e2bcc01a721b5872d9772b4e7438a533f8d2c3c7"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/Loops/controls_repeat_ext.js",
+      "sha256": "cfeddb31e01bfde070576245ed51b27b064518096d83302ab26d4c1a9b440c61"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/Loops/controls_repeat.js",
+      "sha256": "a93303f2171075748b7721ac7474e39a850185883cf57c0635f48a09f47ff001"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/Loops/controls_whileUntil.js",
+      "sha256": "55a9e4c5146cb0c963a352874e79589ed6283babfcf1ef5a4ccf9f4d7f2f3127"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/Loops/controls_for.js",
+      "sha256": "c7bb15ebc326dc3d4950c392ae95fe2e1192db5704c05b6c48d1d954b2202b30"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/Loops/controls_forEach.js",
+      "sha256": "5826f233bad8d54aaede001311721e9d327689f6390f88bda98de2b99fe3cfd6"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/Loops/controls_flow_statements.js",
+      "sha256": "9ec13d497c0a4d259763daa01c2f94498c5544488ee2247612f032055937ae8a"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/Variable/variables_get.js",
+      "sha256": "d5f198d33b07bd0c4a5ef8172b28b2cd80185ada9890d6098558f06196893692"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Advanced/Variable/variables_set.js",
+      "sha256": "70a3b465a02d393160dae70b417070de11cec564bee71a9ca6bc70be5c50c5ac"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/After Purchase/after_purchase.js",
+      "sha256": "41789184b6ed938546aa1977f841cad43ca2e53a67b101cf141c5a4c961205fe"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/After Purchase/check_result.js",
+      "sha256": "cb08717eaec69eb21aa9e9e8ae365265ec15947105e91a6d9080ac66506179eb"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/After Purchase/read_details.js",
+      "sha256": "957e257faafe5460216371cc2e7fa6347aa6d5b91b4413ed081eba973cfa33c7"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/After Purchase/trade_again.js",
+      "sha256": "0b3748f0cac25965fc3c850a7ef3f448ac8d3a7d04fe9555ca3121ed89556725"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Before Purchase/before_purchase.js",
+      "sha256": "05acf06fbbb4b53fd9e5913438e0eae6385e144e7fe79860c5a0983cf6f4e7b6"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Before Purchase/purchase.js",
+      "sha256": "4d3f40bd21849aec661403b8406a5c7abd60a76a658e5889b6e675a71dbacda4"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Before Purchase/ask_price.js",
+      "sha256": "0069c0bf3a0747310a0d83ca6569d93cd5a5b7ff79fa10fab633c68a2f57d71f"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Before Purchase/payout.js",
+      "sha256": "e2b8676794ba8504c09524cd254b3a08ea95d582079525c728d58409de29fdbf"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/During Purchase/during_purchase.js",
+      "sha256": "07e702a00824e1a8a1873b4dd2244c4f824dea96769531235bf3762e81ffe6d7"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/During Purchase/sell_at_market.js",
+      "sha256": "466ed7df02c0d3ed231ead2ed98bbbbefa73eecc0e7252f4d089e3b258866a66"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/During Purchase/check_sell.js",
+      "sha256": "89fedb61bcc7179ae0065dc4519cb9f17555a0fb5af3086a196f69315e16f288"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/During Purchase/sell_price.js",
+      "sha256": "395fe26b43a26aeeb90ffae7174926dd4197c6b52894ae9074ae2188835fd16b"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/bb_statement.js",
+      "sha256": "22af07f9167beaea7e664aaaa72d33a1388c3803b1535a2624a504ac23439d19"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/bba_statement.js",
+      "sha256": "67816ee36c8084ff13fd93ba9c3b24fc3cb2578a68122233cb6b791f9203a3c4"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/ema_statement.js",
+      "sha256": "85b63aa4002face0e08f877a20f14dca30724cabad5f3c8d7d9163f978a013f2"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/emaa_statement.js",
+      "sha256": "8d595d45d9da1a65cb7e019695c89a6f3d0797ce6645ac2486b7b9bcaf6504b1"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/rsi_statement.js",
+      "sha256": "1f546e5c442fea0ab1523c00af7f9d5309a840cb3ffc93aa3db65f11857cf31f"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/rsia_statement.js",
+      "sha256": "8b020b43e570771bc41c816d18671b02228f55fcac590494ed017466bb72df72"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/sma_statement.js",
+      "sha256": "c2414d36f69871d0f6ca67cf2fa80cc6f8e79c0a1093aded2c5c8acecbe956f6"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/smaa_statement.js",
+      "sha256": "141c6a6ee77de69e2fea8e27e073fb703409c4ea43f6cc406d395a464a402c8a"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/macda_statement.js",
+      "sha256": "e54e475df2f22d01da542c85877f1349e2d80040467ebcbddb8572e212564c09"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/Parts/input_list.js",
+      "sha256": "3b1426d04ef47f0545278de64fe241d30b28ac6330fde550de49e8bb4140d63a"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/Parts/period.js",
+      "sha256": "4a846d667367af14045d75639a80e355d49176621a534e31356dcae20a17eae0"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/Parts/std_dev_multiplier_up.js",
+      "sha256": "0ec86d94b682c86c351f03fb53de3f3bcd21c11e2669e48c1fcdfc0df2235ed2"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/Parts/std_dev_multiplier_down.js",
+      "sha256": "35c8b6d72fb4666d8b2199b4d7dc11e80dba1c02724f7b55bf87b551d4618ba9"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/Parts/fast_ema_period.js",
+      "sha256": "ea2896a94636fe18ebf3d552baf0867ccb44b7cccb903cffdd15f1996655c7a0"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/Parts/slow_ema_period.js",
+      "sha256": "f097d169aa8699bbffb709031857f68b3ce3cfd9e3ec28c4bcdb98489d33a80e"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Indicators/Parts/signal_ema_period.js",
+      "sha256": "9f67701c16789f1196659a49876957e0a08f1fbdc1703dfa3a0004db3d16dc50"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tick Analysis/tick.js",
+      "sha256": "61226d98eea04ea88876d039e2a482e5a539e86ff6db1aa380ca0bcd0217d18a"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tick Analysis/ticks.js",
+      "sha256": "618c20ddea3b597f77b001819193736852571a3aa008194628a55a2ecd43f6ed"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tick Analysis/ohlc.js",
+      "sha256": "b896dba461ed1820b4f1bd831f51ef5c71f711299c9d53cc8d0c361d50105748"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tick Analysis/ohlc_values.js",
+      "sha256": "764332a47df90f02318405ff48b73b397ef026e00b82435b6cb38ac8eec46cde"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tick Analysis/readOhlc.js",
+      "sha256": "24526a948429e5dbc4ba818a92a955678ed9c6bceaa791e16234aada01b9a413"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tick Analysis/get_ohlc.js",
+      "sha256": "77430a5fedd16c28402c30d1354cdf34c389616cdf84b153fe47af58f77363e9"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tick Analysis/check_direction.js",
+      "sha256": "32cac37e342b3859c441375105ec486495432a97085d551ae06dc81054ccb76d"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tick Analysis/tick_analysis.js",
+      "sha256": "3db4b1fc475c75b2eb0d939fd6519c14ac8b7a658d569bad255c63c01cbef709"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tick Analysis/last_digit.js",
+      "sha256": "21a77269e66315c5522e6f5a0ed0a41fa1f0dfd412dd04f2bc186ea8f093f2bf"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tick Analysis/lastDigitList.js",
+      "sha256": "c8c2162874b401c5dcf2762afabb0729783fa4e859f6294b7ba0d6f2186f6a50"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tick Analysis/stat.js",
+      "sha256": "7c3b3012c275c7bda5325296ceef947ecc08cad75788de7a3bbcadc61bf0aa07"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tick Analysis/stat_list.js",
+      "sha256": "67bb53b836d4a48a3ec7b3384b7ab52d571d4b5e09d50b47d1748f2d41b0289f"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Candle/is_candle_black.js",
+      "sha256": "8c91af0083f698ad6e05f6a04660a14b46ba03a923fdabf6ed52010d753cbbd1"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Candle/ohlc_values_in_list.js",
+      "sha256": "fbb55a438cc465c75d92f8650ed3900410b2c99eee51fc6557ce28f240ec3cf2"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Candle/read_ohlc_obj.js",
+      "sha256": "85c4308be25b4723acf1c5cd18e967a5b81bacde77cc32397ccd1a4e68c37849"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Misc/balance.js",
+      "sha256": "0631d78869b2299471ffa04e9a24a3d24f85e6a735b3d1a00d5bbad4205608a8"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Misc/barrier_offset.js",
+      "sha256": "35ad832b5ff8f75b4f4b04e603e1e25ac8b66e78b310c78aeac9fa4e83946576"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Misc/block_holder.js",
+      "sha256": "4a5b99922655250fb71a30efe17972314c51d26b8b436cd1d7d7ffbc3b5318d1"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Misc/loader.js",
+      "sha256": "96a5dd5f4c579fa80e6c81a81ed161d6403b9f7499bc4b4a55fda456d13a0be1"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Misc/notify.js",
+      "sha256": "dfaffd1ade6cca1209feeac95a29813e3d66a7d9f8b449ca80f8940406db2c13"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Misc/notify_telegram.js",
+      "sha256": "1c8f6d6842ef79174eef9ac0be7c9323c0428e5ea0e680e11169fa1df3d5dde5"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Misc/total_profit.js",
+      "sha256": "8a557a680242dfc65a12209e1e33dbd03d75923a026debf938719bb8bb1cd00f"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Misc/total_runs.js",
+      "sha256": "9e81ab040d1ff9c3d7bb8b5505ca62a85c124e60a62c781bb25e341b31839f16"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Misc/useless_block.js",
+      "sha256": "7db63751f43ec6f28d2d6a17b7612edbe3f06d662553164e379d5ee3491f0a7f"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Misc/console.js",
+      "sha256": "ac658448e33cd531d798e0c7aab2539d3619ae795eaebd2716a4caca4f245bbb"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Time/epoch.js",
+      "sha256": "29011067e529e0aa37fdf5745acbbacb6870c5dcd245048802f9d5101e264da8"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Time/timeout.js",
+      "sha256": "828f44841e1b15c3ec3864b04c10039d6fd00ec5d25e1b2503965a9713b65e4c"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Time/todatetime.js",
+      "sha256": "9901993339316f7828a404a4ae91cc55fa9538a83ee62056489ee73db7ccb08e"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Time/totimestamp.js",
+      "sha256": "3794a6030706cf72fadef751aa4519f40e011388ecd0a2fd7ea0148e053bf2dd"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Tools/Time/tickdelay.js",
+      "sha256": "027583db1cfbe0442b5f640f5306f3288f1b51b0a7ae5cc9965d37832c7c9ccc"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Trade Definition/trade_definition.js",
+      "sha256": "655790d90c4643dcd4c6df77ac28533ede3e82549bc5917beef0fc93598ad732"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Trade Definition/trade_definition_market.js",
+      "sha256": "db8baa079641c0bfa01bfecc0b235ecc1630c4ef48f0c576460adf3a0d16a087"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Trade Definition/trade_definition_tradetype.js",
+      "sha256": "bae7a501c572bba67757e5d1b69f5a0af7f608d7e46f228142dd1c87e5ea09f1"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Trade Definition/trade_definition_contracttype.js",
+      "sha256": "15f142bad2dacd5209fcd2982277e4949cd745216c14860f64752894cc21175e"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Trade Definition/trade_definition_candleinterval.js",
+      "sha256": "4f0454db0a64be4715b19bad13b722cab55779dc85a743aa207cd7723800a617"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Trade Definition/trade_definition_restartbuysell.js",
+      "sha256": "67aad3adaa17309b0de5816fc14c3dcb4593d6242f138b7fcec414e128e29e30"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Trade Definition/trade_definition_restartonerror.js",
+      "sha256": "99a14cbe79343843234ad5b6689b3f1309bdf23257e273f9eb421f51c9d9a640"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Trade Definition/trade_definition_tradeoptions.js",
+      "sha256": "53dfb50121f0aa972a2f6c932a47d8f24e8cdc490cfe37723635d25b7e84dae2"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Trade Definition/trade_definition_multiplier.js",
+      "sha256": "19554296d23b5ea46e429e8b261664ee03518d69e65948d5e5975a38f21eb40a"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Trade Definition/multiplier_stop_loss.js",
+      "sha256": "a85b9ad54dc57c99b03483ceb6da541ef28d819a8b85d1424d337413e1ce5862"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Trade Definition/accumulator_take_profit.js",
+      "sha256": "7760acfbed43a66a5be81d699e53141ef4c033f96c461dfc804eabe4457082cd"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Trade Definition/multiplier_take_profit.js",
+      "sha256": "b77463dde35bf86bf73d29d205b19049c1b902bfbda9bf83f84a1d5c891aeb29"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Binary/Trade Definition/trade_definition_accumulator.js",
+      "sha256": "04c7f158b96c8d565a7e15ab75343c7439b31c3f43d81bb048fdb3f3b597141a"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Logic/logic_compare.js",
+      "sha256": "cacd495cbc7251ae8e0352eaa1a9c49c86156b2d0700c4f40cf5a5b5279fa9da"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Logic/controls_if.js",
+      "sha256": "d3feb4a4b8f5e346f835fc4ba9c4c0d88f7faddece5df8db83333e99f12a2bd7"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Logic/logic_boolean.js",
+      "sha256": "e9b7be2f1b2dc3f89086445dd06c1383ed57d5b671b64beb50106461cd73ebd4"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Logic/logic_operation.js",
+      "sha256": "96d9fbea5cce0c6acc050a62d748fcf8fdba412a12fbeba8d834c3df9be37e59"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Logic/logic_null.js",
+      "sha256": "ddb65ab3a790312fa365313b49c3d33caaa9eb4f95f5325c6fccaa40b4fb6096"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Logic/logic_ternary.js",
+      "sha256": "bee0c13fb0ae3a44bcfafd3b883f9337f4415552b472405bfd4844af2588a56d"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Logic/logic_negate.js",
+      "sha256": "22f54f374830248cb8cec4682fc4557013f0ce93ea20588d5c6c085c48141664"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_change.js",
+      "sha256": "7bf5d2373b0b75a61c81d401a82bbd3c40c6b3b2fc66bd6ded42c1591c0f2e67"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_constant.js",
+      "sha256": "634fd3780a1b3e02e7ece055d8a9fcdb8f679a9546f6f6119da68881be863fc6"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_constrain.js",
+      "sha256": "84817c64d57a8987f3a2bc5d91a86c5de7528b664829b6a484b226f69509a691"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_modulo.js",
+      "sha256": "7de799be04e3b9b3486a9b363c8f46ee8a5be7fa39688d1fecac90ce9ca56e31"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_number.js",
+      "sha256": "630f79a4d03c2f8c20d0e28d280f76a20fe2decfabbd813effdabdc3781e7cdc"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_number_positive.js",
+      "sha256": "b4271820a2a9f8cfc9ce4cbe52266604c494bf4a8eb549aec105a0dc83c72539"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_number_property.js",
+      "sha256": "72fb0b228f0016110f427c6dcc0ace1bece988ece5d506813a89c9e346aced86"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_on_list.js",
+      "sha256": "6d900f7a2f9e9601d048b59eda74236298de5e73a05083406c792e17bc90985f"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_random_float.js",
+      "sha256": "09306dcecccb62370bc9ab74c771fecf35779ab39a9f485d18aadbed9c2ffc2e"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_random_int.js",
+      "sha256": "159f76f7c0bf6b5b73aef6df4538ddda677d7b1d9d04f556ada4b4211c8823c0"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_round.js",
+      "sha256": "9eda329ed3a8c30a3e174fc36ea10ad599ffd2cf9d73e3c800e813e30939c02e"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_arithmetic.js",
+      "sha256": "25ee80e363636176c1700deb044b405c01581aa424c7029dab7fb34e4e7c1cb3"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_single.js",
+      "sha256": "26a65c355e6a4c7f6b35f6a5c664ff8e136f0dbf0accf6a406da33b961fe631b"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Math/math_trig.js",
+      "sha256": "cfd516a21989107f42371248a540f52184f9d64a7ef4a4f5d159c71326e04b55"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Text/text.js",
+      "sha256": "6c478e69900453f19bee5e11f38ac3a1b99b54fa6112c93ff5ba0fabcb1d5943"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Text/text_join.js",
+      "sha256": "d985bc6e097727156e7790d2021dc1d51102916bdd021848058fbcd05555ca36"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Text/text_statement.js",
+      "sha256": "045afd76b1a6dbc3d87498e23652cb33f6adb71d41ff16894ef90268c048d72e"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Text/text_append.js",
+      "sha256": "4d81161e8e74da5526f6ae84b704af37768e120799cbf6255a1f3a013345e874"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Text/text_length.js",
+      "sha256": "d38b7705a79f9299fa619808fea2f409ef3a291d788847629d25f42d6da673db"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Text/text_isEmpty.js",
+      "sha256": "8ace43936bdc630b48096e9a1d0cc990f8ea537bfa4cceaa823f1981e0bb2e2d"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Text/text_indexOf.js",
+      "sha256": "7c0304a957015bbd6a2313f1b97c73937be010a0de76b5de09494bbb55e34a7c"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Text/text_charAt.js",
+      "sha256": "b772dfc51844edf56848be0869ec69fc7025039de29d6d059fa24fb500d9b36c"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Text/text_getSubstring.js",
+      "sha256": "231ea4f7c0150e8fe91f489ca3a8ca5b7970e4b3f56d05827741d50d9a347039"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Text/text_changeCase.js",
+      "sha256": "4251f83864b49c629148bd556e338548f21261a7d891b4a74e1eb2606fbd4de9"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Text/text_trim.js",
+      "sha256": "5575f4d118e4faa7a11f13345d86802a24c871be2464bf9dfb599043baeea22b"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Text/text_print.js",
+      "sha256": "4368b2fd4b39feca8f87cb9da403ed7ab859437d89461a3ba91e766b00791f98"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/blocks/Text/text_prompt_ext.js",
+      "sha256": "eb7a00218d1ecc3bafd033d15fc770b6c2c3afd59aa2c6d89376a5a0d1ed138e"
+    },
+    {
+      "path": "LICENSE",
+      "sha256": "5fcf5f7582a095cd1f1ea4bca32ac2e63af1dff877f2f8777f43c9a6a41e6376"
+    },
+    {
+      "path": "src/external/bot-skeleton/scratch/xml/main.xml",
+      "sha256": "6c934dab1c61c48ab67c9e7f58ca808dd0ae50daca387b67519b44f0cd0f8166"
+    },
+    {
+      "path": "src/pages/bot-builder/toolbox/toolbox-items.tsx",
+      "sha256": "f0efb601d1e94348b0fb008c63f82342a8552bd2ac529939c9e65e54b6009120"
+    },
+    {
+      "path": "src/constants/backend-error-messages.ts",
+      "sha256": "0d8451f7782b80d3e78b0d3b6b109cb09cd3289e6dfe73913dc6be5eb306e17e"
+    },
+    {
+      "path": "src/utils/xss-protection.ts",
+      "sha256": "d6ae051653053f5531643fc3b4430d4ec9461aec2c3bdbf8cb1d0aa151896389"
+    }
+  ],
+  "blockTypes": [
+    "accumulator_take_profit",
+    "after_purchase",
+    "ask_price",
+    "balance",
+    "barrier_offset",
+    "bb_statement",
+    "bba_statement",
+    "before_purchase",
+    "block_holder",
+    "check_direction",
+    "check_sell",
+    "console",
+    "contract_check_result",
+    "controls_flow_statements",
+    "controls_for",
+    "controls_forEach",
+    "controls_if",
+    "controls_repeat",
+    "controls_repeat_ext",
+    "controls_whileUntil",
+    "during_purchase",
+    "ema_statement",
+    "emaa_statement",
+    "epoch",
+    "fast_ema_period",
+    "get_ohlc",
+    "input_list",
+    "is_candle_black",
+    "lastDigitList",
+    "last_digit",
+    "lists_create_with",
+    "lists_getIndex",
+    "lists_getSublist",
+    "lists_indexOf",
+    "lists_isEmpty",
+    "lists_length",
+    "lists_repeat",
+    "lists_setIndex",
+    "lists_sort",
+    "lists_split",
+    "lists_statement",
+    "loader",
+    "logic_boolean",
+    "logic_compare",
+    "logic_negate",
+    "logic_null",
+    "logic_operation",
+    "logic_ternary",
+    "macda_statement",
+    "math_arithmetic",
+    "math_change",
+    "math_constant",
+    "math_constrain",
+    "math_modulo",
+    "math_number",
+    "math_number_positive",
+    "math_number_property",
+    "math_on_list",
+    "math_random_float",
+    "math_random_int",
+    "math_round",
+    "math_single",
+    "math_trig",
+    "multiplier_stop_loss",
+    "multiplier_take_profit",
+    "notify",
+    "notify_telegram",
+    "ohlc",
+    "ohlc_values",
+    "ohlc_values_in_list",
+    "payout",
+    "period",
+    "procedures_callnoreturn",
+    "procedures_callreturn",
+    "procedures_defnoreturn",
+    "procedures_defreturn",
+    "procedures_ifreturn",
+    "purchase",
+    "read_details",
+    "read_ohlc",
+    "read_ohlc_obj",
+    "rsi_statement",
+    "rsia_statement",
+    "sell_at_market",
+    "sell_price",
+    "signal_ema_period",
+    "slow_ema_period",
+    "sma_statement",
+    "smaa_statement",
+    "stat",
+    "stat_list",
+    "std_dev_multiplier_down",
+    "std_dev_multiplier_up",
+    "text",
+    "text_append",
+    "text_changeCase",
+    "text_charAt",
+    "text_getSubstring",
+    "text_indexOf",
+    "text_isEmpty",
+    "text_join",
+    "text_length",
+    "text_print",
+    "text_prompt_ext",
+    "text_statement",
+    "text_trim",
+    "tick",
+    "tick_analysis",
+    "tick_delay",
+    "tick_string",
+    "ticks",
+    "ticks_string",
+    "timeout",
+    "todatetime",
+    "total_profit",
+    "total_profit_string",
+    "total_runs",
+    "totimestamp",
+    "trade_again",
+    "trade_definition",
+    "trade_definition_accumulator",
+    "trade_definition_candleinterval",
+    "trade_definition_contracttype",
+    "trade_definition_market",
+    "trade_definition_multiplier",
+    "trade_definition_restartbuysell",
+    "trade_definition_restartonerror",
+    "trade_definition_tradeoptions",
+    "trade_definition_tradeoptions_payout",
+    "trade_definition_tradetype",
+    "useless_block",
+    "variables_get",
+    "variables_set"
+  ],
+  "generatorTypes": [
+    "accumulator_take_profit",
+    "after_purchase",
+    "ask_price",
+    "balance",
+    "barrier_offset",
+    "bb_statement",
+    "bba_statement",
+    "before_purchase",
+    "block_holder",
+    "check_direction",
+    "check_sell",
+    "console",
+    "contract_check_result",
+    "controls_flow_statements",
+    "controls_for",
+    "controls_forEach",
+    "controls_if",
+    "controls_repeat",
+    "controls_repeat_ext",
+    "controls_whileUntil",
+    "during_purchase",
+    "ema_statement",
+    "emaa_statement",
+    "epoch",
+    "fast_ema_period",
+    "get_ohlc",
+    "input_list",
+    "is_candle_black",
+    "lastDigitList",
+    "last_digit",
+    "lists_create_with",
+    "lists_getIndex",
+    "lists_getSublist",
+    "lists_indexOf",
+    "lists_isEmpty",
+    "lists_length",
+    "lists_repeat",
+    "lists_setIndex",
+    "lists_sort",
+    "lists_split",
+    "lists_statement",
+    "loader",
+    "logic_boolean",
+    "logic_compare",
+    "logic_negate",
+    "logic_null",
+    "logic_operation",
+    "logic_ternary",
+    "macda_statement",
+    "math_arithmetic",
+    "math_change",
+    "math_constant",
+    "math_constrain",
+    "math_modulo",
+    "math_number",
+    "math_number_positive",
+    "math_number_property",
+    "math_on_list",
+    "math_random_float",
+    "math_random_int",
+    "math_round",
+    "math_single",
+    "math_trig",
+    "multiplier_stop_loss",
+    "multiplier_take_profit",
+    "notify",
+    "notify_telegram",
+    "ohlc",
+    "ohlc_values",
+    "ohlc_values_in_list",
+    "payout",
+    "period",
+    "procedures_callnoreturn",
+    "procedures_callreturn",
+    "procedures_defnoreturn",
+    "procedures_defreturn",
+    "procedures_ifreturn",
+    "purchase",
+    "read_details",
+    "read_ohlc",
+    "read_ohlc_obj",
+    "rsi_statement",
+    "rsia_statement",
+    "sell_at_market",
+    "sell_price",
+    "signal_ema_period",
+    "slow_ema_period",
+    "sma_statement",
+    "smaa_statement",
+    "stat",
+    "stat_list",
+    "std_dev_multiplier_down",
+    "std_dev_multiplier_up",
+    "text",
+    "text_append",
+    "text_changeCase",
+    "text_charAt",
+    "text_getSubstring",
+    "text_indexOf",
+    "text_isEmpty",
+    "text_join",
+    "text_length",
+    "text_print",
+    "text_prompt_ext",
+    "text_statement",
+    "text_trim",
+    "tick",
+    "tick_analysis",
+    "tick_delay",
+    "tick_string",
+    "ticks",
+    "ticks_string",
+    "timeout",
+    "todatetime",
+    "total_profit",
+    "total_profit_string",
+    "total_runs",
+    "totimestamp",
+    "trade_again",
+    "trade_definition",
+    "trade_definition_accumulator",
+    "trade_definition_candleinterval",
+    "trade_definition_contracttype",
+    "trade_definition_market",
+    "trade_definition_multiplier",
+    "trade_definition_restartbuysell",
+    "trade_definition_restartonerror",
+    "trade_definition_tradeoptions",
+    "trade_definition_tradeoptions_payout",
+    "trade_definition_tradetype",
+    "useless_block",
+    "variables_get",
+    "variables_set"
+  ]
+}

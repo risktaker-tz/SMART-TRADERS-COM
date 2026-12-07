@@ -104,7 +104,8 @@ export default Engine =>
                         contract.status === 'sold' ||
                         (contract.is_expired && contract.sell_price !== undefined)
                 );
-                broadcastContract({ accountID: api_base.account_info?.loginid, ...contract });
+                broadcastContract({ accountID: api_base.account_info?.loginid, ...contract,
+                    ...this.getContractSourceMetadata?.(contract.contract_id) });
                 if (isSold) {
                     contractStatus({
                         id: 'contract.sold',
@@ -129,7 +130,8 @@ export default Engine =>
             this.recordAccumulatorContract?.(contract);
             this.updateCandleOpenTradeCountdown?.(contract);
 
-            broadcastContract({ accountID: api_base.account_info.loginid, ...contract });
+            broadcastContract({ accountID: api_base.account_info.loginid, ...contract,
+                ...this.getContractSourceMetadata?.(contract.contract_id) });
 
             if (this.isSold) {
                 let is_hedge_contract = false;
@@ -367,6 +369,18 @@ export default Engine =>
                     this.bulkContractIds.length > 0 &&
                     this.bulkContractIds.some(item => String(item) === normalized_contract_id))
             );
+        }
+
+        getContractSourceMetadata(contractId) {
+            const source = this.strategyRunSnapshot;
+            const accountId = api_base.account_info?.loginid;
+            const owned = this.expectedContractId(contractId) || this.detachedRuntimeContractIds?.has(String(contractId));
+            if (!source || !owned || (source.accountId && source.accountId !== accountId)) return {};
+            return {
+                strategy_id: source.strategyId,
+                strategy_revision: source.revision,
+                run_snapshot_id: source.id,
+            };
         }
 
         getSellPrice() {

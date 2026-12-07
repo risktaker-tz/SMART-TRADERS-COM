@@ -1,0 +1,53 @@
+{
+  "checks": [
+    {
+      "name": "Exactly one competing revision is committed",
+      "passed": true
+    },
+    {
+      "name": "The competing writer receives a conflict",
+      "passed": true
+    },
+    {
+      "name": "Saved content matches the acknowledged writer",
+      "passed": true
+    },
+    {
+      "name": "The last valid revision is backed up",
+      "passed": true
+    },
+    {
+      "name": "A reused run identity authorizes only one capture",
+      "passed": true
+    },
+    {
+      "name": "The immutable snapshot matches the successful capture",
+      "passed": true
+    },
+    {
+      "name": "Capturing a run does not replace editor settings",
+      "passed": true
+    },
+    {
+      "name": "Unsupported snapshot data rejects the commit",
+      "passed": true
+    },
+    {
+      "name": "Failure rolls back strategy and backup together",
+      "passed": true
+    },
+    {
+      "name": "Failure leaves no partial immutable run record",
+      "passed": true
+    },
+    {
+      "name": "A stale container cannot overwrite a newer save",
+      "passed": true
+    },
+    {
+      "name": "A corrupt existing run identity is retained, never overwritten",
+      "passed": false
+    }
+  ],
+  "status": "FAIL — A corrupt existing run identity is retained, never overwritten"
+}

@@ -1,0 +1,18 @@
+{
+  "centerHit": {
+    "class": null,
+    "tag": "svg"
+  },
+  "rect": {
+    "height": 16,
+    "width": 16,
+    "x": 12,
+    "y": 198
+  },
+  "toolbarReceivesCenter": true,
+  "viewport": {
+    "height": 844,
+    "width": 390
+  },
+  "wrapperZ": "31"
+}

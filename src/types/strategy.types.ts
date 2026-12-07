@@ -4,6 +4,13 @@ export type TStrategy = {
     save_type: string;
     timestamp: number;
     xml: string;
+    mode?: 'advanced' | 'deriv_default';
+    schemaVersion?: number;
+    revision?: number;
+    revisionCounter?: number;
+    createdAt?: number;
+    lastValidSavedAt?: number;
+    lastRunSnapshotId?: string;
     has_run?: boolean;
     last_run_at?: number;
     smart_traders_protected_runtime?: {

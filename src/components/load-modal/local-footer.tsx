@@ -7,7 +7,7 @@ import { useDevice } from '@deriv-com/ui';
 import Button from '../shared_ui/button';
 
 const LocalFooter = observer(() => {
-    const { load_modal, dashboard } = useStore();
+    const { load_modal, dashboard, run_panel } = useStore();
     const {
         is_open_button_loading,
         is_open_button_disabled,
@@ -27,13 +27,17 @@ const LocalFooter = observer(() => {
             )}
             <Button
                 text={localize('Open')}
-                onClick={() => {
-                    loadStrategyOnBotBuilder();
-                    saveStrategyToLocalStorage();
-                    setLoadedLocalFile(null);
-                    toggleLoadModal();
-                    setPreviewOnPopup(false);
-                    setOpenSettings(NOTIFICATION_TYPE.BOT_IMPORT);
+                onClick={async () => {
+                    try {
+                        await loadStrategyOnBotBuilder();
+                        await saveStrategyToLocalStorage();
+                        setLoadedLocalFile(null);
+                        toggleLoadModal();
+                        setPreviewOnPopup(false);
+                        setOpenSettings(NOTIFICATION_TYPE.BOT_IMPORT);
+                    } catch (error) {
+                        run_panel.showErrorMessage(error instanceof Error ? error.message : String(error));
+                    }
                 }}
                 is_loading={is_open_button_loading}
                 has_effect

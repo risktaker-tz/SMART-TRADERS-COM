@@ -11,6 +11,10 @@ import { removeLimitedBlocks } from '../../utils/workspace';
 import { removeNextTag, restoreNextTag } from '../../utils/block-id-protection';
 import { migrateStrategyConfirmationModes } from '../../utils/strategy-confirmation-migration';
 import { setSessionWorkspaceId } from '../../utils/workspace-selection';
+import { verifyRestoredFields } from '../../utils/strategy-integrity';
+import { flushWorkspaceSave } from '../../utils/local-storage';
+import { prepareStrategyWorkspaceMode, resolveBuilderMode } from '../../utils/builder-mode-loading';
+import { validateWorkspaceDropdowns } from '../../utils/strategy-dropdowns';
 import BlockConversion from '../backward-compatibility';
 import DBotStore from '../dbot-store';
 import { saveAs } from '../shared';
@@ -149,8 +153,10 @@ export const validateErrorOnBlockDelete = () => {
 
 export const updateWorkspaceName = () => {
     if (!DBotStore?.instance) return;
-    const { load_modal } = DBotStore.instance;
-    const file_name = load_modal?.dashboard_strategies?.[0]?.name ?? config().default_file_name;
+    const { load_modal, save_modal } = DBotStore.instance;
+    const workspace_id = window.Blockly?.derivWorkspace?.current_strategy_id;
+    const strategy = load_modal?.dashboard_strategies?.find(item => item.id === workspace_id);
+    const file_name = strategy?.name ?? save_modal?.bot_name ?? config().default_file_name;
     if (document.title.indexOf('-') > -1) {
         const string_to_replace = document.title.substr(document.title.indexOf('-'));
         const new_document_title = document.title.replace(string_to_replace, `- ${file_name}`);
@@ -194,29 +200,48 @@ export const save = (filename = '@deriv/bot', collection = false, xmlDom) => {
 
 const delayExecution = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export const load = async ({
+const workspaceLoads = new WeakMap();
+export const load = options => {
+    const workspace = options.workspace;
+    if (!workspace) return Promise.resolve();
+    workspace.strategy_load_pending = (workspace.strategy_load_pending ?? 0) + 1;
+    const previous = workspaceLoads.get(workspace) ?? Promise.resolve();
+    const result = previous.catch(() => {}).then(() => loadStrategy(options));
+    const tracked = result.finally(() => {
+        workspace.strategy_load_pending--;
+        if (workspaceLoads.get(workspace) === tracked) workspaceLoads.delete(workspace);
+    });
+    workspaceLoads.set(workspace, tracked);
+    return tracked;
+};
+
+const loadStrategy = async ({
     block_string,
     drop_event,
     file_name,
     strategy_id,
+    builder_mode,
     from,
     workspace,
     showIncompatibleStrategyDialog,
     show_snackbar = true,
 }) => {
     if (!DBotStore?.instance || !workspace) return;
-    clearProtectedBotRuntime();
+    if (workspace === window.Blockly.derivWorkspace) await flushWorkspaceSave();
     const { setLoading, load_modal } = DBotStore.instance;
     const { setOpenButtonDisabled, setLoadedLocalFile } = load_modal;
 
     setLoading(true);
     // Delay execution to allow fully previewing previous strategy if users quickly switch between strategies.
     await delayExecution(100);
-    const showInvalidStrategyError = () => {
+    let modeContext;
+    const showInvalidStrategyError = async detail => {
+        await modeContext?.rollback?.();
         setLoadedLocalFile(null);
         botNotification(notification_message().invalid_xml);
         setLoading(false);
-        const error_message = localize('XML file contains unsupported elements. Please check or modify file.');
+        const error_message = detail?.message ||
+            localize('XML file contains unsupported elements. Please check or modify file.');
         globalObserver.emit('ui.log.error', error_message);
         return {
             error: error_message,
@@ -229,9 +254,9 @@ export const load = async ({
         if (xmlDoc.getElementsByTagName('parsererror').length) {
             return showInvalidStrategyError();
         } else {
-            show_snackbar && botNotification(notification_message().BOT_IMPORT);
+            if (show_snackbar) botNotification(notification_message().BOT_IMPORT);
         }
-    } catch (e) {
+    } catch {
         return showInvalidStrategyError();
     }
 
@@ -239,14 +264,27 @@ export const load = async ({
     // Check if XML can be parsed into a strategy.
     try {
         xml = window.Blockly.utils.xml.textToDom(block_string);
-    } catch (e) {
+    } catch {
         return showInvalidStrategyError();
     }
     // Restore missing <next> tag before converting
     restoreNextTag(xml);
     migrateStrategyConfirmationModes(xml);
-    const blockConversion = new BlockConversion();
-    xml = blockConversion.convertStrategy(xml, showIncompatibleStrategyDialog);
+    try {
+        const mode = resolveBuilderMode(xml, builder_mode);
+        modeContext = await prepareStrategyWorkspaceMode(workspace, mode, DBotStore.instance.toolbar);
+        xml = modeContext.withRegistry(() => {
+            const blockConversion = new BlockConversion();
+            const eventsEnabled = window.Blockly.Events.isEnabled();
+            try { return blockConversion.convertStrategy(xml, showIncompatibleStrategyDialog); }
+            finally {
+                blockConversion.workspace?.dispose?.();
+                if (eventsEnabled && !window.Blockly.Events.isEnabled()) window.Blockly.Events.enable();
+            }
+        });
+    } catch (error) {
+        return showInvalidStrategyError(error);
+    }
     const blockly_xml = xml.querySelectorAll('block');
 
     // Check if there are any blocks in this strategy.
@@ -255,10 +293,10 @@ export const load = async ({
     }
 
     // Check if all block types in XML are allowed.
-    const has_invalid_blocks = Array.from(blockly_xml).some(block => {
+    const has_invalid_blocks = modeContext.withRegistry(() => Array.from(blockly_xml).some(block => {
         const block_type = block.getAttribute('type');
         return !Object.keys(window.Blockly.Blocks).includes(block_type);
-    });
+    }));
     if (has_invalid_blocks) {
         return showInvalidStrategyError();
     }
@@ -267,25 +305,28 @@ export const load = async ({
         const is_collection = xml.hasAttribute('collection') && xml.getAttribute('collection') === 'true';
         const event_group = is_collection ? `load_collection${Date.now()}` : `dbot-load${Date.now()}`;
         window.Blockly.Events.setGroup(event_group);
-        removeLimitedBlocks(
-            workspace,
-            Array.from(blockly_xml).map(xml_block => xml_block.getAttribute('type'))
-        );
-        updateXmlValues({ strategy_id, convertedDom: xml, file_name, from });
         if (is_collection) {
+            removeLimitedBlocks(workspace, Array.from(blockly_xml).map(xml_block => xml_block.getAttribute('type')));
             loadBlocks(xml, drop_event, event_group, workspace);
         } else {
             await loadWorkspace(xml, event_group, workspace);
 
             const is_main_workspace = workspace === window.Blockly.derivWorkspace;
             if (is_main_workspace) {
+                clearProtectedBotRuntime();
                 const { save_modal } = DBotStore.instance;
 
                 save_modal.updateBotName(file_name);
                 workspace.clearUndo();
                 workspace.current_strategy_id = strategy_id || window.Blockly.utils.idGenerator.genUid();
+                workspace.current_strategy_revision = 0;
                 setSessionWorkspaceId(workspace.current_strategy_id);
             }
+        }
+        // Only an editor load or the explicitly selected local import supplies
+        // the Open action's source. Unrelated card previews must not replace it.
+        if (workspace === window.Blockly.derivWorkspace || workspace === load_modal.local_workspace) {
+            updateXmlValues({ strategy_id, convertedDom: xml, file_name, from, builder_mode: workspace.builder_mode });
         }
 
         // Set user disabled state on all disabled blocks. This ensures we don't change the disabled
@@ -300,7 +341,7 @@ export const load = async ({
         }
     } catch (e) {
         console.error(e); // eslint-disable-line
-        return showInvalidStrategyError();
+        return await showInvalidStrategyError(e);
     } finally {
         setLoading(false);
         setOpenButtonDisabled(false);
@@ -323,10 +364,33 @@ export const loadBlocks = (xml, drop_event, event_group, workspace) => {
 
 export const loadWorkspace = async (xml, event_group, workspace) => {
     migrateStrategyConfirmationModes(xml);
-    window.Blockly.Events.setGroup(event_group);
-    await workspace.asyncClear();
-    window.Blockly.Xml.clearWorkspaceAndLoadFromXml(xml, workspace);
-    workspace.cleanUp();
+    if (workspace.strategy_is_loading) throw new Error('Another strategy is still loading.');
+    const previous = window.Blockly.Xml.workspaceToDom(workspace);
+    const undo = [...workspace.undoStack_ || []];
+    const redo = [...workspace.redoStack_ || []];
+    workspace.strategy_is_loading = true;
+    workspace.strategy_hydration_epoch = (workspace.strategy_hydration_epoch ?? 0) + 1;
+    try {
+        window.Blockly.Events.setGroup(event_group);
+        await workspace.asyncClear();
+        window.Blockly.Xml.clearWorkspaceAndLoadFromXml(xml, workspace);
+        // Allow field validators queued by Blockly to finish before admitting saves.
+        await delayExecution(0);
+        await delayExecution(0);
+        verifyRestoredFields(xml, workspace);
+        validateWorkspaceDropdowns(workspace, { allowPending: true });
+    } catch (error) {
+        window.Blockly.Events.disable();
+        try {
+            window.Blockly.Xml.clearWorkspaceAndLoadFromXml(previous, workspace);
+            workspace.undoStack_ = undo;
+            workspace.redoStack_ = redo;
+        } finally { window.Blockly.Events.enable(); }
+        throw error;
+    } finally {
+        workspace.strategy_is_loading = false;
+        window.Blockly.Events.setGroup(false);
+    }
 };
 
 const loadBlocksFromHeader = (xml_string, block) => {
@@ -336,7 +400,7 @@ const loadBlocksFromHeader = (xml_string, block) => {
 
         try {
             xml = window.Blockly.utils.xml.textToDom(xml_string);
-        } catch (error) {
+        } catch {
             return reject(localize('Unrecognized file format'));
         }
 
@@ -355,7 +419,7 @@ const loadBlocksFromHeader = (xml_string, block) => {
                 .catch(() => {
                     reject();
                 });
-        } catch (e) {
+        } catch {
             reject(localize('Unable to load the block file.'));
         }
     });

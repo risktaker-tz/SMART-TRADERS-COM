@@ -4,9 +4,15 @@ import { api_base } from '../services/api/api-base';
 import ApiHelpers from '../services/api/api-helpers';
 import Interpreter from '../services/tradeEngine/utils/interpreter';
 import { compareXml, observer as globalObserver } from '../utils';
-import { getSavedWorkspaces, saveWorkspaceToRecent } from '../utils/local-storage';
-import { setSessionWorkspaceId } from '../utils/workspace-selection';
+import { flushWorkspaceSave, saveWorkspaceToRecent, scheduleWorkspaceSave } from '../utils/local-storage';
+import { captureRunSnapshot, readStrategies, recordStrategyRun } from '../utils/strategy-repository';
+import { getProtectedBotRuntime } from '../../../utils/protected-bot';
+import { getSessionWorkspace, setSessionWorkspaceId } from '../utils/workspace-selection';
 import { migrateStrategyConfirmationModes } from '../utils/strategy-confirmation-migration';
+import { installBuilderModeSerialization } from '../utils/builder-mode-session';
+import { resolveBuilderMode } from '../utils/builder-mode-loading';
+import { validateWorkspaceDropdowns } from '../utils/strategy-dropdowns';
+import { captureOptionsRequest } from '../utils/block-options-request';
 import { isDbotRTL } from '../utils/workspace';
 import main_xml from './xml/main.xml';
 import { forgetAccumulatorsProposalRequest } from './accumulators-proposal-handler';
@@ -21,6 +27,8 @@ class DBot {
         this.before_run_funcs = [];
         this.symbol = null;
         this.is_bot_running = false;
+        this.is_bot_starting = false;
+        this.pendingRun = null;
     }
 
     /**
@@ -28,6 +36,27 @@ class DBot {
      */
     async initWorkspace(public_path, store, api_helpers_store, is_mobile, is_dark_mode) {
         await loadBlockly(is_dark_mode);
+        installBuilderModeSerialization();
+        let sessionStrategy;
+        try {
+            sessionStrategy = getSessionWorkspace(await readStrategies());
+            if (sessionStrategy && ((sessionStrategy.schemaVersion ?? 1) > 1 ||
+                !['advanced', 'deriv_default'].includes(sessionStrategy.mode ?? 'advanced'))) {
+                throw new Error('The saved strategy format is unsupported. Its original source has been retained.');
+            }
+            if (sessionStrategy) {
+                const source = typeof sessionStrategy.xml === 'string' && sessionStrategy.xml.trim()
+                    ? new DOMParser().parseFromString(sessionStrategy.xml, 'application/xml') : null;
+                if (!source || source.querySelector('parsererror') || source.documentElement.nodeName !== 'xml' ||
+                    !source.querySelector('block')) {
+                    throw new Error('The selected strategy source is invalid. Its original data has been retained.');
+                }
+                resolveBuilderMode(source.documentElement, sessionStrategy.mode);
+            }
+        } catch (error) {
+            globalObserver.emit('ui.log.error', error.message);
+            throw error;
+        }
         this.interpreter = Interpreter();
 
         // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -52,19 +81,26 @@ class DBot {
                     const market = market_block.getFieldValue('MARKET_LIST');
                     const submarket = market_block.getFieldValue('SUBMARKET_LIST');
                     const symbol = market_block.getFieldValue('SYMBOL_LIST');
+                    const sameMarket = () => this.getTopParent() === top_parent_block &&
+                        market_block.getFieldValue('MARKET_LIST') === market &&
+                        market_block.getFieldValue('SUBMARKET_LIST') === submarket &&
+                        market_block.getFieldValue('SYMBOL_LIST') === symbol;
                     const category = this.getFieldValue('TRADETYPECAT_LIST');
                     const trade_type = this.getFieldValue('TRADETYPE_LIST');
                     const is_trade_type_accumulator = trade_type === 'accumulator';
-                    if (!is_trade_type_accumulator) forgetAccumulatorsProposalRequest(that);
+                    const is_active_editor = this.workspace === window.Blockly.derivWorkspace && !this.workspace.options.readOnly;
+                    if (is_active_editor && !is_trade_type_accumulator) forgetAccumulatorsProposalRequest(that);
 
                     if (is_symbol_list_change) {
+                        const isCurrentCategoryRequest = captureOptionsRequest(this, 'trade_category_request_');
                         contracts_for
                             ?.getTradeTypeCategories?.(market, submarket, symbol)
                             .then(categories => {
+                                if (!isCurrentCategoryRequest() || !sameMarket()) return;
                                 const category_field = this.getField('TRADETYPECAT_LIST');
                                 if (category_field) {
                                     category_field.updateOptions(categories, {
-                                        default_value: category,
+                                        default_value: this.getFieldValue('TRADETYPECAT_LIST'),
                                         should_pretend_empty: true,
                                         event_group: event.group,
                                     });
@@ -74,8 +110,9 @@ class DBot {
                                 // Error getting trade type categories
                                 console.error('Error fetching trade type categories:', error);
                             });
-                        that.symbol = symbol;
+                        if (is_active_editor) that.symbol = symbol;
                         if (
+                            is_active_editor &&
                             !that.is_bot_running &&
                             that.interpreter &&
                             !this.workspace.options.readOnly &&
@@ -84,18 +121,23 @@ class DBot {
                             const run_button = document.querySelector('#db-animation__run-button');
                             if (run_button) run_button.disabled = true;
 
-                            that.interpreter.unsubscribeFromTicksService().then(async () => {
-                                await that.interpreter?.bot.tradeEngine.watchTicks(symbol);
+                            const interpreter = that.interpreter;
+                            interpreter.unsubscribeFromTicksService().then(async () => {
+                                if (!isCurrentCategoryRequest() || !sameMarket() || that.interpreter !== interpreter ||
+                                    that.is_bot_running || that.is_bot_starting || this.workspace !== window.Blockly.derivWorkspace) return;
+                                await interpreter.bot.tradeEngine.watchTicks(symbol);
                             });
                         }
                     } else if (is_trade_type_cat_list_change && event.blockId === this.id) {
+                        const isCurrentTypeRequest = captureOptionsRequest(this, 'trade_type_request_');
                         contracts_for
                             ?.getTradeTypes?.(market, submarket, symbol, category)
                             .then(trade_types => {
+                                if (!isCurrentTypeRequest() || !sameMarket() || this.getFieldValue('TRADETYPECAT_LIST') !== category) return;
                                 const trade_type_field = this.getField('TRADETYPE_LIST');
                                 if (trade_type_field) {
                                     trade_type_field.updateOptions(trade_types, {
-                                        default_value: trade_type,
+                                        default_value: this.getFieldValue('TRADETYPE_LIST'),
                                         should_pretend_empty: true,
                                         event_group: event.group,
                                     });
@@ -150,6 +192,11 @@ class DBot {
                 this.workspace.addChangeListener(event => updateDisabledBlocks(this.workspace, event));
                 this.workspace.addChangeListener(event => this.workspace.dispatchBlockEventEffects(event));
                 this.workspace.addChangeListener(event => {
+                    if (event.isUiEvent || this.workspace.strategy_is_loading || this.workspace.mode_is_switching ||
+                        /^(dbot-load|load_collection|dbot-reset)/.test(event.group || '')) return;
+                    scheduleWorkspaceSave(() => this.saveRecentWorkspace());
+                });
+                this.workspace.addChangeListener(event => {
                     if (event.type === 'drag' && !event.isStart && !is_mobile) validateErrorOnBlockDelete();
                     if (event.type == window.Blockly.Events.BLOCK_CHANGE) {
                         const block = this.workspace.getBlockById(event.blockId);
@@ -170,9 +217,12 @@ class DBot {
                 this.addBeforeRunFunction(this.disableStrayBlocks.bind(this));
                 this.addBeforeRunFunction(this.checkForErroredBlocks.bind(this));
                 this.addBeforeRunFunction(this.checkForRequiredBlocks.bind(this));
+                this.addBeforeRunFunction(this.checkWorkspaceDropdowns.bind(this));
 
                 // Push main.xml to workspace and reset the undo stack.
                 this.workspace.current_strategy_id = window.Blockly.utils.idGenerator.genUid();
+                this.workspace.current_strategy_revision = 0;
+                this.workspace.builder_mode = 'advanced';
 
                 window.Blockly.derivWorkspace.strategy_to_load = main_xml;
                 window.Blockly.getMainWorkspace().strategy_to_load = main_xml;
@@ -199,6 +249,7 @@ class DBot {
                 window.Blockly.getMainWorkspace().strategy_to_load = xml_to_load;
                 this.workspace.cleanUp(0, is_mobile ? 60 : 56);
                 this.workspace.clearUndo();
+                window.Blockly.Events.setGroup(false);
 
                 window.dispatchEvent(new Event('resize'));
                 window.addEventListener('dragover', DBot.handleDragOver);
@@ -211,14 +262,16 @@ class DBot {
                 reject(error);
                 throw error;
             }
+        }).then(async () => {
+            if (sessionStrategy) await store.load_modal.loadStrategyToBuilder(sessionStrategy);
         });
     }
 
     /** Compare stored strategy xml with currently running xml */
-    isStrategyUpdated(current_xml_dom, recent_files) {
+    isStrategyUpdated(current_xml_dom, recent_files, workspace_id = this.workspace?.current_strategy_id) {
         if (recent_files && recent_files.length) {
             const stored_strategy = recent_files.filter(
-                strategy => strategy?.id === this.workspace?.current_strategy_id
+                strategy => strategy?.id === workspace_id
             )?.[0];
             if (stored_strategy?.xml) {
                 const stored_strategy_xml = stored_strategy?.xml;
@@ -235,15 +288,36 @@ class DBot {
     /** Saves the current workspace to local storage
      * and update saved status if strategy changes  */
     async saveRecentWorkspace(options = {}) {
+        if (options.mark_as_used && this.runSnapshot) {
+            await this.runSavePromise;
+            const records = await recordStrategyRun(this.runSnapshot);
+            DBotStore.instance.load_modal.updateListStrategies(records);
+            return;
+        }
+        if (this.workspace?.strategy_is_loading) return;
         const current_xml_dom = this?.workspace ? Blockly?.Xml?.workspaceToDom(this.workspace) : null;
+        const context = {
+            workspace_id: this.workspace?.current_strategy_id,
+            name: DBotStore.instance?.save_modal?.bot_name,
+            protected_runtime: getProtectedBotRuntime(),
+            ...options,
+        };
+        const revision = this.workspace?.current_strategy_revision ?? 0;
+        this.workspaceSaveSequences ??= new Map();
+        const sequence = (this.workspaceSaveSequences.get(context.workspace_id) ?? 0) + 1;
+        this.workspaceSaveSequences.set(context.workspace_id, sequence);
         try {
-            const recent_files = await getSavedWorkspaces();
-            if (current_xml_dom && (options.force === true || this.isStrategyUpdated(current_xml_dom, recent_files))) {
-                await saveWorkspaceToRecent(current_xml_dom, save_types.UNSAVED, options);
+            const recent_files = await readStrategies();
+            if (this.workspaceSaveSequences.get(context.workspace_id) !== sequence) return;
+            if (this.workspace?.current_strategy_id !== context.workspace_id) {
+                context.expected_revision ??= revision;
+            }
+            if (current_xml_dom && (options.force === true || this.isStrategyUpdated(current_xml_dom, recent_files, context.workspace_id))) {
+                await saveWorkspaceToRecent(current_xml_dom, save_types.UNSAVED, context);
             }
         } catch (error) {
-            globalObserver.emit('Error', error);
-            await saveWorkspaceToRecent(current_xml_dom, save_types.UNSAVED, options);
+            globalObserver.emit('ui.log.error', error.message);
+            throw error;
         }
     }
 
@@ -271,22 +345,66 @@ class DBot {
      * JavaScript code that's fed to the interpreter.
      */
     runBot() {
-        if (api_base.is_stopping) return;
+        if (api_base.is_stopping || this.pendingRun || this.is_bot_running) return;
+        if (this.workspace?.strategy_is_loading || this.workspace?.strategy_load_pending || this.workspace?.mode_is_switching || this.workspace?.mode_is_preparing) {
+            globalObserver.emit('ui.log.error', 'Wait for the strategy to finish loading before running.');
+            return;
+        }
 
         try {
+            if (this.workspace && !this.checkWorkspaceDropdowns()) return;
             api_base.is_stopping = false;
             const code = this.generateCode();
-            // Reuse the prepared market feed only while its authenticated session is current.
-            if (!this.interpreter?.canReuseForRun(this.symbol)) {
-                this.interpreter = Interpreter();
-            }
-
-            this.is_bot_running = true;
-
-            api_base.setIsRunning(true);
-            this.interpreter.run(code).catch(error => {
-                globalObserver.emit('Error', error);
-                this.stopBot();
+            if (!this.workspace) return this.startInterpreter(code);
+            const workspace = this.workspace;
+            const request = {};
+            const account = api_base.account_id;
+            const api = api_base.api;
+            const token = api_base.token;
+            const source = Object.freeze({
+                id: window.Blockly.utils.idGenerator.genUid(), strategyId: workspace.current_strategy_id,
+                mode: workspace.builder_mode ?? 'advanced',
+                xml: window.Blockly.Xml.domToText(window.Blockly.Xml.workspaceToDom(workspace)),
+                name: DBotStore.instance.save_modal.bot_name,
+                accountId: api_base.account_info?.loginid || account,
+                protectedRuntime: getProtectedBotRuntime(),
+            });
+            this.pendingRun = request;
+            this.is_bot_starting = true;
+            this.runSavePromise = (async () => {
+                await flushWorkspaceSave();
+                if (this.pendingRun !== request) return;
+                const expected = workspace.current_strategy_revision ?? 0;
+                const captured = await captureRunSnapshot(source, expected);
+                if (this.workspace === workspace && workspace.current_strategy_id === source.strategyId &&
+                    workspace.current_strategy_revision === expected) {
+                    workspace.current_strategy_revision = captured.currentRevision;
+                }
+                return captured.snapshot;
+            })();
+            return this.runSavePromise.then(snapshot => {
+                if (!snapshot || this.pendingRun !== request) return;
+                if (api_base.is_stopping || !api_base.is_authorized || api_base.account_id !== account ||
+                    api_base.api !== api || api_base.token !== token || this.workspace !== workspace ||
+                    workspace.current_strategy_id !== source.strategyId || workspace.strategy_is_loading ||
+                    workspace.strategy_load_pending || workspace.mode_is_switching || workspace.mode_is_preparing) {
+                    throw new Error('The account or editor changed before startup. The bot was not started.');
+                }
+                this.runSnapshot = snapshot;
+                this.startInterpreter(code);
+            }).catch(error => {
+                if (this.pendingRun === request) {
+                    globalObserver.emit('ui.log.error', error.message);
+                    api_base.setIsRunning(false);
+                    globalObserver.emit('bot.click_stop');
+                }
+            }).finally(() => {
+                if (this.pendingRun === request) {
+                    this.pendingRun = null;
+                    this.is_bot_starting = false;
+                } else if (!this.pendingRun) {
+                    this.is_bot_starting = false;
+                }
             });
         } catch (error) {
             globalObserver.emit('Error', error);
@@ -294,6 +412,29 @@ class DBot {
             if (this.interpreter) {
                 this.stopBot();
             }
+        }
+    }
+
+    startInterpreter(code) {
+        // Broker sequencing and prepared-feed reuse are unchanged; only the
+        // immutable local source capture precedes an editor-backed start.
+        if (!this.interpreter?.canReuseForRun(this.symbol)) this.interpreter = Interpreter();
+        if (this.interpreter?.bot?.tradeEngine) this.interpreter.bot.tradeEngine.strategyRunSnapshot = this.runSnapshot;
+        this.is_bot_running = true;
+        api_base.setIsRunning(true);
+        this.interpreter.run(code).catch(error => {
+            globalObserver.emit('Error', error);
+            this.stopBot();
+        });
+    }
+
+    checkWorkspaceDropdowns() {
+        try {
+            validateWorkspaceDropdowns(this.workspace);
+            return true;
+        } catch (error) {
+            globalObserver.emit('ui.log.error', error.message);
+            return false;
         }
     }
 
@@ -399,6 +540,8 @@ class DBot {
      * that trade will be completed first to reflect correct contract status in UI.
      */
     async stopBot() {
+        this.pendingRun = null;
+        this.is_bot_starting = false;
         if (api_base.is_stopping) return;
 
         api_base.setIsRunning(false);

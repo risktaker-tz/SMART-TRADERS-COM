@@ -1,0 +1,9 @@
+{
+  "scope": "Complete exported XML trees: mode/schema metadata, element order, IDs, connections, attributes, all fields, variables, mutations, layout, comments and data; namespace declarations and formatting-only nonsemantic whitespace excluded.",
+  "paths": [
+    "docs/audits/acceptance-complex-export-post-reset.xml",
+    "docs/audits/acceptance-complex-controlled-reset.xml"
+  ],
+  "passed": true,
+  "issues": []
+}
