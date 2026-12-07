@@ -25,6 +25,12 @@
     overflow: hidden;
 }
 
+// The Bubble Lab stays above the chart, but beneath the header and its
+// menus when a movable Bubble control is near the top of the screen.
+body.dtl-tv-view-open .app-header.deriv-header {
+    z-index: 4015;
+}
+
 // The full-chart header is positioned above the chart. Keep its drawer
 // anchored to the viewport rather than confined to the short header box.
 body.dtl-tv-view-open .app-header .mobile-menu {
