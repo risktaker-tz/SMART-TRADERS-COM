@@ -44,7 +44,7 @@ const AdminLayout: React.FC = () => {
     };
 
     const onInstallAdminApp = () => {
-        window.open('/admin-install.html', '_blank', 'noopener,noreferrer');
+        window.open('/admin_tz/install', '_blank', 'noopener,noreferrer');
     };
 
     const onSelectThemePreset = (preset_id: string) => {

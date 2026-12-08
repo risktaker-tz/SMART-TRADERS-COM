@@ -14,7 +14,7 @@
   "redirects": [
     {
       "source": "/downloads/smart-traders-admin.apk",
-      "destination": "/admin-install.html",
+      "destination": "/admin_tz/install",
       "permanent": true
     }
   ],
@@ -175,6 +175,10 @@
     {
       "source": "/downloads/ds-logo.svg",
       "destination": "/404.html"
+    },
+    {
+      "source": "/admin_tz/install",
+      "destination": "/admin-install.html"
     },
     {
       "source": "/(.*)",

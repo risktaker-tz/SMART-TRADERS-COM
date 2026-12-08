@@ -4,24 +4,32 @@
     "id": "/admin_tz",
     "description": "Secure administration for Smart Traders.",
     "start_url": "/admin_tz#bots_management",
-    "scope": "/",
+    "scope": "/admin_tz",
     "display": "standalone",
     "background_color": "#0b0e18",
     "theme_color": "#0b0e18",
     "orientation": "any",
     "icons": [
         {
-            "src": "/custom-logos/192X192-TST.png",
+            "src": "/custom-logos/main-admin-192.png",
             "sizes": "192x192",
             "type": "image/png",
             "purpose": "any maskable"
         },
         {
-            "src": "/custom-logos/512X512-TST.png",
+            "src": "/custom-logos/main-admin-512.png",
             "sizes": "512x512",
             "type": "image/png",
             "purpose": "any maskable"
         }
     ],
+    "related_applications": [
+        {
+            "platform": "webapp",
+            "id": "/admin_tz",
+            "url": "/admin-manifest.json"
+        }
+    ],
+    "prefer_related_applications": false,
     "categories": ["business", "finance"]
 }

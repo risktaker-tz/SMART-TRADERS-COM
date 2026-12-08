@@ -6,9 +6,10 @@
         <meta name="theme-color" content="#0b0e18" />
         <meta name="robots" content="noindex,nofollow" />
         <link rel="manifest" href="/admin-manifest.json" />
-        <link rel="icon" type="image/png" href="/custom-logos/192X192-TST.png" />
-        <link rel="apple-touch-icon" href="/custom-logos/192X192-TST.png" />
-        <title>Install Smart Traders Admin</title>
+        <link rel="icon" type="image/png" href="/custom-logos/main-admin-192.png" />
+        <link rel="apple-touch-icon" href="/custom-logos/main-admin-180.png" />
+        <meta name="apple-mobile-web-app-title" content="ST Admin" />
+        <title>Smart Traders Admin</title>
         <style>
             :root {
                 color-scheme: light dark;
@@ -74,11 +75,17 @@
                 cursor: wait;
                 opacity: 0.55;
             }
-            a {
+            #copy-link, a {
                 margin-top: 10px;
                 border: 1px solid #cbd2dc;
                 color: #252b36;
             }
+            #copy-link {
+                background: transparent;
+                border: 1px solid #cbd2dc;
+                color: inherit;
+            }
+            #copy-link[hidden] { display: none; }
             @media (prefers-color-scheme: dark) {
                 body {
                     background: #0b0e18;
@@ -92,7 +99,7 @@
                 p {
                     color: #b5bdca;
                 }
-                a {
+                a, #copy-link {
                     border-color: #4a5363;
                     color: #f5f7fa;
                 }
@@ -101,12 +108,13 @@
     </head>
     <body>
         <main>
-            <img src="/custom-logos/192X192-TST.png" alt="Smart Traders" />
+            <img src="/custom-logos/main-admin-192.png" alt="Smart Traders Admin" />
             <h1>Smart Traders Admin</h1>
             <p id="status" role="status">Preparing secure installation...</p>
-            <button id="install" type="button" disabled>Install Admin App</button>
+            <button id="install" type="button">Install Admin App</button>
+            <button id="copy-link" type="button" hidden>Copy Browser Install Link</button>
             <a href="/admin_tz#bots_management">Return to Admin Panel</a>
         </main>
-        <script src="/admin-install.js" defer></script>
+        <script src="/admin-install.js?v=admin-identity-1" defer></script>
     </body>
 </html>
