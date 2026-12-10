@@ -38,6 +38,7 @@ import {
     BUBBLE_LAB_ENABLED_KEY,
     BUBBLE_LAB_PREFS_KEY,
     DEFAULT_PREFS,
+    getBubbleLabPrefs,
     setBubbleLabEnabled,
     updateBubbleLabPrefs,
 } from '../bubble-lab-preference';
@@ -409,6 +410,21 @@ describe('Bubble Lab Stats — drawer parity and lifecycle', () => {
         expect(actionsCalls.start).toBe(1);
         expect(await screen.findByRole('button', { name: 'Stop' })).toBeInTheDocument();
         expect(actionsCalls.start).toBe(1);
+    });
+
+    it('does not repeatedly mark nonexistent Alerts as read while the clock advances', async () => {
+        await enableAndExpand();
+        act(() => clearBubbleLabEvents());
+        const lastRead = getBubbleLabPrefs().lastReadEventTime;
+        let now = Date.now();
+        const advancingClock = jest.spyOn(Date, 'now').mockImplementation(() => ++now);
+        try {
+            fireEvent.click(screen.getByRole('tab', { name: 'Alerts' }));
+            expect(screen.getByRole('button', { name: 'Clear Bubble Lab history' })).toBeInTheDocument();
+            expect(getBubbleLabPrefs().lastReadEventTime).toBe(lastRead);
+        } finally {
+            advancingClock.mockRestore();
+        }
     });
 
     it('Correction 3: Clear Bubble Lab history resets the scoped presentation WITHOUT touching the drawer stores (BL-11/12/14/15)', async () => {
