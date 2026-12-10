@@ -8,6 +8,11 @@ import {
     getStoredOauthCodeVerifier,
     getStoredOauthState,
 } from '@/utils/deriv-oauth';
+import {
+    clearMobilePaymentsOAuthReturn,
+    markMobilePaymentsOAuthReturn,
+    MOBILE_PAYMENTS_OAUTH_RETURN_PATH,
+} from '@/utils/mobile-payments-oauth-return';
 import { discardPaymentPermissionSnapshot } from '@/utils/payment-permission';
 import { Localize } from '@deriv-com/translations';
 import { Button } from '@deriv-com/ui';
@@ -178,7 +183,7 @@ const CallbackPage = () => {
             return activeAccount;
         };
 
-        const redirectAfterLogin = (currency = 'USD') => {
+        const redirectAfterLogin = (currency = 'USD', mobilePaymentsLoginid = '') => {
             const fallbackPath = `/home?account=${encodeURIComponent(currency)}`;
             const returnPath = consumeStoredOauthReturnPath(fallbackPath);
             // A deposit/withdraw reconnect lands on the payments area — the
@@ -186,6 +191,10 @@ const CallbackPage = () => {
             // permission later. Any OTHER grant (primary login, admin
             // statistics) re-establishes a normal session and invalidates it.
             if (!returnPath.includes('payments')) discardPaymentPermissionSnapshot();
+            clearMobilePaymentsOAuthReturn();
+            if (returnPath === MOBILE_PAYMENTS_OAUTH_RETURN_PATH && mobilePaymentsLoginid) {
+                markMobilePaymentsOAuthReturn(mobilePaymentsLoginid);
+            }
             window.location.replace(window.location.origin + returnPath);
         };
 
@@ -267,7 +276,7 @@ const CallbackPage = () => {
             }
 
             const activeAccount = storeUserAccounts(user_accounts, 'deriv_v1');
-            redirectAfterLogin(activeAccount.currency);
+            redirectAfterLogin(activeAccount.currency, activeAccount.is_virtual ? '' : activeAccount.account);
         };
 
         const processOAuthTokens = async () => {

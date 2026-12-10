@@ -1,4 +1,5 @@
 import { MobilePaymentsApiError } from '@/utils/mobile-payments';
+import { markMobilePaymentsOAuthReturn } from '@/utils/mobile-payments-oauth-return';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import MobilePaymentsPanel from '../mobile-payments-panel';
@@ -59,6 +60,7 @@ const connectedResponses = ({ corridors }: { corridors: () => Promise<unknown> }
 beforeEach(() => {
     mockDcashRequest.mockReset();
     localStorage.clear();
+    sessionStorage.clear();
 });
 
 describe('<MobilePaymentsPanel /> connected header privacy', () => {
@@ -301,5 +303,54 @@ describe('<MobilePaymentsPanel /> market memory', () => {
         const picker = await screen.findByRole('combobox', { name: 'Deposit market' });
         await waitFor(() => expect(picker).toHaveValue('KE'));
         expect(screen.getByPlaceholderText('Kenya number')).toBeInTheDocument();
+    });
+});
+
+describe('Mobile Payments after Deriv OAuth', () => {
+    const stale = { connected: true, configured: true, authorization_status: 'reconnect_required' };
+    const active = { ...stale, authorization_status: 'active' };
+    const connectCalls = () => mockDcashRequest.mock.calls.filter(([action]) => action === 'connect');
+    const setup = (connect: () => Promise<unknown>) =>
+        mockDcashRequest.mockImplementation((action: string) => {
+            if (action === 'status') return Promise.resolve(stale);
+            if (action === 'connect') return connect();
+            if (action === 'corridors') return Promise.resolve([KENYA_CORRIDOR]);
+            if (action === 'transactions') return Promise.resolve([]);
+            return Promise.resolve({});
+        });
+
+    it('renews a saved stale connection once and consumes the return across remounts', async () => {
+        setup(() => Promise.resolve(active));
+        markMobilePaymentsOAuthReturn(account.loginid);
+        const view = render(<MobilePaymentsPanel account={account} />);
+        await screen.findByRole('combobox', { name: 'Deposit market' });
+        expect(connectCalls()).toHaveLength(1);
+        expect(connectCalls()[0][1]).toMatchObject({ method: 'POST', token: account.token });
+        await userEvent.click(screen.getByRole('tab', { name: /Withdraw/i }));
+        const actions = mockDcashRequest.mock.calls.map(([action]) => action);
+        expect(actions).not.toContain('deposit');
+        expect(actions).not.toContain('withdraw');
+        expect(actions).not.toContain('withdraw-verify');
+        view.unmount();
+        render(<MobilePaymentsPanel account={account} />);
+        await screen.findByRole('button', { name: 'Reconnect Deriv' });
+        expect(connectCalls()).toHaveLength(1);
+    });
+
+    it('does not renew a stale row on an ordinary visit or from another account’s marker', async () => {
+        setup(() => Promise.resolve(active));
+        markMobilePaymentsOAuthReturn('OTHER123');
+        render(<MobilePaymentsPanel account={account} />);
+        await screen.findByRole('button', { name: 'Reconnect Deriv' });
+        expect(connectCalls()).toHaveLength(0);
+    });
+
+    it('reports a rejected renewal without sending the user through another OAuth redirect', async () => {
+        setup(() => Promise.reject(new MobilePaymentsApiError('Provider refused', 403, 'SESSION_APP_MISMATCH')));
+        markMobilePaymentsOAuthReturn(account.loginid);
+        render(<MobilePaymentsPanel account={account} />);
+        await screen.findByText(/could not renew the connection after Deriv sign-in.*SESSION_APP_MISMATCH/);
+        expect(connectCalls()).toHaveLength(1);
+        expect(screen.getByRole('button', { name: 'Reconnect Deriv' })).toBeEnabled();
     });
 });

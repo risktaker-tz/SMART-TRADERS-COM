@@ -21,6 +21,7 @@ import { botNotification } from '@/components/bot-notification/bot-notification'
 import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import { useStore } from '@/hooks/useStore';
 import { clearAuthData } from '@/utils/auth-utils';
+import { isMobilePaymentsReturnUrl } from '@/utils/mobile-payments-oauth-return';
 import { generateDerivOAuthUrl, PAYMENT_OAUTH_SCOPES, setStoredOauthReturnPath } from '@/utils/deriv-oauth';
 import {
     createPaymentAgentWithdrawalRequestId,
@@ -167,7 +168,9 @@ const Payments = () => {
     const [canDisconnectPayment, setCanDisconnectPayment] = useState(false);
     const [hasRequestedWithdrawCode, setHasRequestedWithdrawCode] = useState(false);
     const [favoriteAgentIds, setFavoriteAgentIds] = useState<string[]>([]);
-    const [paymentService, setPaymentService] = useState<TPaymentService>('payment_agent');
+    const [paymentService, setPaymentService] = useState<TPaymentService>(() =>
+        isMobilePaymentsReturnUrl(window.location) ? 'mobile_services' : 'payment_agent'
+    );
 
     // Admin-controlled master switch: when Mobile Services is turned off for
     // maintenance the page renders exactly the Payment Agent deposit &
@@ -179,10 +182,10 @@ const Payments = () => {
     const isMobileServicesEnabled = paymentFlags.mobile_services_enabled;
 
     useEffect(() => {
-        if (!isMobileServicesEnabled) {
+        if (arePaymentFlagsLoaded && !isMobileServicesEnabled) {
             setPaymentService('payment_agent');
         }
-    }, [isMobileServicesEnabled]);
+    }, [arePaymentFlagsLoaded, isMobileServicesEnabled]);
 
     const activeAgent = useMemo(() => {
         const listedAgent = agents.find(agent => `${agent.id}` === selectedAgentId);
@@ -1412,7 +1415,9 @@ const Payments = () => {
                     </>
                 )}
 
-                {paymentService === 'mobile_services' && <MobilePaymentsPanel account={account} />}
+                {arePaymentFlagsLoaded && isMobileServicesEnabled && paymentService === 'mobile_services' && (
+                    <MobilePaymentsPanel key={account?.loginid || 'mobile-guest'} account={account} />
+                )}
             </div>
         </section>
     );

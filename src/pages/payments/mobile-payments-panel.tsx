@@ -41,6 +41,11 @@ import {
     validateMobilePaymentsPhoneNumber,
     validateMobilePaymentsWithdrawAmount,
 } from '@/utils/mobile-payments';
+import {
+    clearMobilePaymentsOAuthReturn,
+    consumeMobilePaymentsOAuthReturn,
+    MOBILE_PAYMENTS_OAUTH_RETURN_PATH,
+} from '@/utils/mobile-payments-oauth-return';
 import { TPaymentAccount } from '@/utils/payment-agents';
 import { snapshotPrimarySessionForPaymentReconnect } from '@/utils/payment-permission';
 import { localize } from '@deriv-com/translations';
@@ -58,7 +63,6 @@ type TMobilePaymentsPanelProps = {
     account: TPaymentAccount | null;
 };
 
-const OAUTH_RETURN_PATH = '/home#payments';
 const MAX_PENDING_TRACKING = 20;
 
 const getMobilePaymentsErrorMessage = (error: unknown) => {
@@ -125,6 +129,8 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
     const depositIdempotencyRef = useRef('');
     const withdrawIdempotencyRef = useRef('');
     const autoConnectAttemptedRef = useRef(false);
+    const checkedConnectionTokenRef = useRef('');
+    const connectionGenerationRef = useRef(0);
     const depositPhonePrefilledRef = useRef(false);
     const withdrawPhonePrefilledRef = useRef(false);
     const pendingListRef = useRef<TMobilePaymentsPendingTransaction[]>([]);
@@ -207,6 +213,7 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
     };
 
     const loadConnection = async () => {
+        const generation = connectionGenerationRef.current;
         if (!token) {
             setStatusState('ready');
             setConnection(null);
@@ -215,6 +222,7 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
         setStatusState('loading');
         try {
             const status = await mobilePaymentsRequest<TMobilePaymentsConnectionStatus>('status', { token });
+            if (generation !== connectionGenerationRef.current) return;
             setConnection(status);
             setNeedsReconnect(false);
             setDefaultPhoneNumber(status.default_phone_number || '');
@@ -222,13 +230,17 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
                 loadHistory();
             }
         } catch (error) {
+            if (generation !== connectionGenerationRef.current) return;
             if (isMobilePaymentsReconnectError(error)) {
                 setNeedsReconnect(true);
             } else {
                 setPanelStatus({ tone: 'error', text: getMobilePaymentsErrorMessage(error) });
             }
         } finally {
-            setStatusState('ready');
+            if (generation === connectionGenerationRef.current) {
+                checkedConnectionTokenRef.current = token;
+                setStatusState('ready');
+            }
         }
     };
 
@@ -297,13 +309,15 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
         // snapshot the pre-grant session so the user can disconnect the
         // permission from the payments area afterwards.
         snapshotPrimarySessionForPaymentReconnect();
-        setStoredOauthReturnPath(OAUTH_RETURN_PATH);
+        clearMobilePaymentsOAuthReturn();
+        setStoredOauthReturnPath(MOBILE_PAYMENTS_OAUTH_RETURN_PATH);
         const oauthUrl = await generateDerivOAuthUrl(PAYMENT_OAUTH_SCOPES);
         window.location.assign(oauthUrl);
     };
 
-    const authorizeConnection = async () => {
+    const authorizeConnection = async (oauthReturn: boolean) => {
         if (!token) return;
+        const generation = connectionGenerationRef.current;
         setIsConnecting(true);
         setPanelStatus(null);
         try {
@@ -314,17 +328,35 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
                     preferred_account_id: account?.isVirtual ? '' : loginid,
                 },
             });
+            if (generation !== connectionGenerationRef.current) return;
             setConnection(data);
-            setNeedsReconnect(false);
-            loadHistory();
+            setNeedsReconnect(data.authorization_status === 'reconnect_required');
+            if (oauthReturn && data.authorization_status === 'reconnect_required') {
+                setPanelStatus({
+                    tone: 'error',
+                    text: localize('Deriv sign-in completed, but Mobile Services did not renew the connection.'),
+                });
+            } else {
+                loadHistory();
+            }
         } catch (error) {
+            if (generation !== connectionGenerationRef.current) return;
             if (isMobilePaymentsReconnectError(error)) {
                 setNeedsReconnect(true);
+                if (oauthReturn) {
+                    const reason = error instanceof MobilePaymentsApiError ? error.code : '';
+                    setPanelStatus({
+                        tone: 'error',
+                        text: reason
+                            ? `${localize('Mobile Services could not renew the connection after Deriv sign-in.')} (${reason})`
+                            : localize('Mobile Services could not renew the connection after Deriv sign-in.'),
+                    });
+                }
             } else {
                 setPanelStatus({ tone: 'error', text: getMobilePaymentsErrorMessage(error) });
             }
         } finally {
-            setIsConnecting(false);
+            if (generation === connectionGenerationRef.current) setIsConnecting(false);
         }
     };
 
@@ -628,6 +660,8 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
         setDepositCountry(resolveMobilePaymentsRememberedMarket(loginid, 'deposit'));
         setWithdrawCountry(resolveMobilePaymentsRememberedMarket(loginid, 'withdraw'));
         autoConnectAttemptedRef.current = false;
+        checkedConnectionTokenRef.current = '';
+        setIsConnecting(false);
         depositIdempotencyRef.current = '';
         withdrawIdempotencyRef.current = '';
         depositPhonePrefilledRef.current = false;
@@ -639,6 +673,9 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
             loadConnection();
             loadCorridors();
         }
+        return () => {
+            connectionGenerationRef.current += 1;
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [loginid, token]);
 
@@ -727,24 +764,26 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [defaultPhoneNumber, withdrawCorridor]);
 
-    // After an OAuth return (fresh token) the connection is completed
-    // automatically once per mount — the token is already on this device.
+    // A completed Mobile Services OAuth return may renew a stale connection
+    // exactly once. Ordinary visits alone must never retry a stale connection.
     useEffect(() => {
         if (
             autoConnectAttemptedRef.current ||
             statusState !== 'ready' ||
-            connected ||
             !token ||
+            !loginid ||
+            checkedConnectionTokenRef.current !== token ||
             account?.isVirtual ||
-            !configured ||
-            reconnectRequired
+            !configured
         ) {
             return;
         }
+        const oauthReturn = consumeMobilePaymentsOAuthReturn(loginid);
+        if (reconnectRequired ? !oauthReturn : connected) return;
         autoConnectAttemptedRef.current = true;
-        authorizeConnection();
+        void authorizeConnection(oauthReturn);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [statusState, connected, token, configured, reconnectRequired]);
+    }, [statusState, connected, token, loginid, configured, reconnectRequired, account?.isVirtual]);
 
     // Reconcile persisted pending transactions once per mount (their IDs are
     // the only thing stored client-side; Deripay's status read reconciles).
@@ -825,8 +864,8 @@ const MobilePaymentsPanel = ({ account }: TMobilePaymentsPanelProps) => {
                 <div className='payments-status payments-status--error'>
                     <AlertTriangle aria-hidden='true' size={18} />
                     <span>{localize('Deriv needs you to reconnect before Mobile Services can continue.')}</span>
-                    <button type='button' onClick={redirectDerivOAuth}>
-                        {localize('Reconnect Deriv')}
+                    <button type='button' disabled={isConnecting} onClick={redirectDerivOAuth}>
+                        {isConnecting ? localize('Reconnecting...') : localize('Reconnect Deriv')}
                     </button>
                 </div>
             );
