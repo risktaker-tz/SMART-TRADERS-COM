@@ -187,7 +187,9 @@ describe('Mounted Automation with a mock broker', () => {
         intercept?: (request: Message) => Promise<Message> | undefined,
         markets = symbols,
     ) {
+        console.info('AUTOMATION_BOOTSTRAP_PROBE import-start', jest.getRealSystemTime());
         const Lab = (await import('../digit-trading-lab')).default;
+        console.info('AUTOMATION_BOOTSTRAP_PROBE import-complete', jest.getRealSystemTime());
         const listeners = new Set<(event: { data: Message }) => void>();
         let contractId = 987653;
         const send = jest.fn(async (request: Message): Promise<Message> => {
@@ -229,7 +231,9 @@ describe('Mounted Automation with a mock broker', () => {
         }));
         localStorage.setItem('digit_trading_lab_oua_automation_open', '1');
         const view = render(React.createElement(Lab));
+        console.info('AUTOMATION_BOOTSTRAP_PROBE render-complete', jest.getRealSystemTime());
         await act(async () => { await jest.advanceTimersByTimeAsync(200); });
+        console.info('AUTOMATION_BOOTSTRAP_PROBE timers-complete', jest.getRealSystemTime());
         return { ...view, send, listeners, push: (data: Message) => listeners.forEach(listener => listener({ data })) };
     }
 

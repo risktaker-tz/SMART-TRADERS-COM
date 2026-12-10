@@ -230,7 +230,8 @@ describe('Copy Trading activity journal (card layout)', () => {
         expect(mockGetSummary).toHaveBeenCalledTimes(1);
         // The account's per-contract-type rows and its own records appear.
         expect(screen.getByText('CALL')).toBeInTheDocument();
-        expect(screen.getByText('CALL · R_100')).toBeInTheDocument();
+        // Starting the request does not mean its asynchronous rows have rendered.
+        expect(await screen.findByText('CALL · R_100')).toBeInTheDocument();
         expect(mockListEntries).toHaveBeenCalledTimes(1);
         // The other account's records stay untouched.
         expect(screen.queryByText('MULTUP · R_100')).not.toBeInTheDocument();
