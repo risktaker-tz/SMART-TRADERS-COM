@@ -1,7 +1,9 @@
 // Service Worker for The smart Traders PWA
-const CACHE_NAME = 'dsmart-traders-secure-v15';
+const CACHE_PREFIX = 'dsmart-traders-secure-';
+const CACHE_NAME = CACHE_PREFIX + 'v16';
+const isPremiumPath = pathname => pathname === '/premium' || pathname.startsWith('/premium/');
 const urlsToCache = [
-  '/manifest.json',
+  '/offline.html',
   '/admin-manifest.json',
   '/admin-install.html',
   '/admin-install.js',
@@ -28,26 +30,29 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((cacheNames) => {
       return Promise.all(
         cacheNames.map((cacheName) => {
-          if (cacheName !== CACHE_NAME) {
+          if (cacheName.startsWith(CACHE_PREFIX) && cacheName !== CACHE_NAME) {
             return caches.delete(cacheName);
           }
         })
       );
-    })
+    }).then(() => self.clients.claim())
   );
-  return self.clients.claim();
 });
 
 const notifyClients = async (payload) => {
-  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  clients.forEach((client) => client.postMessage(payload));
+  const clients = await self.clients.matchAll({ type: 'window' });
+  clients.filter(client => !isPremiumPath(new URL(client.url).pathname)).forEach(client => client.postMessage(payload));
 };
 
 // Fetch event - Network First for navigation, Cache First for stable assets
 self.addEventListener('fetch', (event) => {
   const requestUrl = new URL(event.request.url);
 
-  if (requestUrl.origin !== self.location.origin) {
+  // The historical main install has root scope. Never handle the Premium
+  // tree, even while its narrower worker is not yet running.
+  if (event.request.method !== 'GET' || requestUrl.origin !== self.location.origin ||
+      isPremiumPath(requestUrl.pathname) || requestUrl.pathname === '/manifest.json' ||
+      requestUrl.pathname === '/admin-manifest.json' || requestUrl.pathname.startsWith('/api/')) {
     return;
   }
 
@@ -59,7 +64,7 @@ self.addEventListener('fetch', (event) => {
           return response;
         })
         .catch(() => {
-          return caches.match('/offline.html').then((response) => response || Response.error());
+          return caches.open(CACHE_NAME).then(cache => cache.match('/offline.html')).then((response) => response || Response.error());
         })
     );
   } else if (['script', 'style', 'worker'].includes(event.request.destination)) {
@@ -75,7 +80,7 @@ self.addEventListener('fetch', (event) => {
   } else {
     // Other requests (Assets) - Cache First
     event.respondWith(
-      caches.match(event.request)
+      caches.open(CACHE_NAME).then(cache => cache.match(event.request))
         .then((response) => {
           return response || fetch(event.request);
         })
