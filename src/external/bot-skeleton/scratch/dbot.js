@@ -3,8 +3,8 @@ import { config } from '../constants/config';
 import { api_base } from '../services/api/api-base';
 import ApiHelpers from '../services/api/api-helpers';
 import Interpreter from '../services/tradeEngine/utils/interpreter';
-import { compareXml, observer as globalObserver } from '../utils';
-import { flushWorkspaceSave, saveWorkspaceToRecent, scheduleWorkspaceSave } from '../utils/local-storage';
+import { observer as globalObserver } from '../utils';
+import { convertStrategyToIsDbot, flushWorkspaceSave, saveWorkspaceToRecent, scheduleWorkspaceSave } from '../utils/local-storage';
 import { captureRunSnapshot, readStrategies, recordStrategyRun } from '../utils/strategy-repository';
 import { getProtectedBotRuntime } from '../../../utils/protected-bot';
 import { getSessionWorkspace, setSessionWorkspaceId } from '../utils/workspace-selection';
@@ -267,7 +267,7 @@ class DBot {
         });
     }
 
-    /** Compare stored strategy xml with currently running xml */
+    /** Compare complete editor serialization, including layout and block metadata. */
     isStrategyUpdated(current_xml_dom, recent_files, workspace_id = this.workspace?.current_strategy_id) {
         if (recent_files && recent_files.length) {
             const stored_strategy = recent_files.filter(
@@ -276,7 +276,11 @@ class DBot {
             if (stored_strategy?.xml) {
                 const stored_strategy_xml = stored_strategy?.xml;
                 const current_xml = window.Blockly.Xml.domToText(current_xml_dom);
-                const is_same_strategy = compareXml(stored_strategy_xml, current_xml);
+                // Compare every node/attribute, not the legacy field-only signature.
+                // Normalize only the format marker added by the persistence adapter.
+                const stored_dom = convertStrategyToIsDbot(window.Blockly.utils.xml.textToDom(stored_strategy_xml));
+                const current_dom = convertStrategyToIsDbot(window.Blockly.utils.xml.textToDom(current_xml));
+                const is_same_strategy = stored_dom.isEqualNode(current_dom);
                 if (is_same_strategy) {
                     return false;
                 }

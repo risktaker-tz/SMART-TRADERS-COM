@@ -930,9 +930,10 @@ const Interpreter = () => {
                 }
 
                 globalObserver.emit('Error', e);
-                const { initArgs, tradeOptions } = bot.tradeEngine;
+                const { initArgs, tradeOptions, strategyRunSnapshot } = bot.tradeEngine;
                 terminateSession();
                 init();
+                bot.tradeEngine.strategyRunSnapshot = strategyRunSnapshot;
                 $scope.observer.register('Error', onError);
                 bot.tradeEngine.init(...initArgs);
                 bot.tradeEngine.start(tradeOptions);

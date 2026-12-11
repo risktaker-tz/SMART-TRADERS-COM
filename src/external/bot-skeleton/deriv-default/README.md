@@ -28,3 +28,9 @@ the existing engine exposes that provider as a property instead. The interpreter
 adapter supplies the callable provider only for Default Deriv runs and retains
 the existing global `console.log` binding and Advanced interface unchanged.
 These adaptations are covered by headless tests, not live broker certification.
+
+Trade-option compatibility guards preserve configured duration, prediction and
+stake during asynchronous metadata updates. Stake/payout limits refresh their
+validation metadata and label without replacing an existing amount, including
+one that needs user correction. Fresh template defaults remain in the template;
+broker validation and money-management formulas are unchanged.

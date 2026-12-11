@@ -2213,9 +2213,9 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         account_limits.getStakePayoutLimits(currency, undefined, this.selected_market).then(limits => {
             const unsupported_trade_types = ['multiplier', 'accumulator'];
             if (unsupported_trade_types.includes(this.selected_trade_type)) return;
-            const currency_block = this.getField('CURRENCY_LIST')?.getSourceBlock();
-            const currency_child_block = currency_block?.getChildren()?.[1]?.getField('NUM');
-            if (!this.getField('AMOUNT_LIMITS') && !currency_block && !currency_child_block) return;
+            if (!this.getField('AMOUNT_LIMITS')) return;
+            // Limit metadata describes validation; it must not replace the
+            // user's stake, including a value that needs correction.
             this.amount_limits = limits;
             const { max_payout, min_stake } = limits;
             if (max_payout && min_stake) {
@@ -2228,9 +2228,6 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                         'AMOUNT_LIMITS'
                     );
                 });
-                if (currency_block && currency_child_block) {
-                    currency_child_block.setValue(this.amount_limits?.min_stake);
-                }
             }
         });
     },
