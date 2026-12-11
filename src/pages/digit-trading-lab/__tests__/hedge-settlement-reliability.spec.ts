@@ -914,7 +914,10 @@ describe('settlement reliability (push, poll, revival, no fabrication)', () => {
         // Only the hard read timeout can prove it broken.
         installApi(() => new Promise<AnyRecord>(() => undefined));
         const onSettled = jest.fn();
-        const subscription = subscribeToContractSettlement('55018', onSettled, POLL_INTERVAL_MS);
+        // This case tests 8-second hung-read timeouts, not polling cadence.
+        // Avoid over a thousand idle fake interval turns on Windows; retain
+        // the real timeout, three-failure threshold. Each timeout can fall on an interval turn.
+        const subscription = subscribeToContractSettlement('55018', onSettled, 1_000);
 
         // Three hung reads at 8 s each prove the transport broken and force
         // the revival; the revival replaces the socket with a healthy one.
@@ -926,7 +929,7 @@ describe('settlement reliability (push, poll, revival, no fabrication)', () => {
                 return {};
             });
         });
-        await jest.advanceTimersByTimeAsync(26_000);
+        await jest.advanceTimersByTimeAsync(28_000);
 
         expect(initMock).toHaveBeenCalledWith(true);
         expect(onSettled).not.toHaveBeenCalled();
