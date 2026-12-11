@@ -87,11 +87,20 @@ it('round-trips the actual official starter through real Blockly without replaci
         applyBuilderRegistry(createOfficialRegistry(), workspace);
         Blockly.Xml.domToWorkspace(source, workspace);
         verifyRestoredFields(source, workspace);
+        const getDuration = ws => ws.getAllBlocks(false)
+            .find(block => block.type === 'trade_definition_tradeoptions')
+            .getInputTargetBlock('DURATION');
+        const duration = getDuration(workspace);
+        expect(duration.getFieldValue('NUM')).toBe(1);
+        const field = duration.getField('NUM');
+        expect(duration.isEditable()).toBe(true);
+        field.setValue(3);
+        expect(duration.getFieldValue('NUM')).toBe(3);
         const saved = Blockly.Xml.workspaceToDom(workspace);
         Blockly.Xml.domToWorkspace(saved, reopened);
         verifyRestoredFields(saved, reopened);
         expect(reopened.getTopBlocks(false)).toHaveLength(4);
-        expect(reopened.getAllBlocks(false).some(block => block.getFieldValue('NUM') === 5)).toBe(true);
+        expect(getDuration(reopened).getFieldValue('NUM')).toBe(3);
     } finally {
         workspace.dispose();
         reopened.dispose();
@@ -123,6 +132,28 @@ it('retains native duration hydration and ignores metadata from a previous marke
         reply([0, 9]);
         await Promise.resolve();
         expect(options.createPredictionInput).not.toHaveBeenCalled();
+    } finally { jest.clearAllTimers(); jest.useRealTimers(); }
+});
+
+it('keeps a newly edited tick duration when contract metadata resolves', async () => {
+    const native = createOfficialRegistry();
+    const dropdown = { getValue: () => 't', updateOptions: jest.fn() };
+    let value = 1;
+    const duration = { isShadow: () => true, getFieldValue: () => value, setFieldValue: jest.fn() };
+    const options = {
+        workspace: {}, selected_symbol: 'R_50', selected_trade_type: 'overunder', selected_duration: 't',
+        getField: () => dropdown, getInput: () => ({ connection: { targetBlock: () => duration } }),
+    };
+    let resolveDuration;
+    ApiHelpers.instance.contracts_for = { getDurations: () => new Promise(resolve => { resolveDuration = resolve; }) };
+    jest.useFakeTimers();
+    try {
+        native.blocks.trade_definition_tradeoptions.updateDurationInput.call(options, false, true);
+        value = 3;
+        resolveDuration([{ display: 'Ticks', unit: 't', min: 1, max: 10 }]);
+        await Promise.resolve();
+        expect(dropdown.updateOptions).toHaveBeenCalled();
+        expect(duration.setFieldValue).not.toHaveBeenCalled();
     } finally { jest.clearAllTimers(); jest.useRealTimers(); }
 });
 

@@ -383,6 +383,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                 });
             });
         } else {
+            const requestDurationBlock = this.getInput('DURATION')?.connection?.targetBlock();
+            const requestDurationValue = requestDurationBlock?.getFieldValue('NUM');
             contracts_for
                 .getDurations(this.selected_symbol, this.selected_trade_type)
                 .then(durations => {
@@ -407,7 +409,11 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                     if (should_update_value && duration_input && duration_input.connection) {
                         const target_block = duration_input.connection.targetBlock();
 
-                        if (target_block && target_block.isShadow()) {
+                        if (
+                            target_block?.isShadow() &&
+                            target_block === requestDurationBlock &&
+                            target_block.getFieldValue('NUM') === requestDurationValue
+                        ) {
                             const min_duration = durations.find(duration => duration.unit === this.selected_duration);
 
                             if (min_duration) {
