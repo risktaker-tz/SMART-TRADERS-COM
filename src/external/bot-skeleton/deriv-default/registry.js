@@ -68,9 +68,12 @@ export const withBuilderRegistry = (registry, operation) => {
 
 export const bindWorkspaceRegistry = (workspace, registry) => {
     const blockly = window.Blockly;
-    if (!blockly.Workspace.prototype.builderRegistryFactory_) {
-        const newBlock = blockly.Workspace.prototype.newBlock;
-        blockly.Workspace.prototype.newBlock = function (...args) {
+    // Rendered workspaces own a separate factory; an inherited marker on the
+    // headless prototype must not leave SVG previews using the editor registry.
+    for (const prototype of [blockly.Workspace.prototype, blockly.WorkspaceSvg.prototype]) {
+        if (Object.hasOwn(prototype, 'builderRegistryFactory_')) continue;
+        const newBlock = prototype.newBlock;
+        prototype.newBlock = function (...args) {
             const ownRegistry = workspaceRegistries.get(this);
             return withBuilderRegistry(ownRegistry, () => {
                 const block = newBlock.apply(this, args);
@@ -83,7 +86,7 @@ export const bindWorkspaceRegistry = (workspace, registry) => {
                 return block;
             });
         };
-        blockly.Workspace.prototype.builderRegistryFactory_ = true;
+        prototype.builderRegistryFactory_ = true;
     }
     const generator = blockly.JavaScript.javascriptGenerator;
     if (!generator.builderRegistryCodegen_ && typeof generator.workspaceToCode === 'function') {

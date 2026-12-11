@@ -186,6 +186,10 @@ const SaveModal = observer(() => {
         }
     }, [active_tab, dashboard_strategies, updateBotName]);
 
+    // Release the desktop portal/backdrop as soon as Save closes. A delayed
+    // exit transition must not leave an invisible layer blocking the workspace.
+    if (!isMobile && !is_save_modal_open) return null;
+
     return isMobile ? (
         <MobileFullPageModal
             is_modal_open={is_save_modal_open}
