@@ -77,7 +77,10 @@ window.Blockly.Blocks.trade_definition_entry_trigger = {
             .appendField(localize('Trigger when last digit is'))
             .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'DIGIT');
 
+        // Suppress reciprocal scheduling while setValue invokes validators.
+        // A guard inside the deferred callback runs after this flag has reset.
         const rankTargetField = new window.Blockly.FieldDropdown(rankedDigitOptions(), value => {
+            if (this.isMigratingLegacyRank_) return value;
             window.setTimeout(() => {
                 if (this.isMigratingLegacyRank_) return;
                 const match = /^(most|least)_(10|[1-9])$/.exec(String(value));
@@ -111,6 +114,7 @@ window.Blockly.Blocks.trade_definition_entry_trigger = {
                         [localize('Least'), 'least'],
                     ],
                     value => {
+                        if (this.isMigratingLegacyRank_) return value;
                         window.setTimeout(migrateLegacyRank, 0);
                         return value;
                     }
@@ -119,6 +123,7 @@ window.Blockly.Blocks.trade_definition_entry_trigger = {
             )
             .appendField(
                 new window.Blockly.FieldNumber(1, 1, 10, 1, value => {
+                    if (this.isMigratingLegacyRank_) return value;
                     window.setTimeout(migrateLegacyRank, 0);
                     return value;
                 }),
