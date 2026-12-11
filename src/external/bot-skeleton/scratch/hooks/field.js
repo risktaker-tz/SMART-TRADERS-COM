@@ -45,9 +45,8 @@ if (!window.Blockly.FieldDropdown.prototype.__smartSymbolDropdownStylePatch) {
 }
 
 window.Blockly.FieldDropdown.prototype.updateOptions = function (dropdown_options, options = {}) {
-    if (window.Blockly.DropDownDiv.isVisible()) {
-        window.Blockly.DropDownDiv.hideWithoutAnimation();
-    }
+    // A metadata refresh must not dismiss a different field the user is editing.
+    window.Blockly.DropDownDiv.hideIfOwner(this, true);
 
     this.__smartDropdownOptionMeta = options.option_meta || null;
 

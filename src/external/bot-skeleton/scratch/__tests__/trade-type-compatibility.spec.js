@@ -69,3 +69,28 @@ it.each(Object.entries(config().TRADE_TYPE_CATEGORIES).flatMap(([category, types
         } finally { workspace.dispose(); }
     }
 );
+
+it('keeps a different open dropdown available while options refresh', () => {
+    const workspace = new Blockly.Workspace();
+    const originalBlockly = window.Blockly;
+    try {
+        const openField = workspace.newBlock('trade_type_selection_fixture').getField('TRADETYPE_LIST');
+        const refreshedField = workspace.newBlock('trade_type_selection_fixture').getField('TRADETYPE_LIST');
+        let owner = openField;
+        const hideIfOwner = jest.fn(field => {
+            if (owner === field) owner = null;
+        });
+        window.Blockly = { ...originalBlockly, DropDownDiv: { hideIfOwner } };
+
+        refreshedField.updateOptions([['Rise/Fall', 'callput']], { default_value: 'callput' });
+        expect(hideIfOwner).toHaveBeenCalledWith(refreshedField, true);
+        expect(owner).toBe(openField);
+        expect(refreshedField.getValue()).toBe('callput');
+
+        openField.updateOptions([['Rise/Fall', 'callput']], { default_value: 'callput' });
+        expect(owner).toBeNull();
+    } finally {
+        window.Blockly = originalBlockly;
+        workspace.dispose();
+    }
+});
