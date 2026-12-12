@@ -1,0 +1,60 @@
+[
+  {
+    "mode": "normal",
+    "output": "docs/audits/duo-broad-normal.xml",
+    "symbol": "R_100",
+    "stakePerContract": 1,
+    "durationTicks": 3,
+    "maxInitialContracts": 1,
+    "repeating": false,
+    "recovery": false
+  },
+  {
+    "mode": "hedging",
+    "output": "docs/audits/duo-broad-hedging.xml",
+    "symbol": "R_100",
+    "stakePerContract": 1,
+    "durationTicks": 3,
+    "maxInitialContracts": 2,
+    "repeating": false,
+    "recovery": false
+  },
+  {
+    "mode": "synchronized",
+    "output": "docs/audits/duo-broad-synchronized.xml",
+    "symbol": "R_100",
+    "stakePerContract": 1,
+    "durationTicks": 3,
+    "maxInitialContracts": 1,
+    "repeating": false,
+    "recovery": false
+  },
+  {
+    "mode": "strategy_builder",
+    "output": "docs/audits/duo-broad-strategy_builder.xml",
+    "symbol": "R_100",
+    "stakePerContract": 1,
+    "durationTicks": 3,
+    "maxInitialContracts": 1,
+    "repeating": false,
+    "recovery": false
+  },
+  {
+    "mode": "advanced_synchronized",
+    "output": "docs/audits/duo-broad-advanced_synchronized.xml",
+    "symbol": "R_100",
+    "stakePerContract": 1,
+    "durationTicks": 3,
+    "maxInitialContracts": 1,
+    "repeating": false,
+    "recovery": false
+  },
+  {
+    "mode": "strategy_builder",
+    "output": "docs/audits/duo-broad-negative-stop.xml",
+    "condition": "last digit strictly over 9 (valid configuration, never true)",
+    "maxInitialContracts": 0,
+    "repeating": false,
+    "recovery": false
+  }
+]
