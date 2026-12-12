@@ -1,5 +1,6 @@
 import { runInvisibleEvents } from '../utils';
 import { localize } from '@deriv-com/translations';
+import { withPreservedBlockLayout } from '../../utils/block-layout';
 
 const applySmartSymbolDropdownClasses = field => {
     const option_meta = field.__smartDropdownOptionMeta;
@@ -85,10 +86,7 @@ window.Blockly.FieldDropdown.prototype.updateOptions = function (dropdown_option
         localize('A saved selection is currently unavailable. Choose a supported option before running.') : null,
     'strategy-dropdown-' + this.name);
 
-    runInvisibleEvents(() => {
-        //kept this commented to remove console errors
-        //this.setValue('');
-
+    const updateValue = () => runInvisibleEvents(() => {
         if (has_default_value || unavailable) {
             this.setValue(options.default_value);
         } else if (dropdown_options.length > 0) {
@@ -98,6 +96,8 @@ window.Blockly.FieldDropdown.prototype.updateOptions = function (dropdown_option
             this.setValue(previous_value);
         }
     });
+    if (block) withPreservedBlockLayout(block, hydrating, updateValue);
+    else updateValue();
 
     // If "should_trigger_event" prop is omitted or set to true, fire an event.
     if (!options.should_trigger_event || options.should_trigger_event === true) {

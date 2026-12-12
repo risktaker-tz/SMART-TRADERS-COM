@@ -78,3 +78,20 @@ Local evidence: `duo-rank-timer-{before,after,lint,test-lint,typecheck,build}.lo
 `duo-rank-timer-full-regression.log`, `duo-rank-timer-automation-isolated.log`,
 `duo-external-{advanced,default}-compare.json`, and
 `duo-external-default-demo-20261212.json`.
+
+## Completed independent gate and baseline control
+
+Commit `6762935fe3c020408ebc2438ebdd7083bc03df7c` is pushed to the test branch.
+GitHub Actions run 127 (`48888361873`) completed successfully: TypeScript,
+**201 suites / 3,015 tests**, and production build all passed. The test counts
+were read from job `150348087584` logs, not inferred from a status badge.
+https://github.com/risktaker-tz/SMART-TRADERS-COM/actions/runs/48888361873
+
+A separate detached `a245cbff` baseline checkout, without the rank correction,
+also reproduced the Windows Automation timeout/follow-on pattern (114 passed,
+10 failed out of 124). This establishes that failure class also occurs before
+the change; it does not establish the precise timing-harness cause. No Automation
+logic or limits were changed to obtain the independent green CI result.
+
+The saved-position/rollback finding and broader Advanced Demo acceptance remain
+open. Successful CI does not replace those browser checks or authorize release.

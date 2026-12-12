@@ -1,0 +1,9 @@
+{
+  "scope": "Complete exported XML trees: mode/schema metadata, element order, IDs, connections, attributes, all fields, variables, mutations, layout, comments and data; namespace declarations and formatting-only nonsemantic whitespace excluded.",
+  "paths": [
+    "docs/audits/duo-layout-native-before.xml",
+    "docs/audits/duo-layout-native-after.xml"
+  ],
+  "passed": true,
+  "issues": []
+}
