@@ -10,7 +10,10 @@ jest.mock('../../src/external/bot-skeleton/services/tradeEngine/utils/broadcast'
 jest.mock('../../src/external/bot-skeleton/services/tradeEngine/utils/helpers', () => ({
     ...jest.requireActual('../../src/external/bot-skeleton/services/tradeEngine/utils/helpers'),
     // Exercise the production retry callback with proposals already ready.
-    recoverFromError: (_action, recover) => { recover('PriceMoved', () => Promise.resolve()); return Promise.resolve(); },
+    recoverFromError: (_action, recover) => {
+        recover('PriceMoved', () => Promise.resolve());
+        return Promise.resolve({ buy: { contract_id: 'mock-confirmed', buy_price: 1, longcode: 'fixture', transaction_id: 'buy' } });
+    },
 }));
 
 import OpenContract from '../../src/external/bot-skeleton/services/tradeEngine/trade/OpenContract';
@@ -42,5 +45,11 @@ it('handles immediately ready PriceMoved recovery without reading an uninitializ
     engine.prepareManagedStakeForPurchase = jest.fn();
     engine.renewProposalsAfterPurchase = jest.fn();
     engine.observer = { emit: jest.fn() };
-    expect(() => engine.purchase('CALL')).not.toThrow();
+    engine.accountInfo = { loginid: 'demo-audit' };
+    engine.subscribeOpenContractSilently = jest.fn();
+    engine.ensureOpenContractStream = jest.fn(() => Promise.resolve(true));
+    engine.updateAndReturnTotalRuns = jest.fn(() => 1);
+    // Await the acknowledged mock response too, so a later rejection cannot
+    // escape a synchronous not.toThrow assertion after the initialization fix.
+    return expect(engine.purchase('CALL')).resolves.toBeUndefined();
 });

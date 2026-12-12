@@ -1,0 +1,16 @@
+{
+  "productCommit": "3b5ac6973a2bbc5e87d7ab1d441678171e73e162",
+  "workflowRun": 48965245025,
+  "attempt": 2,
+  "job": 150605805981,
+  "conclusion": "success",
+  "typecheck": "passed",
+  "testSuites": { "passed": 203, "total": 203 },
+  "tests": { "passed": 3100, "total": 3100 },
+  "productionBuild": "passed",
+  "priorAttempt": { "job": 150603430588, "passedSuites": 202, "failedSuites": 1, "passedTests": 3099, "failedTests": 1, "failure": "Existing DTA real-timer cadence consistency: 166ms spread against unchanged 60ms limit" },
+  "retryChanges": "None: same commit, complete verify job rerun",
+  "retryCadenceMs": { "samples": [1201,1200,1200,1202,1200,1200,1201,1202], "average": 1201, "min": 1200, "max": 1202 },
+  "limitation": "Zero-RTT DTA harness timing is not live broker/network latency",
+  "url": "https://github.com/risktaker-tz/SMART-TRADERS-COM/actions/runs/48965245025"
+}
