@@ -1,7 +1,8 @@
 export type TBotSkeleton = {
+    runSnapshot?: { id: string; strategyId: string; revision: number; mode: string; xml: string; accountId?: string };
     interpreter: {
         bot: {
-            tradeEngine?: { options?: Record<string, unknown> };
+            tradeEngine?: { options?: Record<string, unknown>; contractId?: string | number };
             getInterface: () => { sellAtMarket: () => void };
         };
     };

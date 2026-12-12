@@ -1,7 +1,5 @@
-import localForage from 'localforage';
-import LZString from 'lz-string';
 import { action, makeObservable, observable } from 'mobx';
-import { DBOT_TABS, MAX_STRATEGIES } from '@/constants/bot-contents';
+import { DBOT_TABS } from '@/constants/bot-contents';
 import { button_status } from '@/constants/button-status';
 import {
     getSavedWorkspaces,
@@ -11,6 +9,7 @@ import {
     saveWorkspaceToRecent,
 } from '@/external/bot-skeleton';
 import { removeNextTag } from '@/external/bot-skeleton/utils/block-id-protection';
+import { flushWorkspaceSave } from '@/external/bot-skeleton/utils/local-storage';
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import { getProtectedBotMessage, isProtectedBotWorkspace } from '@/utils/protected-bot';
 import { localize } from '@deriv-com/translations';
@@ -34,7 +33,7 @@ interface ISaveModalStore {
     setButtonStatus: (status: { [key: string]: string } | string | number) => void;
 }
 
-const Blockly = window.Blockly;
+
 
 export default class SaveModalStore implements ISaveModalStore {
     root_store: RootStore;
@@ -83,61 +82,18 @@ export default class SaveModalStore implements ISaveModalStore {
         bot_name: string,
         xml: Element
     ) => {
-        try {
-            const workspace = await getSavedWorkspaces();
-            const current_workspace_index = workspace.findIndex((strategy: TStrategy) => strategy.id === workspace_id);
-            const {
-                load_modal: { getSaveType },
-            } = this.root_store;
-            const local_type = is_local ? save_types.LOCAL : save_types.GOOGLE_DRIVE;
-            const save_collection = save_as_collection ? save_types.UNSAVED : local_type;
-            const type = save_collection;
-
-            const save_type = getSaveType(type)?.toLowerCase();
-
-            const workspace_structure = {
-                id: workspace_id,
-                xml: window.Blockly.Xml.domToText(xml),
-                name: bot_name,
-                timestamp: Date.now(),
-                save_type,
-            };
-
-            if (current_workspace_index >= 0) {
-                const current_workspace = workspace_structure;
-                workspace[current_workspace_index] = current_workspace;
-            } else {
-                workspace.push(workspace_structure);
-            }
-
-            workspace
-                .sort((a: TStrategy, b: TStrategy) => {
-                    return (
-                        (new Date(a.timestamp) as unknown as number) - (new Date(b.timestamp) as unknown as number)
-                    );
-                })
-                .reverse();
-
-            if (workspace.length > MAX_STRATEGIES) {
-                workspace.pop();
-            }
-            const { load_modal } = this.root_store;
-            const { setRecentStrategies } = load_modal;
-            localForage.setItem('saved_workspaces', LZString.compress(JSON.stringify(workspace)));
-            const updated_strategies = await getSavedWorkspaces();
-            setRecentStrategies(updated_strategies);
-            const {
-                dashboard: { setStrategySaveType },
-            } = this.root_store;
-            setStrategySaveType(save_type);
-        } catch (error) {
-            globalObserver.emit('Error', error);
-        }
+        const type = save_as_collection ? save_types.UNSAVED : is_local ? save_types.LOCAL : save_types.GOOGLE_DRIVE;
+        const selected = this.root_store.load_modal.selected_strategy;
+        await saveWorkspaceToRecent(xml, type, {
+            workspace_id, name: bot_name,
+            expected_revision: selected?.id === workspace_id ? selected.revision ?? 0 : undefined,
+        });
+        this.root_store.dashboard.setStrategySaveType(type);
     };
 
     onConfirmSave = async ({ is_local, save_as_collection, bot_name }: IOnConfirmProps) => {
         const { load_modal, dashboard, google_drive } = this.root_store;
-        const { loadStrategyToBuilder, selected_strategy } = load_modal;
+        const { selected_strategy } = load_modal;
         const { active_tab } = dashboard;
         const is_protected_dashboard_strategy =
             active_tab === DBOT_TABS.DASHBOARD && Boolean(selected_strategy?.smart_traders_protected_runtime);
@@ -152,49 +108,43 @@ export default class SaveModalStore implements ISaveModalStore {
         }
 
         this.setButtonStatus(button_status.LOADING);
-        const { saveFile } = google_drive;
-        let xml;
-        let main_strategy = null;
-        if (active_tab === DBOT_TABS.BOT_BUILDER) {
-            xml = window.Blockly?.Xml?.workspaceToDom(window.Blockly?.derivWorkspace);
-        } else {
-            const recent_files = await getSavedWorkspaces();
-            main_strategy = recent_files.filter((strategy: TStrategy) => strategy.id === selected_strategy.id)?.[0];
-            main_strategy.name = bot_name;
-            main_strategy.save_type = is_local ? save_types.LOCAL : save_types.GOOGLE_DRIVE;
-            xml = window.Blockly.utils.xml.textToDom(main_strategy.xml);
-        }
-        
-        xml.setAttribute('is_dbot', 'true');
-        xml.setAttribute('collection', save_as_collection ? 'true' : 'false');
+        try {
+            await flushWorkspaceSave();
+            const currentWorkspace = window.Blockly.derivWorkspace;
+            const main_strategy = active_tab === DBOT_TABS.BOT_BUILDER ? null :
+                (await getSavedWorkspaces()).find((strategy: TStrategy) => strategy.id === selected_strategy?.id);
+            if (active_tab !== DBOT_TABS.BOT_BUILDER && !main_strategy) {
+                throw new Error(localize('This strategy was deleted. Your current workspace has been retained.'));
+            }
+            const xml = main_strategy ? window.Blockly.utils.xml.textToDom(main_strategy.xml) :
+                window.Blockly.Xml.workspaceToDom(currentWorkspace);
+            xml.setAttribute('is_dbot', 'true');
+            xml.setAttribute('collection', save_as_collection ? 'true' : 'false');
 
-        if (is_local) {
-            // For file saves, remove <next> tag
-            const xmlForFile = xml.cloneNode(true);
-            removeNextTag(xmlForFile as Element);
-            save(bot_name, save_as_collection, xmlForFile);
-        } else {
-            // For Google Drive saves, also remove <next> tag
-            const xmlForDrive = xml.cloneNode(true);
-            removeNextTag(xmlForDrive as Element);
-            await saveFile({
+            await saveWorkspaceToRecent(xml, is_local ? save_types.LOCAL : save_types.GOOGLE_DRIVE, {
                 name: bot_name,
-                content: Blockly?.Xml?.domToPrettyText(xmlForDrive),
-                mimeType: 'application/xml',
+                ...(main_strategy ? { workspace_id: main_strategy.id, expected_revision: main_strategy.revision ?? 0 } : {}),
             });
+
+            const exported = xml.cloneNode(true) as Element;
+            removeNextTag(exported);
+            if (is_local) {
+                save(bot_name, save_as_collection, exported);
+            } else {
+                await google_drive.saveFile({
+                    name: bot_name,
+                    content: window.Blockly.Xml.domToPrettyText(exported),
+                    mimeType: 'application/xml',
+                });
+            }
+            if (!main_strategy || main_strategy.id === currentWorkspace?.current_strategy_id) this.updateBotName(bot_name);
+            this.root_store.dashboard.setStrategySaveType(is_local ? save_types.LOCAL : save_types.GOOGLE_DRIVE);
             this.setButtonStatus(button_status.COMPLETED);
+            this.toggleSaveModal();
+        } catch (error) {
+            this.setButtonStatus(button_status.NORMAL);
+            globalObserver.emit('ui.log.error', error instanceof Error ? error.message : String(error));
         }
-
-        this.updateBotName(bot_name);
-
-        if (active_tab === DBOT_TABS.DASHBOARD) {
-            const workspace_id = selected_strategy.id ?? (Blockly as unknown as typeof window.Blockly)?.utils?.genUid();
-            await this.addStrategyToWorkspace(workspace_id, is_local, save_as_collection, bot_name, xml);
-            if (main_strategy) await loadStrategyToBuilder(main_strategy);
-        } else {
-            await saveWorkspaceToRecent(xml, is_local ? save_types.LOCAL : save_types.GOOGLE_DRIVE);
-        }
-        this.toggleSaveModal();
     };
 
     updateBotName = (bot_name: string): void => {

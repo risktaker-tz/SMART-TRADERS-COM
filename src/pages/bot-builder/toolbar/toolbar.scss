@@ -2,6 +2,20 @@
 @use 'components/shared/styles/mixins' as *;
 
 .toolbar {
+    &__mode-switch {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        background: transparent;
+        color: var(--text-prominent);
+        outline-offset: 4px;
+
+        &:disabled {
+            opacity: 0.4;
+            cursor: default;
+        }
+    }
     height: 5.6rem;
     display: flex;
     justify-content: space-between;
@@ -132,6 +146,8 @@
 
     &__wrapper {
         @include mobile-or-tablet-screen {
+            // Keep toolbar taps above Blockly's flyout scrollbar (z-index: 30).
+            z-index: 31;
             background-color: var(--general-main-1);
             position: absolute;
             top: 10;

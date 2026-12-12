@@ -9,6 +9,7 @@ import { DBOT_TABS } from '@/constants/bot-contents';
 import { timeSince } from '@/external/bot-skeleton';
 import { useComponentVisibility } from '@/hooks/useComponentVisibility';
 import { useStore } from '@/hooks/useStore';
+import { TStrategy } from '@/types';
 import {
     LabelPairedPageCircleArrowRightSmRegularIcon,
     LabelPairedTrashSmRegularIcon,
@@ -50,7 +51,7 @@ type TRecentWorkspace = {
     is_selected: boolean;
     manageable_count: number;
     onToggleSelection: (strategy_id: string) => void;
-    workspace: { [key: string]: string };
+    workspace: TStrategy;
 };
 
 const RecentWorkspace = observer(

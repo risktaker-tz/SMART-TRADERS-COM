@@ -58,9 +58,15 @@ window.Blockly.Blocks.trade_definition_market = {
 
         this.refresh_market_dropdowns = () => this.refreshMarketDropdowns();
         window.addEventListener('bot.active_symbols.ready', this.refresh_market_dropdowns);
-        [0, 500, 1500, 3000].forEach(delay => setTimeout(this.refresh_market_dropdowns, delay));
+        const refreshTimers = [0, 500, 1500, 3000].map(delay => setTimeout(this.refresh_market_dropdowns, delay));
+        const dispose = this.dispose;
+        this.dispose = (...args) => {
+            window.removeEventListener('bot.active_symbols.ready', this.refresh_market_dropdowns);
+            refreshTimers.forEach(timer => clearTimeout(timer));
+            return dispose.apply(this, args);
+        };
     },
-    refreshMarketDropdowns(event_group) {
+    refreshMarketDropdowns(event_group = 'dbot-load-market-refresh') {
         const { active_symbols } = ApiHelpers?.instance ?? {};
         if (!active_symbols) return false;
 
@@ -151,7 +157,9 @@ window.Blockly.Blocks.trade_definition_market = {
                 });
             } else if (event.name === 'SYMBOL_LIST') {
                 const new_symbol = symbol_dropdown.getValue();
-                DBotStore.instance.dashboard.setBotBuilderSymbol(new_symbol);
+                if (this.workspace === window.Blockly.derivWorkspace && !this.workspace.options.readOnly) {
+                    DBotStore.instance.dashboard.setBotBuilderSymbol(new_symbol);
+                }
             }
         } else if (
             event.type === window.Blockly.Events.BLOCK_DRAG &&

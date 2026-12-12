@@ -1,11 +1,10 @@
 import React from 'react';
-import localForage from 'localforage';
-import LZString from 'lz-string';
 import { observer } from 'mobx-react-lite';
 import { NOTIFICATION_TYPE } from '@/components/bot-notification/bot-notification-utils';
 import Dialog from '@/components/shared_ui/dialog';
 import Text from '@/components/shared_ui/text';
 import { getSavedWorkspaces } from '@/external/bot-skeleton';
+import { deleteStrategies } from '@/external/bot-skeleton/utils/strategy-repository';
 import { useStore } from '@/hooks/useStore';
 import { TStrategy } from '@/types';
 import { localize } from '@deriv-com/translations';
@@ -24,7 +23,6 @@ const DeleteDialog = observer(() => {
         is_delete_modal_open,
         onToggleDeleteDialog,
         selected_strategy_id,
-        setDashboardStrategies,
         loadStrategyToBuilder,
         refreshStrategiesTheme,
         resetBotBuilderStrategy,
@@ -37,7 +35,7 @@ const DeleteDialog = observer(() => {
         updated_workspaces: Array<TStrategy>
     ) => {
         if (selected_strategy_id === deleted_strategy_id && isDefaultUnsavedStrategy(deleted_strategy)) {
-            resetBotBuilderStrategy();
+            await resetBotBuilderStrategy();
             return;
         }
 
@@ -48,7 +46,7 @@ const DeleteDialog = observer(() => {
             // Change preview strategy to the one that was previously previewed
             await refreshStrategiesTheme();
         } else {
-            resetBotBuilderStrategy();
+            await resetBotBuilderStrategy();
         }
     };
 
@@ -57,12 +55,8 @@ const DeleteDialog = observer(() => {
         const deleted_strategy = workspaces.find(
             (strategy_from_workspace: TStrategy) => strategy_from_workspace.id === strategy_id
         );
-        const updated_workspaces = workspaces.filter(
-            (strategy_from_workspace: TStrategy) => strategy_from_workspace.id !== strategy_id
-        );
-        setDashboardStrategies(updated_workspaces);
-        // TODO: Need to move this to skeleton
-        localForage.setItem('saved_workspaces', LZString.compress(JSON.stringify(updated_workspaces)));
+        const updated_workspaces = await deleteStrategies([strategy_id]);
+        load_modal.updateListStrategies(updated_workspaces);
         await resetStrategiesAfterDelete(strategy_id, deleted_strategy, updated_workspaces);
         onToggleDeleteDialog(false);
     };
@@ -72,8 +66,8 @@ const DeleteDialog = observer(() => {
                 title={localize('Delete bot')}
                 is_visible={is_delete_modal_open}
                 confirm_button_text={localize('Yes, delete')}
-                onConfirm={() => {
-                    removeBotStrategy(selected_strategy_id);
+                onConfirm={async () => {
+                    await removeBotStrategy(selected_strategy_id);
                     onToggleDeleteDialog(false);
                     setOpenSettings(NOTIFICATION_TYPE.BOT_DELETE);
                 }}

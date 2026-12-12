@@ -1,0 +1,19 @@
+{
+  "scope": "Controlled repository storage model; actual native IndexedDB is verified separately by the browser fixture.",
+  "before": {
+    "failed": 2,
+    "passed": 19,
+    "total": 21
+  },
+  "after": {
+    "passed": 21,
+    "failed": 0,
+    "total": 21
+  },
+  "reproduced": [
+    "Two independent saves both acknowledged, one source lost without Web Locks",
+    "Partial immutable run record remains after primary commit failure"
+  ],
+  "browserEvidence": "atomic-browser-verification.json",
+  "command": "npx jest --runInBand --coverage=false --testTimeout=30000 --runTestsByPath src/external/bot-skeleton/utils/__tests__/strategy-repository.spec.js"
+}

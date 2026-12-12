@@ -2491,7 +2491,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         state.currentTickCount = Math.max(Number(state.currentTickCount || 0), Number(tickCount || 0));
         state.liveProfit = Number(contract.bid_price || 0) - Number(contract.buy_price || 0);
 
-        const isClosed = Boolean(contract.is_sold || contract.is_expired || contract.status === 'sold');
+        const isClosed = Boolean(contract.is_sold || contract.status === 'sold');
         if (!isClosed || !contractId) {
             return;
         }

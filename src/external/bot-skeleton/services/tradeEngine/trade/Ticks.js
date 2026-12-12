@@ -1324,10 +1324,12 @@ export default Engine =>
             // Recover-first owns execution timing while an actual recovery cycle is active.
             // Normal synchronized entries still pass through the configured sniper window below.
             if (this.isPredictionHedgeRecoveryActive?.(runtimeSymbol)) {
+                if (entryConditionMatched) this.candleOpenWaitingForEntry = false;
                 return Boolean(entryConditionMatched);
             }
 
             if (entryConfig?.autoMarketMonitor && this.predictionHedgeAutoMarketPurchaseContext?.symbol) {
+                if (entryConditionMatched) this.candleOpenWaitingForEntry = false;
                 return Boolean(entryConditionMatched);
             }
 

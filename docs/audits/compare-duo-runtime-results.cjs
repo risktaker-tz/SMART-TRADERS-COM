@@ -1,0 +1,10 @@
+const fs = require('node:fs');
+const reports = ['baseline', 'candidate'].map(name => JSON.parse(fs.readFileSync(`docs/audits/duo-broad-runtime-${name}.json`, 'utf8')));
+const flatten = report => new Map(report.testResults.flatMap(suite => suite.assertionResults.map(test => [test.fullName, { status: test.status, asserts: test.numPassingAsserts }])));
+const [baseline, candidate] = reports.map(flatten);
+const differences = [...baseline].filter(([name, result]) => JSON.stringify(result) !== JSON.stringify(candidate.get(name)));
+const additional = [...candidate.keys()].filter(name => !baseline.has(name));
+const result = { baselineCommit: 'e6e5dbc533f4c9efa7f9695578bd289fae498673', candidateCommit: '4cdb419ad02c49f4a869fb9dae1bf8e931904ab9', baselinePassed: reports[0].success, candidatePassed: reports[1].success, commonCases: baseline.size, differences, additionalCandidateCases: additional, limitation: 'Compares deterministic case outcomes/assertion counts, not live broker timing or every possible configuration.' };
+fs.writeFileSync('docs/audits/duo-broad-runtime-comparison.json', JSON.stringify(result, null, 2));
+console.log(JSON.stringify(result));
+if (!result.baselinePassed || !result.candidatePassed || differences.length) process.exitCode = 1;

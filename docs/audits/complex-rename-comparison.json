@@ -1,0 +1,30 @@
+{
+  "scope": "Complete exported XML trees: mode/schema metadata, element order, IDs, connections, attributes, all fields, variables, mutations, layout, comments and data; namespace declarations and formatting-only nonsemantic whitespace excluded.",
+  "paths": [
+    "docs/audits/acceptance-complex-after-reauth.xml",
+    "docs/audits/acceptance-complex-renamed.xml"
+  ],
+  "passed": false,
+  "issues": [
+    {
+      "path": "$.children.1.attributes.y",
+      "expected": "110",
+      "actual": "60"
+    },
+    {
+      "path": "$.children.2.attributes.y",
+      "expected": "110",
+      "actual": "60"
+    },
+    {
+      "path": "$.children.3.attributes.y",
+      "expected": "392",
+      "actual": "292"
+    },
+    {
+      "path": "$.children.4.attributes.y",
+      "expected": "1350",
+      "actual": "1250"
+    }
+  ]
+}

@@ -67,6 +67,10 @@ export const removeDuplicateUsedWorkspaces = (workspaces = [], workspaceId = '',
 };
 
 export const ACTIVE_WORKSPACE_SESSION_KEY = 'dbot_active_workspace_id';
+const MODE_DRAFT_KEYS = {
+    advanced: 'dbot_mode_workspace:advanced',
+    deriv_default: 'dbot_mode_workspace:deriv_default',
+};
 
 const resolveSessionStorage = storage => {
     if (storage !== undefined) return storage;
@@ -81,7 +85,9 @@ export const getSessionWorkspace = (workspaces = [], storage) => {
     const workspaceId = resolveSessionStorage(storage)?.getItem?.(ACTIVE_WORKSPACE_SESSION_KEY);
     if (!workspaceId) return null;
 
-    return workspaces.find(workspace => workspace?.id === workspaceId && workspace?.xml) || null;
+    // Return the selected record even when its source is damaged so startup can
+    // report the error instead of treating it as an unrelated new workspace.
+    return workspaces.find(workspace => workspace?.id === workspaceId && workspace?.deleted !== true) || null;
 };
 
 export const setSessionWorkspaceId = (workspaceId, storage) => {
@@ -93,3 +99,14 @@ export const setSessionWorkspaceId = (workspaceId, storage) => {
 
     sessionStorage?.setItem?.(ACTIVE_WORKSPACE_SESSION_KEY, workspaceId);
 };
+
+export const rememberBuilderModeDraft = (mode, id, storage) => {
+    if (!Object.hasOwn(MODE_DRAFT_KEYS, mode) || !id) throw new Error('Invalid builder draft identity.');
+    resolveSessionStorage(storage)?.setItem?.(MODE_DRAFT_KEYS[mode], id);
+};
+
+export const getBuilderModeDrafts = (records = [], storage) => Object.entries(MODE_DRAFT_KEYS)
+    .map(([mode, key]) => {
+        const id = resolveSessionStorage(storage)?.getItem?.(key);
+        return records.find(record => record.id === id && (record.mode ?? 'advanced') === mode && record.xml);
+    }).filter(Boolean);

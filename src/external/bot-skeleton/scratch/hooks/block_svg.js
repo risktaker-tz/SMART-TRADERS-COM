@@ -2,6 +2,14 @@ import debounce from 'lodash.debounce';
 import { localize } from '@deriv-com/translations';
 import DBotStore from '../dbot-store';
 
+const originalBumpNeighbours = window.Blockly.BlockSvg.prototype.bumpNeighbours;
+window.Blockly.BlockSvg.prototype.bumpNeighbours = function (...args) {
+    // Field rendering during XML hydration must not schedule a later move of
+    // saved blocks. Normal editing keeps Blockly's original spacing behavior.
+    if (this.workspace.strategy_is_loading || this.restoringStrategy_ || this.preservingStrategyLayout_) return;
+    return originalBumpNeighbours.apply(this, args);
+};
+
 window.Blockly.BlockSvg.prototype.removeSelect = function () {
     window.Blockly.utils.dom.removeClass(this.svgGroup_, 'blocklySelected');
     if (window.Blockly.derivWorkspace.lastAddedBlock === this) {

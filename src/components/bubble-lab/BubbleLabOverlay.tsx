@@ -3021,8 +3021,8 @@ const BubbleLabOverlay: React.FC = observer(() => {
     }, [events, prefs.lastReadEventTime]);
 
     const markEventsRead = useCallback(() => {
-        const latestTime = events[0]?.time ?? Date.now();
-        if (latestTime > prefs.lastReadEventTime) {
+        const latestTime = events[0]?.time;
+        if (latestTime !== undefined && latestTime > prefs.lastReadEventTime) {
             updateBubbleLabPrefs({ lastReadEventTime: latestTime });
         }
     }, [events, prefs.lastReadEventTime]);

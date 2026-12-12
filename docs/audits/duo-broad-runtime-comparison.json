@@ -1,0 +1,14 @@
+{
+  "baselineCommit": "e6e5dbc533f4c9efa7f9695578bd289fae498673",
+  "candidateCommit": "4cdb419ad02c49f4a869fb9dae1bf8e931904ab9",
+  "baselinePassed": true,
+  "candidatePassed": true,
+  "commonCases": 191,
+  "differences": [],
+  "additionalCandidateCases": [
+    "tags each owned hedge/bulk leg with the immutable source without altering broker input or scheduling",
+    "does not attribute unowned contracts or another account to this run",
+    "retains the original source for a detached late purchase response"
+  ],
+  "limitation": "Compares deterministic case outcomes/assertion counts, not live broker timing or every possible configuration."
+}

@@ -1,0 +1,194 @@
+[
+  {
+    "file": "src/external/bot-skeleton/services/tradeEngine/trade/OpenContract.js",
+    "before": [
+      {
+        "ruleId": "simple-import-sort/imports",
+        "severity": 1,
+        "message": "Run autofix to sort these imports!"
+      }
+    ],
+    "after": [
+      {
+        "ruleId": "simple-import-sort/imports",
+        "severity": 1,
+        "message": "Run autofix to sort these imports!"
+      }
+    ],
+    "sameIssues": true
+  },
+  {
+    "file": "src/external/bot-skeleton/services/tradeEngine/trade/Purchase.js",
+    "before": [
+      {
+        "ruleId": "simple-import-sort/imports",
+        "severity": 1,
+        "message": "Run autofix to sort these imports!"
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'isSymbolOpen' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'marketGroupMatches' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'calculateBollingerBands' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'e' is defined but never used. Allowed unused caught errors must match /^_/u."
+      }
+    ],
+    "after": [
+      {
+        "ruleId": "simple-import-sort/imports",
+        "severity": 1,
+        "message": "Run autofix to sort these imports!"
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'isSymbolOpen' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'marketGroupMatches' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'calculateBollingerBands' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'e' is defined but never used. Allowed unused caught errors must match /^_/u."
+      }
+    ],
+    "sameIssues": true
+  },
+  {
+    "file": "src/external/bot-skeleton/services/tradeEngine/trade/Ticks.js",
+    "before": [
+      {
+        "ruleId": "simple-import-sort/imports",
+        "severity": 1,
+        "message": "Run autofix to sort these imports!"
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'shouldPublishCountdownSecond' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "no-extra-boolean-cast",
+        "severity": 2,
+        "message": "Redundant Boolean call."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'entryWindowSeconds' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'secondsToNextCandle' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      }
+    ],
+    "after": [
+      {
+        "ruleId": "simple-import-sort/imports",
+        "severity": 1,
+        "message": "Run autofix to sort these imports!"
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'shouldPublishCountdownSecond' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "no-extra-boolean-cast",
+        "severity": 2,
+        "message": "Redundant Boolean call."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'entryWindowSeconds' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'secondsToNextCandle' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      }
+    ],
+    "sameIssues": true
+  },
+  {
+    "file": "src/external/bot-skeleton/services/tradeEngine/trade/index.js",
+    "before": [
+      {
+        "ruleId": "simple-import-sort/imports",
+        "severity": 1,
+        "message": "Run autofix to sort these imports!"
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'doUntilDone' is defined but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'token' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'error' is defined but never used. Allowed unused caught errors must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'error' is defined but never used. Allowed unused caught errors must match /^_/u."
+      }
+    ],
+    "after": [
+      {
+        "ruleId": "simple-import-sort/imports",
+        "severity": 1,
+        "message": "Run autofix to sort these imports!"
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'doUntilDone' is defined but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'token' is assigned a value but never used. Allowed unused vars must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'error' is defined but never used. Allowed unused caught errors must match /^_/u."
+      },
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'error' is defined but never used. Allowed unused caught errors must match /^_/u."
+      }
+    ],
+    "sameIssues": true
+  }
+]

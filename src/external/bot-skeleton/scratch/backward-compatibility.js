@@ -350,11 +350,11 @@ export default class BlockConversion {
             const el_field = xml.querySelector(`field[name="${field_name}"]`);
 
             if (el_field) {
-                const value = el_field.innerText;
+                const value = el_field.textContent;
 
                 Object.keys(renamed_fields[field_name]).forEach(old_name => {
                     if (value === old_name) {
-                        el_field.innerText = renamed_fields[field_name][old_name];
+                        el_field.textContent = renamed_fields[field_name][old_name];
                     }
                 });
             }

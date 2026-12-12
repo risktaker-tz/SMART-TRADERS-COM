@@ -264,9 +264,24 @@ describe('default bot synchronized entry gate', () => {
 
         expect(engine.isSynchronizedSniperEntry(config, {}, true, marketA, true)).toBe(false);
         expect(engine.isSynchronizedSniperEntry(config, {}, true, marketB, true)).toBe(true);
+        expect(engine.isCandleOpenWaitingForEntry()).toBe(true);
+        engine.predictionHedgeAutoMarketPurchaseContext = { symbol: 'R_50' };
+        expect(engine.isSynchronizedEntry(config, 'CALL', { autoMarketMonitor: true }, true)).toBe(true);
+        // The interpreter must now wait for this accepted purchase's settlement,
+        // rather than loop back into startup because another market was waiting.
+        expect(engine.isCandleOpenWaitingForEntry()).toBe(false);
         expect(
             Array.from(engine.synchronizedSniperStates.values()).find(state => state.symbol === 'R_10')
         ).toMatchObject({ signalHeld: true });
+    });
+
+    it.each([true, false])('clears a stale synchronized wait only for accepted recovery: entry=%s', matched => {
+        const engine = createEngine();
+        engine.symbol = 'R_10';
+        engine.candleOpenWaitingForEntry = true;
+        engine.isPredictionHedgeRecoveryActive = jest.fn(() => true);
+        expect(engine.isSynchronizedEntry({ enabled: true, mode: '60' }, 'CALL', {}, matched)).toBe(matched);
+        expect(engine.isCandleOpenWaitingForEntry()).toBe(!matched);
     });
 
     it('starts no sniper runtime on initial disabled configuration and rotates only after a real change', () => {

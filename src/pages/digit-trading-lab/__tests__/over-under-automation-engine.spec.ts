@@ -176,6 +176,12 @@ describe('Automation tick ownership', () => {
 
 describe('Mounted Automation with a mock broker', () => {
     type Message = Record<string, unknown>;
+    let Lab: typeof import('../digit-trading-lab').default;
+    // Load/transform the complete page once, before per-test fake clocks start.
+    // Cold compilation is fixture setup, not part of a trading assertion's deadline.
+    beforeAll(async () => {
+        Lab = (await import('../digit-trading-lab')).default;
+    }, 60_000);
     const symbols = ['R_10', 'R_25'];
     const tick = (symbol: string, epoch: number, digit: number) => ({
         msg_type: 'tick', subscription: { id: `feed-${symbol}` },
@@ -187,7 +193,6 @@ describe('Mounted Automation with a mock broker', () => {
         intercept?: (request: Message) => Promise<Message> | undefined,
         markets = symbols,
     ) {
-        const Lab = (await import('../digit-trading-lab')).default;
         const listeners = new Set<(event: { data: Message }) => void>();
         let contractId = 987653;
         const send = jest.fn(async (request: Message): Promise<Message> => {

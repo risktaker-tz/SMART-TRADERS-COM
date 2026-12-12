@@ -1,5 +1,7 @@
 import { getCurrencyDisplayCode, getDecimalPlaces } from '@/components/shared';
 import { isAuthorizing$ } from '@/external/bot-skeleton/services/api/observables/connection-status-stream';
+import { captureOptionsRequest } from '@/external/bot-skeleton/utils/block-options-request';
+import { deferBlockLayoutUpdate, withPreservedBlockLayout } from '@/external/bot-skeleton/utils/block-layout';
 import { localize } from '@deriv-com/translations';
 import { DURATIONS } from '../../../../../../components/shared/utils/common-data';
 import { config } from '../../../../constants/config';
@@ -575,13 +577,12 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                             [localize('Advanced Synchronized Entry'), 'advanced_synchronized'],
                         ],
                         value => {
-                            window.setTimeout(
+                            deferBlockLayoutUpdate(this,
                                 () =>
                                     this.updatePredictionMode(
                                         this.getFieldValue('PREDICTION_MODE') || value,
                                         this.getFieldValue('HEDGE_MODE') || 'standard'
-                                    ),
-                                0
+                                    )
                             );
                             return value;
                         }
@@ -749,13 +750,12 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                         [localize('Custom Hedging'), 'custom'],
                     ],
                     value => {
-                        window.setTimeout(
+                        deferBlockLayoutUpdate(this,
                             () =>
                                 this.updatePredictionMode(
                                     this.getFieldValue('PREDICTION_MODE') || 'normal',
                                     this.getFieldValue('HEDGE_MODE') || value
-                                ),
-                            0
+                                )
                         );
                         return value;
                     }
@@ -1883,8 +1883,10 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             'HEDGE',
             hedging && this.getFieldValue('HEDGE_AUTO_MARKET_MONITOR_ENABLED') === 'TRUE'
         );
-        if (strategyBuilder) ensureDefaultStrategyTree(this, 'DEFAULT_STRATEGY_PATHS');
-        if (advancedSynchronized) ensureDefaultStrategyTree(this, 'ADVANCED_SYNCHRONIZED_PATHS', true);
+        if (!this.restoringStrategy_) {
+            if (strategyBuilder) ensureDefaultStrategyTree(this, 'DEFAULT_STRATEGY_PATHS');
+            if (advancedSynchronized) ensureDefaultStrategyTree(this, 'ADVANCED_SYNCHRONIZED_PATHS', true);
+        }
         this.updateSynchronizedEntryFields(
             synchronizedFoundation ? this.getFieldValue('SYNCHRONIZED_ENTRY_TIMEFRAME') || 'DEFAULT' : 'DEFAULT'
         );
@@ -2210,9 +2212,9 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         account_limits.getStakePayoutLimits(currency, undefined, this.selected_market).then(limits => {
             const unsupported_trade_types = ['multiplier', 'accumulator'];
             if (unsupported_trade_types.includes(this.selected_trade_type)) return;
-            const currency_block = this.getField('CURRENCY_LIST')?.getSourceBlock();
-            const currency_child_block = currency_block?.getChildren()?.[1]?.getField('NUM');
-            if (!this.getField('AMOUNT_LIMITS') && !currency_block && !currency_child_block) return;
+            if (!this.getField('AMOUNT_LIMITS')) return;
+            // Limit metadata describes validation; it must not replace the
+            // user's stake, including a value that needs correction.
             this.amount_limits = limits;
             const { max_payout, min_stake } = limits;
             if (max_payout && min_stake) {
@@ -2225,15 +2227,13 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                         'AMOUNT_LIMITS'
                     );
                 });
-                if (currency_block && currency_child_block) {
-                    currency_child_block.setValue(this.amount_limits?.min_stake);
-                }
             }
         });
     },
     updateDurationInput(should_use_default_unit, should_update_value) {
         const { contracts_for } = ApiHelpers?.instance ?? {};
         if (!contracts_for) return;
+        const isCurrentRequest = captureOptionsRequest(this, 'durationRequest_');
 
         if (this.selected_trade_type === 'accumulator' && this.isDescendantOf('trade_definition')) {
             runIrreversibleEvents(() => {
@@ -2339,6 +2339,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             contracts_for
                 .getDurations(this.selected_symbol, this.selected_trade_type)
                 .then(durations => {
+                    if (!isCurrentRequest()) return;
                     // Use fallback if no durations received
                     if (!durations || durations.length === 0) {
                         durations = DURATIONS;
@@ -2353,6 +2354,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
 
                     duration_field_dropdown?.updateOptions(duration_options, {
                         default_value: should_use_default_unit ? undefined : duration_field_dropdown.getValue(),
+                        event_group: should_update_value ? undefined : 'dbot-load-duration-refresh',
                     });
 
                     if (should_update_value && duration_input && duration_input.connection) {
@@ -2370,6 +2372,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                     }
                 })
                 .catch(error => {
+                    if (!isCurrentRequest()) return;
                     // Use fallback on error
                     this.durations = DURATIONS;
                     const duration_field_dropdown = this.getField('DURATIONTYPE_LIST');
@@ -2377,22 +2380,30 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
 
                     duration_field_dropdown?.updateOptions(duration_options, {
                         default_value: should_use_default_unit ? undefined : duration_field_dropdown.getValue(),
+                        event_group: should_update_value ? undefined : 'dbot-load-duration-refresh',
                     });
                     console.error('Error fetching durations:', error);
                 });
         }
-        const {
-            workspaces: {
-                indentWorkspace: { x, y },
-            },
-        } = config();
-        setTimeout(() => {
-            window.Blockly.getMainWorkspace().cleanUp(x, y);
-        }, 10);
+        // Hydration must retain the source layout. Only interactive changes may
+        // request the existing automatic arrangement.
+        if (should_update_value) {
+            const {
+                workspaces: {
+                    indentWorkspace: { x, y },
+                },
+            } = config();
+            setTimeout(() => {
+                if (isCurrentRequest()) window.Blockly.getMainWorkspace().cleanUp(x, y);
+            }, 10);
+        }
     },
     updateBarrierInputs(should_use_default_type, should_use_default_values) {
         const { contracts_for } = ApiHelpers?.instance ?? {};
         if (!contracts_for) return;
+        const isCurrentRequest = captureOptionsRequest(this, 'barrierRequest_');
+        const selectedDuration = this.selected_duration;
+        const event_group = should_use_default_values ? undefined : 'dbot-load-barrier-refresh';
 
         const { BARRIER_TYPES } = config();
 
@@ -2404,7 +2415,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                 this.selected_barrier_types
             )
             .then(barriers => {
-                this.createBarrierInputs(barriers);
+                if (!isCurrentRequest() || this.selected_duration !== selectedDuration) return;
+                withPreservedBlockLayout(this, !should_use_default_values, () => this.createBarrierInputs(barriers));
 
                 const input_names = ['BARRIEROFFSET', 'SECONDBARRIEROFFSET'];
 
@@ -2419,6 +2431,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                         // Only absolute types are allowed.
                         barrier_field_dropdown.updateOptions(ABSOLUTE_BARRIER_DROPDOWN_OPTION, {
                             default_value: 'absolute',
+                            event_group,
                         });
                     } else if (barriers.allow_both_types || barriers.allow_absolute_type) {
                         // Both offset + absolute types are allowed.
@@ -2426,11 +2439,13 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
 
                         barrier_field_dropdown.updateOptions(options, {
                             default_value: barrier_field_value,
+                            event_group,
                         });
                     } else {
                         // Only offset types are allowed.
                         barrier_field_dropdown.updateOptions(BARRIER_TYPES, {
                             default_value: barrier_field_value,
+                            event_group,
                         });
                     }
 
@@ -2454,9 +2469,11 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         if (this.volatilityRotationOwnsPrediction_) return;
         const { contracts_for } = ApiHelpers?.instance ?? {};
         if (!contracts_for) return;
+        const isCurrentRequest = captureOptionsRequest(this, 'predictionRequest_');
 
         contracts_for.getPredictionRange(this.selected_symbol, this.selected_trade_type).then(prediction_range => {
-            this.createPredictionInput(prediction_range);
+            if (!isCurrentRequest()) return;
+            withPreservedBlockLayout(this, !should_use_default_value, () => this.createPredictionInput(prediction_range));
 
             if (prediction_range.length > 0 && this.getInput('PREDICTION')) {
                 const prediction_input = this.getInput('PREDICTION');
@@ -2498,6 +2515,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         }
     },
     domToMutation(xmlElement) {
+        this.restoringStrategy_ = true;
+        try {
         this.volatilityRotationOwnsPrediction_ = xmlElement.getAttribute('volatility_rotation_prediction') === 'true';
         const has_first_barrier = xmlElement.getAttribute('has_first_barrier') === 'true';
         const has_second_barrier = xmlElement.getAttribute('has_second_barrier') === 'true';
@@ -2521,9 +2540,17 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             this.createBarrierInputs({ values: [1] });
         } else if (has_prediction) {
             this.createPredictionInput([1]);
+        }
+        // Blockly restores fields and connected inputs immediately after the
+        // mutation. Rise/Fall and barrier contracts also carry Advanced options.
+        if (!has_prediction && !this.volatilityRotationOwnsPrediction_) this.createPredictionInput([]);
+        if (!this.volatilityRotationOwnsPrediction_) {
             this.setFieldValue(prediction_mode, 'PREDICTION_MODE');
             this.setFieldValue(hedge_mode, 'HEDGE_MODE');
             this.updatePredictionMode(prediction_mode, hedge_mode);
+        }
+        } finally {
+            this.restoringStrategy_ = false;
         }
     },
     mutationToDom() {

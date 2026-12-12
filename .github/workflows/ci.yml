@@ -30,7 +30,9 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Unit and integration tests
-        run: npx jest --ci --coverage=false
+        # Real-timer cadence/CPU checks must not compete with other Jest workers.
+        # Keep every suite and its existing assertions/time limits enabled.
+        run: npx jest --ci --coverage=false --runInBand
 
       - name: Production build
         run: npm run build
