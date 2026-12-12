@@ -97,13 +97,14 @@ export default Engine =>
                 return;
             }
 
+            // Keep the broker's actual market identity across legacy and v1 responses.
+            if (!contract.underlying && contract.underlying_symbol) {
+                contract = { ...contract, underlying: contract.underlying_symbol };
+            }
+
             const contractId = String(contract.contract_id || '');
             if (contractId && this.detachedRuntimeContractIds?.has(contractId)) {
-                const isSold = Boolean(
-                    contract.is_sold ||
-                        contract.status === 'sold' ||
-                        (contract.is_expired && contract.sell_price !== undefined)
-                );
+                const isSold = Boolean(contract.is_sold || contract.status === 'sold');
                 broadcastContract({ accountID: api_base.account_info?.loginid, ...contract,
                     ...this.getContractSourceMetadata?.(contract.contract_id) });
                 if (isSold) {
@@ -352,9 +353,10 @@ export default Engine =>
         }
 
         setContractFlags(contract) {
-            const { is_expired, is_valid_to_sell, is_sold, entry_tick, sell_price, status } = contract;
+            const { is_expired, is_valid_to_sell, is_sold, entry_tick, status } = contract;
 
-            this.isSold = Boolean(is_sold || status === 'sold' || (is_expired && sell_price !== undefined));
+            // Expiry and a provisional sell price do not confirm settlement.
+            this.isSold = Boolean(is_sold || status === 'sold');
             this.isSellAvailable = !this.isSold && Boolean(is_valid_to_sell);
             this.isExpired = Boolean(is_expired);
             this.hasEntryTick = Boolean(entry_tick);

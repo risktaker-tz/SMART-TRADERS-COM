@@ -2529,8 +2529,8 @@ export default Engine =>
                                         unsubscribe();
                                     }
                                 };
-                                tryRevert();
                                 const unsubscribe = this.store.subscribe(tryRevert);
+                                tryRevert();
                             },
                             CONTINUITY_PURCHASE_ERROR_CODES,
                             delayIndex++

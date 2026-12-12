@@ -6,6 +6,11 @@ import {
 } from '../../utils/prediction-hedge-recovery-state';
 import { PROPOSALS_READY } from '../state/constants';
 import { api_base } from '../../../api/api-base';
+import {
+    createDefaultBotStrategyMarketState,
+    ingestDefaultBotStrategyTick,
+    seedDefaultBotStrategyTicks,
+} from '../../utils/default-bot-strategy';
 
 jest.mock('../../utils/broadcast', () => ({
     contract: jest.fn(),
@@ -34,6 +39,147 @@ const createEngine = () => {
     engine.logDefaultBotRuntime = jest.fn();
     return engine;
 };
+
+const cooperativeCases = ['hedging', 'synchronized', 'strategy_builder', 'advanced_synchronized'].flatMap(predictionMode =>
+    [true, false].flatMap(checkEachTrade => [true, false].flatMap(recoverFirst =>
+        [true, false].map(autoMarketMonitor => ({ predictionMode, checkEachTrade, recoverFirst, autoMarketMonitor }))
+    ))
+);
+
+describe('cooperative entry/recovery/monitor controls', () => {
+    it.each(cooperativeCases)('preserves configured execution semantics: %j', settings => {
+        const engine = createEngine();
+        const { predictionMode, checkEachTrade, recoverFirst, autoMarketMonitor } = settings;
+        engine.configureDefaultBotExecution({
+            enabled: true, predictionMode, autoMarketMonitor,
+            entryTrigger: { mode: 'last_digit_equals', digit: 7, checkEachTrade, recoverFirstBeforeRecheckingEntry: recoverFirst },
+            strategy: {
+                enabled: ['strategy_builder', 'advanced_synchronized'].includes(predictionMode),
+                paths: [{ id: 'path', conditions: [], actions: [{ id: 'action', contract: 'CALL' }] }],
+            },
+        });
+        const controller = engine.predictionHedgeRecoveryController;
+        if (autoMarketMonitor) engine.predictionHedgeAutoMarketMonitor = {
+            active: true, owner: 'default-bot', marketStatesBySymbol: new Map([['R_10', {}], ['R_25', {}]]),
+        };
+        expect(controller).toMatchObject({ enabled: true, checkEachTrade, recoverFirst });
+        expect(engine.runtimePlan.defaultAutoMarket).toBe(autoMarketMonitor);
+        // The monitor flag must not authorize an entry on its own.
+        expect(engine.beginPredictionHedgeExecutionAttempt('R_10').accepted).toBe(false);
+        engine.acceptPredictionHedgeEntrySignal('R_10');
+        const first = engine.beginPredictionHedgeExecutionAttempt('R_10');
+        expect(first.accepted).toBe(true);
+        expect(engine.beginPredictionHedgeExecutionAttempt('R_10').accepted).toBe(false);
+        expect(engine.markPredictionHedgeExecutionAwaitingSettlement(first)).toBe(true);
+        const loss = engine.recordPredictionHedgeRecoveryResult(-1, { symbol: 'R_10' });
+        expect(loss.state.phase).toBe(recoverFirst ? PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY :
+            checkEachTrade ? PREDICTION_HEDGE_EXECUTION_STATES.SCANNING : PREDICTION_HEDGE_EXECUTION_STATES.LOCKED);
+        expect(engine.shouldBypassPredictionHedgeEntry('R_10')).toBe(recoverFirst || !checkEachTrade);
+        expect(engine.canEvaluatePredictionHedgeSignal('R_10')).toBe(!recoverFirst && checkEachTrade);
+
+        if (recoverFirst) {
+            // Recovery stays on its execution market and does not finish at a
+            // zero P&L; retain the existing positive-net-recovery rule.
+            expect(engine.canEvaluatePredictionHedgeSignal('R_25')).toBe(false);
+            const recovery = engine.beginPredictionHedgeExecutionAttempt('R_10');
+            expect(recovery.accepted).toBe(true);
+            engine.markPredictionHedgeExecutionAwaitingSettlement(recovery);
+            expect(engine.recordPredictionHedgeRecoveryResult(1, { symbol: 'R_10' }).recovered).toBe(false);
+            expect(engine.shouldBypassPredictionHedgeEntry('R_10')).toBe(true);
+            const last = engine.beginPredictionHedgeExecutionAttempt('R_10');
+            engine.markPredictionHedgeExecutionAwaitingSettlement(last);
+            expect(engine.recordPredictionHedgeRecoveryResult(0.01, { symbol: 'R_10' }).recovered).toBe(true);
+            expect(engine.canEvaluatePredictionHedgeSignal('R_10')).toBe(true);
+            expect(engine.shouldBypassPredictionHedgeEntry('R_10')).toBe(false);
+            expect(controller.postRecoveryRequalificationMarket).toBe(autoMarketMonitor && !checkEachTrade ? 'R_10' : '');
+            if (autoMarketMonitor && !checkEachTrade) expect(engine.canEvaluatePredictionHedgeSignal('R_25')).toBe(false);
+        }
+        engine.stopPredictionHedgeExecutionController();
+        expect(engine.beginPredictionHedgeExecutionAttempt('R_10').accepted).toBe(false);
+        expect(engine.shouldBypassPredictionHedgeEntry('R_10')).toBe(false);
+    });
+});
+
+describe('Strategy Builder entry through confirmed settlement', () => {
+    it('does not feed provisional expiry into accumulator result conditions', () => {
+        const engine = createEngine();
+        const open = { contract_id: 'accumulator', contract_type: 'ACCU', is_expired: 1, is_sold: 0,
+            status: 'open', sell_price: null, buy_price: 1, bid_price: 1.1, tick_count: 3 };
+        engine.recordAccumulatorContract(open);
+        expect(engine.ensureAccumulatorRuntime().history).toEqual([]);
+        const final = { ...open, is_sold: 1, status: 'won', sell_price: 1.1 };
+        engine.recordAccumulatorContract(final);
+        engine.recordAccumulatorContract(final);
+        expect(engine.ensureAccumulatorRuntime().history).toHaveLength(1);
+        expect(engine.ensureAccumulatorRuntime().lastResult).toBe('profit');
+    });
+    it.each(cooperativeCases.filter(item => ['strategy_builder', 'advanced_synchronized'].includes(item.predictionMode))
+        .flatMap(item => ['underlying', 'underlying_symbol'].map(symbolField => ({ ...item, symbolField }))))(
+        'does not advance an expired contract or reuse settlement: %j', settings => {
+            const engine = createEngine();
+            const { checkEachTrade, recoverFirst, predictionMode, autoMarketMonitor, symbolField } = settings;
+            engine.$scope.ticksService = { pipSizes: { R_10: 2 }, ticks: new Map() };
+            const strategy = { enabled: true, mode: predictionMode, paths: [{
+                id: 'path', conditions: [{ id: 'digit', source: 'digits', digitOperator: 'equal', digitValue: 7, digitLookback: 1 }],
+                actions: [{ id: 'action', contract: 'CALL' }],
+            }] };
+            engine.configureDefaultBotExecution({ enabled: true, predictionMode, autoMarketMonitor, strategy,
+                entryTrigger: { mode: 'default_strategy', checkEachTrade, recoverFirstBeforeRecheckingEntry: recoverFirst } });
+            const state = createDefaultBotStrategyMarketState({ symbol: 'R_10', decimalPlaces: 2 });
+            engine.defaultBotStrategyStates.set('R_10', state);
+            seedDefaultBotStrategyTicks(state, [100.04], [100]);
+            const evaluate = () => engine.evaluateDefaultBotStrategyEntry(strategy, { symbol: 'R_10', state, silent: true });
+            expect(evaluate()).toBe(false);
+            ingestDefaultBotStrategyTick(state, { quote: 100.07, epoch: 101 });
+            expect(evaluate()).toBe(true);
+            const execution = { ...engine.defaultBotStrategyPendingExecution };
+            engine.acceptPredictionHedgeEntrySignal('R_10');
+            const attempt = engine.beginPredictionHedgeExecutionAttempt('R_10');
+            engine.markPredictionHedgeExecutionAwaitingSettlement(attempt);
+            expect(engine.registerDefaultBotStrategyContract('owned', execution)).toBe(true);
+            engine.contractId = 'owned';
+            engine.bulkContractIds = [];
+            engine.accountInfo = { loginid: 'demo-strategy' };
+            const totals = { totalWins: 0, totalLosses: 0, totalProfit: 0, totalStake: 0, totalPayout: 0 };
+            engine.getAccountStat = () => totals;
+            engine.sessionProfit = 0;
+            engine.tradeOptions = { ...engine.tradeOptions, symbol: 'R_25' };
+            const contract = { contract_id: 'owned', contract_type: 'CALL', currency: 'USD', buy_price: 1,
+                is_expired: 1, is_sold: 0, status: 'open', sell_price: null, [symbolField]: 'R_10' };
+            engine.handleOpenContract(contract);
+            expect(totals.totalLosses).toBe(0);
+            expect(engine.defaultBotStrategyActiveContracts.has('owned')).toBe(true);
+            expect(evaluate()).toBe(false);
+
+            const settled = { ...contract, is_sold: 1, status: 'lost', sell_price: 0, transaction_ids: { sell: 'confirmed-sell' } };
+            engine.handleOpenContract(settled);
+            expect(totals.totalLosses).toBe(1);
+            expect(engine.getPredictionHedgeRecoveryState('R_10').phase).toBe(
+                recoverFirst ? PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY :
+                    checkEachTrade ? PREDICTION_HEDGE_EXECUTION_STATES.SCANNING : PREDICTION_HEDGE_EXECUTION_STATES.LOCKED
+            );
+            expect(Number(totals.totalProfit)).toBe(-1);
+            expect(engine.defaultBotStrategyActiveContracts.has('owned')).toBe(false);
+            expect(Boolean(engine.defaultBotStrategyImmediateExecution)).toBe(recoverFirst || !checkEachTrade);
+            // Re-delivery must not reapply money management or advance a path.
+            const sequence = state.pathStates.get('path').actionSequence;
+            engine.handleOpenContract(settled);
+            expect(totals.totalLosses).toBe(1);
+            expect(state.pathStates.get('path').actionSequence).toBe(sequence);
+            if (!recoverFirst && checkEachTrade) {
+                expect(evaluate()).toBe(false); // consumed observation
+                ingestDefaultBotStrategyTick(state, { quote: 100.04, epoch: 102 });
+                expect(evaluate()).toBe(false); // fresh but unqualified
+                ingestDefaultBotStrategyTick(state, { quote: 100.07, epoch: 103 });
+                expect(evaluate()).toBe(true); // fresh and qualified
+            } else {
+                ingestDefaultBotStrategyTick(state, { quote: 100.04, epoch: 102 });
+                expect(engine.stageDefaultBotStrategyImmediateExecution()).toBe(true);
+                expect(engine.defaultBotStrategyPendingExecution.symbol).toBe('R_10');
+            }
+        }
+    );
+});
 
 describe('default bot execution configuration per trading mode', () => {
     it('keeps Normal Trade without entry triggers outside the execution controller', () => {
